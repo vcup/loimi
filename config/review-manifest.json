@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "reviews": [
+    {
+      "model": "workbuddy/minimax-m4",
+      "reviewer": "final-minimax",
+      "status": "approved",
+      "blockers": 0,
+      "report": "docs/research/verification-review-record.md#minimax-m4"
+    },
+    {
+      "model": "workbuddy/step-5",
+      "reviewer": "final-step5",
+      "status": "approved",
+      "blockers": 0,
+      "report": "docs/research/verification-review-record.md#step-5"
+    },
+    {
+      "model": "deepseek-official/deepseek-flash",
+      "reviewer": "final-flash",
+      "status": "approved",
+      "blockers": 0,
+      "report": "docs/research/verification-review-record.md#deepseek-flash"
+    },
+    {
+      "model": "deepseek-official/deepseek-v4-pro",
+      "reviewer": "final-pro",
+      "status": "approved",
+      "blockers": 0,
+      "report": "docs/research/verification-review-record.md#deepseek-v4-pro"
+    }
+  ]
+}

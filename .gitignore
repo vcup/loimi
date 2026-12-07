@@ -30,6 +30,9 @@ __pycache__/
 *.py[codz]
 *$py.class
 
+# Generated verification and VM evidence
+artifacts/
+
 # .scratch
 .scratch/
 

@@ -8,7 +8,7 @@
 
 **网关基础功能不要求设备安装 CA。** “信赖网络”是在指定范围内信任 CA 的客户端关系视图，不是全局设备类型；同设备不同应用也可能不同。依赖相应 TLS 明文的功能按终结条件启用；其他协议的高级能力不因此受限，无需拓扑分离。
 
-**当前处于设计研究与文档审计阶段，尚未开始程序实现。** 功能索引、协议合同、MCP/Agent 智能协作设计和技术探针均不等于已完成实现或验证。
+**当前已开始工程/验证基座实现，Loimi 产品功能仍处于设计与分阶段实施准备阶段。** 验证编排、模型分工、Makefile、帮助程序和真实 VM 实测入口见[验证编排与组织策略](./docs/verification-orchestration.md)；基座通过不代表网络数据面、协议、插件或完整产品已经实现。
 
 ## 设计评审入口
 
@@ -24,6 +24,9 @@
 - [协议流量处理](./docs/protocol-processing.md)：包/字节流/数据报、专门协议模型、协议转换、动作承诺及跨协议示例。
 - [插件接入合同](./docs/plugin-design.md)：around 上游修复、各协议 SDK 族、签名、调用与在途版本替换；保留完整 HTTP 专门合同。
 - [验收合同](./docs/acceptance.md)：内核技术探针、全功能对照、生命周期、插件热替换与性能验证。
+- [验证编排与组织策略](./docs/verification-orchestration.md)：固定模型分工、静态/形式化/编译/真实 libvirt VM 检验、一级 Makefile 维护规则与一键入口。
+- [真实 VM 构建源码](./harness/vm/README.md)与[实测报告](./docs/research/verification-vm-run.md)：可重建 initramfs、串口协议、KVM 证据和清理记录。
+- [独立审查记录](./docs/research/verification-review-record.md)：四模型 findings、修复处置与最终批准状态。
 - [管理 Web UI 设计](./docs/ui/README.md)：UI 范畴总账（62 个能力 ID 的覆盖分母、两套隔离视图、必表达的硬约束）与核对记录。
 - [领域语言地图](./GLOSSARY-MAP.md)：各模型独立的词汇表；[产品用语](./GLOSSARY.md)仅保留跨产品概念。
 

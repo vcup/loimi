@@ -1,0 +1,616 @@
+"""Public CLI contract for verification planning, execution, and evidence."""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+VERIFY = ROOT / "tools" / "verify.py"
+FIXTURE_INITRAMFS = ROOT / "tests" / "fixtures" / "initramfs.bin"
+FIXTURE_MANIFEST = ROOT / "tests" / "fixtures" / "initramfs.manifest.json"
+FIXTURE_SOURCES = {
+    name: hashlib.sha256((ROOT / "harness" / "vm" / name).read_bytes()).hexdigest()
+    for name in ("init.c", "build_initramfs.py")
+}
+
+
+def formal_summary():
+    return {
+        "status": "passed", "counterexamples": [],
+        "method": "exhaustive enumeration with independent priority-table oracle",
+        "coverage": {"outcome_vectors": 1296, "transitions": 1296,
+                     "differential": {"enabled": True, "vectors": 1296, "mismatches": 0}},
+        "invariants": {"required_failure_stops_execution": True,
+                       "any_failure_fails_evidence": True,
+                       "skip_not_allowed": True, "model_matches_real_runner": True,
+                       "differential_enabled": True},
+    }
+
+
+def vm_summary(status="passed"):
+    result = {
+        "exit_code": 0 if status == "passed" else 1,
+        "stages": [
+            {"name": "LOIMI_STAGE_STATIC_EXIT", "exit_code": 0, "bit": 1},
+            {"name": "LOIMI_STAGE_FORMAL_EXIT", "exit_code": 0, "bit": 2},
+            {"name": "LOIMI_STAGE_BUILD_EXIT", "exit_code": 0, "bit": 4},
+        ],
+        "mask": 0, "expected_mask": 0, "valid": status == "passed",
+        "errors": [] if status == "passed" else ["failed"],
+        "marker": "LOIMI_VM_RESULT=0",
+        "marker_contract": "LOIMI_STAGE_STATIC_EXIT,LOIMI_STAGE_FORMAL_EXIT,LOIMI_STAGE_BUILD_EXIT,LOIMI_VM_RESULT; failure-mask static=1 formal=2 build=4 success=0",
+    }
+    return {
+        "status": status, "name": "loimi-verify", "uri": "qemu:///system", "boot_mode": "direct",
+        "kernel": "/boot/vmlinuz", "initramfs": str(FIXTURE_INITRAMFS), "cmdline": "console=ttyS0",
+        "kernel_sha256": "a" * 64,
+        "initramfs_sha256": hashlib.sha256(FIXTURE_INITRAMFS.read_bytes()).hexdigest(),
+        "build_manifest": str(FIXTURE_MANIFEST),
+        "build_manifest_sha256": hashlib.sha256(FIXTURE_MANIFEST.read_bytes()).hexdigest(),
+        "build_sources": FIXTURE_SOURCES,
+        "stages": {
+            "preflight": {"status": "passed"}, "up": {"status": "passed"},
+            "run": {"status": status, "result": result},
+            "collect": {"status": "passed"}, "down": {"status": "passed", "postcheck": "passed"},
+        },
+        "cleanup": {"collect": "passed", "down": "passed", "completed": True},
+        "partial_cleanup": False,
+    }
+
+
+class VerifyCliTests(unittest.TestCase):
+    def setUp(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(dir=ROOT / "artifacts")
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+        self.config = self.directory / "verification.json"
+        self.evidence = self.directory / "evidence"
+        self.manifest = self.directory / "review-manifest.json"
+        self.bindir = self.directory / "bin"
+        self.bindir.mkdir()
+        self.fake_make = self.bindir / "make"
+        self.fake_make.write_text(f"""#!{sys.executable}
+import os, sys
+kind = sys.argv[1].removeprefix('verify-')
+wrapper = os.environ.get('LOIMI_FAKE_' + kind.upper())
+if wrapper:
+    os.execv(wrapper, [wrapper, *sys.argv[2:]])
+raise SystemExit(127)
+""", encoding="utf-8")
+        self.fake_make.chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{self.bindir}:{os.environ['PATH']}",
+                        LOIMI_TEST_REVIEW_MANIFEST=str(self.manifest))
+        self.write_config()
+
+    def write_command_wrapper(self, kind, command):
+        if command and command[0] != sys.executable:
+            code = "raise SystemExit(127)"
+        else:
+            code = command[2] if len(command) > 2 else "print('ok')"
+        wrapper = self.directory / f"make-{kind}"
+        wrapper.write_text(f"#!{sys.executable}\n{code}\n", encoding="utf-8")
+        wrapper.chmod(0o755)
+        self.env[f"LOIMI_FAKE_{kind.upper()}"] = str(wrapper)
+
+    def write_manifest(self, reviews=None):
+        models = [
+            "workbuddy/minimax-m4", "workbuddy/step-5",
+            "deepseek-official/deepseek-flash", "deepseek-official/deepseek-v4-pro",
+        ]
+        report = self.directory / "review.md"
+        report.write_text("# review\n", encoding="utf-8")
+        self.manifest.write_text(json.dumps({
+            "schema_version": 1,
+            "reviews": reviews if reviews is not None else [
+                {"model": model, "reviewer": "reviewer", "status": "approved",
+                 "blockers": 0, "report": str(report) + "#review"} for model in models
+            ],
+        }), encoding="utf-8")
+
+    def write_config(self, commands=None, required=True):
+        self.write_manifest()
+        checks = {}
+        for kind in ("static", "formal", "build", "vm"):
+            default = [sys.executable, "-c", f"import json; print(json.dumps({vm_summary()!r}))"] if kind == "vm" else (
+                [sys.executable, "-c", f"import json; print(json.dumps({formal_summary()!r}))"] if kind == "formal"
+                else [sys.executable, "-c", "print('ok')"])
+            self.write_command_wrapper(kind, (commands or {}).get(kind, default))
+            checks[kind] = {
+                "required": required,
+                "command": ["make", f"verify-{kind}"],
+                "timeout_seconds": 10,
+            }
+        self.config.write_text(json.dumps({
+            "schema_version": 1,
+            "models": {
+                "frontend_design": {"provider": "workbuddy", "model": "minimax-m4"},
+                "implementation": {"provider": "workbuddy", "model": "step-5"},
+                "independent_review": [
+                    {"provider": "workbuddy", "model": "minimax-m4"},
+                    {"provider": "workbuddy", "model": "step-5"},
+                    {"provider": "deepseek-official", "model": "deepseek-flash"},
+                    {"provider": "deepseek-official", "model": "deepseek-v4-pro"},
+                ],
+            },
+            "required_review_models": [
+                "workbuddy/minimax-m4", "workbuddy/step-5",
+                "deepseek-official/deepseek-flash",
+                "deepseek-official/deepseek-v4-pro",
+            ],
+            "checks": checks,
+            "review_policy": {
+                "manifest": str(self.manifest),
+                "required_models": [
+                    "workbuddy/minimax-m4", "workbuddy/step-5",
+                    "deepseek-official/deepseek-flash", "deepseek-official/deepseek-v4-pro",
+                ],
+                "require_approved": True,
+            },
+            "makefile_policy": {"first_class": True, "domains": ["static", "formal", "build", "vm"]},
+            "evidence_policy": {
+                "format": "json", "directory": str(self.evidence),
+                "required_fields": ["schema_version", "status", "checks", "counterexamples", "review", "environment", "policy"],
+                "fail_closed": True, "allow_skip": False,
+            },
+        }), encoding="utf-8")
+
+    def cli(self, *args, env=None):
+        return subprocess.run(
+            [sys.executable, str(VERIFY), *args], cwd=ROOT, env=env or self.env,
+            text=True, capture_output=True, check=False,
+        )
+
+    def test_plan_consumes_json_and_orders_domains(self):
+        result = self.cli("plan", "--config", str(self.config))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(result.stdout)
+        self.assertEqual([item["kind"] for item in plan["checks"]],
+                         ["static", "formal", "build", "vm"])
+        self.assertTrue(all(item["required"] for item in plan["checks"]))
+        self.assertEqual(plan["schema_version"], 1)
+
+    def test_run_writes_ordered_evidence_and_report_reads_it(self):
+        marker = self.directory / "order.txt"
+        commands = {
+            kind: [sys.executable, "-c",
+                   f"open({str(marker)!r}, 'a').write('{kind}\\n'); import json; print(json.dumps({(vm_summary() if kind == 'vm' else formal_summary() if kind == 'formal' else {'status':'passed'})!r}))"]
+            for kind in ("static", "formal", "build", "vm")
+        }
+        self.write_config(commands)
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "blocked")
+        self.assertEqual([item["status"] for item in evidence["checks"]], ["passed"] * 4)
+        self.assertEqual(evidence["environment"]["git_head_status"], "available")
+        self.assertRegex(evidence["environment"]["git_head"], r"^[0-9a-f]{40}$")
+        self.assertIn("git_status_porcelain", evidence["environment"])
+        self.assertIsInstance(evidence["environment"]["git_dirty"], bool)
+        self.assertEqual(len(evidence["environment"]["config_sha256"]), 64)
+        self.assertEqual(len(evidence["policy"]["sha256"]), 64)
+        self.assertEqual(marker.read_text(encoding="utf-8").splitlines(),
+                         ["static", "formal", "build", "vm"])
+        report = self.cli("report", "--evidence-dir", str(self.evidence))
+        self.assertEqual(report.returncode, 1, report.stderr)
+        self.assertEqual(json.loads(report.stdout)["status"], "blocked")
+
+    def test_required_failure_stops_later_checks_and_fails_closed(self):
+        marker = self.directory / "should-not-exist"
+        self.write_config({
+            "static": [sys.executable, "-c", "raise SystemExit(7)"],
+            "formal": [sys.executable, "-c", f"open({str(marker)!r}, 'w').write('bad')"],
+        })
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(marker.exists())
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "failed")
+        self.assertEqual(evidence["checks"][0]["exit_code"], 7)
+        self.assertEqual(evidence["checks"][1]["status"], "not_run")
+        self.assertEqual(self.cli("report", "--evidence-dir", str(self.evidence)).returncode, 1)
+
+    def test_missing_dependency_is_unavailable_not_silently_skipped(self):
+        self.write_config()
+        empty = self.directory / "empty-path"
+        empty.mkdir()
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence),
+                          env=dict(self.env, PATH=str(empty)))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "blocked")
+        self.assertEqual(evidence["checks"][0]["status"], "unavailable")
+        self.assertIn("dependency", evidence["checks"][0]["reason"])
+
+    def test_vm_make_wrapper_unavailable_json_is_classified(self):
+        script = "import json; print(json.dumps({'status':'passed'})); print(json.dumps({'status':'unavailable','reason':'no VM'})); raise SystemExit(1)"
+        self.write_config({"vm": [sys.executable, "-c", script]})
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "unavailable")
+        self.assertEqual(evidence["checks"][3]["reason"], "no VM")
+
+    def test_missing_git_is_explicitly_unavailable_in_evidence(self):
+        no_git = self.directory / "no-git"
+        no_git.mkdir()
+        os.symlink(self.fake_make, no_git / "make")
+        env = dict(self.env, PATH=str(no_git))
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence), env=env)
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "blocked")
+        self.assertEqual(evidence["environment"]["git_head_status"], "unavailable")
+        self.assertEqual(evidence["environment"]["git_status_status"], "unavailable")
+        self.assertIsNone(evidence["environment"]["git_head"])
+        self.assertEqual(len(evidence["environment"]["config_sha256"]), 64)
+
+    def test_formal_counterexamples_are_preserved_in_evidence(self):
+        script = "import json; print(json.dumps({'status':'failed','counterexamples':[{'invariant':'demo'}]})); raise SystemExit(1)"
+        self.write_config({"formal": [sys.executable, "-c", script]})
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["counterexamples"], [{"invariant": "demo"}])
+
+    def test_missing_review_manifest_blocks_signature_but_runs_local_checks(self):
+        marker = self.directory / "local-ran"
+        self.write_config({"static": [sys.executable, "-c", f"open({str(marker)!r}, 'w').write('yes')"]})
+        self.manifest.unlink()
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(marker.exists())
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "blocked")
+        self.assertEqual(evidence["review"]["status"], "blocked")
+        self.assertIn("manifest", evidence["review"]["reason"])
+
+    def test_review_rejection_missing_model_and_blockers_all_block(self):
+        for mutation in ("rejected", "missing", "blockers"):
+            with self.subTest(mutation=mutation):
+                self.write_config()
+                reviews = json.loads(self.manifest.read_text(encoding="utf-8"))["reviews"]
+                if mutation == "rejected":
+                    reviews[0]["status"] = "rejected"
+                elif mutation == "missing":
+                    reviews.pop()
+                else:
+                    reviews[0]["blockers"] = 1
+                self.write_manifest(reviews)
+                result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+                self.assertNotEqual(result.returncode, 0)
+                evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+                self.assertEqual(evidence["status"], "blocked")
+                self.assertEqual(evidence["review"]["status"], "blocked")
+
+    def test_vm_planned_result_never_passes_even_with_zero_exit(self):
+        self.write_config({"vm": [sys.executable, "-c",
+                                  "import json; print(json.dumps({'status':'planned','actions':[]}))"]})
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "blocked")
+        self.assertEqual(evidence["checks"][3]["status"], "blocked")
+        self.assertIn("summary", evidence["checks"][3]["reason"])
+
+    def test_timeout_kills_child_process_group_and_records_cleanup(self):
+        child_marker = self.directory / "child-survived"
+        script = (
+            "import subprocess,sys,time; "
+            f"subprocess.Popen([sys.executable,'-c',\"import time;time.sleep(0.8);open({str(child_marker)!r},'w').write('bad')\"]); "
+            "time.sleep(10)"
+        )
+        self.write_config({"static": [sys.executable, "-c", script]})
+        document = json.loads(self.config.read_text(encoding="utf-8"))
+        document["checks"]["static"]["timeout_seconds"] = 0.2
+        self.config.write_text(json.dumps(document), encoding="utf-8")
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "failed")
+        self.assertIn("timed out", evidence["checks"][0]["reason"])
+        self.assertTrue(evidence["checks"][0]["cleanup"]["process_group_killed"])
+        import time
+        time.sleep(1.0)
+        self.assertFalse(child_marker.exists())
+
+    def test_report_missing_evidence_has_actionable_error(self):
+        result = self.cli("report", "--evidence-dir", str(self.directory / "missing"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("evidence.json", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_failed_check_is_not_masked_by_missing_review(self):
+        self.write_config({"static": [sys.executable, "-c", "raise SystemExit(7)"]})
+        self.manifest.unlink()
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "failed")
+        self.assertEqual(evidence["review"]["status"], "blocked")
+
+    def test_unavailable_vm_is_not_masked_by_missing_review(self):
+        script = "import json; print(json.dumps({'status':'unavailable','reason':'no hypervisor'})); raise SystemExit(1)"
+        self.write_config({"vm": [sys.executable, "-c", script]})
+        self.manifest.unlink()
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "unavailable")
+        self.assertEqual(evidence["review"]["status"], "blocked")
+
+    def test_vm_environment_exit_two_without_json_is_blocked(self):
+        self.write_config({"vm": [sys.executable, "-c", "raise SystemExit(2)"]})
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "blocked")
+        self.assertEqual(evidence["checks"][3]["status"], "blocked")
+
+    def test_duplicate_review_models_fail_closed(self):
+        self.write_config()
+        reviews = json.loads(self.manifest.read_text(encoding="utf-8"))["reviews"]
+        reviews.append(dict(reviews[0]))
+        self.write_manifest(reviews)
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["status"], "blocked")
+        self.assertIn("duplicate", evidence["review"]["reason"])
+
+    def test_illegal_review_status_and_report_paths_fail_closed(self):
+        for mutation in ("status", "empty-report", "traversal", "outside-report", "directory", "blockers"):
+            with self.subTest(mutation=mutation):
+                self.write_config()
+                reviews = json.loads(self.manifest.read_text(encoding="utf-8"))["reviews"]
+                if mutation == "status":
+                    reviews[0]["status"] = "maybe"
+                elif mutation == "empty-report":
+                    reviews[0]["report"] = ""
+                elif mutation == "traversal":
+                    reviews[0]["report"] = "../../etc/passwd"
+                elif mutation == "outside-report":
+                    reviews[0]["report"] = "/etc/passwd"
+                elif mutation == "directory":
+                    reviews[0]["report"] = str(self.directory)
+                else:
+                    reviews[0]["blockers"] = -1
+                self.write_manifest(reviews)
+                result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+                self.assertNotEqual(result.returncode, 0)
+                evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+                self.assertEqual(evidence["status"], "blocked")
+
+    def test_illegal_status_blocks_even_when_approval_not_required(self):
+        self.write_config()
+        document = json.loads(self.config.read_text(encoding="utf-8"))
+        document["review_policy"]["require_approved"] = False
+        self.config.write_text(json.dumps(document), encoding="utf-8")
+        reviews = json.loads(self.manifest.read_text(encoding="utf-8"))["reviews"]
+        reviews[0]["status"] = "maybe"
+        self.write_manifest(reviews)
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("require_approved", result.stderr)
+
+    def test_pending_reviewer_and_missing_anchor_fail_closed(self):
+        for mutation in ("reviewer", "anchor"):
+            with self.subTest(mutation=mutation):
+                self.write_config()
+                reviews = json.loads(self.manifest.read_text(encoding="utf-8"))["reviews"]
+                if mutation == "reviewer":
+                    reviews[0]["reviewer"] = "pending"
+                else:
+                    reviews[0]["report"] = str(self.directory / "review.md") + "#missing"
+                self.write_manifest(reviews)
+                result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+                self.assertNotEqual(result.returncode, 0)
+                evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+                self.assertEqual(evidence["status"], "blocked")
+
+    def test_external_config_cannot_bypass_production_review_manifest(self):
+        env = dict(self.env)
+        env.pop("LOIMI_TEST_REVIEW_MANIFEST", None)
+        result = subprocess.run(
+            [sys.executable, str(VERIFY), "plan", "--config", str(self.config)],
+            cwd=ROOT, env=env, text=True, capture_output=True, check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("config/review-manifest.json", result.stderr)
+
+    def test_weakened_policy_invariants_are_rejected(self):
+        for mutation in ("required", "allow_skip", "require_approved", "required_fields",
+                         "models", "command", "fail_closed", "first_class"):
+            with self.subTest(mutation=mutation):
+                self.write_config()
+                document = json.loads(self.config.read_text(encoding="utf-8"))
+                if mutation == "required":
+                    document["checks"]["vm"]["required"] = False
+                elif mutation == "allow_skip":
+                    document["evidence_policy"]["allow_skip"] = True
+                elif mutation == "require_approved":
+                    document["review_policy"]["require_approved"] = False
+                elif mutation == "models":
+                    document["required_review_models"] = ["workbuddy/minimax-m4"]
+                elif mutation == "command":
+                    document["checks"]["static"]["command"] = ["make", "verify-other"]
+                elif mutation == "fail_closed":
+                    document["evidence_policy"]["fail_closed"] = False
+                elif mutation == "first_class":
+                    document["makefile_policy"]["first_class"] = False
+                else:
+                    document["evidence_policy"]["required_fields"].remove("review")
+                self.config.write_text(json.dumps(document), encoding="utf-8")
+                result = self.cli("plan", "--config", str(self.config))
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_formal_requires_complete_passing_signature(self):
+        valid = formal_summary()
+        variants = [
+            {"status": "passed"},
+            {**valid, "method": "smoke test"},
+            {**valid, "coverage": {"outcome_vectors": 1, "transitions": 1,
+                                   "differential": {"enabled": True, "vectors": 1, "mismatches": 0}}},
+            {**valid, "coverage": {**valid["coverage"], "differential": {"enabled": False, "vectors": 1296, "mismatches": 0}}},
+            {**valid, "invariants": {"required_failure_stops_execution": True}},
+        ]
+        for signature in variants:
+            with self.subTest(signature=signature):
+                self.write_config({"formal": [sys.executable, "-c", f"import json; print(json.dumps({signature!r}))"]})
+                result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+                self.assertNotEqual(result.returncode, 0)
+                evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+                self.assertIn(evidence["checks"][1]["status"], ("blocked", "failed"))
+
+    def test_formal_minimal_forgery_is_rejected(self):
+        forged = {"status": "passed", "counterexamples": []}
+        self.write_config({"formal": [sys.executable, "-c", f"import json; print(json.dumps({forged!r}))"]})
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["checks"][1]["status"], "blocked")
+
+    def test_vm_requires_complete_lifecycle_signature(self):
+        variants = [
+            {"status": "passed"},
+            {**vm_summary(), "stages": {"run": {"status": "passed", "exit_code": 0}}},
+            {**vm_summary(), "stages": {**vm_summary()["stages"], "collect": {"status": "failed"}}},
+            {**vm_summary(), "status": "failed"},
+        ]
+        for signature in variants:
+            with self.subTest(signature=signature):
+                self.write_config({"vm": [sys.executable, "-c", f"import json; print(json.dumps({signature!r}))"]})
+                result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+                self.assertNotEqual(result.returncode, 0)
+                evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+                self.assertIn(evidence["checks"][3]["status"], ("blocked", "failed"))
+
+    def test_evidence_records_vm_overrides_without_makeflags_leak(self):
+        env = dict(self.env, VERIFY_VM_NAME="custom-vm", VERIFY_RUN_ID="run-test", MAKEFLAGS="--silent")
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence), env=env)
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["environment"]["overrides"]["vm"]["VERIFY_VM_NAME"], "custom-vm")
+        self.assertEqual(evidence["environment"]["overrides"]["run_id"], "run-test")
+        self.assertNotIn("MAKEFLAGS", evidence["environment"]["overrides"]["vm"])
+
+    def test_vm_real_result_shape_and_cleanup_fields_are_strict(self):
+        valid = vm_summary()
+        self.write_config({"vm": [sys.executable, "-c", f"import json; print(json.dumps({valid!r}))"]})
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["checks"][3]["status"], "passed")
+        for mutation in ("valid", "mask", "completed", "partial", "hash", "stage_exit", "stage_bool", "command",
+                         "manifest", "manifest_hash", "manifest_bytes", "bitwise", "mask_bool", "run_exit_bool"):
+            with self.subTest(mutation=mutation):
+                document = json.loads(json.dumps(valid))
+                if mutation == "valid":
+                    document["stages"]["run"]["result"].pop("valid")
+                elif mutation == "mask":
+                    document["stages"]["run"]["result"]["mask"] = 1
+                elif mutation == "completed":
+                    document["cleanup"]["completed"] = False
+                elif mutation == "partial":
+                    document["partial_cleanup"] = True
+                elif mutation == "stage_exit":
+                    document["stages"]["run"]["result"]["stages"][0]["exit_code"] = 1
+                elif mutation == "stage_bool":
+                    document["stages"]["run"]["result"]["stages"][0]["exit_code"] = False
+                elif mutation == "command":
+                    document["stages"]["run"]["command"] = "uname -a"
+                elif mutation == "manifest":
+                    document.pop("build_manifest")
+                elif mutation == "manifest_hash":
+                    document["build_manifest_sha256"] = "bad"
+                elif mutation in ("manifest_bytes", "bitwise"):
+                    manifest = json.loads(FIXTURE_MANIFEST.read_text(encoding="utf-8"))
+                    if mutation == "manifest_bytes":
+                        manifest["bytes"] += 1
+                    else:
+                        manifest["bitwise_deterministic"] = True
+                    path = self.directory / "bad-manifest.json"
+                    path.write_text(json.dumps(manifest), encoding="utf-8")
+                    document["build_manifest"] = str(path)
+                    document["build_manifest_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+                elif mutation == "mask_bool":
+                    document["stages"]["run"]["result"]["mask"] = False
+                elif mutation == "run_exit_bool":
+                    document["stages"]["run"]["exit_code"] = False
+                else:
+                    document["kernel_sha256"] = "bad"
+                self.write_config({"vm": [sys.executable, "-c", f"import json; print(json.dumps({document!r}))"]})
+                result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_build_manifest_metadata_is_required_and_typed(self):
+        mutations = ("output", "build_command", "toolchain", "repository", "head", "dirty",
+                     "output_type", "command_type", "toolchain_missing", "head_type", "dirty_type")
+        for mutation in mutations:
+            with self.subTest(mutation=mutation):
+                document = vm_summary()
+                manifest = json.loads(FIXTURE_MANIFEST.read_text(encoding="utf-8"))
+                if mutation in ("output", "build_command", "toolchain", "repository"):
+                    manifest.pop(mutation)
+                elif mutation == "head":
+                    manifest["repository"].pop("head")
+                elif mutation == "dirty":
+                    manifest["repository"].pop("dirty")
+                elif mutation == "output_type":
+                    manifest["output"] = 123
+                elif mutation == "command_type":
+                    manifest["build_command"] = []
+                elif mutation == "toolchain_missing":
+                    manifest["toolchain"].pop("gcc")
+                elif mutation == "head_type":
+                    manifest["repository"]["head"] = "not-a-head"
+                else:
+                    manifest["repository"]["dirty"] = "yes"
+                path = self.directory / "bad-metadata.json"
+                path.write_text(json.dumps(manifest), encoding="utf-8")
+                document["build_manifest"] = str(path)
+                document["build_manifest_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+                self.write_config({"vm": [sys.executable, "-c", f"import json; print(json.dumps({document!r}))"]})
+                result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+                self.assertNotEqual(result.returncode, 0)
+                evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+                self.assertEqual(evidence["checks"][3]["status"], "blocked")
+
+    def test_vm_image_result_uses_exit_code_without_direct_fields(self):
+        document = vm_summary()
+        document["boot_mode"] = "image"
+        for key in ("kernel", "initramfs", "cmdline", "kernel_sha256", "initramfs_sha256",
+                    "build_manifest", "build_manifest_sha256", "build_sources"):
+            document.pop(key)
+        document["stages"]["run"]["result"] = {"exit_code": 0, "stdout": "ok", "stderr": ""}
+        self.write_config({"vm": [sys.executable, "-c", f"import json; print(json.dumps({document!r}))"]})
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["checks"][3]["status"], "passed")
+
+    def test_nonpassed_evidence_without_counterexamples_gets_one(self):
+        self.write_config()
+        self.manifest.unlink()
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertTrue(evidence["counterexamples"])
+
+    def test_invalid_review_contract_is_rejected_by_plan(self):
+        document = json.loads(self.config.read_text(encoding="utf-8"))
+        document["required_review_models"] = ["wrong/model"]
+        self.config.write_text(json.dumps(document), encoding="utf-8")
+        result = self.cli("plan", "--config", str(self.config))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("required_review_models", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

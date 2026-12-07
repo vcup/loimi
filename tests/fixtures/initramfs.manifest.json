@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "sha256": "27213d392709cae1f12f5a5e3801c137b7f887a88c0540cc552366bc680a536a",
+  "bytes": 17,
+  "sources": {
+    "init.c": "adf7eb707a6e0cffd82d204e70ec25627733d71532169a78782a9d7c8a79e719",
+    "build_initramfs.py": "3ff83256cddc4695f09a7bf5dbf34e1f3290f67a65d002b87aacd1a81162e2d6"
+  },
+  "bitwise_deterministic": false,
+  "output": "initramfs.bin",
+  "build_command": [
+    "python3",
+    "harness/vm/build_initramfs.py"
+  ],
+  "toolchain": {
+    "python": "Python 3.14",
+    "gcc": "gcc 15",
+    "make": "GNU Make 4.4"
+  },
+  "repository": {
+    "head": null,
+    "dirty": true
+  }
+}

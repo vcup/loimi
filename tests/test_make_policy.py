@@ -1,0 +1,265 @@
+"""Makefile public targets, dependency graph, and thin wrapper contract."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def isolated_env(env=None):
+    source = dict(os.environ if env is None else env)
+    for key in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "VERIFY_RUN_ID"):
+        source.pop(key, None)
+    return source
+
+
+class MakePolicyTests(unittest.TestCase):
+    def make(self, *arguments):
+        return subprocess.run(["make", *arguments], cwd=ROOT, env=isolated_env(),
+                              text=True, capture_output=True, check=False)
+
+    def test_help_discovers_every_verification_domain(self):
+        result = self.make("help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for target in ("verify", "verify-plan", "verify-static", "verify-formal",
+                       "verify-build", "verify-vm", "verify-vm-down", "verify-policy", "verify-report", "clean"):
+            self.assertIn(target, result.stdout)
+        for variable in ("VERIFY_VM_BOOT", "VERIFY_VM_IMAGE", "VERIFY_VM_KERNEL",
+                         "VERIFY_VM_INITRAMFS", "VERIFY_VM_SERIAL_LOG", "VERIFY_VM_STATE_DIR"):
+            self.assertIn(variable, result.stdout)
+
+    def test_verify_plan_is_json_with_required_domains(self):
+        result = self.make("verify-plan")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("{"), repr(result.stdout[:200]) + repr(result.stderr))
+        plan = json.loads(result.stdout)
+        self.assertEqual(plan["order"], ["static", "formal", "build", "vm"])
+        self.assertTrue(all(check["required"] for check in plan["checks"]))
+
+    def test_verify_dependency_graph_plans_before_running(self):
+        result = self.make("-n", "verify")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(result.stdout.index("check_policy.py"), result.stdout.index("verify.py plan"))
+        self.assertLess(result.stdout.index("verify.py plan"), result.stdout.index("verify.py run"))
+
+    def test_local_static_formal_build_graphs_are_executable(self):
+        for target in ("verify-static", "verify-formal", "verify-build", "verify-policy", "verify-docs"):
+            with self.subTest(target=target):
+                result = self.make("-n", target)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_direct_kernel_vm_graph_uses_no_disk_or_guest_agent(self):
+        result = self.make("-n", "verify-vm", "VERIFY_VM_BOOT=kernel",
+                           "VERIFY_VM_KERNEL=/boot/vmlinuz", "VERIFY_VM_INITRAMFS=/boot/initramfs",
+                           "VERIFY_VM_SERIAL_LOG=/tmp/loimi-serial.log")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--boot-mode direct", result.stdout)
+        self.assertIn('--kernel "/boot/vmlinuz"', result.stdout)
+        self.assertIn('--initramfs "/boot/initramfs"', result.stdout)
+        self.assertNotIn("vol-create-as", result.stdout)
+        self.assertNotIn("--pool", result.stdout)
+
+    def test_image_mode_missing_image_fails_before_preflight(self):
+        result = self.make("verify-vm", "VERIFY_VM_BOOT=image", "VERIFY_VM_IMAGE=")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("VERIFY_VM_IMAGE", result.stderr)
+        self.assertNotIn("libvirt_vm.py preflight", result.stdout)
+
+    def test_clean_runs_vm_down_before_removing_evidence(self):
+        result = self.make("-n", "clean")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("clean_verification.py", result.stdout)
+        self.assertNotIn("rm -rf", result.stdout)
+
+    def test_vm_down_if_present_is_safe_without_receipt(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "tools" / "libvirt_vm.py"), "down",
+                 "--name", "loimi-test", "--uri", "qemu:///system", "--if-present",
+                 "--state-dir", temporary], cwd=ROOT, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["status"], "passed")
+
+    def test_clean_preserves_evidence_when_vm_down_is_unavailable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            evidence = directory / "evidence"
+            evidence.mkdir()
+            state = directory / "state"
+            state.mkdir()
+            (evidence / "keep.txt").write_text("keep", encoding="utf-8")
+            (state / "loimi-test.json").write_text(json.dumps({
+                "schema_version": 1, "task": "loimi-verification", "name": "loimi-test",
+                "uri": "qemu:///system", "boot_mode": "direct", "resources_created": True,
+                "domain_created": True, "domain_uuid": "11111111-2222-3333-4444-555555555555",
+            }), encoding="utf-8")
+            bindir = directory / "bin"
+            bindir.mkdir()
+            os.symlink("/usr/bin/make", bindir / "make")
+            os.symlink(sys.executable, bindir / "python3")
+            env = dict(os.environ, PATH=str(bindir))
+            result = subprocess.run(
+                ["make", "clean", "VERIFY_VM_NAME=loimi-test", "VERIFY_VM_STATE_DIR=" + str(state),
+                 "VERIFY_EVIDENCE_DIR=" + str(evidence)],
+                cwd=ROOT, env=env, text=True, capture_output=True, check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue((evidence / "keep.txt").exists())
+            self.assertTrue((state / "loimi-test.json").exists())
+
+    def test_vm_collect_if_present_is_safe_without_receipt(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "tools" / "libvirt_vm.py"), "collect",
+                 "--name", "loimi-test", "--uri", "qemu:///system", "--if-present",
+                 "--state-dir", temporary, "--evidence-dir", str(Path(temporary) / "evidence")],
+                cwd=ROOT, env=isolated_env(), text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["status"], "passed")
+
+    def test_vm_lifecycle_is_one_shell_and_cleans_after_run_failure(self):
+        for marker in (0, 7):
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                bindir = directory / "bin"
+                bindir.mkdir()
+                kernel = directory / "vmlinuz"
+                initramfs = directory / "initramfs"
+                kernel.write_bytes(b"kernel")
+                initramfs.write_bytes(b"initramfs")
+                state = directory / "state"
+                serial = directory / "serial.log"
+                evidence = directory / "evidence"
+                log = directory / "virsh.log"
+                fake = bindir / "virsh"
+                fake.write_text(f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with open({str(log)!r}, 'a') as stream:
+    stream.write(json.dumps(args) + '\\n')
+state = Path(os.environ['FAKE_STATE'])
+gone = Path(os.environ['FAKE_STATE'] + '.gone')
+started = Path(os.environ['FAKE_STATE'] + '.started')
+if 'define' in args:
+    gone.unlink(missing_ok=True)
+    started.touch()
+    document = json.loads(state.read_text())
+    document['domain_uuid'] = '11111111-2222-3333-4444-555555555555'
+    document['resources_created'] = True
+    state.write_text(json.dumps(document))
+elif 'start' in args:
+    exit_code = os.environ['FAKE_EXIT']
+    if exit_code == '0':
+        text = 'LOIMI_STAGE_STATIC_EXIT=0\\nLOIMI_STAGE_FORMAL_EXIT=0\\nLOIMI_STAGE_BUILD_EXIT=0\\nLOIMI_VM_RESULT=0\\n'
+    else:
+        text = 'LOIMI_STAGE_STATIC_EXIT=1\\nLOIMI_STAGE_FORMAL_EXIT=1\\nLOIMI_STAGE_BUILD_EXIT=1\\nLOIMI_VM_RESULT=7\\n'
+    Path(os.environ['FAKE_SERIAL']).write_text(text)
+elif 'dominfo' in args:
+    if gone.exists() or not started.exists():
+        print('Domain not found', file=sys.stderr)
+        raise SystemExit(1)
+    print('Name: loimi-test\\nState: running\\nUUID: 11111111-2222-3333-4444-555555555555')
+elif 'dumpxml' in args:
+    print('<domain/>')
+elif 'undefine' in args:
+    gone.touch()
+    started.unlink(missing_ok=True)
+    print('deleted')
+elif 'list' in args:
+    if '--name' in args and started.exists() and not gone.exists():
+        print('loimi-test')
+else:
+    print('ok')
+""", encoding="utf-8")
+                fake.chmod(0o755)
+                env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}",
+                           FAKE_STATE=str(state / "loimi-test.json"), FAKE_SERIAL=str(serial),
+                           FAKE_EXIT=str(marker))
+                result = subprocess.run(
+                    ["make", "verify-vm", "VERIFY_VM_BOOT=kernel", "VERIFY_VM_NAME=loimi-test",
+                     f"VERIFY_VM_KERNEL={kernel}", f"VERIFY_VM_INITRAMFS={initramfs}",
+                     f"VERIFY_VM_SERIAL_LOG={serial}", f"VERIFY_VM_STATE_DIR={state}",
+                     f"VERIFY_VM_EVIDENCE_DIR={evidence}"],
+                    cwd=ROOT, env=isolated_env(env), text=True, capture_output=True, check=False,
+                )
+                summary = json.loads(result.stdout)
+                self.assertEqual(summary["kernel"], str(kernel.resolve()))
+                self.assertEqual(summary["initramfs"], str(initramfs.resolve()))
+                self.assertEqual(len(summary["kernel_sha256"]), 64)
+                self.assertEqual(len(summary["initramfs_sha256"]), 64)
+                self.assertFalse(summary["partial_cleanup"])
+                self.assertTrue(summary["cleanup"]["completed"])
+                self.assertEqual(summary["stages"]["down"]["postcheck"], "passed")
+                if marker == 0:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertTrue((evidence / "loimi-test" / "serial.log").is_file())
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Error 1", result.stderr)
+                    self.assertEqual((evidence / "loimi-test" / "serial.log").read_text(encoding="utf-8"),
+                                     "LOIMI_STAGE_STATIC_EXIT=1\nLOIMI_STAGE_FORMAL_EXIT=1\nLOIMI_STAGE_BUILD_EXIT=1\nLOIMI_VM_RESULT=7\n")
+                self.assertFalse((state / "loimi-test.json").exists())
+                calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+                positions = {name: next(index for index, call in enumerate(calls) if name in call)
+                             for name in ("define", "start", "dumpxml", "undefine")}
+                self.assertLess(positions["define"], positions["start"])
+                self.assertLess(positions["start"], positions["dumpxml"])
+                self.assertLess(positions["dumpxml"], positions["undefine"])
+
+    def test_wrapper_help_shows_make_help(self):
+        result = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "verify-all.sh"), "--help"],
+            cwd=ROOT, env=isolated_env(), text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Loimi verification targets", result.stdout)
+
+    def test_kernel_mode_builds_default_initramfs_from_harness_source(self):
+        result = self.make("-n", "verify-vm", "VERIFY_VM_BOOT=kernel",
+                           "VERIFY_VM_KERNEL=/boot/vmlinuz")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("harness/vm/build_initramfs.py", result.stdout)
+        self.assertIn("artifacts/vm/initramfs-", result.stdout)
+
+    def test_default_kernel_session_entry_is_discoverable(self):
+        result = self.make("-n", "verify-vm")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("qemu:///session", result.stdout)
+        self.assertIn("/usr/lib/modules/", result.stdout)
+        self.assertIn("VERIFY_VM_KERNEL must name", result.stdout)
+
+    def test_missing_default_kernel_fails_before_initramfs_build(self):
+        result = self.make("verify-vm", "VERIFY_VM_KERNEL=/definitely/missing/kernel")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("VERIFY_VM_KERNEL", result.stderr)
+        self.assertNotIn("build_initramfs.py", result.stdout)
+
+    def test_each_make_invocation_has_unique_default_run_paths(self):
+        first = self.make("-n", "verify-vm")
+        second = self.make("-n", "verify-vm")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertNotEqual(first.stdout, second.stdout)
+        self.assertIn("initramfs-", first.stdout)
+
+    def test_verify_all_is_a_thin_forwarding_wrapper(self):
+        result = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "verify-all.sh"), "-n"],
+            cwd=ROOT, env=isolated_env(), text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(result.stdout.index("check_policy.py"), result.stdout.index("verify.py plan"))
+        self.assertLess(result.stdout.index("verify.py plan"), result.stdout.index("verify.py run"))
+
+
+if __name__ == "__main__":
+    unittest.main()

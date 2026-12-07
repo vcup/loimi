@@ -78,4 +78,4 @@
 
 最终 delta 复审确认：build manifest 元数据强制校验无回归；89 项测试、static/formal/build 均通过。四个模型均已批准，生产 manifest 已更新。
 
-最终裸 `make verify` 签署通过：run-id `20261207T192429653409334`，static/formal/build/vm 四类全 `passed`，review `passed`，`counterexamples=[]`，退出码 0。聚合证据为 `artifacts/verification/evidence.json`（SHA-256 `faea9e47…366af4b`）；真实 KVM 三阶段全 0，domain UUID `93650608-c9be-4cae-8f70-9bb46aeb3000`，清理 postcheck 通过。详细字段见[真实 VM 实测报告](./verification-vm-run.md)。
+最终裸 `make verify` 签署通过：static/formal/build/vm 四类全 `passed`，review `passed`，`counterexamples=[]`，退出码 0。当前有效聚合证据固定为 `artifacts/verification/evidence.json`；其 `environment.git_head` 绑定当前提交且 `git_dirty=false`，VM 字段绑定该次实际 run-id、三阶段全 0、build manifest 与清理 postcheck。详细字段见[真实 VM 实测报告](./verification-vm-run.md)。

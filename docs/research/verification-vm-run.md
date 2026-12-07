@@ -2,26 +2,17 @@
 
 状态：**真实 VM 已多次运行并均清理**。direct-kernel 模式在 `qemu:///session` 上完成 preflight → up → run → (collect) → down 全生命周期。历史上 `static` 阶段曾因三类根因真实失败（见下）。**最终结论：裸 `make verify`（聚合入口，无变量/无 override）四类检查 static/formal/build/vm 全 passed，顶层 `status=passed`，退出码 0。**
 
-## 最终签署证据（裸 `make verify`，run-id `20261207T192429653409334`）
+## 最终签署证据（裸 `make verify`）
 
-聚合证据：`artifacts/verification/evidence.json`（sha256 `faea9e47…366af4b`）。
+当前有效聚合证据固定为 `artifacts/verification/evidence.json`；本报告不把某一次 run-id 写死为“当前”。该文件必须满足：
 
-四类检查（从聚合 `evidence.json` 转录）：
+- 顶层 `status=passed`，四类检查均为 `passed`，`counterexamples=[]`；
+- `review.status=passed`，四模型全部 `approved`、`blockers: 0`，`review_manifest_override: null`；
+- `environment.git_head` 对应当前提交，`git_dirty=false`；
+- VM 记录绑定本次实际 run-id、kernel/initramfs/build manifest 与源文件哈希，三阶段全 0、`LOIMI_VM_RESULT=0`；
+- `down postcheck=passed`、`receipt_removed`，`virsh list --all` 无残留域。
 
-| 检查 | exit_code | 结果 |
-| --- | --- | --- |
-| `static`（`make verify-static`） | 0 | **passed**（`Ran 89 tests … OK`；policy `errors: []`；docs `broken: []`） |
-| `formal`（`make verify-formal`） | 0 | passed（1296 向量，`counterexamples: []`，`differential mismatches: 0`） |
-| `build`（`make verify-build`） | 0 | passed（foundation_files/python_syntax/wrapper_syntax） |
-| `vm`（`make verify-vm`） | 0 | passed（三阶段全 0，`LOIMI_VM_RESULT=0`） |
-
-**顶层 `status=passed`**：`review.status=passed`（四模型全部 `approved`、`blockers: 0`），`counterexamples: []`，`environment.overrides.review_manifest_override: null`，`make verify` 退出码 **0**。
-
-VM 三阶段（从 `artifacts/verification/20261207T192429653409334-serial.log` 转录）：`LOIMI_STAGE_STATIC_EXIT=0`、`LOIMI_STAGE_FORMAL_EXIT=0`、`LOIMI_STAGE_BUILD_EXIT=0`、`LOIMI_VM_RESULT=0`；`Ran 89 tests … OK`；domain UUID `93650608-c9be-4cae-8f70-9bb46aeb3000`。
-
-哈希绑定（up 阶段记录）：`kernel_sha256=071e7c01…f33e941`、`initramfs_sha256=52cb978c…dd18366`、`build_manifest_sha256=81cb5fac…3874f0`、`build_sources{init.c,build_initramfs.py}={adf7eb70…,3ff83256…}`。
-
-清理：`down postcheck=passed`、`receipt_removed`；`virsh list --all` 空、无残留卷。
+历史 run-id、UUID 与哈希仅用于追溯，不再作为当前签署字段；当前字段一律以 `evidence.json` 及其引用的 run-id 工件为准。
 
 ## 此前聚合 run（blocked，已被最终签署证据取代，历史）
 
@@ -181,17 +172,19 @@ make verify-vm \
 - down 后 `virsh --connect qemu:///session list --all` 为空；`artifacts/vm/state-pass/` 为空；无残留卷（direct 模式无卷）。
 - 历史 run（`loimi-verify`、`loimi-verify-final`）亦均清理，无 loimi 域残留。
 
-## 证据路径（最终签署：裸 `make verify`，run-id `20261207T192429653409334`）
+## 历史签署 run（裸 `make verify`，run-id `20261207T192429653409334`）
 
-- **聚合证据**：`artifacts/verification/evidence.json`（sha256 `faea9e47…366af4b`）
-- **VM 串口**：`artifacts/verification/20261207T192429653409334-serial.log`（sha256 `efbf28a0…6ec967`）
-- **VM 证据**：`artifacts/verification/20261207T192429653409334-vm/loimi-verify/{dominfo.txt,domain.xml,serial.log,vm-receipt.json}`（domain UUID `93650608-c9be-4cae-8f70-9bb46aeb3000`）
-- **build manifest**：`artifacts/vm/initramfs-20261207T192429653409334.img.manifest.json`（sha256 `81cb5fac…3874f0`）
-- 当前 initramfs：`artifacts/vm/initramfs-20261207T192429653409334.img`（sha256 `52cb978c…dd18366`）
-- 当前 helper：`tools/libvirt_vm.py` = `artifacts/vm/bin/libvirt_vm.py`（sha256 `7c7c448d…5b72b82`）
+- **当时聚合证据**：`artifacts/verification/evidence.json`（sha256 `faea9e47…366af4b`）
+- **当时 VM 串口**：`artifacts/verification/20261207T192429653409334-serial.log`（sha256 `efbf28a0…6ec967`）
+- **当时 VM 证据**：`artifacts/verification/20261207T192429653409334-vm/loimi-verify/{dominfo.txt,domain.xml,serial.log,vm-receipt.json}`（domain UUID `93650608-c9be-4cae-8f70-9bb46aeb3000`）
+- **当时 build manifest**：`artifacts/vm/initramfs-20261207T192429653409334.img.manifest.json`（sha256 `81cb5fac…3874f0`）
+- 当时 initramfs：`artifacts/vm/initramfs-20261207T192429653409334.img`（sha256 `52cb978c…dd18366`）
+- 当时 helper：`tools/libvirt_vm.py` = `artifacts/vm/bin/libvirt_vm.py`（sha256 `7c7c448d…5b72b82`）
 - 构建源码：`harness/vm/init.c`（sha256 `adf7eb70…`）、`harness/vm/build_initramfs.py`（sha256 `3ff83256…`）、`harness/vm/README.md`（sha256 `eb3dfd1d…`）
 
-## 历史证据（已由最终签署 run 取代）
+当前有效签署字段以 `artifacts/verification/evidence.json` 为准；以上 run-id 与哈希仅作历史追溯。
+
+## 历史证据
 
 - 上次聚合 run（blocked，88 tests，run-id `…184353320020518`）：`evidence.json` 曾为 `97118566…e22686`；串口 `…184353320020518-serial.log`（sha256 `2391dbf9…ee6676e`）
 - 两次裸 `make verify-vm`（85 tests，run-id `…175935641880729` 与 `…180027482133665`）：串口/initramfs/manifest 哈希见 §可重复性；证据分别在 `artifacts/verification/<run-id>-{serial.log,-vm/loimi-verify}`。

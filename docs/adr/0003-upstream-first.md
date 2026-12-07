@@ -10,4 +10,4 @@ status: accepted
 
 此决定不要求照搬上游所有内部算法：普通 maps 等 Rust 等价方案可替代 arena，但完整行为、恢复和性能仍分别验收。所选路径真实需要的通用缺口应修上游；既不为未选算法强造需求，也不以等待上游为理由删功能或回退 C/Go。上游合入、版本号和编译成功都不代替实际验收。
 
-此决定已接受，修复与验证尚未完成。范围见 [需求](</home/vcup/projects/loimi/docs/requirements.md>)，全 Rust 构件边界见 [ADR 0002](</home/vcup/projects/loimi/docs/adr/0002-rust-source-and-reference-reuse.md>)；具体能力归属和 gates 见 [Rust 数据面研究](</home/vcup/projects/loimi/docs/research/rust-dataplane.md>)与 [around 研究](</home/vcup/projects/loimi/docs/research/around.md>)。
+此决定已接受，修复与验证尚未完成。范围见 [需求](<../requirements.md>)，全 Rust 构件边界见 [ADR 0002](<0002-rust-source-and-reference-reuse.md>)；具体能力归属和 gates 见 [Rust 数据面研究](<../research/rust-dataplane.md>)与 [around 研究](<../research/around.md>)。

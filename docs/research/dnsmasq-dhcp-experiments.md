@@ -2,14 +2,14 @@
 
 > **迁移说明。** 本文件由 `.scratch/DHCP-EXPERIMENTS.md` 迁入 `docs/research/`，
 > 迁移只改**证据锚定与路径**：结论、限定、修订说明与"初版错误"记录一律保留原文。
-> 被测二进制改由 [`harness/dnsmasq/build-dnsmasq.sh`](</home/vcup/projects/loimi/harness/dnsmasq/build-dnsmasq.sh>)
+> 被测二进制改由 [`harness/dnsmasq/build-dnsmasq.sh`](<../../harness/dnsmasq/build-dnsmasq.sh>)
 > 从**只读挂载**的源码树做树外构建（`/home/vcup/projects/dnsmasq`，commit `cf08eee`），
-> 场景脚本迁入 [`harness/dnsmasq/cases/`](</home/vcup/projects/loimi/harness/dnsmasq/cases>)。
+> 场景脚本迁入 [`harness/dnsmasq/cases/`](<../../harness/dnsmasq/cases>)。
 > 迁移后复跑得到的哈希与迁移前一致（`dhcpv4pxe` =
 > `123ea6d652495e1a1ebc3f083c2f9ddfa4dedc02dd03af9b418b0e7444c60cca`，497696 字节）。
 > 因此本文件不再引用任何本地克隆副本，也不把一次性临时目录里的脚本当作可复现资产。
 > 证据边界与一次跑通的复现命令见
-> [`harness/dnsmasq/README.md`](</home/vcup/projects/loimi/harness/dnsmasq/README.md>)。
+> [`harness/dnsmasq/README.md`](<../../harness/dnsmasq/README.md>)。
 
 Status: **experiment record only.** Nothing here is a Loimi reproduction or a
 Loimi bug report. The Loimi repository contains no program implementation
@@ -60,7 +60,7 @@ this file should be cited as evidence that Loimi misbehaves.
 
 The dnsmasq build is **out-of-tree** from the read-only mount:
 `make -f "$DMSQ_SRC/Makefile" top="$DMSQ_SRC" BUILDDIR="$OUT"`, run by
-[`harness/dnsmasq/build-dnsmasq.sh`](</home/vcup/projects/loimi/harness/dnsmasq/build-dnsmasq.sh>).
+[`harness/dnsmasq/build-dnsmasq.sh`](<../../harness/dnsmasq/build-dnsmasq.sh>).
 `/home/vcup/projects/dnsmasq` still has no `.o` files and no binary — the only
 difference from the original wording is that no mutable copy is involved, so
 the artifact's commit, COPTS and worktree state are recorded next to the hash
@@ -72,9 +72,9 @@ in `result.txt` / `recipe.txt`.
 | --- | --- | --- |
 | dnsmasq build source | `/home/vcup/projects/dnsmasq`（只读挂载，`cf08eee`，worktree clean） | 树外构建：`build-dnsmasq.sh --profile dhcpv4pxe` |
 | dnsmasq binary | `/tmp/dmsq-build/dnsmasq`（`build-dnsmasq.sh` 默认产物，可丢弃） | `123ea6d6…c60cca`, 497696 bytes |
-| wire-level probe client | [`harness/dnsmasq/cases/dhcp-probe.py`](</home/vcup/projects/loimi/harness/dnsmasq/cases/dhcp-probe.py>) | 迁移自原探针，原文件 SHA256 前缀 `84cc5df5…f88f593`；迁移只加文件头 |
-| two-server determinism loop | [`harness/dnsmasq/cases/matrix10.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/matrix10.sh>) + [`probe-matrix10-loop.py`](</home/vcup/projects/loimi/harness/dnsmasq/cases/probe-matrix10-loop.py>) | 循环客户端原为脚本内 heredoc，迁移时拆成独立文件以便复用同一探针 |
-| scenario scripts | [`harness/dnsmasq/cases/`](</home/vcup/projects/loimi/harness/dnsmasq/cases>)：`matrix.sh`、`matrix2.sh`、`matrix3.sh`、`matrix8.sh`、`matrix9.sh`、`probe-timing.sh`、`probe4011.sh`、`probe4011b.sh` | 全部改为参数化 `DM`，结果落 `${OUT}` |
+| wire-level probe client | [`harness/dnsmasq/cases/dhcp-probe.py`](<../../harness/dnsmasq/cases/dhcp-probe.py>) | 迁移自原探针，原文件 SHA256 前缀 `84cc5df5…f88f593`；迁移只加文件头 |
+| two-server determinism loop | [`harness/dnsmasq/cases/matrix10.sh`](<../../harness/dnsmasq/cases/matrix10.sh>) + [`probe-matrix10-loop.py`](<../../harness/dnsmasq/cases/probe-matrix10-loop.py>) | 循环客户端原为脚本内 heredoc，迁移时拆成独立文件以便复用同一探针 |
+| scenario scripts | [`harness/dnsmasq/cases/`](<../../harness/dnsmasq/cases>)：`matrix.sh`、`matrix2.sh`、`matrix3.sh`、`matrix8.sh`、`matrix9.sh`、`probe-timing.sh`、`probe4011.sh`、`probe4011b.sh` | 全部改为参数化 `DM`，结果落 `${OUT}` |
 | raw dnsmasq logs per run | `${OUT}/work/*.log`（`OUT` 默认 `/tmp/loimi-dnsmasq-cases/<UTC 时间戳>-<case>`） | 可丢弃（tmpfs），用脚本重建 |
 
 None of these are existing user files; all are repository scripts or discardable
@@ -327,7 +327,7 @@ address is cached for `PING_CACHE_TIME = 30`) is untested.
    identifiers are distinct. That turns the analogue into a diagnosis or eliminates it.
 3. Note that a single-address-owner rule and a "two OFFERs / NAK+ACK on one xid"
    diagnostic now **exist** in the design as
-   [`docs/models/network/design.md` NET-V17](</home/vcup/projects/loimi/docs/models/network/design.md#L238>)
+   [`docs/models/network/design.md` NET-V17](<../models/network/design.md#L238>)
    (row `NET-V17 / L-LAN-01、L-LAN-03`), describing exactly this NAK+ACK and
    dual-OFFER observation. So the earlier "currently absent" remark is stale; what
    remains open is the *executable* vector, not the contract text.
@@ -339,7 +339,7 @@ address is cached for `PING_CACHE_TIME = 30`) is untested.
 # 8. §3.6 `--dhcp-option-pxe` pxemode — isolated wire experiment
 
 Requested follow-up to the research note
-[`docs/research/dnsmasq-capability-map.md`](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md>)
+[`docs/research/dnsmasq-capability-map.md`](<dnsmasq-capability-map.md>)
 §3.6, where the item is explicitly **U** ("awaiting a packet-level A/B capture of
 non-PXE client + option 55 requesting the outer encapsulation number + tag
 match"). This section supplies that capture. It tests dnsmasq only; Loimi still
@@ -349,13 +349,13 @@ has no program implementation (§1), so nothing here is a Loimi result.
 
 | item | value |
 | --- | --- |
-| experiment | [`harness/dnsmasq/cases/pxemode-encap-experiment.py`](</home/vcup/projects/loimi/harness/dnsmasq/cases/pxemode-encap-experiment.py>)（迁移自原 `.scratch` 脚本；原文件 sha256 `5f804673caec01e0e454d01a0fcaf3d971c31f258624e1bf3e6dfc7db4eae4da`，迁移只加文件头与路径参数化） |
+| experiment | [`harness/dnsmasq/cases/pxemode-encap-experiment.py`](<../../harness/dnsmasq/cases/pxemode-encap-experiment.py>)（迁移自原 `.scratch` 脚本；原文件 sha256 `5f804673caec01e0e454d01a0fcaf3d971c31f258624e1bf3e6dfc7db4eae4da`，迁移只加文件头与路径参数化） |
 | binary under test | `build-dnsmasq.sh --profile dhcpv4pxe` 的树外构建产物 `/tmp/dmsq-build/dnsmasq`, sha256 `123ea6d6…c60cca` (unchanged; `2.93test4-11-gcf08eee`) |
 | command | `cd harness/dnsmasq/cases && ./pxemode-encap-experiment.py`（脚本自动进 userns；`DM`/`OUT` 可覆盖） |
 | runtime | ~40 s for 16 cases (0.85 s settle + one DISCOVER per case) |
 | determinism | 3 consecutive runs, each `cases=16 mismatches=0 errors=0`（迁移后复跑 1 次，同样 16/16） |
 
-Reuses [`harness/dnsmasq/cases/dhcp-probe.py`](</home/vcup/projects/loimi/harness/dnsmasq/cases/dhcp-probe.py>)
+Reuses [`harness/dnsmasq/cases/dhcp-probe.py`](<../../harness/dnsmasq/cases/dhcp-probe.py>)
 as an importable module for packet build/parse. No pre-existing script was
 overwritten; working state goes to `${OUT}/work/`
 (default `/tmp/loimi-dnsmasq-cases/<UTC timestamp>-pxemode`).

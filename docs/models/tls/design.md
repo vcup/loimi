@@ -1,6 +1,6 @@
 # TLS 信任、终结与证书材料生命周期
 
-状态：设计研究，未实现或运行验证。TLS 是各协议可选的安全分支，不是网络、明文应用或所有高级功能的前置条件。模型关系见 [设计](</home/vcup/projects/loimi/docs/design.md>) 与 [模型关系合同](</home/vcup/projects/loimi/docs/model-map.md>)；承载交接、STARTTLS 和 CONNECT 细节见 [协议模型](</home/vcup/projects/loimi/docs/models/protocols/design.md>)；本域术语见 [TLS 词汇](</home/vcup/projects/loimi/docs/models/tls/GLOSSARY.md>)。
+状态：设计研究，未实现或运行验证。TLS 是各协议可选的安全分支，不是网络、明文应用或所有高级功能的前置条件。模型关系见 [设计](<../../design.md>) 与 [模型关系合同](<../../model-map.md>)；承载交接、STARTTLS 和 CONNECT 细节见 [协议模型](<../protocols/design.md>)；本域术语见 [TLS 词汇](<GLOSSARY.md>)。
 
 **证据标记**：F＝固定源码或已 fetch、读取的一手规范事实；D＝Loimi 设计提案，包括具名候选默认；U＝尚未核实/实现/运行的假设。F 不证明 Loimi 已有能力；D 不冒充参考项目默认。本文不增加客户端 agent、设备安全等级、强制沙箱、插件业务存储规则或 CA 探测。
 
@@ -57,7 +57,7 @@ TLS module 隐藏握手、证书解析/协商、key handle、警报、shutdown �
 
 `ClientAuthenticationPlan` 包含真实目标 `ReferenceIdentity`、源站或代理节点的独立 trust profile、协议要求与适用版本；`ServerTerminationPlan` 则包含实际要出示的本地 leaf 选择规则、签发目的、ALPN/版本能力与来源配置。双方 profile 不能因函数都执行“verify”就共用一个 trust store。TLS 连接是一条client/server关系、一次握手；终结代理用例的下游TLS连接和上游TLS连接各自有独立endpoint、一次握手、crypto state、验证证据和生命周期。用例协调两条连接，不把它们合成一个TLS connection。
 
-Rust 暂选候选：固定 Landscape Cargo manifest 声明 rustls 0.23.45 并启用 `ring`，gateway 用 Tokio rustls；cert 代码基于 rustls `CertifiedKey`。[LC8] [LC12] [LC2] 这只证明参考 repo 的声明依赖，不证明 Loimi 接口/证书存储、Rust 端点对所有 TLS/DTLS/QUIC 的可行性或全部构件许可；Rust 源码/外部依赖仍按 [ADR-0002](</home/vcup/projects/loimi/docs/adr/0002-rust-source-and-reference-reuse.md>) 分列审计。未运行 Loimi 编译、探针或性能测试。
+Rust 暂选候选：固定 Landscape Cargo manifest 声明 rustls 0.23.45 并启用 `ring`，gateway 用 Tokio rustls；cert 代码基于 rustls `CertifiedKey`。[LC8] [LC12] [LC2] 这只证明参考 repo 的声明依赖，不证明 Loimi 接口/证书存储、Rust 端点对所有 TLS/DTLS/QUIC 的可行性或全部构件许可；Rust 源码/外部依赖仍按 [ADR-0002](<../../adr/0002-rust-source-and-reference-reuse.md>) 分列审计。未运行 Loimi 编译、探针或性能测试。
 
 ## 4. D：验证方向和证据模型
 
@@ -233,7 +233,7 @@ D：`KeyHandle`包含key身份/用途/版本、支持的签名操作和存活引
 
 ## 10. D：具体向量（全部待执行）
 
-向量使用真实 TLS Rust endpoint/interface；静态/动态业务 handler、transparent/explicit入口都不能替代 TLS 实验。此为本域编号，映射原 [T/A/M/L IDs](</home/vcup/projects/loimi/docs/acceptance.md#41-ca-信任逻辑子集与混合设备>)；不是实现或通过报告。
+向量使用真实 TLS Rust endpoint/interface；静态/动态业务 handler、transparent/explicit入口都不能替代 TLS 实验。此为本域编号，映射原 [T/A/M/L IDs](<../../acceptance.md#41-ca-信任逻辑子集与混合设备>)；不是实现或通过报告。
 
 | 向量 | 输入 / 状态 | 预期可观察结果 | 原 ID |
 | --- | --- | --- | --- |

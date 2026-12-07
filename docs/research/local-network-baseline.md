@@ -1,8 +1,8 @@
 # 本地 Landscape / dae 网络基线核查
 
-研究日期：2026-11-16 UTC。阶段：源码与设计核查，**未编译、未执行参考程序或测试、未改变网络或挂载**。最初核查产出本文与[能力矩阵](</home/vcup/projects/loimi/docs/capability-matrix.md>)；后续文档审计只修正设计建议及证据边界，不改写已读源码事实。当前设计依[模型关系合同](</home/vcup/projects/loimi/docs/model-map.md>)与[协议处理合同](</home/vcup/projects/loimi/docs/protocol-processing.md>)解释。本地 checkout 的行为证据不等于生产部署事实，也不构成现有冲突诊断。
+研究日期：2026-11-16 UTC。阶段：源码与设计核查，**未编译、未执行参考程序或测试、未改变网络或挂载**。最初核查产出本文与[能力矩阵](<../capability-matrix.md>)；后续文档审计只修正设计建议及证据边界，不改写已读源码事实。当前设计依[模型关系合同](<../model-map.md>)与[协议处理合同](<../protocol-processing.md>)解释。本地 checkout 的行为证据不等于生产部署事实，也不构成现有冲突诊断。
 
-依据[已确认需求](</home/vcup/projects/loimi/docs/requirements.md>)，最终范围是完整 Landscape + dae 网络基础，再叠加应用功能；所有 Loimi 自有程序源码包含 eBPF 均为 Rust。C/Go 代码仅作源码参考与未来隔离差分基准，不是最终产品实现。GPL/AGPL 可接受，仍需逐文件、构件及依赖审核。应用身份、提取、记账、应用改写及业务持久化归插件，不应混入网络内核。
+依据[已确认需求](<../requirements.md>)，最终范围是完整 Landscape + dae 网络基础，再叠加应用功能；所有 Loimi 自有程序源码包含 eBPF 均为 Rust。C/Go 代码仅作源码参考与未来隔离差分基准，不是最终产品实现。GPL/AGPL 可接受，仍需逐文件、构件及依赖审核。应用身份、提取、记账、应用改写及业务持久化归插件，不应混入网络内核。
 
 ## 1. 精确本地输入与候选比较
 
@@ -10,8 +10,8 @@
 
 | 项目 | 本地 HEAD / 最近提交 | remote 与工作树 | 与早期研究关系 |
 | --- | --- | --- | --- |
-| Landscape | `22ae6ad93c1e3bfa40c1dd4be9b25d49cbfbbcd1`；`2026-11-15T06:55:35-08:00`；Upgrade version to 0.28.3 | origin fetch/push 均为 `https://github.com/ThisSeanZhang/landscape.git`；short status 空；无 submodule 输出 | 与[Landscape 候选研究](</home/vcup/projects/loimi/docs/research/landscape.md>)的 SHA 相同；主树未发现本地补丁 |
-| dae | `460cec77f4365abfd9ea6fae04b66466dd4861cb`；`2026-11-09T20:28:21+08:00`；docs(config): fix the include example, the run flag and config permissions (#1157) | origin fetch/push 均为 `https://github.com/daeuniverse/dae.git`；short status 空 | 与[dae 候选研究](</home/vcup/projects/loimi/docs/research/dae.md>)的 SHA 相同；主树未发现本地补丁 |
+| Landscape | `22ae6ad93c1e3bfa40c1dd4be9b25d49cbfbbcd1`；`2026-11-15T06:55:35-08:00`；Upgrade version to 0.28.3 | origin fetch/push 均为 `https://github.com/ThisSeanZhang/landscape.git`；short status 空；无 submodule 输出 | 与[Landscape 候选研究](<landscape.md>)的 SHA 相同；主树未发现本地补丁 |
+| dae | `460cec77f4365abfd9ea6fae04b66466dd4861cb`；`2026-11-09T20:28:21+08:00`；docs(config): fix the include example, the run flag and config permissions (#1157) | origin fetch/push 均为 `https://github.com/daeuniverse/dae.git`；short status 空 | 与[dae 候选研究](<dae.md>)的 SHA 相同；主树未发现本地补丁 |
 
 **可用源码限制：** dae 的 [control headers](</home/vcup/projects/dae/.gitmodules>) 与 trace headers 均报告 `-56937c66784879fe5e2ff89db5bc05aa061d594c`，即已锁 gitlink、未初始化；本轮没有补齐。主树干净不代表这两个依赖已可审核。依赖 manifest 锁定的 outbound/QUIC fork 也不能凭锁定值视为已读实现。上述限制已通知 lead。
 
@@ -78,7 +78,7 @@ mark、TC order、DNS 拦截和 NAT/回程都是有源码根据的交互检查�
 
 ## 5. 全功能盘点的可闭合入口
 
-固定能力 ID 和入口索引见[矩阵](</home/vcup/projects/loimi/docs/capability-matrix.md>)；每行是待展开清单的锚点，不是全功能已经验收。建议按以下集合做交叉对账，任何入口无归属行都阻止宣称盘点闭合。
+固定能力 ID 和入口索引见[矩阵](<../capability-matrix.md>)；每行是待展开清单的锚点，不是全功能已经验收。建议按以下集合做交叉对账，任何入口无归属行都阻止宣称盘点闭合。
 
 1. **Landscape 配置集合。**[InitConfig](</home/vcup/projects/landscape/landscape-common/src/config/init.rs#L29>)完整顶层集合：version、config、ifaces、marks、wan_links、flow_rules、dns_rules、dst_ip_mark、lan_ipv6s、firewall_rules、firewall_blacklists、wifi_configs、dhcpv4_services、geo_ips、geo_sites、route_lans、route_wans、static_nat_mappings_v4/v6、dns_redirects、dns_upstream_configs、enrolled_devices、cert_accounts、certs、gateway_rules、ddns_jobs、dns_provider_profiles。逐一展开 serde 字段/default/alias/enum 和 validate；其中字段存在不能代替暴露/启用证据。
 2. **Landscape runtime/CLI。**[LandscapeConfig](</home/vcup/projects/landscape/landscape-common/src/config/settings.rs#L252>)含 auth/web/log/store/metric/dns/lan_hostname/ui/time/gateway；[WebCommArgs](</home/vcup/projects/landscape/landscape-common/src/args.rs#L56>)含 env、map-space、XDP 等启动参数及 db/config/geo commands；[config generator](</home/vcup/projects/landscape/landscape-common/src/config/cli/args.rs#L38>)声明稳定 CLI，生成的 init 只同版导入；[geo CLI](</home/vcup/projects/landscape/landscape-common/src/geo_cli.rs#L30>)含 fetch/build ip|site/inspect，不提供 out-of-process apply。运行时配置、初始化快照、CLI 三者不能合成一个未注明默认值的 schema。

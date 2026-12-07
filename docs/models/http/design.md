@@ -2,7 +2,7 @@
 
 本研究回答：HTTP module 如何完成目标解析、处理链执行、上游尝试与响应交付，同时保留反向代理原有行为？这是设计稿，不是已实现的 SDK。**F** 是下述固定源码或规范直接支持的事实；**D** 是 Loimi 候选合同；**U** 是尚未核查或运行验证的部分。所有验收向量均待执行，数值只属于 fixture，不是用户已选的产品默认值。
 
-本模型拥有 HTTP 连接语法、Exchange/Attempt、处理链、发送进度及连接池；凭证意义、账目和自动化归[各应用模型](</home/vcup/projects/loimi/docs/models/applications/design.md>)。沿用[术语](</home/vcup/projects/loimi/docs/models/http/GLOSSARY.md>)和[现有 HTTP streaming 合同](</home/vcup/projects/loimi/docs/plugin-design.md#L184>)，不把 Exchange 提升成其他协议的基类。
+本模型拥有 HTTP 连接语法、Exchange/Attempt、处理链、发送进度及连接池；凭证意义、账目和自动化归[各应用模型](<../applications/design.md>)。沿用[术语](<GLOSSARY.md>)和[现有 HTTP streaming 合同](<../../plugin-design.md#L184>)，不把 Exchange 提升成其他协议的基类。
 
 ## 1. F：证据范围与实际调用路径
 
@@ -77,7 +77,7 @@ HTTP module 是 deep module：framing、H1/H2 转换、双向调度、池复用�
 
 D：prepare 确定每个 handler 观察 transfer-decoded/content-coded 或 content-decoded 的哪一层，以及在前序变换之前或之后；不支持的编码明确不可用，不能按空正文调用依赖明文的业务。串行步骤中后一步默认看前一步明确输出，观察原始表示需额外有界 tap。handler 保留 slice 必须复制或持拥有型 buffer；Pending 不保留失效借用。
 
-转换器只产生有界内容及必要语义变更，HTTP owner 维护 framing/长度、content-encoding、trailer、校验与 validator 处理；不能改字节后保留声称相同实体的旧完整性信息。Range、缓存 validator、签名或未知 content coding 组合未获专门合同前报告 transform-incompatible，而不是静默移除安全含义。Pass 不调用 body handler；Observe 丢样必须显式 best-effort；严格观测不得假完整。Transform 不得把已改写前缀接未处理后缀；BufferComplete 以 message end 为界且有内存/落盘上限，沿用[四模式合同](</home/vcup/projects/loimi/docs/plugin-design.md#L190>)。
+转换器只产生有界内容及必要语义变更，HTTP owner 维护 framing/长度、content-encoding、trailer、校验与 validator 处理；不能改字节后保留声称相同实体的旧完整性信息。Range、缓存 validator、签名或未知 content coding 组合未获专门合同前报告 transform-incompatible，而不是静默移除安全含义。Pass 不调用 body handler；Observe 丢样必须显式 best-effort；严格观测不得假完整。Transform 不得把已改写前缀接未处理后缀；BufferComplete 以 message end 为界且有内存/落盘上限，沿用[四模式合同](<../../plugin-design.md#L190>)。
 
 ## 4. D：正常执行、并发状态与连接池
 
@@ -144,4 +144,4 @@ fixtures 通过与生产相同的 HTTP interface 注入字节/frames、connector
 - reverse-gateway 的 health_check 字段虽在配置中，本轮所读 `make_peer` 未消费它；不能把字段存在当作健康选择已完成，也不删除能力，继续追其调用链。其他 reverse-proxy leaf、缓存/Range/validator、HTTP/1.0、H3、扩展 CONNECT/WebSocket、压缩算法与异常响应矩阵仍需独立核查。
 - 普通转发、应用映射及 TLS 接管的组合须逐 profile 验证。完整正文路由和任意内容转换是保留目标，但不能靠替换角色名称消除标准约束或端到端完整性。
 - 新增的严格拒绝、配置失败保留旧计划和 target 校验是有意设计选择，不是与当前 Landscape 等义的重述。必须记录差分、错误契约和上游归属，不能以“修复”之名默默改变参考功能。
-- 构建/执行、签名动态库、并发取消、内存存活、性能、部署冲突和端到端 TLS 均未验证。此研究不替代[完整能力矩阵](</home/vcup/projects/loimi/docs/capability-matrix.md>)与[总验收](</home/vcup/projects/loimi/docs/acceptance.md>)。
+- 构建/执行、签名动态库、并发取消、内存存活、性能、部署冲突和端到端 TLS 均未验证。此研究不替代[完整能力矩阵](<../../capability-matrix.md>)与[总验收](<../../acceptance.md>)。

@@ -1,6 +1,6 @@
 # 出口模型：选择证据、实际端点与通道存活
 
-状态：研究与设计，未实现、编译或运行。本文深入 `D-NODE-01`、`D-TRANS-01`、`D-SUB-01`、`D-GROUP-01`，并衔接 `D-PATH-01`、`D-SNIFF-01`、`D-RELOAD-01` 和 `L-ROUTE-01`，不替代[完整功能矩阵](</home/vcup/projects/loimi/docs/capability-matrix.md>)。约束继承[需求](</home/vcup/projects/loimi/docs/requirements.md>)、[主设计](</home/vcup/projects/loimi/docs/design.md>)和[模型关系合同](</home/vcup/projects/loimi/docs/model-map.md>)。术语见[出站运输词汇](</home/vcup/projects/loimi/docs/models/egress/GLOSSARY.md>)，解析角色及有效期见[DNS 设计](</home/vcup/projects/loimi/docs/models/dns/design.md>)。
+状态：研究与设计，未实现、编译或运行。本文深入 `D-NODE-01`、`D-TRANS-01`、`D-SUB-01`、`D-GROUP-01`，并衔接 `D-PATH-01`、`D-SNIFF-01`、`D-RELOAD-01` 和 `L-ROUTE-01`，不替代[完整功能矩阵](<../../capability-matrix.md>)。约束继承[需求](<../../requirements.md>)、[主设计](<../../design.md>)和[模型关系合同](<../../model-map.md>)。术语见[出站运输词汇](<GLOSSARY.md>)，解析角色及有效期见[DNS 设计](<../dns/design.md>)。
 
 **F** 是固定源码已读事实；**D** 是 Loimi 合同；**U** 是保留范围内的缺口。所有向量待执行，源码存在不等于协议兼容已验证。Loimi 程序源码全部 Rust，含 eBPF；Go/C 参考不成为产品 implementation。节点代理的 TLS 验证不要求普通客户端安装流量检查 CA，业务账号/凭证映射仍归应用插件。
 
@@ -148,7 +148,7 @@ watch(EgressCursor) -> Selection/Health/Provider events | ResyncRequired
 | Idle/Retiring + 迟到数据报或reply | 能归属旧socket/task/tunnel ID的回包按旧association incarnation处理，不转交新owner；wire有可验证协议标识/nonce时按其证据区分。仅peer/五元组相同不证明属于当前关联 |
 | Closed + 同五元组重开 | 分配新association ID，不由晚到包恢复旧state；裸UDP无法区分新旧reply时报告歧义并执行声明策略，不能声称本地ID解决wire归属；应用级迁移由协议module证明 |
 
-**D：UDP归属的可知范围。** 本地incarnation可以拒绝旧task回调或旧socket队列中的交付，却不随裸UDP报文传输。旧socket关闭、端口及同五元组复用后，网络迟到的旧数据报可能进入新socket；相同peer、route scope与本地新ID不足以判定它的新旧。无可验证协议关联时必须登记ambiguity，并按预先声明的策略避开端点复用、隔离可疑交付、丢弃无法归属的报文，或明确接受误归属风险；有限隔离时长本身不证明所有旧包已消失。诊断与验收记录实际策略和证据，不把接受风险写成已验证新会话。此合同与[协议处理中的关联歧义](</home/vcup/projects/loimi/docs/protocol-processing.md#L81>)一致。
+**D：UDP归属的可知范围。** 本地incarnation可以拒绝旧task回调或旧socket队列中的交付，却不随裸UDP报文传输。旧socket关闭、端口及同五元组复用后，网络迟到的旧数据报可能进入新socket；相同peer、route scope与本地新ID不足以判定它的新旧。无可验证协议关联时必须登记ambiguity，并按预先声明的策略避开端点复用、隔离可疑交付、丢弃无法归属的报文，或明确接受误归属风险；有限隔离时长本身不证明所有旧包已消失。诊断与验收记录实际策略和证据，不把接受风险写成已验证新会话。此合同与[协议处理中的关联歧义](<../../protocol-processing.md#L81>)一致。
 
 datagram截断、PMTU/EMSGSIZE、ICMP错误、zero-length datagram、取消中的批量发送均保留类型化结果。发送队列不能把前一报文已发送和后一报文失败合并为“全部失败可重发”。TCP支持能力声明中的half-close与双向关闭；代理adapter不提供half-close时明确报告，不声称等同直接TCP。QUIC封装中的一个逻辑UDP association与底层共享QUIC session也不同；底层session退休须照顾所有持有者。
 

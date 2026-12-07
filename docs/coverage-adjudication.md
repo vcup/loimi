@@ -4,6 +4,8 @@
 
 范围：只写本文件与 [根术语表](../GLOSSARY.md)（本轮覆盖“覆盖用语”一节：[需求库、覆盖目标、覆盖判据、覆盖声明、覆盖义务、覆盖裁决、差分事实、版本推进、有机结合、目标豁免](../GLOSSARY.md#覆盖用语)）。不修改 ADR、[需求](./requirements.md)、[模型关系](./model-map.md)、[能力矩阵](./capability-matrix.md)、[验收合同](./acceptance.md)、研究文档、`.scratch/` 原型或任何源码。引用一律按路径与行号指向既有材料。
 
+`.scratch/` 是被 [.gitignore](../.gitignore) 排除的本地过程原型，不是干净仓库中的可复现资产。因此本文对原型文件与行号的引用保留为纯文本路径，不生成会在干净客户机中断开的 Markdown 链接；引用它们只说明本地过程证据，不把原型升级为仓库交付物。
+
 ---
 
 ## 0. 状态、证据边界与非目标
@@ -20,10 +22,10 @@
 
 ### 0.2 五条证据边界（本文的硬约束）
 
-1. **过程机械检查不等于覆盖正确。** 一个 module 可以断言“每条目标都有声明、类别可准入、行为记录齐全、证据缺口不关闭条目、路径五要素齐全”，却无法判断“这条声明是真的”。原型自己把这个边界写成七条不可机械检查项（[demo README:73-95](../.scratch/adr-005-coverage-demo/README.md#L73-L95)），其结论也明确写着“它不能校验覆盖声明为真”（[RESULT:111-117](../.scratch/adr-005-coverage-demo/RESULT.md#L111-L117)）。
-2. **独立审查锚点不等于审查真实。** 能核对的只有“存在一个与作者不同名字的当事方，为这份内容署名”；不能核对审查是否发生、审查者是否称职、是否读过差异（[README:78-81](../.scratch/adr-005-coverage-demo/README.md#L78-L81)）。
+1. **过程机械检查不等于覆盖正确。** 一个 module 可以断言“每条目标都有声明、类别可准入、行为记录齐全、证据缺口不关闭条目、路径五要素齐全”，却无法判断“这条声明是真的”。原型自己把这个边界写成七条不可机械检查项（`.scratch/adr-005-coverage-demo/README.md#L73-L95`），其结论也明确写着“它不能校验覆盖声明为真”（`.scratch/adr-005-coverage-demo/RESULT.md#L111-L117`）。
+2. **独立审查锚点不等于审查真实。** 能核对的只有“存在一个与作者不同名字的当事方，为这份内容署名”；不能核对审查是否发生、审查者是否称职、是否读过差异（`.scratch/adr-005-coverage-demo/README.md#L78-L81`）。
 3. **U 不等于目标豁免。** 证据级别 U 与未决项都只影响证据轴，既不缩小分母，也不构成已验证覆盖（[需求:46](./requirements.md#L46)、[矩阵:176](./capability-matrix.md#L176)）。
-4. **没有 `released`，没有 `granted`。** 报告只有四节；是否据此发布是下游政策，不是本 module 的输出（[README:11-15](../.scratch/adr-005-coverage-demo/README.md#L11-L15)、[:29-43](../.scratch/adr-005-coverage-demo/README.md#L29-L43)）。
+4. **没有 `released`，没有 `granted`。** 报告只有四节；是否据此发布是下游政策，不是本 module 的输出（`.scratch/adr-005-coverage-demo/README.md#L11-L15`、`.scratch/adr-005-coverage-demo/README.md#L29-L43`）。
 5. **历史真实性无法由纯函数证明。** 即使 module 自己从两份快照派生差异，它也只能证明“这两份输入之间差了什么”。两份输入是否就是真实历史、是否漏掉了某个从未被写进任何快照的版本、作者是否在提交快照前就已删改过内容——都不在纯函数的证明能力内。派生只消除“调用者口径”这一个漏洞，不消除历史本身的不可核对性（§5.5）。
 
 ### 0.3 非目标
@@ -44,8 +46,8 @@
 
 | 编号 | 缺陷 | 本版改法 | 落点 |
 | --- | --- | --- | --- |
-| B1 | 变更被当作调用者提供的输入：module 直接读快照自带的 `transition`（[core.py:368](../.scratch/adr-005-coverage-demo/coverage_demo/core.py#L368)），于是“删条目 + 重算摘要 + 空 diff”可躲过变更审查 | **改 seam**：输入两份真实快照（或显式 `Genesis`），module 自己派生差异并入报告；调用者没有任何 diff 槽 | §2.1、§5.3、§5.4、§6.1 |
-| B2 | 行为兑现靠布尔自述：`keeps_compat_mode: bool`（[model.py:568](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L568)）能让一条声明额外兑现 `compat_mode_default_off`（[core.py:111](../.scratch/adr-005-coverage-demo/coverage_demo/core.py#L111)），无默认关闭证据 | **改证据形状**：用结构化 `BehaviorFulfillment` 记录替代布尔与“声明交付”，兼容模式必须绑定四要素 | §4 |
+| B1 | 变更被当作调用者提供的输入：module 直接读快照自带的 `transition`（`.scratch/adr-005-coverage-demo/coverage_demo/core.py#L368`），于是“删条目 + 重算摘要 + 空 diff”可躲过变更审查 | **改 seam**：输入两份真实快照（或显式 `Genesis`），module 自己派生差异并入报告；调用者没有任何 diff 槽 | §2.1、§5.3、§5.4、§6.1 |
+| B2 | 行为兑现靠布尔自述：`keeps_compat_mode: bool`（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L568`）能让一条声明额外兑现 `compat_mode_default_off`（`.scratch/adr-005-coverage-demo/coverage_demo/core.py#L111`），无默认关闭证据 | **改证据形状**：用结构化 `BehaviorFulfillment` 记录替代布尔与“声明交付”，兼容模式必须绑定四要素 | §4 |
 | H1 | `intent`、观察面、期望结果只是散文字段，缺失仍可闭合 | **改必需性**：三者（外加 scenario）成为结构必需输入，缺失产生具名义务并使条目保持 open | §4.6、§6.5 |
 | M1–M4 / L1 | 迁移未先隔离修正；`requirements:58`/`acceptance:153` 的保留 option 旧口径未登记；TFTP 的 U 边界错误；option 82 诊断被写成强制 | 逐项修正 | §8.2、§8.5、§10、§11 |
 | H1（task-16） | 快照没有 `author`，自审检查没有比较基准 | 快照元数据加入作者；普通推进与 `Genesis` 都用于自审检查 | §2.1、§5.4 |
@@ -104,7 +106,7 @@
 | 消费者：验收计划 | 由记录的 `observable_surface` 决定该行为的验收钩（§7.3） | 不把验收条目算作已通过 |
 | 返回值 | 纯函数结果：同一组输入恒得同一报告；不读写环境、时钟、网络、持久化 | 不返回发布判定；不返回“覆盖完成”；不证明历史真实 |
 
-“纯”不等于“无副作用地安全”：它只保证可复算。原型里增量 adapter 是唯一持有可变状态的东西（[engine_a.py:37-46](../.scratch/adr-005-coverage-demo/coverage_demo/engine_a.py#L37-L46)），本文把它降为外部编写适配器（§2.4）。
+“纯”不等于“无副作用地安全”：它只保证可复算。原型里增量 adapter 是唯一持有可变状态的东西（`.scratch/adr-005-coverage-demo/coverage_demo/engine_a.py#L37-L46`），本文把它降为外部编写适配器（§2.4）。
 
 ---
 
@@ -145,24 +147,24 @@ adjudicate(
 - `previous` 缺失而**未**声明 `Genesis`（例如字段为空、被省略）→ `TRANSITION_PREVIOUS_MISSING`。二者不可互相顶替：把“忘了给前版”写成 `Genesis` 会跳过差异审查。
 - `Genesis` 没有可缩的分母，因此不要求用户缩项确认；但它仍要求 `author` 与基线审查。
 
-**O。** 原型把变更放在快照内部（`CorpusSnapshot.transition`，[model.py:517](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L517)），签名只有三个输入加一个可选“设计意图”（[core.py:300-305](../.scratch/adr-005-coverage-demo/coverage_demo/core.py#L300-L305)），而 `CorpusReport` 直接取用该字段（[core.py:368](../.scratch/adr-005-coverage-demo/coverage_demo/core.py#L368)）。**O（缺陷复现）。** 由于 `CorpusTransition` 的差异字段全部有默认空值（[model.py:702-711](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L702-L711)），调用者可以构造一个只有版本名、删除全部条目、重算摘要、差异字段留空的快照：实测这条路径除既有的缩项义务外不产生任何变更义务，即“删条目 + 重算摘要 + 空 diff”可躲过审查。**I。** 原型自带 `diff_snapshots`（[model.py:749-769](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L749-L769)）并且 v2 fixture 确实用它（[fixtures.py:959-969](../.scratch/adr-005-coverage-demo/coverage_demo/fixtures.py#L959-L969)），所以缺陷不在“不会算”，而在“算不算由调用者决定”。**D。** 本文把 diff 从输入中彻底移除：调用者无法选择不派生。
+**O。** 原型把变更放在快照内部（`CorpusSnapshot.transition`，`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L517`），签名只有三个输入加一个可选“设计意图”（`.scratch/adr-005-coverage-demo/coverage_demo/core.py#L300-L305`），而 `CorpusReport` 直接取用该字段（`.scratch/adr-005-coverage-demo/coverage_demo/core.py#L368`）。**O（缺陷复现）。** 由于 `CorpusTransition` 的差异字段全部有默认空值（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L702-L711`），调用者可以构造一个只有版本名、删除全部条目、重算摘要、差异字段留空的快照：实测这条路径除既有的缩项义务外不产生任何变更义务，即“删条目 + 重算摘要 + 空 diff”可躲过审查。**I。** 原型自带 `diff_snapshots`（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L749-L769`）并且 v2 fixture 确实用它（`.scratch/adr-005-coverage-demo/coverage_demo/fixtures.py#L959-L969`），所以缺陷不在“不会算”，而在“算不算由调用者决定”。**D。** 本文把 diff 从输入中彻底移除：调用者无法选择不派生。
 
 ### 2.2 interface 背后隐藏的复杂度
 
 implementation 至少要吸收下列全部判断，调用者才只需要“交四样东西”：
 
-1. 条目 kind 到可准入类别（或 `unchanged`）的映射（[model.py:454-465](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L454-L465)）；
-2. 四类差异各自的举证规则，“无差异”这一非差异声明的单独规则（[rules.py](../.scratch/adr-005-coverage-demo/coverage_demo/rules.py)）；
-3. 证据缺口的三类来源（U、unknowns、锚点漂移）与“任何类别都必须检查”，以及合并后“取最坏”的规则（[core.py:67-77](../.scratch/adr-005-coverage-demo/coverage_demo/core.py#L67-L77)、§4.2）；
+1. 条目 kind 到可准入类别（或 `unchanged`）的映射（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L454-L465`）；
+2. 四类差异各自的举证规则，“无差异”这一非差异声明的单独规则（`.scratch/adr-005-coverage-demo/coverage_demo/rules.py`）；
+3. 证据缺口的三类来源（U、unknowns、锚点漂移）与“任何类别都必须检查”，以及合并后“取最坏”的规则（`.scratch/adr-005-coverage-demo/coverage_demo/core.py#L67-L77`、§4.2）；
 4. 行为键的交付矩阵、兼容捷径的拒绝、**按 `(requirement_key, behavior_key, mode, scenario, observable_surface)` 的分组、去重、保守合并与冲突判定**（§4.2）；
 5. `behavior_key` × `category` 的交叉约束（兼容键只能由显式兼容产出，§4.3）；
 6. **结构必需字段的检查**（intent / scenario / observable_surface / expected_result）与缺失义务（§4.6）；
 7. 两种 `Claims` 形状的分派与缩项对行为字段的豁免（§4.7）；
 8. 兼容模式四要素绑定与其可检查性（§4.5）；
-9. 缩项的唯一通道与授权非传递性（[model.py:539-548](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L539-L548)、[core.py:196-239](../.scratch/adr-005-coverage-demo/coverage_demo/core.py#L196-L239)）；
-10. 组合路径五要素与必需路径集合（[model.py:396-414](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L396-L414)）；
+9. 缩项的唯一通道与授权非传递性（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L539-L548`、`.scratch/adr-005-coverage-demo/coverage_demo/core.py#L196-L239`）；
+10. 组合路径五要素与必需路径集合（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L396-L414`）；
 11. **两份快照的规范化与完整字段差异派生**（含 `required_behaviors` 单位集合）、`Genesis` 与缺失前版的区分、保守缩分母判定、审查署名对三方摘要的绑定、`TransitionDecision` 的范围与版本校验，以及“只有被删条目才要求缩项记录”的分派（§5.3–§5.4）；
-12. 义务的具名与去重：每个义务带 `(code, subject)`，否则报告只能计数、不能定位（[README:112-115](../.scratch/adr-005-coverage-demo/README.md#L112-L115) 的 F4）。
+12. 义务的具名与去重：每个义务带 `(code, subject)`，否则报告只能计数、不能定位（`.scratch/adr-005-coverage-demo/README.md#L112-L115` 的 F4）。
 
 ### 2.3 seam 放在哪里
 
@@ -184,11 +186,11 @@ implementation 至少要吸收下列全部判断，调用者才只需要“交�
 
 ### 2.4 增量编写只是外部 adapter
 
-**D。** 允许存在一个“按条提交、即时返回单条结论”的编写适配器（原型的 `submit/result/coverage`，[engine_a.py:37-139](../.scratch/adr-005-coverage-demo/coverage_demo/engine_a.py#L37-L139)），但它：
+**D。** 允许存在一个“按条提交、即时返回单条结论”的编写适配器（原型的 `submit/result/coverage`，`.scratch/adr-005-coverage-demo/coverage_demo/engine_a.py#L37-L139`），但它：
 
 1. 位于核心**之外**，是 adapter，不是第二个 interface；
 2. 只服务编写体验（即时反馈、草稿校验），其结论是**建议**；
-3. **不得**替调用者缓存或推断版本差异：它只能在内存里保存草稿记录，最终结果必须带上两份真实快照重交核心，否则“差异派生”“必需集合”“变更审查”都无法成立。原型自己写明增量 adapter 没有路径闭合、不等价于核心（[README:93-95](../.scratch/adr-005-coverage-demo/README.md#L93-L95)）。
+3. **不得**替调用者缓存或推断版本差异：它只能在内存里保存草稿记录，最终结果必须带上两份真实快照重交核心，否则“差异派生”“必需集合”“变更审查”都无法成立。原型自己写明增量 adapter 没有路径闭合、不等价于核心（`.scratch/adr-005-coverage-demo/README.md#L93-L95`）。
 
 **不引入运行时全局状态**：核心无单例、无缓存、无环境读取；adapter 的状态属于编辑器，不属于产品运行时。
 
@@ -205,7 +207,7 @@ implementation 至少要吸收下列全部判断，调用者才只需要“交�
 
 `all_obligations()` 是四者的并集且**不重复**：每条义务只归一节（code 集合两两不交），因此“某个缺口没被任何一节报出”是可判定的结构错误。§6.5 给出完整的 code 表。
 
-- 四节**互不推导**：组合闭合不推出 scope 闭合，scope 闭合不推出证据已验证（[README:41-43](../.scratch/adr-005-coverage-demo/README.md#L41-L43)；原型实测 `composition closed=True` 而 `evidence runtime_verified=False`，[RESULT:20-31](../.scratch/adr-005-coverage-demo/RESULT.md#L20-L31)）。
+- 四节**互不推导**：组合闭合不推出 scope 闭合，scope 闭合不推出证据已验证（`.scratch/adr-005-coverage-demo/README.md#L41-L43`；原型实测 `composition closed=True` 而 `evidence runtime_verified=False`，`.scratch/adr-005-coverage-demo/RESULT.md#L20-L31`）。
 - 义务**不聚合为单一布尔**；调用者要按节读取。
 - 空义务只表示“本轮没有可机械指出的缺口”，不表示覆盖正确（§0.2 第 1 条）。
 
@@ -233,7 +235,7 @@ implementation 至少要吸收下列全部判断，调用者才只需要“交�
 
 **D。** 类别与意图都由调用者声明，模块只做准入与举证检查。理由不是“更严格”，而是**可追责**：推断没有出处，事后无法区分“猜对”和“声明”。
 
-**O。** 原型保留了一个建议器：`suggest_category` 返回 `Suggestion(category, inferred=True, authorizes=False)`，核心不读它（[inference.py:20-26](../.scratch/adr-005-coverage-demo/coverage_demo/inference.py#L20-L26)、[:29-56](../.scratch/adr-005-coverage-demo/coverage_demo/inference.py#L29-L56)）。**O。** 被否决的 B 设计则允许按证据形状推断并当作类别使用（[engine_b.py:48-63](../.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L48-L63)），其交付物还带 `granted` 字段（[engine_b.py:69](../.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L69)、[:282](../.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L282)）。**I。** B 的失败不是“猜得不准”，而是报告没有位置记录“调用者说 X、模块说 Y”，因此错猜与正确声明读数相同。
+**O。** 原型保留了一个建议器：`suggest_category` 返回 `Suggestion(category, inferred=True, authorizes=False)`，核心不读它（`.scratch/adr-005-coverage-demo/coverage_demo/inference.py#L20-L26`、`.scratch/adr-005-coverage-demo/coverage_demo/inference.py#L29-L56`）。**O。** 被否决的 B 设计则允许按证据形状推断并当作类别使用（`.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L48-L63`），其交付物还带 `granted` 字段（`.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L69`、`.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L282`）。**I。** B 的失败不是“猜得不准”，而是报告没有位置记录“调用者说 X、模块说 Y”，因此错猜与正确声明读数相同。
 
 ### 3.3 旧词表不得静默映射
 
@@ -315,7 +317,7 @@ implementation 至少要吸收下列全部判断，调用者才只需要“交�
 | 明确不支持 | **无**（应改用 `ScopeReductionClaim`，§4.7） | 缩项不兑现行为 |
 | `unchanged` | **仅** `no_difference` | 无差异 |
 
-违反此表 → `BEHAVIOR_CATEGORY_MISMATCH`，条目 open。**特别是**：任何非显式兼容的 `category` 都不得产出 `compat_mode_default_off` 记录——这正是原型的布尔旁路（[model.py:568](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L568)、[core.py:111](../.scratch/adr-005-coverage-demo/coverage_demo/core.py#L111)）在类型层的封堵：走别的类别拿不到兼容键。
+违反此表 → `BEHAVIOR_CATEGORY_MISMATCH`，条目 open。**特别是**：任何非显式兼容的 `category` 都不得产出 `compat_mode_default_off` 记录——这正是原型的布尔旁路（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L568`、`.scratch/adr-005-coverage-demo/coverage_demo/core.py#L111`）在类型层的封堵：走别的类别拿不到兼容键。
 
 ### 4.4 闭合条件
 
@@ -329,7 +331,7 @@ implementation 至少要吸收下列全部判断，调用者才只需要“交�
 
 五条缺一，**该单位未满足**，条目保持 open，并给出 `(code=BEHAVIOR_RECORD_MISSING 或其它适用 code, subject=条目)` 以及未满足单位的四元。
 
-**这正是 H1 的要点。** 若条目声明 `compliant_default` 的单位有三个 scenario（option 61 的 ①②③），只交 ① 时 ②③ 两个单位无匹配记录 → 条目仍 open；**不是**“有一个 `compliant_default` 记录就够了”。同理，若某单位声明 `surface = 服务端状态`，交一条 `surface = 线缆字节` 的记录不算匹配。**O。** 原型的证据缺口检查已对每个类别执行（[core.py:67-77](../.scratch/adr-005-coverage-demo/coverage_demo/core.py#L67-L77)）；本设计把它纳入“闭合条件”而不是事后附加。
+**这正是 H1 的要点。** 若条目声明 `compliant_default` 的单位有三个 scenario（option 61 的 ①②③），只交 ① 时 ②③ 两个单位无匹配记录 → 条目仍 open；**不是**“有一个 `compliant_default` 记录就够了”。同理，若某单位声明 `surface = 服务端状态`，交一条 `surface = 线缆字节` 的记录不算匹配。**O。** 原型的证据缺口检查已对每个类别执行（`.scratch/adr-005-coverage-demo/coverage_demo/core.py#L67-L77`）；本设计把它纳入“闭合条件”而不是事后附加。
 
 ### 4.5 兼容模式必须绑定四要素
 
@@ -342,7 +344,7 @@ implementation 至少要吸收下列全部判断，调用者才只需要“交�
 | 启用后的影响 | 开启后与本条默认行为的差异（逐项） | 影响不可评估 |
 | 恢复方式 | 关闭后回到默认路径的步骤与可观察结果 | 不可回退 |
 
-**O（缺陷来源）。** 原型用一个布尔 `keeps_compat_mode` 让任意类别声明额外兑现兼容键（[model.py:568](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L568)、[core.py:111](../.scratch/adr-005-coverage-demo/coverage_demo/core.py#L111)），而兼容类别本身另有 `default_off` 检查（[rules.py:516-543](../.scratch/adr-005-coverage-demo/coverage_demo/rules.py#L516-L543)）。**I。** 结果是同一个“默认关闭”有两个互不相干的门：走 category 时被检查，走布尔时被绕过。**D。** 本文用两处共同封堵：兼容绑定是记录的结构字段（本节），兼容键只能由显式兼容类别产出（§4.3）。
+**O（缺陷来源）。** 原型用一个布尔 `keeps_compat_mode` 让任意类别声明额外兑现兼容键（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L568`、`.scratch/adr-005-coverage-demo/coverage_demo/core.py#L111`），而兼容类别本身另有 `default_off` 检查（`.scratch/adr-005-coverage-demo/coverage_demo/rules.py#L516-L543`）。**I。** 结果是同一个“默认关闭”有两个互不相干的门：走 category 时被检查，走布尔时被绕过。**D。** 本文用两处共同封堵：兼容绑定是记录的结构字段（本节），兼容键只能由显式兼容类别产出（§4.3）。
 
 注意：`compat_binding` 的四要素可机械检查的是**存在性与形状**（例如“影响”非空、“默认关闭证据”含一条默认路径负例断言）；它们本身是否真实、是否覆盖了真实默认路径，仍属 §5.5 的不可证明范围。
 
@@ -361,7 +363,7 @@ implementation 至少要吸收下列全部判断，调用者才只需要“交�
 | `category` 与 `behavior_key` 不相容 | `BEHAVIOR_CATEGORY_MISMATCH` | 条目 open（§4.3） |
 | 必需键无匹配记录 | `BEHAVIOR_RECORD_MISSING` | 条目 open |
 
-**D。** 这些义务一律以 `(code, subject=requirement_key)` 出现；**不得**用默认值悄悄补齐（例如把空 `intent` 当“无特别意图”、把空 `observable_surface` 当“服务端状态”、把空 `expected_result` 当“按参考行为”）。原型的两个相关路径正是这种降级：迁移步骤里写“无观察面的条目降为意图”，以及以空字符串默认 `intent`（[model.py:564](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L564)）。本版取消这两处降级：**缺失即 open**，只有在评审明确记录“该条目不承诺可观察行为”并把它作为缩项处理时才可能离开分母（且需用户确认）。
+**D。** 这些义务一律以 `(code, subject=requirement_key)` 出现；**不得**用默认值悄悄补齐（例如把空 `intent` 当“无特别意图”、把空 `observable_surface` 当“服务端状态”、把空 `expected_result` 当“按参考行为”）。原型的两个相关路径正是这种降级：迁移步骤里写“无观察面的条目降为意图”，以及以空字符串默认 `intent`（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L564`）。本版取消这两处降级：**缺失即 open**，只有在评审明确记录“该条目不承诺可观察行为”并把它作为缩项处理时才可能离开分母（且需用户确认）。
 
 ### 4.7 缩项声明：`ScopeReductionClaim`（H5）
 
@@ -457,7 +459,7 @@ required_behaviors: [
 3. 派生结果**只**来自两份快照；`TransitionEvidence`、`Claims`、`CompositionPaths` 都不得影响它。
 4. **保守判定**：派生能看出“这些字段变了”，**不能**判断语义是变强还是变弱。因此规则是——任何 `statement_changed`、`anchors_changed`、`baseline_changed`、`required_behaviors_changed`，以及任何 `removed`/`kind_changed`/`paths_removed`，一律**按潜在缩分母处理**：需独立审查，**并且**需用户决定（`TransitionDecision`，§5.4）。宁可多要一次决定，也不得在语义强弱不可判时报告“无实质变化”。
 
-**O。** 原型已有可用的差异函数（[model.py:749-769](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L749-L769)），但它的结果可以被“构造时留空”覆盖（§2.1 的复现）。**D。** 本版把该函数提升为 interface 的唯一来源：没有 diff 输入槽，就不存在“留空”这条路径。
+**O。** 原型已有可用的差异函数（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L749-L769`），但它的结果可以被“构造时留空”覆盖（§2.1 的复现）。**D。** 本版把该函数提升为 interface 的唯一来源：没有 diff 输入槽，就不存在“留空”这条路径。
 
 **为什么保留“历史真实性无法证明”。** 派生只保证“给定这两份快照，差异是这一组”。它不能保证：
 
@@ -513,7 +515,7 @@ required_behaviors: [
 
 ### 5.5 机械层不能证明什么
 
-**O（沿用原型自述的七条，[README:73-95](../.scratch/adr-005-coverage-demo/README.md#L73-L95)）加本文补充：**
+**O（沿用原型自述的七条，`.scratch/adr-005-coverage-demo/README.md#L73-L95`）加本文补充：**
 
 1. 摘要不证明作者：写快照的人同时写摘要，它抓意外漂移与事后编辑，不抓“编辑后重算”。
 2. 审查署名是指针不是证明：只能查“不同名字 + 覆盖指定摘要与派生差异”。
@@ -532,7 +534,7 @@ required_behaviors: [
 
 **D。** U 与活动 unknowns 属于**证据轴**，规则三条：不缩分母、不产生 verified 覆盖、不因处于某类别内而被特殊对待。
 
-**O。** 原型早期版本只在“规范修正”分支里处理 U，导致 U 与 S 行为相同（[README:105](../.scratch/adr-005-coverage-demo/README.md#L105) 的 round-1 记录）；第二轮修复为对每个类别都计算证据缺口（[core.py:67-77](../.scratch/adr-005-coverage-demo/coverage_demo/core.py#L67-L77)）。
+**O。** 原型早期版本只在“规范修正”分支里处理 U，导致 U 与 S 行为相同（`.scratch/adr-005-coverage-demo/README.md#L105` 的 round-1 记录）；第二轮修复为对每个类别都计算证据缺口（`.scratch/adr-005-coverage-demo/coverage_demo/core.py#L67-L77`）。
 
 **D（U 的边界，修正一条常见误读）。** “存在 U”与“存在未决项”不是同一件事，必须分清三轴：
 
@@ -556,23 +558,23 @@ required_behaviors: [
 2. **派生变更**：由 module 从 `CorpusVersion` 计算出的 `added`/`removed`/`kind_changed`/`required_behaviors_changed`/`statement_changed`/`anchors_changed`/`baseline_changed`/`paths_added`/`paths_removed`，以及派生差异摘要与“是否按潜在缩分母处理”的标记（§5.3）；`required_behaviors_changed` 按**四元单位集合**比较，因此“同一键少一个场景”可见；`Genesis` 时记录“起点”标记而非空变更。
 3. **义务**：§2.5 表中列给本节的全部 code。
 
-**O。** 原型的 `CorpusReport` 已经把这层结构写好（版本、声明与计算摘要、来源锚点、是否匹配、变更；[model.py:772-781](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L772-L781)），变更义务集中在 `transition_obligations`（[model.py:783-835](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L783-L835)）。差别只在**变更从哪来**：本版从两份快照派生（§5.3）。
+**O。** 原型的 `CorpusReport` 已经把这层结构写好（版本、声明与计算摘要、来源锚点、是否匹配、变更；`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L772-L781`），变更义务集中在 `transition_obligations`（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L783-L835`）。差别只在**变更从哪来**：本版从两份快照派生（§5.3）。
 
 ### 6.2 Scope（分母闭合）
 
-回答：哪些条目还在分母、哪些被授权缩掉、每条阻塞条件的具名主体是什么。字段：分母、已缩项、open 条目、open 路径、义务列表（[model.py:587-602](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L587-L602)）。
+回答：哪些条目还在分母、哪些被授权缩掉、每条阻塞条件的具名主体是什么。字段：分母、已缩项、open 条目、open 路径、义务列表（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L587-L602`）。
 
-**O。** 原型在该对象上还留了一个 `released` 属性（[model.py:605-610](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L605-L610)），尽管顶层报告没有同名字段、测试只断言顶层（[test_slice9:72-80](../.scratch/adr-005-coverage-demo/tests/test_slice9_process_report.py#L72-L80)）。**D。** 本文的 interface 不携带 `released`/`granted` 任一名字；这是原型残留，不进入设计（登记于 §11 第 7 项）。
+**O。** 原型在该对象上还留了一个 `released` 属性（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L605-L610`），尽管顶层报告没有同名字段、测试只断言顶层（`.scratch/adr-005-coverage-demo/tests/test_slice9_process_report.py#L72-L80`）。**D。** 本文的 interface 不携带 `released`/`granted` 任一名字；这是原型残留，不进入设计（登记于 §11 第 7 项）。
 
 ### 6.3 Evidence（证据轴）
 
-回答：每个条目当前是“未验证 / 仅源码 / 报文观察 / 冲突”。四态不合并为布尔，也不与设计闭合混用（[model.py:571-583](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L571-L583)）。
+回答：每个条目当前是“未验证 / 仅源码 / 报文观察 / 冲突”。四态不合并为布尔，也不与设计闭合混用（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L571-L583`）。
 
 **D。** 状态是**当前证据**，不是条目质量评级：`wire_observed` 只表示“在该构建、该合成报文上观察到”，不外推到真实固件（[验收:186](./acceptance.md#L186)、[:188](./acceptance.md#L188)）。本节只报状态；其闭合效果以 `EVIDENCE_GAP_NO_DISCHARGE` 出现在 Scope。
 
 ### 6.4 Composition（组合路径）
 
-回答：必需路径哪些已提交、哪些缺失、哪些提交了但缺要素。与条目开闭分开报告（[model.py:838-849](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L838-L849)）。
+回答：必需路径哪些已提交、哪些缺失、哪些提交了但缺要素。与条目开闭分开报告（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L838-L849`）。
 
 ### 6.5 义务 code 与归属（完整清单）
 
@@ -615,7 +617,7 @@ required_behaviors: [
 
 ### 6.6 为什么不给一个总判定
 
-**D。** 四节可以同时出现“组合闭合、scope 未闭合、证据未验证、变更已审查”。合成一个布尔必然丢失其中一项；而只要这个布尔被命名成 `released`/`granted`，它就会被当成覆盖正确性的证明——两轮非作者验证正是这样推翻早期版本的（[README:97-127](../.scratch/adr-005-coverage-demo/README.md#L97-L127)、[RESULT:86-97](../.scratch/adr-005-coverage-demo/RESULT.md#L86-L97)）。
+**D。** 四节可以同时出现“组合闭合、scope 未闭合、证据未验证、变更已审查”。合成一个布尔必然丢失其中一项；而只要这个布尔被命名成 `released`/`granted`，它就会被当成覆盖正确性的证明——两轮非作者验证正是这样推翻早期版本的（`.scratch/adr-005-coverage-demo/README.md#L97-L127`、`.scratch/adr-005-coverage-demo/RESULT.md#L86-L97`）。
 
 ---
 
@@ -623,9 +625,9 @@ required_behaviors: [
 
 ### 7.1 五要素
 
-**D。** 每条组合路径必须有：**生产者、消费者、交付的含义、失败如何传播、可观察结果如何合并**。缺一项即该路径不闭合。这五要素来自 [ADR-005:13](./adr/0005-references-as-requirements-not-templates.md#L13) 与 [模型关系:77-114](./model-map.md#L77-L114)，原型把它实现为逐要素检查（[model.py:396-414](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L396-L414)）。
+**D。** 每条组合路径必须有：**生产者、消费者、交付的含义、失败如何传播、可观察结果如何合并**。缺一项即该路径不闭合。这五要素来自 [ADR-005:13](./adr/0005-references-as-requirements-not-templates.md#L13) 与 [模型关系:77-114](./model-map.md#L77-L114)，原型把它实现为逐要素检查（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L396-L414`）。
 
-**O。** “只写生产者、消费者”是最容易通过评审的形态，因为它读起来像架构图；缺失败传播与结果合并时，路径无法验收。原型的丢弃实验对五个要素逐一断言（[run_demo.py:169-183](../.scratch/adr-005-coverage-demo/tools/run_demo.py#L169-L183)：五要素逐个丢弃，任一缺失即 `COMBINATION_PATH_INCOMPLETE`）。
+**O。** “只写生产者、消费者”是最容易通过评审的形态，因为它读起来像架构图；缺失败传播与结果合并时，路径无法验收。原型的丢弃实验对五个要素逐一断言（`.scratch/adr-005-coverage-demo/tools/run_demo.py#L169-L183`：五要素逐个丢弃，任一缺失即 `COMBINATION_PATH_INCOMPLETE`）。
 
 **D。** 路径也有自己的履约问题，但**不用布尔**表达：路径的“已提交”由是否提供五要素决定；缺路径是 `COMBINATION_PATH_MISSING`。
 一条路径的“某要素是否真的在实现中存在”属于证据轴，不由本设计担保。
@@ -743,14 +745,14 @@ required_behaviors: [ { new_capability, new_capability, unregistered-suboption, 
 
 ### 8.3 缺用户确认的缩项：`bridge-interface`
 
-**O。** [矩阵:168](./capability-matrix.md#L168) 把 `bridge-interface` 列在“仍待用户确认”档：缩减可观察能力，确认前不计入已覆盖、也不计入缺口豁免。**O。** 原型把它建成 kind=缩项候选、category=明确不支持、理由“forges the ingress interface identity”，授权为空（[fixtures.py:180-200](../.scratch/adr-005-coverage-demo/coverage_demo/fixtures.py#L180-L200)）。
+**O。** [矩阵:168](./capability-matrix.md#L168) 把 `bridge-interface` 列在“仍待用户确认”档：缩减可观察能力，确认前不计入已覆盖、也不计入缺口豁免。**O。** 原型把它建成 kind=缩项候选、category=明确不支持、理由“forges the ingress interface identity”，授权为空（`.scratch/adr-005-coverage-demo/coverage_demo/fixtures.py#L180-L200`）。
 
 | 步骤 | 内容 |
 | --- | --- |
 | 声明形状 | 一条 `ScopeReductionClaim`（§4.7）：`requirement_key=dhcp4.bridge_interface`、`intent`、`category=explicit_unsupported`、`reason`（forges the ingress interface identity）、`evidence`、`authorization=None`、`decision_id` 尚未产生 |
 | **不带**的字段 | 不带 `behavior_key`/`mode`/`scenario`/`observable_surface`/`expected_result`（缩项不兑现行为，§4.7）；带这些字段反而会被判错形状 |
-| 报告 | 条目**仍在分母**，`open=['dhcp4.bridge_interface']`，义务 `SCOPE_REDUCTION_UNAUTHORIZED`，证据状态与设计闭合分列（[README:145-159](../.scratch/adr-005-coverage-demo/README.md#L145-L159)） |
-| 正确的“关闭”条件 | 同一 key 的缩项记录 + 落于可观察事实的理由 + **覆盖该删除的 `TransitionDecision`**（其 `decision_id` 被缩项记录引用）；证据级别的授权不能替代（[README:62-64](../.scratch/adr-005-coverage-demo/README.md#L62-L64)） |
+| 报告 | 条目**仍在分母**，`open=['dhcp4.bridge_interface']`，义务 `SCOPE_REDUCTION_UNAUTHORIZED`，证据状态与设计闭合分列（`.scratch/adr-005-coverage-demo/README.md#L145-L159`） |
+| 正确的“关闭”条件 | 同一 key 的缩项记录 + 落于可观察事实的理由 + **覆盖该删除的 `TransitionDecision`**（其 `decision_id` 被缩项记录引用）；证据级别的授权不能替代（`.scratch/adr-005-coverage-demo/README.md#L62-L64`） |
 | 与版本的关系 | 缩项一旦生效就是一次**缩分母**：派生差异会显示该条目被删除（`removed`）。此时需要**两件事**：①一条覆盖本次派生的 `TransitionDecision`；②该条目的 `ScopeReductionClaim`，其 `authorization.decision_id` 引用①。两者由同一个 `decision_id` 关联 |
 | 需要缩项记录吗 | **是**——因为这是**实际删除**目标条目（`removed` 非空）。这是"只有实际删除才要求缩项"规则的那一支（§5.4） |
 | 反例（必须失败） | 用一个“已审查”的署名冒充缩项授权 → 授权非传递；把缩项写成“参考没有 → 不需要” → 拒绝（[需求:61](./requirements.md#L61)）；用 `BehaviorFulfillment` 表达同一缩项 → `BEHAVIOR_CATEGORY_MISMATCH`（§4.3、§4.7） |
@@ -805,14 +807,14 @@ required_behaviors: [ { new_capability, new_capability, unregistered-suboption, 
 
 | 维度 | A：增量三输入槽 | B：全量快照 + 自动分类 + 发布判定 | C：本文（版本对 + 兑现记录 + 四节报告） |
 | --- | --- | --- | --- |
-| interface | `submit(key, category, evidence) -> Verdict`、`coverage(pin, expected_keys)`（[engine_a.py:37-139](../.scratch/adr-005-coverage-demo/coverage_demo/engine_a.py#L37-L139)） | `CorpusGate.adjudicate(corpus, paths) -> GateReport`，含 `granted`（[engine_b.py:103](../.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L103)、[:282](../.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L282)） | `adjudicate(CorpusVersion, Claims, CompositionPaths, TransitionEvidence) -> 四节报告`（§2.1） |
+| interface | `submit(key, category, evidence) -> Verdict`、`coverage(pin, expected_keys)`（`.scratch/adr-005-coverage-demo/coverage_demo/engine_a.py#L37-L139`） | `CorpusGate.adjudicate(corpus, paths) -> GateReport`，含 `granted`（`.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L103`、`.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L282`） | `adjudicate(CorpusVersion, Claims, CompositionPaths, TransitionEvidence) -> 四节报告`（§2.1） |
 | 输入槽 | 显式：参考锚点、规范条款、授权，各占一槽 | 全量语料 + 路径；类别可缺席 | 版本对（两快照或 Genesis）+ 结构化兑现记录 + 路径 + 仅审查/确认 |
 | 变更从哪来 | 无版本概念 | 语料自带，未派生 | **module 从两份快照派生**；调用者无 diff 槽（§5.3） |
-| 类别权威 | 调用者声明，模块只检查该类别义务 | 模块按证据形状推断（[engine_b.py:48-63](../.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L48-L63)） | 调用者声明；推断仅作建议且不授权（§3.2） |
+| 类别权威 | 调用者声明，模块只检查该类别义务 | 模块按证据形状推断（`.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L48-L63`） | 调用者声明；推断仅作建议且不授权（§3.2） |
 | 行为兑现 | 单条声明 + 可选布尔 | 语料内声明 | 结构化 `BehaviorFulfillment`，同键合并/冲突规则显式（§4） |
 | 分母 | 无固定分母，靠调用者提交的集合与 `expected_keys` 补 | 有全量语料，但无人守“语料完整性” | 固定分母 + 摘要 + 锚点 + 派生变更审查 + 缩项确认 |
 | scope 与 evidence | 混在 `coverage()` 的 gap 分桶里 | 混在一个 `granted` 里 | 两轴分离（§6.2/§6.3） |
-| 组合路径闭合 | 无（round 1 撤回“两个设计都有路径闭合”，[README:106](../.scratch/adr-005-coverage-demo/README.md#L106)） | 有路径检查，但可被“不提交”绕过 | 必需路径集合 + 五要素逐项 |
+| 组合路径闭合 | 无（round 1 撤回“两个设计都有路径闭合”，`.scratch/adr-005-coverage-demo/README.md#L106`） | 有路径检查，但可被“不提交”绕过 | 必需路径集合 + 五要素逐项 |
 | U 的处理 | 只在某分支处理（round 1 撤回“U 在 A 中分离”） | 未作为独立轴 | 每类别都算缺口、不缩分母，且区分三轴（§5.6） |
 | 失败模式 | 增量状态成为隐含全局；单条通过不代表集合闭合 | 错猜与正确声明读数相同；`granted` 被当成正确性证明 | 仍不能证明分母完整、兑现内容为真、历史真实、审查真实（§5.5） |
 | 可依赖的结论 | 三输入槽与“观察面”思路被吸收进 C 的记录结构 | 全量快照与组合闭合被吸收 | 采用 |
@@ -820,13 +822,13 @@ required_behaviors: [ { new_capability, new_capability, unregistered-suboption, 
 **被否决的方案（连同理由）：**
 
 1. **自动分类**（B 的核心）：报告没有“声明 vs 推断”的位置，错误猜测不可审计；实测中未声明类别时 B 自行推断并输出 `granted=True`。
-2. **`ReleaseGrant`/单一发布判定**：两轮非作者验证推翻了早期版本的发布结论；只要名字是“授予”，它就会被当作覆盖正确性证明（[RESULT:69-84](../.scratch/adr-005-coverage-demo/RESULT.md#L69-L84)）。
+2. **`ReleaseGrant`/单一发布判定**：两轮非作者验证推翻了早期版本的发布结论；只要名字是“授予”，它就会被当作覆盖正确性证明（`.scratch/adr-005-coverage-demo/RESULT.md#L69-L84`）。
 3. **让调用者提供 diff**（含“把 transition 内嵌快照并给默认值”）：实测可造出“删条目 + 重算摘要 + 空 diff”而不触发变更义务（§2.1）。改为派生后此路径消失。
-4. **用布尔表达行为兑现**（含 `keeps_compat_mode`）：实测可让一条声明额外兑现兼容键而无默认关闭证据（[model.py:568](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L568)、[core.py:111](../.scratch/adr-005-coverage-demo/coverage_demo/core.py#L111)）。
+4. **用布尔表达行为兑现**（含 `keeps_compat_mode`）：实测可让一条声明额外兑现兼容键而无默认关闭证据（`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L568`、`.scratch/adr-005-coverage-demo/coverage_demo/core.py#L111`）。
 5. **把 U 当缩项的许可证**：等同于用“还没查”缩小目标，直接违反 [需求:46](./requirements.md#L46)。
 6. **把组合路径当可选装饰**：路径是 ADR-005 对“有机结合”的唯一可验收落点（[ADR-005:13](./adr/0005-references-as-requirements-not-templates.md#L13)）。
 7. **把裁决做成运行时服务**：引入全局状态与运行期依赖，把设计判断伪装成可观测性。
-8. **用测试数量/变异数量当完备性论证**：53/53 只说明“这 53 个变异被抓到”（[RESULT:94-96](../.scratch/adr-005-coverage-demo/RESULT.md#L94-L96)），不是攻击面完备。
+8. **用测试数量/变异数量当完备性论证**：53/53 只说明“这 53 个变异被抓到”（`.scratch/adr-005-coverage-demo/RESULT.md#L94-L96`），不是攻击面完备。
 
 ---
 
@@ -839,7 +841,7 @@ required_behaviors: [ { new_capability, new_capability, unregistered-suboption, 
 | M0 | 冻结词表：五层差异轴（§3.1）、四节报告与 code 表（§6.5）、五要素（§7.1）、四类观察面（§7.3）、记录九字段 + 兼容绑定（§4.1） | 本文 + [GLOSSARY](../GLOSSARY.md) 新词条 | 评审确认无新增术语冲突 | 可逆（只改文档） |
 | M1a | **先隔离修正**：把既有材料里“一条登记承载多种类别”的条目先按类别拆开并核对各自举证（典型：保留 option 的旧口径，§11 第 9 项），此阶段**不建分母、不推进版本** | 修正前的差异清单 | 每条登记只有一个类别，且该类别举证可独立成立 | 可逆 |
 | M1b | 建快照 v1：把已逐条修正的条目按固定 ID 收进分母，写 revision、参考 SHA、来源锚点、摘要；显式声明 `Genesis`、写明 `author` 并取得基线审查 | 快照 v1 + 基线审查 | 报告无 `AUTHOR_MISSING`/`GENESIS_REVIEW_MISSING`，每条能追到矩阵行与验收条目 | **不可逆点**：v1 一经作为起点被审查，后续版本都以它为 `previous` |
-| M2 | **仅用于首版之后**：后续版本推进中发现新的 bundled 条目时，按类别拆成可举证的多条，module 派生差异，取得独立审查与用户确认。首版内的拆分一律在 M1a 完成，不走本步 | 后续快照 + 派生变更记录 | 报告显示派生差异已审查、确认的变更集合与派生集合相等（对照原型 v1→v2 的做法，[fixtures.py:913-969](../.scratch/adr-005-coverage-demo/coverage_demo/fixtures.py#L913-L969)） | **不可逆点**：拆分改变分母，回退需要新的变更记录 |
+| M2 | **仅用于首版之后**：后续版本推进中发现新的 bundled 条目时，按类别拆成可举证的多条，module 派生差异，取得独立审查与用户确认。首版内的拆分一律在 M1a 完成，不走本步 | 后续快照 + 派生变更记录 | 报告显示派生差异已审查、确认的变更集合与派生集合相等（对照原型 v1→v2 的做法，`.scratch/adr-005-coverage-demo/coverage_demo/fixtures.py#L913-L969`） | **不可逆点**：拆分改变分母，回退需要新的变更记录 |
 | M3 | 为每个条目补齐兑现记录：scenario、behavior_key/mode、intent、category 或 unchanged、observable_surface、expected_result、evidence；互补测试向量用不同 scenario 分别提交；缺字段的条目保持 open | 记录集 | 无 `INTENT_MISSING`/`SCENARIO_MISSING`/`OBSERVABLE_SURFACE_MISSING`/`EXPECTED_RESULT_MISSING`/`MODE_MISMATCH`/`BEHAVIOR_CATEGORY_MISMATCH`/`CONFLICTING_BEHAVIOR_RECORDS`；U 条目状态为 unverified/conflicted | 可逆 |
 | M4 | 声明四条组合路径的五要素；把路径集合写进快照 | 路径集 | 无 `COMBINATION_PATH_INCOMPLETE`、无 `COMBINATION_PATH_MISSING` | 可逆 |
 | M5 | 对每条 `compat_mode_default_off` 记录补齐四要素绑定（适用范围/默认关闭证据/影响/恢复） | 兼容绑定 | 无 `COMPAT_BINDING_INCOMPLETE`；默认路径负例可指认 | 可逆 |
@@ -864,7 +866,7 @@ required_behaviors: [ { new_capability, new_capability, unregistered-suboption, 
 | 4 | [独立审计:71](./research/dnsmasq-integration-audit.md#L71) | 称 ROADMAP R1.1 ⑤ 与 design-evolution「必须保留的张力」段“仍写 P/U、未裁定” | 实测两处均已写“已裁定均纳入”（[ROADMAP:144](../ROADMAP.md#L144)、[设计演进:205](./design-evolution.md#L205)），且全仓检索无该“未裁定”措辞 | 该条注记已过期，由 owner 收回；本文不据此判断范围 |
 | 5 | [需求:56-61](./requirements.md#L56-L61)、[DHCP 总账:27-37](./research/dnsmasq-dhcp-surface.md#L27-L37)、[DNS 设计:223-230](./models/dns/design.md#L223-L230) | 四类差异、五值取用判据、导入四类三套词表并存 | 同一差异可能被记到不同轴；“照搬语义/需转换/有意差异”有被当类别使用的风险 | 本文固定差异轴与导入轴的分工（§3.3）；不删除既有表 |
 | 6 | [模型关系:77-114](./model-map.md#L77-L114)、[矩阵](./capability-matrix.md) | 声明四条组合路径，但没有版本化“必需路径集合”，矩阵无路径 ID | 路径可以“不提交”而不被发现 | 路径名沿用模型关系标题，随快照版本化；不新增能力 ID |
-| 7 | [model.py:605-610](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L605-L610)、[engine_b.py:69](../.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L69)、[model.py:629](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L629) 与 [:861](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L861)、[:517](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L517)、[:568](../.scratch/adr-005-coverage-demo/coverage_demo/model.py#L568) | 残留 `ScopeClosure.released`、legacy `GateReport.granted`、两个同名 `AdjudicationReport` 定义（后者遮蔽前者）、变更内嵌于快照、布尔 `keeps_compat_mode` | 与“无 released/granted”“变更由派生得出”“行为兑现结构化”不一致 | 本文 interface 不携带这些名字、内嵌槽与布尔；原型不在本次修改范围 |
+| 7 | `.scratch/adr-005-coverage-demo/coverage_demo/model.py#L605-L610`、`.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L69`、`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L629` 与 `.scratch/adr-005-coverage-demo/coverage_demo/model.py#L861`、`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L517`、`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L568` | 残留 `ScopeClosure.released`、legacy `GateReport.granted`、两个同名 `AdjudicationReport` 定义（后者遮蔽前者）、变更内嵌于快照、布尔 `keeps_compat_mode` | 与“无 released/granted”“变更由派生得出”“行为兑现结构化”不一致 | 本文 interface 不携带这些名字、内嵌槽与布尔；原型不在本次修改范围 |
 | 8 | [研究:3](./research/adr-005-primary-source-evidence.md#L3) vs [矩阵:5](./capability-matrix.md#L5) | 两套证据标记（F/D/U 与 S/I/D/U/N/W），字母 D 与 U 含义不同 | 混用会误读强度 | 引用必须写明用哪套（§0.1） |
 | 9 | [需求:58](./requirements.md#L58)、[验收:153](./acceptance.md#L153) | 两处把“服务端保留 option 静默跳过”作为**单条规范修正**的范例，并要求 Loimi 改为“配置期统一显式拒绝” | 与[研究:163-168](./research/adr-005-primary-source-evidence.md#L163-L168) 冲突：该项必须拆成四类——表 3 明文禁（55/57/0/255，合规）、服务器合成（58/59/81，校验属新增语义）、表 3 允许但 Loimi 选禁配（52，属设计选择，不得引条款）、配置层偶然不一致（属新增语义）；把整项当一条规范修正会反向制造偏离 | 由两份文件 owner 按四类改写；在 M1a 阶段先隔离修正，再建分母（§10） |
 | 10 | [研究:102](./research/adr-005-primary-source-evidence.md#L102)、[研究:361-365](./research/adr-005-primary-source-evidence.md#L361-L365) | 研究已把“未知子选项诊断”写成**可选**、把末包判据写成**已明确的块层判据**，仅旧的数据报字节数解释保留冲突 | 上一版设计把诊断升格为义务、把块层判据写成待用户 U，与来源不符 | 已在 §8.2 与 §8.5 改正；此处保留登记以便复查 |
@@ -879,10 +881,10 @@ required_behaviors: [ { new_capability, new_capability, unregistered-suboption, 
 
 | 测试类 | 必须能失败的输入 | 依据 |
 | --- | --- | --- |
-| 类别准入 | 规范偏离条目被声明为新增语义；无类别声明 | [README:52-54](../.scratch/adr-005-coverage-demo/README.md#L52-L54) |
-| 兼容捷径 | 只用 compat 记录关闭规范偏离 | F1（[README:112](../.scratch/adr-005-coverage-demo/README.md#L112)）；行为键定义见 [README:55-58](../.scratch/adr-005-coverage-demo/README.md#L55-L58) |
-| 兼容绑定 | compat 记录缺适用范围/默认关闭证据/影响/恢复任一项 | §4.5；对照 [rules.py:516-543](../.scratch/adr-005-coverage-demo/coverage_demo/rules.py#L516-L543) |
-| 证据缺口 | level=U 或带 unknowns 仍尝试闭合 | F2（[README:113](../.scratch/adr-005-coverage-demo/README.md#L113)） |
+| 类别准入 | 规范偏离条目被声明为新增语义；无类别声明 | `.scratch/adr-005-coverage-demo/README.md#L52-L54` |
+| 兼容捷径 | 只用 compat 记录关闭规范偏离 | F1（`.scratch/adr-005-coverage-demo/README.md#L112`）；行为键定义见 `.scratch/adr-005-coverage-demo/README.md#L55-L58` |
+| 兼容绑定 | compat 记录缺适用范围/默认关闭证据/影响/恢复任一项 | §4.5；对照 `.scratch/adr-005-coverage-demo/coverage_demo/rules.py#L516-L543` |
+| 证据缺口 | level=U 或带 unknowns 仍尝试闭合 | F2（`.scratch/adr-005-coverage-demo/README.md#L113`） |
 | 结构必需字段 | 空 `intent`、空 `scenario`、空 `observable_surface`、空 `expected_result` 仍尝试闭合 | §4.6 |
 | 交叉约束 | 用规范修正类别产出 `compat_mode_default_off` 记录；用缩项类别产出任何行为键 | §4.3 |
 | 记录冲突 | 同分组键给出互斥 `expected_result` / `category` / `intent` / `compat_binding` | §4.2 |
@@ -890,18 +892,18 @@ required_behaviors: [ { new_capability, new_capability, unregistered-suboption, 
 | 证据合并 | 一条 W 级证据与一条 U 级证据合并后按 W 记 | §4.2（取最坏） |
 | 缩项形状 | 用 `BehaviorFulfillment` 表达缩项；用 `ScopeReductionClaim` 兑现行为键；缩项记录携带 `behavior_key`/`compat_binding` | §4.7 |
 | 必需单位 | 条目声明三个场景但只交一个（option 61 反例 A）；把两个场景写成同一 scenario；快照内声明重复四元 | §5.1、§4.4 |
-| 变更派生 | 删条目 + 重算摘要 + 声明“无变更”；改 kind；改 statement；换锚点；换基线；删路径；**`required_behaviors` 少一个 scenario** | §2.1 的复现、§5.1 与 [RESULT:45-52](../.scratch/adr-005-coverage-demo/RESULT.md#L45-L52) |
+| 变更派生 | 删条目 + 重算摘要 + 声明“无变更”；改 kind；改 statement；换锚点；换基线；删路径；**`required_behaviors` 少一个 scenario** | §2.1 的复现、§5.1 与 `.scratch/adr-005-coverage-demo/RESULT.md#L45-L52` |
 | 作者与自审 | 缺 `author`；`reviewer` 与 `current.author` 同名 | §2.1、§5.4 |
 | 起点与缺前版 | 无前版且未声明 Genesis；声明 Genesis 但无基线审查 | §5.3 |
-| 审查绑定 | 审查只覆盖当前摘要、不覆盖派生差异或前版；伪造摘要 | F3（[README:114](../.scratch/adr-005-coverage-demo/README.md#L114)） |
+| 审查绑定 | 审查只覆盖当前摘要、不覆盖派生差异或前版；伪造摘要 | F3（`.scratch/adr-005-coverage-demo/README.md#L114`） |
 | 决定绑定 | 决定单的三方摘要不符；七个变更集合少一项；同一输入内两个同 `decision_id`；`Genesis` 却要求决定 | §5.4 |
 | 决定与缩项分工 | `removed` 非空但只给决定、不给缩项（反例）；非删变化却伪造缩项（反例）；缩项引用的决定变更集合与派生不等（反例）；正例：非删保守变化只给决定即可 | §5.4、§8.3 |
-| 空断言 | 不提交路径却断言某类别被拒 | F4（[README:115](../.scratch/adr-005-coverage-demo/README.md#L115)） |
+| 空断言 | 不提交路径却断言某类别被拒 | F4（`.scratch/adr-005-coverage-demo/README.md#L115`） |
 | 组合 | 逐要素丢弃 | §8.4 |
 | 类别举证余项 | 缺条款（`MISSING_NORM_CITATION`）、缺参考位置（`MISSING_REFERENCE_ANCHOR`）、缺可观察差异（`MISSING_OBSERVABLE_DIFF`）、捆绑多类别（`SUBCLAIM_MISSING`）、行为键未满足（`BEHAVIOR_KEY_UNSATISFIED`）、缩项落在非缩项候选条目（`SCOPED_REQUIREMENT_MUST_BE_UNSUPPORTED`） | §1.2 步 10、§3.1、§4.4 |
 | 义务归属 | 同一 code 出现在两节；表外 code | §6.5 |
 
-**O。** 原型当前：142 个 unittest、精确报告校验脚本、53 个变异全部被抓（[RESULT:13-18](../.scratch/adr-005-coverage-demo/RESULT.md#L13-L18)）。**D。** 这些数字只作“这组测试能失败”的证据，不作完备性论证（§9 被否决方案 8）；本版新增的记录形状与派生变更还需各自的正负控制。
+**O。** 原型当前：142 个 unittest、精确报告校验脚本、53 个变异全部被抓（`.scratch/adr-005-coverage-demo/RESULT.md#L13-L18`）。**D。** 这些数字只作“这组测试能失败”的证据，不作完备性论证（§9 被否决方案 8）；本版新增的记录形状与派生变更还需各自的正负控制。
 
 ### 12.2 语义层（只能人审）
 
@@ -949,7 +951,7 @@ required_behaviors: [ { new_capability, new_capability, unregistered-suboption, 
 
 ### 13.3 demo 的限制
 
-**O。** 原型位于 `.scratch/`，而 `.scratch/` 被 [.gitignore:34](../.gitignore#L34) 忽略：它是可本地复跑的过程原型，不是仓库资产。其结论只能作为“这组检查能失败”的证据；它不实现任何 DHCP/DNS/TFTP 行为（[README:3-4](../.scratch/adr-005-coverage-demo/README.md#L3-L4)），也不校验覆盖声明为真，且本版所指出的 B1/B2 缺陷仍留在原型中（§11 第 7 项）。
+**O。** 原型位于 `.scratch/`，而 `.scratch/` 被 [.gitignore:37](../.gitignore#L37) 忽略：它是可本地复跑的过程原型，不是仓库资产。其结论只能作为“这组检查能失败”的证据；它不实现任何 DHCP/DNS/TFTP 行为（`.scratch/adr-005-coverage-demo/README.md#L3-L4`），也不校验覆盖声明为真，且本版所指出的 B1/B2 缺陷仍留在原型中（§11 第 7 项）。
 
 ---
 

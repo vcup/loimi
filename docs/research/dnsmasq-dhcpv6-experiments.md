@@ -3,12 +3,12 @@
 > **迁移说明。** 本文件由 `.scratch/dhcpv6-experiment/RECORD.md` 迁入 `docs/research/`，
 > 迁移只改**证据锚定与路径**：结论、限定与两处"初版错误"更正一律保留原文。
 > 被测二进制的构建方式由"把只读 checkout 复制成可变副本再编译"改为
-> [`harness/dnsmasq/build-dnsmasq.sh`](</home/vcup/projects/loimi/harness/dnsmasq/build-dnsmasq.sh>)
+> [`harness/dnsmasq/build-dnsmasq.sh`](<../../harness/dnsmasq/build-dnsmasq.sh>)
 > 的**树外构建**（`--profile minimal`），产物仍在 `/tmp` 下的可丢弃目录，
-> 脚本迁入 [`harness/dnsmasq/cases/dhcpv6/`](</home/vcup/projects/loimi/harness/dnsmasq/cases/dhcpv6>)。
+> 脚本迁入 [`harness/dnsmasq/cases/dhcpv6/`](<../../harness/dnsmasq/cases/dhcpv6>)。
 > 迁移后复跑得到的哈希与迁移前一致（`minimal` =
 > `49008f26e0e169f9e483347303fab635cbfc220d903cf6ae4e29c777327c0b49`，497904 字节）。
-> 证据边界见 [`harness/dnsmasq/README.md`](</home/vcup/projects/loimi/harness/dnsmasq/README.md>)。
+> 证据边界见 [`harness/dnsmasq/README.md`](<../../harness/dnsmasq/README.md>)。
 
 状态：本轮实验事实记录。测量日期 2026-11-25 UTC。所有结论仅来自本目录脚本的**实际报文**；
 `dnsmasq --test` 的结果一律标注为“语法检查”，不作为报文证据。
@@ -47,7 +47,7 @@ Python 仅用标准库（无 scapy、无 pip 包）。
 | 路径 | 用途 | 重建方式 |
 | --- | --- | --- |
 | `/home/vcup/projects/dnsmasq` | **只读**源码 checkout，`cf08eeee12b0f76a1259736c7795bfae82e08d2c` | 参考项目，不修改；树外构建的源码 |
-| `/tmp/dmsq-build-min/dnsmasq` | 被测二进制（`build-dnsmasq.sh --profile minimal` 的产物，`${DMSQ_BUILD_MIN}` 可覆盖） | [`00-setup-dnsmasq.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/dhcpv6/00-setup-dnsmasq.sh>) |
+| `/tmp/dmsq-build-min/dnsmasq` | 被测二进制（`build-dnsmasq.sh --profile minimal` 的产物，`${DMSQ_BUILD_MIN}` 可覆盖） | [`00-setup-dnsmasq.sh`](<../../harness/dnsmasq/cases/dhcpv6/00-setup-dnsmasq.sh>) |
 | `${OUT}/work/` | 运行期 conf / leases / dnsmasq 日志（`OUT` 默认 `/tmp/loimi-dnsmasq-cases/<UTC 时间戳>-v6-*`） | 各脚本自动生成 |
 
 产物目录是 **tmpfs**：容器重建会清空，因此每次运行前需重跑 `00-setup-dnsmasq.sh`。

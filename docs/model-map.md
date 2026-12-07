@@ -86,7 +86,7 @@
 - 消费者：资源协调消费启动协调提交的 listener/租约/启动资料资源需求，在 `prepare` 阶段裁决 67/4011/69 端口与接口独占；启动协调消费资源协调返回的占用结果，决定应答能否构造、能否本地发送。
 - 交付的含义：`decide` 只产生计划，`prepare/reconcile` 才产生实际 socket/listener/租约 owner；一次 DHCP 应答与一份启动资料是两个交付单位，分别报告。
 - 失败传播：资源协调的 `reconcile` 失败（端口被外部占用、4011 安装失败）不得回写为“DHCP ACK 已发送”或“启动资料已交付”；启动协调把占用失败映射为 `Reject`/带原因的计划失败，保留输入、作用域、revision 与恢复动作，不冒充客户端已取得资料。
-- 合并：同一 `(namespace, 接口存在期, 地址族, 角色)` 只保留一个地址分配 owner；ProxyDHCP 可并存但声明不分配租约；两个地址分配者共用 server identifier 且池不相交时同 xid 出现 NAK+ACK 必须产生显式冲突诊断，不得静默择一（隔离实验 20/20，见 </home/vcup/projects/loimi/docs/acceptance.md#L133>）。
+- 合并：同一 `(namespace, 接口存在期, 地址族, 角色)` 只保留一个地址分配 owner；ProxyDHCP 可并存但声明不分配租约；两个地址分配者共用 server identifier 且池不相交时同 xid 出现 NAK+ACK 必须产生显式冲突诊断，不得静默择一（隔离实验 20/20，见[验收 B-05](<./acceptance.md#L133>)）。
 - 不能怎么做：启动协调不自行创建 socket 或删除外部 listener；资源协调不解释 DHCP option、PXE menu 或启动资料 revision 语义；二者不共享一个“全局租约 + listener”混合状态表。
 
 **组合路径 2：DNS 答案贡献 → 网络路由投影。**

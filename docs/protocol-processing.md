@@ -1,6 +1,6 @@
 # 任意协议流量处理合同
 
-状态：设计提案，未实现、未运行验证。本轮将应用处理从HTTP专门用例扩展为任意可捕获流量；不把TCP/UDP当成最终范围上限，不承诺未知加密内容可解密。产品完整网络目标、全Rust含eBPF、上游优先、签名信任和业务保存归插件不变。模型关系见 [model-map](</home/vcup/projects/loimi/docs/model-map.md>)，动态运行时、ABI及HTTP分支见 [插件合同](</home/vcup/projects/loimi/docs/plugin-design.md>)。
+状态：设计提案，未实现、未运行验证。本轮将应用处理从HTTP专门用例扩展为任意可捕获流量；不把TCP/UDP当成最终范围上限，不承诺未知加密内容可解密。产品完整网络目标、全Rust含eBPF、上游优先、签名信任和业务保存归插件不变。模型关系见 [model-map](<model-map.md>)，动态运行时、ABI及HTTP分支见 [插件合同](<plugin-design.md>)。
 
 ## 1. 责任与组合
 
@@ -68,7 +68,7 @@ datagram交付边界不等于一次系统调用；启用UDP_GRO时先按有效�
 
 runtime发布改变注册项可获取性，不开始生产业务。各协议adapter用精确handles构造standby计划，以本协议revision在admission同步点发布。非破坏准备/CAS失败才保证旧计划继续；候选stop/drain后清理，已发布runtime独立报告。独占或不可逆state handoff失败须保持暂停、按应用恢复合同处理，不伪称旧state仍可用。不存在跨所有协议的ChainRevision或万能SessionManager。
 
-retire禁止新根handle却不自动停止已有计划派生工作；所有consumer先确认停止旧计划的新工作入口，才把在途实例/必要子操作排空。撤销还使延迟发布候选失效；consumer确认前已接纳的工作须报告处置范围。各owner明确工作admission点，缓存快照或排队输入不能绕过此点。具体协调、共享依赖及pre-deinit stop见 [生命周期合同](</home/vcup/projects/loimi/docs/plugin-design.md#6-独立发布与生命周期>)。
+retire禁止新根handle却不自动停止已有计划派生工作；所有consumer先确认停止旧计划的新工作入口，才把在途实例/必要子操作排空。撤销还使延迟发布候选失效；consumer确认前已接纳的工作须报告处置范围。各owner明确工作admission点，缓存快照或排队输入不能绕过此点。具体协调、共享依赖及pre-deinit stop见 [生命周期合同](<plugin-design.md#6-独立发布与生命周期>)。
 
 | 协议单位 | 固定快照及允许更换的条件 |
 | --- | --- |
@@ -88,9 +88,9 @@ retire禁止新根handle却不自动停止已有计划派生工作；所有consu
 
 ## 6. 非HTTP验收（N系列，全部待执行）
 
-这些场景补充 [UP1–4与HTTP P1–11](</home/vcup/projects/loimi/docs/plugin-design.md#11-集成探针与验收表全部待执行>)，不替代完整网络/协议功能矩阵。[总验收](</home/vcup/projects/loimi/docs/acceptance.md>) 的T系列负责里程碑判定，本节N系列提供承载/协议细节与故障证据，避免把两组编号当成两套实现。
+这些场景补充 [UP1–4与HTTP P1–11](<plugin-design.md#11-集成探针与验收表全部待执行>)，不替代完整网络/协议功能矩阵。[总验收](<acceptance.md>) 的T系列负责里程碑判定，本节N系列提供承载/协议细节与故障证据，避免把两组编号当成两套实现。
 
-候选非HTTP fixtures采用MQTT5/TCP子集（CONNECT字段提取不等于已认证，按可见输入选择可执行出口；PUBLISH主题/载荷改写、QoS1 DUP/Packet Identifier/PUBACK及重传）和CoAP/UDP子集（Uri-Path/选项/载荷合法改写、Token/MessageID、空ACK/分离响应及重复重传）。SMTP greeting/STARTTLS只覆盖server-first及升级状态，不新增完整SMTP路线。具体子集和未选模式由 [总验收](</home/vcup/projects/loimi/docs/acceptance.md>) 界定，均待实现验证，不是最终协议范围上限；不得用echo或fixture名称充当完整协议支持。
+候选非HTTP fixtures采用MQTT5/TCP子集（CONNECT字段提取不等于已认证，按可见输入选择可执行出口；PUBLISH主题/载荷改写、QoS1 DUP/Packet Identifier/PUBACK及重传）和CoAP/UDP子集（Uri-Path/选项/载荷合法改写、Token/MessageID、空ACK/分离响应及重复重传）。SMTP greeting/STARTTLS只覆盖server-first及升级状态，不新增完整SMTP路线。具体子集和未选模式由 [总验收](<acceptance.md>) 界定，均待实现验证，不是最终协议范围上限；不得用echo或fixture名称充当完整协议支持。
 
 | Gate | 场景 | 必须观察的结果 |
 | --- | --- | --- |

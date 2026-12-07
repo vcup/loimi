@@ -2,14 +2,14 @@
 
 本研究回答：应用插件怎样从可见协议输入完成自己的业务闭环，而不是仅返回一个“账号”或记录一次“成功”？本文件集中研究这一问题；它不是所有插件共用的 Account、Session、账目或自动化 schema。每个应用分别拥有模型、命名空间、持久化与恢复合同。
 
-**F** 表示已核查来源；**D** 表示 Loimi 候选设计或具名 fixture 应用合同；**U** 表示未核查或待运行验证。示例业务字段、阈值和存储策略均是 D，不冒充真实供应商接口、用户已选参数或已有实现。所有向量待执行。沿用[应用术语](</home/vcup/projects/loimi/docs/models/applications/GLOSSARY.md>)、[业务归属要求](</home/vcup/projects/loimi/docs/requirements.md#L44>)和[状态交接合同](</home/vcup/projects/loimi/docs/plugin-design.md#L209>)。
+**F** 表示已核查来源；**D** 表示 Loimi 候选设计或具名 fixture 应用合同；**U** 表示未核查或待运行验证。示例业务字段、阈值和存储策略均是 D，不冒充真实供应商接口、用户已选参数或已有实现。所有向量待执行。沿用[应用术语](<GLOSSARY.md>)、[业务归属要求](<../../requirements.md#L44>)和[状态交接合同](<../../plugin-design.md#L209>)。
 
 ## 1. F：依据与研究限度
 
 | 来源 | 本研究使用的事实 |
 | --- | --- |
-| [已确认应用用例](</home/vcup/projects/loimi/docs/requirements.md#L14>)、[双插件要求](</home/vcup/projects/loimi/docs/design.md#L159>) | 第一个插件提取实际 API key 并选择出口；第二个独立插件验证流式用量提取或内容转换。业务保存归插件，不要求二者共享主体/会话 |
-| [Landscape gateway callback](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L124>)，固定 SHA `22ae6ad93c1e3bfa40c1dd4be9b25d49cbfbbcd1` | 可核查的本地参考是 HTTP host/path route、peer 与 request-header 变换；本次所读代码没有实现下述 API-key 主体映射、用量账目或主动业务操作。HTTP 的完整静态发现见[HTTP 研究](</home/vcup/projects/loimi/docs/models/http/design.md#1-f证据范围与实际调用路径>)，不把通用代理当作应用实现证据 |
+| [已确认应用用例](<../../requirements.md#L14>)、[双插件要求](<../../design.md#L159>) | 第一个插件提取实际 API key 并选择出口；第二个独立插件验证流式用量提取或内容转换。业务保存归插件，不要求二者共享主体/会话 |
+| [Landscape gateway callback](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L124>)，固定 SHA `22ae6ad93c1e3bfa40c1dd4be9b25d49cbfbbcd1` | 可核查的本地参考是 HTTP host/path route、peer 与 request-header 变换；本次所读代码没有实现下述 API-key 主体映射、用量账目或主动业务操作。HTTP 的完整静态发现见[HTTP 研究](<../http/design.md#1-f证据范围与实际调用路径>)，不把通用代理当作应用实现证据 |
 | [RFC 9110 §9.2.2](<https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2>)、[RFC 9113 §8.7](<https://www.rfc-editor.org/rfc/rfc9113.html#section-8.7>) | 请求可能已执行却未收到响应；非幂等操作不能由普通断线推导自动重试。H2 REFUSED_STREAM/GOAWAY范围可提供协议“未处理”依据，不等于代理确认供应商最终账单 |
 | [OASIS MQTT Version 5.0](<https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html>) §§3.1.3.1、3.3.1.1、4.3.2、4.4 | ClientID 标识 client/server 的 MQTT session state；DUP 标识可能的包重发而非业务事件身份。QoS1/PUBACK 转移消息所有权，不要求先完成 onward delivery；PUBACK 后 Packet Identifier 可复用，接收方须把再次使用它的 PUBLISH 当新消息 |
 | 同一 [MQTT 5 §4.4](<https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html>) | 保留 session 的重连（Clean Start=0、session 存在）用原 Packet Identifier 重发未确认 QoS>0 PUBLISH/PUBREL；规范禁止在其他时刻重发这些消息。PUBACK/PUBREC reason≥0x80 仍视为已确认，不再重传该 PUBLISH |
@@ -169,4 +169,4 @@ fixture connector/clock/store 可使正常/异常结果可控；原生插件仍�
 - MQTT 5 与 CoAP 只核查上述关键规范。协议 adapter、认证方式、两腿映射、session恢复持久化、options/Topic Alias/属性矩阵及未选特性未实现；这些是待验的能力，不因列了消息名就算完成。
 - 主动客户端 interface、绑定争用的出口原子操作、应用持久任务的防双执行与远端查询，均需对应 owner 的实际 adapter 和失败注入证据。配置了 operation key 不代表远端愿意去重，也不代表 crash-safe exactly-once。
 - 并存迁移、真实动态 lease、未退出 native callback、store 崩溃、性能与容量仍未执行。本研究新增的是正常业务闭环及可观察失败合同，没有新增强制权限沙箱、统一数据库或全局业务 schema。
-- 四个应用范例只证明未来验收的代表性，不替代[全部网络功能](</home/vcup/projects/loimi/docs/capability-matrix.md>)、原[双 HTTP 插件与非 HTTP 门槛](</home/vcup/projects/loimi/docs/acceptance.md#52-h-阶段的真实应用门槛>)或任意协议的扩展目标。
+- 四个应用范例只证明未来验收的代表性，不替代[全部网络功能](<../../capability-matrix.md>)、原[双 HTTP 插件与非 HTTP 门槛](<../../acceptance.md#52-h-阶段的真实应用门槛>)或任意协议的扩展目标。

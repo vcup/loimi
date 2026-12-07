@@ -1,6 +1,6 @@
 # 承载与协议组合：进度、所有权和合法交接
 
-状态：设计研究，未实现、编译或运行测试。本文下钻 [协议处理合同](</home/vcup/projects/loimi/docs/protocol-processing.md>) 中的承载与转换，不另造所有协议共用的消息、会话或 Exchange。术语见 [本域词汇](</home/vcup/projects/loimi/docs/models/protocols/GLOSSARY.md>)；TLS 密码与信任合同见 [TLS 研究](</home/vcup/projects/loimi/docs/models/tls/design.md>)。完整 Landscape/dae、任意协议、全 Rust（含 eBPF）、签名非 sandbox、应用语义与保存归插件、通用缺陷修上游的要求均不变。
+状态：设计研究，未实现、编译或运行测试。本文下钻 [协议处理合同](<../../protocol-processing.md>) 中的承载与转换，不另造所有协议共用的消息、会话或 Exchange。术语见 [本域词汇](<GLOSSARY.md>)；TLS 密码与信任合同见 [TLS 研究](<../tls/design.md>)。完整 Landscape/dae、任意协议、全 Rust（含 eBPF）、签名非 sandbox、应用语义与保存归插件、通用缺陷修上游的要求均不变。
 
 **证据标记**：F＝读到的一手规范或固定源码事实；D＝Loimi 设计提案，含候选默认；U＝尚未验证。F 不表示执行成功；D 不冒充参考项目默认。下文有明确标记的整节沿用该标记。
 
@@ -63,7 +63,7 @@
 5. 输入 EOF 后让 parser 判断最后一帧是否完整；完整时排空该方向已批准输出，再关闭该方向写侧。raw-stream 的另一方向仍可收到响应，直至它自己的 EOF/失败/期限。
 6. 两方向达到声明的终态、pending/callback 退出后，释放 buffer、协议状态与 lease，报告各方向字节数、截断/失败原因。协议成功另由协议 owner 判定，业务提交另由插件判定。
 
-无需 HTTP、CA 或动态 loader 即可完成以上路径；MQTT/TCP 等真实应用的字段、改写与 ACK 合同由其专门处理器承担，验收范围见 [非 HTTP 应用门槛](</home/vcup/projects/loimi/docs/acceptance.md#52-h-阶段的真实应用门槛>)。
+无需 HTTP、CA 或动态 loader 即可完成以上路径；MQTT/TCP 等真实应用的字段、改写与 ACK 合同由其专门处理器承担，验收范围见 [非 HTTP 应用门槛](<../../acceptance.md#52-h-阶段的真实应用门槛>)。
 
 ### 3.2 每方向状态表
 
@@ -161,7 +161,7 @@ F：SMTP 收到 STARTTLS 后，`220` 才开始 TLS，`454` 表示暂不可用；
 
 上述顺序是可验证默认，不是规范要求所有代理必须先完成哪一腿；等待上游期间受升级期限约束。直通 SMTP 客户端收到 `454` 后的选择仍按其协议与配置；Loimi 不静默剥离 STARTTLS、伪造 `220` 或自动降级。
 
-**D：CONNECT/Upgrade 转换**由 HTTP owner 先确认成功条件、实际目标约束及响应边界。H1 CONNECT 只在成功响应 head 之后进入隧道；非 2xx 不交接。必要明文/HTTP 控制输出尚未排清时不由新 parser 写隧道数据。H2 CONNECT 交付单个 stream 与其流控/END_STREAM 能力，不交整条连接；不能发送 101 代替其协议。两腿若串接下一跳 CONNECT，分别确认下一跳成功与对客户端的响应进度。（F：[S8] [S9]） 隧道不自动代表 TLS，更不代表已授权终结；成功后的 TLS 选择仍满足 [TLS 合同](</home/vcup/projects/loimi/docs/models/tls/design.md>)。
+**D：CONNECT/Upgrade 转换**由 HTTP owner 先确认成功条件、实际目标约束及响应边界。H1 CONNECT 只在成功响应 head 之后进入隧道；非 2xx 不交接。必要明文/HTTP 控制输出尚未排清时不由新 parser 写隧道数据。H2 CONNECT 交付单个 stream 与其流控/END_STREAM 能力，不交整条连接；不能发送 101 代替其协议。两腿若串接下一跳 CONNECT，分别确认下一跳成功与对客户端的响应进度。（F：[S8] [S9]） 隧道不自动代表 TLS，更不代表已授权终结；成功后的 TLS 选择仍满足 [TLS 合同](<../tls/design.md>)。
 
 ## 8. D：默认提案、更新与资源成本
 
@@ -181,7 +181,7 @@ F：SMTP 收到 STARTTLS 后，`220` 才开始 TLS，`454` 表示暂不可用；
 
 ## 9. D：具体向量（全部待执行）
 
-向量通过同一 interface 运行静态与动态 adapter；编号仅为本域细化，映射原 [T 系列](</home/vcup/projects/loimi/docs/acceptance.md#51-任意协议的处理合同验收>)、[N 系列](</home/vcup/projects/loimi/docs/protocol-processing.md#6-非http验收n系列全部待执行>) 与 [A 能力](</home/vcup/projects/loimi/docs/capability-matrix.md>)，不替代原验收。
+向量通过同一 interface 运行静态与动态 adapter；编号仅为本域细化，映射原 [T 系列](<../../acceptance.md#51-任意协议的处理合同验收>)、[N 系列](<../../protocol-processing.md#6-非http验收n系列全部待执行>) 与 [A 能力](<../../capability-matrix.md>)，不替代原验收。
 
 | 向量 | 输入 / 前态 | 可观察预期 | 原 ID |
 | --- | --- | --- | --- |

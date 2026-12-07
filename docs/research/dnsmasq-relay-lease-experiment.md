@@ -1,6 +1,6 @@
 # dnsmasq relay / split-relay / 租约持久化 / dhcp-script 隔离报文实验
 
-研究日期：2026-11-25 UTC。范围：只读 checkout `/home/vcup/projects/dnsmasq`（HEAD `cf08eee`）、[`harness/dnsmasq/`](</home/vcup/projects/loimi/harness/dnsmasq>) 的树外构建与隔离 netns 用例、Loimi 网络/资源/验收合同文档。
+研究日期：2026-11-25 UTC。范围：只读 checkout `/home/vcup/projects/dnsmasq`（HEAD `cf08eee`）、[`harness/dnsmasq/`](<../../harness/dnsmasq>) 的树外构建与隔离 netns 用例、Loimi 网络/资源/验收合同文档。
 
 本文只补既有研究的一处空白：**relay、split-relay、租约文件持久化与恢复、`--dhcp-script` 事件**此前只有源码阅读（S），没有 giaddr 拓扑实测。已闭合的 ProxyDHCP 4011 三前提、两 server 同 server-id 的 NAK+ACK（20/20）**没有重跑**，本文一律引用既有结论。
 
@@ -15,7 +15,7 @@
 | **W** | 在本文记录的那一份构建上**实收了报文或脚本调用**，给出构建 sha256、用例名、重跑次数 |
 | **U** | 未核查 / 未运行，见 §7 |
 
-三条必须连带引用的限制（与 [`harness/dnsmasq/README.md` §0](</home/vcup/projects/loimi/harness/dnsmasq/README.md>) 同源）：
+三条必须连带引用的限制（与 [`harness/dnsmasq/README.md` §0](<../../harness/dnsmasq/README.md>) 同源）：
 
 1. **W 不是 RFC 合规判定。** 本文描述"这一份构建 + 这组合成报文 + 这个内核"的行为。观察到 split-relay 剥离 option 82，**不能**推出 dnsmasq 满足 RFC 3046；观察到 server 不丢弃 `giaddr=0` 且带 option 82 的入包，**不能**推出它违反或不违反 RFC 3046 §2.1——本文没有做任何合规评判。
 2. **W 不是真实网络证据。** 拓扑是三个 netns 用 veth 连成的一条链（`client — relay — server`），没有真实交换机、没有广播域边界、没有第三方 relay 设备。真实 relay 设备（交换机 DHCP snooping / option 82 注入）行为仍是 **U**。
@@ -41,7 +41,7 @@
 
 ### 1.1 为什么必须多 netns
 
-单 netns 内的 veth 对会回环（[`README.md` §4](</home/vcup/projects/loimi/harness/dnsmasq/README.md>)），无法把"广播被同机另一端听到"与"真的经 relay 转发"区分开。本组用例因此把 client / relay / server 各放进一个 `unshare -n` 持有进程的 netns，veth 两端分属不同 netns，报文必须真的跨 netns。
+单 netns 内的 veth 对会回环（[`README.md` §4](<../../harness/dnsmasq/README.md>)），无法把"广播被同机另一端听到"与"真的经 relay 转发"区分开。本组用例因此把 client / relay / server 各放进一个 `unshare -n` 持有进程的 netns，veth 两端分属不同 netns，报文必须真的跨 netns。
 
 ```text
 [client ns]  ceth0 (无 IPv4 地址)  ══veth══  rcli0 10.x.1.1/24 [relay ns]
@@ -69,10 +69,10 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| [`cases/relay-lib-case.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/relay-lib-case.sh>) | 参数、userns 再执行、产物目录、`CASE_BEGIN/OBS/CHECK/CASE_RESULT` 机器可读行、退出码 |
-| [`cases/relay-lib-topo.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/relay-lib-topo.sh>) | 多 netns spawn、跨 netns veth、dnsmasq 起停、探针执行 |
-| [`cases/relay-lib-frame.py`](</home/vcup/projects/loimi/harness/dnsmasq/cases/relay-lib-frame.py>) | DHCPv4 构造/解析/嗅探/客户端（含 82 子选项分解、重传） |
-| [`cases/lease-ttl-query.py`](</home/vcup/projects/loimi/harness/dnsmasq/cases/lease-ttl-query.py>) | 最小 DNS A 查询（只为观察 `--dhcp-ttl`） |
+| [`cases/relay-lib-case.sh`](<../../harness/dnsmasq/cases/relay-lib-case.sh>) | 参数、userns 再执行、产物目录、`CASE_BEGIN/OBS/CHECK/CASE_RESULT` 机器可读行、退出码 |
+| [`cases/relay-lib-topo.sh`](<../../harness/dnsmasq/cases/relay-lib-topo.sh>) | 多 netns spawn、跨 netns veth、dnsmasq 起停、探针执行 |
+| [`cases/relay-lib-frame.py`](<../../harness/dnsmasq/cases/relay-lib-frame.py>) | DHCPv4 构造/解析/嗅探/客户端（含 82 子选项分解、重传） |
+| [`cases/lease-ttl-query.py`](<../../harness/dnsmasq/cases/lease-ttl-query.py>) | 最小 DNS A 查询（只为观察 `--dhcp-ttl`） |
 
 输出约定（每用例一行，便于 grep / diff）：
 
@@ -101,15 +101,15 @@ cd harness/dnsmasq/cases
 
 | # | 用例 | 覆盖的缺口 | 重跑 | CHECK | 结果 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | [`relay-giaddr.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/relay-giaddr.sh>) | 问题 1：giaddr 注入、回包目的地址、转发回客户端 | 3 | 39 | PASS |
-| 2 | [`relay-split.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/relay-split.sh>) | 问题 2：split-relay 双向地址、option 82 注入/剥离、server-id 覆盖 | 3 | 45 | PASS |
-| 3 | [`relay-option82.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/relay-option82.sh>) | 问题 1 补充：82 透传/回显/剥离、circuit-id/remote-id tag、`--dhcp-proxy`、回包 ingress 过滤 | 3 | 48 | PASS |
-| 4 | [`relay-renew.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/relay-renew.sh>) | 问题 1 补充：relay 后直接单播续租、proxy 续租、relay+server 同接口 | 3 | 33 | PASS |
-| 5 | [`relay-delayed-reply.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/relay-delayed-reply.sh>) | 本次意外发现：应答被延后时首条转发的时序行为 | 3 | 24 | PASS |
-| 6 | [`lease-persist.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/lease-persist.sh>) | 问题 3：落盘/恢复/`--leasefile-ro`/`--dhcp-lease-max`/过期 prune/DEFLEASE/`--dhcp-ttl` | 3 | 72 | PASS |
-| 7 | [`lease-query.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/lease-query.sh>) | 问题 3 补充：RFC 4388 leasequery 分支 | 3 | 51 | PASS |
-| 8 | [`script-events.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/script-events.sh>) | 问题 4：事件类型/argv/环境变量/触发时机/`--dhcp-scriptuser`/`script-arp`/`script-on-renewal` | 3 | 90 | PASS |
-| 9 | [`alloc-policy.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/alloc-policy.sh>) | 问题 5+6：`--dhcp-sequential-ip`/`--dhcp-authoritative`/`--dhcp-broadcast`/`--dhcp-reply-delay`/`--dhcp-no-override`/`--dhcp-host` 三匹配/`--dhcp-ignore*`/shared-network | 3 | 90 | PASS |
+| 1 | [`relay-giaddr.sh`](<../../harness/dnsmasq/cases/relay-giaddr.sh>) | 问题 1：giaddr 注入、回包目的地址、转发回客户端 | 3 | 39 | PASS |
+| 2 | [`relay-split.sh`](<../../harness/dnsmasq/cases/relay-split.sh>) | 问题 2：split-relay 双向地址、option 82 注入/剥离、server-id 覆盖 | 3 | 45 | PASS |
+| 3 | [`relay-option82.sh`](<../../harness/dnsmasq/cases/relay-option82.sh>) | 问题 1 补充：82 透传/回显/剥离、circuit-id/remote-id tag、`--dhcp-proxy`、回包 ingress 过滤 | 3 | 48 | PASS |
+| 4 | [`relay-renew.sh`](<../../harness/dnsmasq/cases/relay-renew.sh>) | 问题 1 补充：relay 后直接单播续租、proxy 续租、relay+server 同接口 | 3 | 33 | PASS |
+| 5 | [`relay-delayed-reply.sh`](<../../harness/dnsmasq/cases/relay-delayed-reply.sh>) | 本次意外发现：应答被延后时首条转发的时序行为 | 3 | 24 | PASS |
+| 6 | [`lease-persist.sh`](<../../harness/dnsmasq/cases/lease-persist.sh>) | 问题 3：落盘/恢复/`--leasefile-ro`/`--dhcp-lease-max`/过期 prune/DEFLEASE/`--dhcp-ttl` | 3 | 72 | PASS |
+| 7 | [`lease-query.sh`](<../../harness/dnsmasq/cases/lease-query.sh>) | 问题 3 补充：RFC 4388 leasequery 分支 | 3 | 51 | PASS |
+| 8 | [`script-events.sh`](<../../harness/dnsmasq/cases/script-events.sh>) | 问题 4：事件类型/argv/环境变量/触发时机/`--dhcp-scriptuser`/`script-arp`/`script-on-renewal` | 3 | 90 | PASS |
+| 9 | [`alloc-policy.sh`](<../../harness/dnsmasq/cases/alloc-policy.sh>) | 问题 5+6：`--dhcp-sequential-ip`/`--dhcp-authoritative`/`--dhcp-broadcast`/`--dhcp-reply-delay`/`--dhcp-no-override`/`--dhcp-host` 三匹配/`--dhcp-ignore*`/shared-network | 3 | 90 | PASS |
 
 产物目录（可丢弃，不在仓库内）：`/tmp/dnsmasq-relay-final/<case>/{run1,run2,run3}/`，每次运行含 `*.conf`、`dnsmasq` 日志、`*.leases`、`sniff-*.jsonl`（逐帧 JSON）、`client.jsonl`（收发逐帧）。
 
@@ -119,7 +119,7 @@ cd harness/dnsmasq/cases
 
 ### 3.1 问题 1：DHCPv4 relay（giaddr 注入与回包路径）
 
-用例 [`relay-giaddr.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/relay-giaddr.sh>)，W，3 次，39 CHECK 全 PASS，三次取值一致。
+用例 [`relay-giaddr.sh`](<../../harness/dnsmasq/cases/relay-giaddr.sh>)，W，3 次，39 CHECK 全 PASS，三次取值一致。
 
 配置：relay `--dhcp-relay=10.10.1.1,10.20.1.2`；server `dhcp-range=10.10.1.50-99`，server 上无 10.10.1.0/24 接口。
 
@@ -145,7 +145,7 @@ cd harness/dnsmasq/cases
 
 ### 3.2 问题 2：split-relay
 
-用例 [`relay-split.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/relay-split.sh>)，W，3 次，45 CHECK 全 PASS。
+用例 [`relay-split.sh`](<../../harness/dnsmasq/cases/relay-split.sh>)，W，3 次，45 CHECK 全 PASS。
 
 配置：`--dhcp-split-relay=10.10.1.1,10.20.1.2,rsrv0`（第 1 项 = client-facing 地址，第 2 项 = server 地址，第 3 项 = server-facing 接口）。server 上同时配了 `10.10.1.50-99` 与 `10.30.1.50-99` 两个 range，且 server 两个网段都没有接口——地址只能靠 option 82 的 subnet-select 选中。
 
@@ -175,7 +175,7 @@ cd harness/dnsmasq/cases
 
 ### 3.3 问题 1 补充：option 82 的注入/透传/回显，与回包 ingress 过滤
 
-用例 [`relay-option82.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/relay-option82.sh>)，W，3 次，48 CHECK 全 PASS。
+用例 [`relay-option82.sh`](<../../harness/dnsmasq/cases/relay-option82.sh>)，W，3 次，48 CHECK 全 PASS。
 
 | 编号 | 场景 | 实测结果 |
 | --- | --- | --- |
@@ -200,7 +200,7 @@ cd harness/dnsmasq/cases
 
 ### 3.4 问题 1 补充：relay 之后的续租路径
 
-用例 [`relay-renew.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/relay-renew.sh>)，W，3 次，33 CHECK 全 PASS。
+用例 [`relay-renew.sh`](<../../harness/dnsmasq/cases/relay-renew.sh>)，W，3 次，33 CHECK 全 PASS。
 
 | 编号 | 场景 | 实测结果 |
 | --- | --- | --- |
@@ -218,7 +218,7 @@ cd harness/dnsmasq/cases
 
 ### 3.5 问题 5 相关：应答被延后时 relay 的首条转发（本次意外发现）
 
-用例 [`relay-delayed-reply.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/relay-delayed-reply.sh>)，W，3 次，24 CHECK 全 PASS。
+用例 [`relay-delayed-reply.sh`](<../../harness/dnsmasq/cases/relay-delayed-reply.sh>)，W，3 次，24 CHECK 全 PASS。
 
 三个 netns 拓扑不变，只调整 server 的应答时机：
 
@@ -238,7 +238,7 @@ cd harness/dnsmasq/cases
 
 ### 3.6 问题 3：租约持久化与恢复
 
-用例 [`lease-persist.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/lease-persist.sh>)，W，3 次，72 CHECK 全 PASS，三次取值一致（epoch 值随运行时间变化，结构不变）。
+用例 [`lease-persist.sh`](<../../harness/dnsmasq/cases/lease-persist.sh>)，W，3 次，72 CHECK 全 PASS，三次取值一致（epoch 值随运行时间变化，结构不变）。
 
 | 编号 | 场景 | 实测结果 |
 | --- | --- | --- |
@@ -262,7 +262,7 @@ cd harness/dnsmasq/cases
 
 ### 3.7 问题 3 补充：leasequery（RFC 4388）
 
-用例 [`lease-query.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/lease-query.sh>)，W，3 次，51 CHECK 全 PASS。
+用例 [`lease-query.sh`](<../../harness/dnsmasq/cases/lease-query.sh>)，W，3 次，51 CHECK 全 PASS。
 
 | 编号 | 场景 | 实测结果 |
 | --- | --- | --- |
@@ -280,7 +280,7 @@ cd harness/dnsmasq/cases
 
 ### 3.8 问题 4：`--dhcp-script` 事件
 
-用例 [`script-events.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/script-events.sh>)，W，3 次，90 CHECK 全 PASS。记录脚本把每次调用写成一行 JSON（含 argv 与环境变量白名单）。
+用例 [`script-events.sh`](<../../harness/dnsmasq/cases/script-events.sh>)，W，3 次，90 CHECK 全 PASS。记录脚本把每次调用写成一行 JSON（含 argv 与环境变量白名单）。
 
 | 编号 | 场景 | 实测结果 |
 | --- | --- | --- |
@@ -301,11 +301,11 @@ cd harness/dnsmasq/cases
 
 **W-20（`--leasefile-ro` 与脚本的关系）**：`--leasefile-ro` 把租约数据库的责任交给脚本（`init` 输出初始库），文件既不读也不写；与 S8 的"文件不动 + `init` 被调用"一致。
 
-**W-21（`--dhcp-scriptuser` 在 userns 内没有导致进程退出）**：这条与 [`README.md` §4.2](</home/vcup/projects/loimi/harness/dnsmasq/README.md>) 的"userns 内 setgroups EPERM"**不冲突但也不能外推**：README 说的是 dnsmasq 主进程降权路径；这里 dnsmasq 本身已在 userns 内以 uid 0 运行，实测进程存活、脚本被调用，记录的脚本侧 `uid=0`，`--dhcp-scriptuser=nobody` 没有让进程退出也没有报错。**本次没有验证脚本是否真的以 nobody 身份运行**（userns 内没有该用户的映射），这一项仍是 **U**（§7 U-05）。
+**W-21（`--dhcp-scriptuser` 在 userns 内没有导致进程退出）**：这条与 [`README.md` §4.2](<../../harness/dnsmasq/README.md>) 的"userns 内 setgroups EPERM"**不冲突但也不能外推**：README 说的是 dnsmasq 主进程降权路径；这里 dnsmasq 本身已在 userns 内以 uid 0 运行，实测进程存活、脚本被调用，记录的脚本侧 `uid=0`，`--dhcp-scriptuser=nobody` 没有让进程退出也没有报错。**本次没有验证脚本是否真的以 nobody 身份运行**（userns 内没有该用户的映射），这一项仍是 **U**（§7 U-05）。
 
 ### 3.9 问题 5：分配策略的可观察差异
 
-用例 [`alloc-policy.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/alloc-policy.sh>)，W，3 次，90 CHECK 全 PASS。
+用例 [`alloc-policy.sh`](<../../harness/dnsmasq/cases/alloc-policy.sh>)，W，3 次，90 CHECK 全 PASS。
 
 | 编号 | 配置 | 可观察差异（3 次一致） |
 | --- | --- | --- |
@@ -322,7 +322,7 @@ cd harness/dnsmasq/cases
 
 ### 3.10 问题 6：静态登记与过滤
 
-同一用例 [`alloc-policy.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/alloc-policy.sh>)，W。
+同一用例 [`alloc-policy.sh`](<../../harness/dnsmasq/cases/alloc-policy.sh>)，W。
 
 | 编号 | 配置 | 实测结果 |
 | --- | --- | --- |
@@ -547,6 +547,6 @@ grep -h CASE_RESULT /tmp/dnsmasq-relay-final/*.out
 
 ## 9. 与既有文档的关系
 
-- 本文**不重复** [dnsmasq 能力版图](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md>)的静态能力索引，只补它标记为未做的 relay / 租约 / 脚本三块。
+- 本文**不重复** [dnsmasq 能力版图](<dnsmasq-capability-map.md>)的静态能力索引，只补它标记为未做的 relay / 租约 / 脚本三块。
 - 已闭合的 ProxyDHCP 4011 三前提与两 server 同 server-id 的 NAK+ACK（20/20）**本文未重跑**，结论仍以既有记录为准。
 - 引用本文任何 W 结论时，请连带 §0 的构建哈希与三条限制一起引用；不要写成 RFC 合规判定，也不要外推到真实 relay 硬件或真实 PXE 固件。

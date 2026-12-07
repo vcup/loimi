@@ -1,8 +1,8 @@
 # Loimi 插件接入合同草案
 
-状态：**proposed；本地指定版本源码已审阅，正式实现与集成探针尚未开始**。依据是本地 around `8b6b79b054bb8a09ff97f2296085246be2ff9a27`，证据与实现差异详见 [around 研究](</home/vcup/projects/loimi/docs/research/around.md>)。产品目标见 [requirements](</home/vcup/projects/loimi/docs/requirements.md>)，领域及术语分区见本轮并行修订的 [模型关系图](</home/vcup/projects/loimi/docs/model-map.md>)、[术语地图](</home/vcup/projects/loimi/GLOSSARY-MAP.md>)，签名信任决定见 [ADR 0001](</home/vcup/projects/loimi/docs/adr/0001-trusted-plugin-model.md>)。
+状态：**proposed；本地指定版本源码已审阅，正式实现与集成探针尚未开始**。依据是本地 around `8b6b79b054bb8a09ff97f2296085246be2ff9a27`，证据与实现差异详见 [around 研究](<research/around.md>)。产品目标见 [requirements](<requirements.md>)，领域及术语分区见本轮并行修订的 [模型关系图](<model-map.md>)、[术语地图](<../GLOSSARY-MAP.md>)，签名信任决定见 [ADR 0001](<adr/0001-trusted-plugin-model.md>)。
 
-本次有意纠正HTTP中心模型：应用处理面向任意可捕获流量，TCP stream、UDP datagram和其他packet各有合同，任意协议可由专门module/插件解释；HTTP SDK只是一个分支，TLS是可选组合。详细承载、协议升级、快照单位与非HTTP验收见 [协议处理合同](</home/vcup/projects/loimi/docs/protocol-processing.md>)。同时纠正旧稿“TLS模式只在连接建立时固定”的绝对限定：合法STARTTLS由协议owner显式交接，不等于配置更新可任意翻转在途模式。
+本次有意纠正HTTP中心模型：应用处理面向任意可捕获流量，TCP stream、UDP datagram和其他packet各有合同，任意协议可由专门module/插件解释；HTTP SDK只是一个分支，TLS是可选组合。详细承载、协议升级、快照单位与非HTTP验收见 [协议处理合同](<protocol-processing.md>)。同时纠正旧稿“TLS模式只在连接建立时固定”的绝对限定：合法STARTTLS由协议owner显式交接，不等于配置更新可任意翻转在途模式。
 
 此前的自治原则继续成立：runtime publication与各协议处理计划分别发布；来源关联可选，无全局身份/revision/facts；业务身份、保存与结果归各应用。下文先说明通用扩展合同，再保留HTTP专门SDK、streaming与P1–11；UP1–4和原有签名、ABI、lease、失败要求不因扩展范围而删除。
 
@@ -17,7 +17,7 @@
 - 任何协议的提取、标记、路由/出口选择、改写、记账、保存和自动化均可由协议module及应用插件实现；动作受实际可见信息和协议承诺约束，不以HTTP/TLS为门槛。具体凭证、主体映射、业务规则和持久化归各应用插件；核心不替它选择应保存的Cookie、凭证、消息或正文，调试录制独立配置。
 - 网关和透明代理全部能力覆盖仍是整体目标，使用这些基础能力无需安装 CA。“信赖网络”只在 TLS 讨论中表示接受指定 CA 的逻辑范围，不是网络设备的全局类型、独立拓扑或安全等级。TLS 信任是客户端应用信任库与 CA 的关系，与插件签名信任无关。
 - 应用需要网络设施时经过现有资源、DNS 和出口 interface；各网络 owner 协调同一资源的写入，不共享应用账号模型。受信任原生插件有环境访问能力，这项归属是协作合同，不宣称宿主能强制阻止其绕过。
-- 用户接受 GPL/AGPL。around 实际许可文件是 GPLv3，不能沿用旧 constitution 的 MIT 描述；继承源码的归属、修改和分发义务照实登记。见 [许可核查](</home/vcup/projects/loimi/docs/research/around.md#license-and-rust-reuse-inventory>)。
+- 用户接受 GPL/AGPL。around 实际许可文件是 GPLv3，不能沿用旧 constitution 的 MIT 描述；继承源码的归属、修改和分发义务照实登记。见 [许可核查](<research/around.md#license-and-rust-reuse-inventory>)。
 
 ## 2. Module、interface 与 seam
 
@@ -34,7 +34,7 @@
 
 各协议装配adapter取得精确Around handles后，构造本协议处理计划及lease，再按本协议revision发布；静态adapter直接持有Rust对象。计划可以引用多个库generation，runtime不认识计划的连接/association/事务单位。签名/ABI错误归runtime，协议顺序和兼容错误归该协议owner；不存在跨域原子事务或全局处理链版本。HTTP的专门实现仍用 `replace_chain(candidate, expected_chain_revision)` 发布 `ChainSnapshot`，但UDP/TCP协议无需实现此HTTP interface。
 
-TLS是可选分支，位于应用协议处理之外或在其明确升级点插入。入口直接交付明文stream/datagram/packet给适用module；加密组合由TLS/DTLS/QUIC及相应协议owner协作，HTTP只接收实际受支持的HTTP表示。STARTTLS、HTTP Upgrade等在合法交接点转移通道、预读剩余及状态，详见 [协议组合](</home/vcup/projects/loimi/docs/protocol-processing.md#3-可选加密与合法升级>)。未知协议/加密仅有原始表示或relay能力，不伪造解析/明文。显式入口与透明捕获是实际adapter，前者不必有网关/网络身份；基础网关独立运行，原有管理HTTP、DoH及反向代理功能仍保留。
+TLS是可选分支，位于应用协议处理之外或在其明确升级点插入。入口直接交付明文stream/datagram/packet给适用module；加密组合由TLS/DTLS/QUIC及相应协议owner协作，HTTP只接收实际受支持的HTTP表示。STARTTLS、HTTP Upgrade等在合法交接点转移通道、预读剩余及状态，详见 [协议组合](<protocol-processing.md#3-可选加密与合法升级>)。未知协议/加密仅有原始表示或relay能力，不伪造解析/明文。显式入口与透明捕获是实际adapter，前者不必有网关/网络身份；基础网关独立运行，原有管理HTTP、DoH及反向代理功能仍保留。
 
 各协议的connector seam按运输类型接受 `DialIntent(target, transport, selection, constraints, optional_binding)` 或数据报/包发送意图，返回通道、实际发送进度或明确错误。connector adapter将应用选择与适用网络硬约束组合，再交出口形成自己的建连计划；实际目标改写、重试或回退均须重新核验约束，缺少必需约束时拒绝或重新规划，不能默认为无限制。它不读API key或推断账号，也不实现另一套节点选择/NAT；这是interface合同，不宣称native插件受沙箱强制约束。HTTP连接池按实际通道及所需TLS/认证/隔离条件分区，不以业务账号替代运输身份。一条入站HTTP/2连接可承载多个不同出口的Exchange；上游通道仍按所选出口及兼容上下文分别建立或复用。
 
@@ -103,7 +103,7 @@ Around 当前 `ExtensionMeta` 是 raw C-string pointers；生成 Register 用裸
 
 ## 5. 签名准入与 package identity
 
-签名信任保留为强要求。Around 本地 `scan`、`fresh_scan`、path/bytes load、dependency load 和 prepare 都没有签名门槛；其 `TrustCounter` 是成功调用计数。[研究证据](</home/vcup/projects/loimi/docs/research/around.md#trust-design-intent-versus-executable-admission>)。
+签名信任保留为强要求。Around 本地 `scan`、`fresh_scan`、path/bytes load、dependency load 和 prepare 都没有签名门槛；其 `TrustCounter` 是成功调用计数。[研究证据](<research/around.md#trust-design-intent-versus-executable-admission>)。
 
 建议在上游 Around 引入 Rust `VerifiedArtifact` 内部类型作为所有 native open 的输入，接受宿主注入的 signer/trust policy，其构造过程包含：读取包与外置签名材料、校验摘要/签名、将signer映射到已认可发布者、核对可预检的包/目标/SDK声明和依赖闭包，再保存到按摘要区分的不可变内容路径；实际导出ABI须open后另行核验。包身份至少包含 plugin id、版本、artifact digest、签名 key id、目标、SDK identity、依赖 artifact digests；业务能力声明一起签入包元数据，但不变成权限清单。
 
@@ -150,7 +150,7 @@ stateDiagram-v2
 
 动态adapter取得runtime精确handles，构造协议计划，再用该协议自己的revision发布；runtime成功而非破坏性计划准备/发布失败时，旧计划可继续运行；独占handoff或不可逆迁移后的失败保持暂停并按§8恢复，不能保证旧状态可用。已发布runtime条目单独报告/清理，不伪装全局回滚。一计划可引用多库，一库也可服务多个协议。原始stream及有连接状态的协议默认按连接固定parser/handlers/leases；有状态UDP按协议association固定；无状态完整消息/packet仅在协议证明独立时按消息/包选计划。禁止仅因read chunk或UDP报文边界重新选有状态parser；独立消息恰好占一个报文时，仍须先证明没有跨报文状态。
 
-UDP owner定义idle、结束、迟到包和存在期：五元组复用不复活旧state，NAT迁移需协议验证的关联；无法区分时明确歧义策略，不从地址推导同一会话。内核NAT寿命与协议association寿命各自管理。长期工作持旧lease直到结束或合法state handoff；handoff须到协议静默点，转移未消费/待写、重组、计时器及回调状态并校验schema，不能仅换vtable。详见 [快照与长寿命状态](</home/vcup/projects/loimi/docs/protocol-processing.md#5-处理快照与长寿命状态>)。
+UDP owner定义idle、结束、迟到包和存在期：五元组复用不复活旧state，NAT迁移需协议验证的关联；无法区分时明确歧义策略，不从地址推导同一会话。内核NAT寿命与协议association寿命各自管理。长期工作持旧lease直到结束或合法state handoff；handoff须到协议静默点，转移未消费/待写、重组、计时器及回调状态并校验schema，不能仅换vtable。详见 [快照与长寿命状态](<protocol-processing.md#5-处理快照与长寿命状态>)。
 
 ### 6.3 HTTP专门分支：构造并发布 ChainSnapshot
 
@@ -257,7 +257,7 @@ Loimi专属范围是各协议SDK与解释module、静态/动态adapter、按协�
 
 ## 11. 集成探针与验收表（全部待执行）
 
-本表保留通用runtime与HTTP P1–11，非HTTP承载/协议另按 [N1–N10](</home/vcup/projects/loimi/docs/protocol-processing.md#6-非http验收n系列全部待执行>) 验收，包括stream/datagram/packet、协议身份与动作、STARTTLS、DTLS/QUIC和UDP存在期。HTTP探针不能代替任意协议处理完成；新协议也不能删掉HTTP原有合同。
+本表保留通用runtime与HTTP P1–11，非HTTP承载/协议另按 [N1–N10](<protocol-processing.md#6-非http验收n系列全部待执行>) 验收，包括stream/datagram/packet、协议身份与动作、STARTTLS、DTLS/QUIC和UDP存在期。HTTP探针不能代替任意协议处理完成；新协议也不能删掉HTTP原有合同。
 
 先通过签名与生命周期 gate，再承诺生产 SDK 稳定。测试和生产越过同一 host/interface，动态场景必须是真实 Rust `cdylib`；本轮只有研究，没有通过以下任何一项的声明。
 
@@ -275,6 +275,6 @@ Loimi专属范围是各协议SDK与解释module、静态/动态adapter、按协�
 | P10 TLS逻辑范围与独立组合 | 同网段同域名混用；同设备两个信任库一接受一拒绝CA；未知关系、终结关闭、不兼容；明文HTTP | 入口adapter选择relay/TLS，不向网络/runtime/HTTP强加ClientType；未知走relay，成功终结才交付明文；无CA不触发拒绝，独立网络规则仍生效；普通明文HTTP/网络事实无需CA，显式HTTP可无网关/Around运行 |
 | P11 TLS范围与HTTP链分别更新 | 既有HTTPS relay/已终结HTTP/2并存，改TLS计划并建新连接；独立更新HTTP ChainSnapshot | 策略更新不任意翻转这些在途TLS连接；新Exchange可选新链，runtime发布不改变链或TLS。协议合法STARTTLS/Upgrade按协议owner交接另验N5，不被此HTTPS热更新约束禁止；失败不自动降级/重放 |
 
-P10/P11的用例见 [分阶段验收合同](</home/vcup/projects/loimi/docs/acceptance.md>)。fixtures至少包含按API key选出口与用量/保存两个插件：HTTP/2同连接不同凭证分别选择出口，同应用共享账号跨设备保持其声明的绑定，不同应用同名账号不被自动合并。connector只见opaque binding，runtime只见lease；来源关联缺失/过期时不补造网络身份。静态handler与真实动态adapter通过同一HTTP合同；显式入口与透明入口均可交付通道，禁用流量HTTP应用处理链/Around时仍保留完整网络能力，包括管理HTTP、DoH及原有反向代理。这些是待执行验收，不因module独立即宣称native崩溃隔离。
+P10/P11的用例见 [分阶段验收合同](<acceptance.md>)。fixtures至少包含按API key选出口与用量/保存两个插件：HTTP/2同连接不同凭证分别选择出口，同应用共享账号跨设备保持其声明的绑定，不同应用同名账号不被自动合并。connector只见opaque binding，runtime只见lease；来源关联缺失/过期时不补造网络身份。静态handler与真实动态adapter通过同一HTTP合同；显式入口与透明入口均可交付通道，禁用流量HTTP应用处理链/Around时仍保留完整网络能力，包括管理HTTP、DoH及原有反向代理。这些是待执行验收，不因module独立即宣称native崩溃隔离。
 
 若 P1–P4 中任一项失败，保留设计提案与具体失败证据，停止声称 SDK 已稳定或无损动态替换已可用；优先修正上游 Around 通用 implementation 或 Loimi 的领域 adapter，按缺陷归属提交。若 native 同进程无法满足所需可靠性，再对同一领域 interface 比较进程 adapter，不能悄悄用关闭全部连接、禁用动态替换或缩小网络功能目标来宣布完成。

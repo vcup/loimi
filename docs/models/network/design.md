@@ -9,11 +9,11 @@
 | Landscape | `22ae6ad93c1e3bfa40c1dd4be9b25d49cbfbbcd1` | `git status --short`为空；只读源码，不运行程序 |
 | dae | `460cec77f4365abfd9ea6fae04b66466dd4861cb` | `git status --short`为空；只读源码，不运行程序 |
 
-两棵参考树内未发现 `AGENTS.md`。以下本地源码行号均以上述 HEAD 为前提；换提交后须重新核对。历史公开研究和既有内核所有权证据见[本地基线](</home/vcup/projects/loimi/docs/research/local-network-baseline.md>)，本稿不把注释、存在的测试或 API 返回成功提升为执行证据。
+两棵参考树内未发现 `AGENTS.md`。以下本地源码行号均以上述 HEAD 为前提；换提交后须重新核对。历史公开研究和既有内核所有权证据见[本地基线](<../../research/local-network-baseline.md>)，本稿不把注释、存在的测试或 API 返回成功提升为执行证据。
 
 **D（Loimi 设计提案）**是待评审的语义 interface，不冻结 Rust 类型、crate 划分或具体内核算法。Loimi 自有实现全部 Rust，包括数据面；C/Go 源码是行为参考，通用 Rust 库缺口在上游修复。**U（待证）**保留未知、兼容取舍和未执行项。所有验收向量均未执行。
 
-本稿下钻接口/区域变更、WAN 寻址和健康、LAN DHCP、IPv6 前缀分配、IPv4 NAT/黑名单及透明递送的代表 leaf。完整目标仍由[能力矩阵](</home/vcup/projects/loimi/docs/capability-matrix.md>)和[验收合同](</home/vcup/projects/loimi/docs/acceptance.md>)约束，不以这些代表行为代替全量盘点。
+本稿下钻接口/区域变更、WAN 寻址和健康、LAN DHCP、IPv6 前缀分配、IPv4 NAT/黑名单及透明递送的代表 leaf。完整目标仍由[能力矩阵](<../../capability-matrix.md>)和[验收合同](<../../acceptance.md>)约束，不以这些代表行为代替全量盘点。
 
 ## 1. 模型内部的对象与 interface
 
@@ -34,7 +34,7 @@ Landscape 的上联以 UUID 引用，名称只是备注，承载接口与 pppd �
 
 接入寻址 module 的 interface 接受 `变更意图 + 预期网络配置版本 + 观测依据`，输出 `校验结果/影响计划/各项实际结果`；协议驱动向其提交 `地址获得/续期/撤销`。转发 module 接受网络配置与已知事实，编制转发计划、消费名称贡献，并按承载交付捕获流量。内部可以更换 DHCP、PPPoE、路由编译和数据面 adapter；调用方不必重写地址安装、依赖启动或回程维护逻辑。
 
-共享内核对象的身份、claim、创建/替换/销毁和 readback 属于[资源 interface](</home/vcup/projects/loimi/docs/models/resources/design.md>)。本模型提交期望效果并解释网络意义；NAT、连接状态和投影 map 的运行期 writer 按该合同写入，不逐包进入中央 reconcile。捕获输出使用[承载合同](</home/vcup/projects/loimi/docs/models/protocols/design.md>)，用户态拨号使用[出口合同](</home/vcup/projects/loimi/docs/models/egress/design.md>)。
+共享内核对象的身份、claim、创建/替换/销毁和 readback 属于[资源 interface](<../resources/design.md>)。本模型提交期望效果并解释网络意义；NAT、连接状态和投影 map 的运行期 writer 按该合同写入，不逐包进入中央 reconcile。捕获输出使用[承载合同](<../protocols/design.md>)，用户态拨号使用[出口合同](<../egress/design.md>)。
 
 **U：**对象的最终编码、事件持久化、编译缓存和线程分配未选定；并行 mutation 的序列化粒度须由具体 owner 定义，不新增全产品 revision、Client 或 Session。
 
@@ -91,7 +91,7 @@ DISCOVER 生成 OFFER；池满返回无回复。REQUEST 的 requested-IP option 
 
 ### F：dnsmasq 启动服务的能力范围
 
-官方 dnsmasq 文档把 DHCP、TFTP、PXE、ProxyDHCP 和 DHCP relay 作为同一网络程序中的协作能力；其 DHCP 配置可按 client architecture、vendor/user class、relay 信息和 tag 发送自定义 options，并可用 `dhcp-boot`、`pxe-service`、`dhcp-option-pxe` 提供 PXE/iPXE 启动信息。dnsmasq checkout 现已挂载于 `/home/vcup/projects/dnsmasq`（origin `https://github.com/imp/dnsmasq.git`，HEAD `cf08eeee12b0f76a1259736c7795bfae82e08d2c`，2026-03-15，工作树干净；`VERSION` 为 git archive 占位符，不可作版本引用）；本段能力范围的一手 man page 对照已由 [dnsmasq 能力版图](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md>) 的源码核查逐项核实，下述「F」事实以该版图为证据，不再重复引 man page 原文。[dnsmasq man page](https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html)
+官方 dnsmasq 文档把 DHCP、TFTP、PXE、ProxyDHCP 和 DHCP relay 作为同一网络程序中的协作能力；其 DHCP 配置可按 client architecture、vendor/user class、relay 信息和 tag 发送自定义 options，并可用 `dhcp-boot`、`pxe-service`、`dhcp-option-pxe` 提供 PXE/iPXE 启动信息。dnsmasq checkout 现已挂载于 `/home/vcup/projects/dnsmasq`（origin `https://github.com/imp/dnsmasq.git`，HEAD `cf08eeee12b0f76a1259736c7795bfae82e08d2c`，2026-03-15，工作树干净；`VERSION` 为 git archive 占位符，不可作版本引用）；本段能力范围的一手 man page 对照已由 [dnsmasq 能力版图](<../../research/dnsmasq-capability-map.md>) 的源码核查逐项核实，下述「F」事实以该版图为证据，不再重复引 man page 原文。[dnsmasq man page](https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html)
 
 这组能力不能折叠进普通 LAN DHCP 的“options 字典”。Loimi 需要保留以下独立状态：
 
@@ -105,12 +105,12 @@ DISCOVER 生成 OFFER；池满返回无回复。REQUEST 的 requested-IP option 
 
 ### F：dnsmasq DHCP 族的完整能力面（76 项，14 族）
 
-dnsmasq DHCP 面由 76 个长选项构成，按[总账 §1](</home/vcup/projects/loimi/docs/research/dnsmasq-dhcp-surface.md#L59-L231>)分为 14 族。Loimi 的 deep module 合同是：调用者只接触 `BootDecision`/租约/relay/交付接口，**不接触 option 编码细节**；option 的编码、门控、报文预算与保留项一律在 DHCP Boot Coordination 的 typed option compiler 内部完成。下表按族列“参考事实（F）→ Loimi 归属与接口合同（D）”，并标注哪些已有 W 实测修正了静态断言。
+dnsmasq DHCP 面由 76 个长选项构成，按[总账 §1](<../../research/dnsmasq-dhcp-surface.md#L59-L231>)分为 14 族。Loimi 的 deep module 合同是：调用者只接触 `BootDecision`/租约/relay/交付接口，**不接触 option 编码细节**；option 的编码、门控、报文预算与保留项一律在 DHCP Boot Coordination 的 typed option compiler 内部完成。下表按族列“参考事实（F）→ Loimi 归属与接口合同（D）”，并标注哪些已有 W 实测修正了静态断言。
 
 | 族 | 参考能力面（F） | Loimi 归属与合同（D） |
 | --- | --- | --- |
 | F1 地址池与分配（10） | `dhcp-range` 同时决定“可发网段 + 租期”；v4 默认租期 3600s，显式 <120s 被静默抬到 120；`dhcp-sequential-ip` 关（默认 MAC 哈希分散）；`dhcp-authoritative` 改变的是“无租约时是否应答”，非 DNS 权威；`no-ping` 默认 3s 冲突探测且高负载下可跳过探测；`shared-network` 手工声明跨网段归属；`bridge-interface` 伪造入接口身份 | 地址租约 module 拥有池/身份/租约持久化；`dhcp-authoritative` 语义改写为“唯一地址分配者”owner 声明；`no-ping` 探测结果独立记账（探测未执行 ≠ 地址可用）；`shared-network` 转为资源层“广播域”一等概念，不照搬手工别名；`bridge-interface` **明确不支持**（丢真实入接口身份，待用户确认）。租期 <120s 的钳制须**报告生效值**而非静默改写；容量上限耗尽的表现（OFFER 后 NAK）见 NET-V28 |
-| F2 监听面与接口选择（3） | `no-dhcp-interface`/`no-dhcpv4-interface`/`no-dhcpv6-interface` 四套不同的按位比对；TFTP 只被 `no-dhcp-interface` 同时排除 | 接口范围是**每个角色 claim 的属性**，非全局开关；资源层按 `(namespace, interface incarnation, family, role)` 建模（[资源设计 §2.4.2](</home/vcup/projects/loimi/docs/models/resources/design.md#L108-L120>)） |
+| F2 监听面与接口选择（3） | `no-dhcp-interface`/`no-dhcpv4-interface`/`no-dhcpv6-interface` 四套不同的按位比对；TFTP 只被 `no-dhcp-interface` 同时排除 | 接口范围是**每个角色 claim 的属性**，非全局开关；资源层按 `(namespace, interface incarnation, family, role)` 建模（[资源设计 §2.4.2](<../resources/design.md#L108-L120>)） |
 | F3 静态登记与 hosts 导入（4） | `dhcp-host` 支持 MAC/client-id/主机名/通配；同一 IP 出现两次直接拒配置；`dhcp-hostsfile`（SIGHUP）、`dhcp-hostsdir`（inotify，只增不减）、`read-ethers`（宿主全局文件） | 地址租约 module 的“登记设备 + 每设备覆盖”；三条更新通道（重启/SIGHUP/inotify）逐项声明生效语义，**目录通道删除不生效是规范修正候选**；`read-ethers` **明确不支持**（宿主全局文件冲突） |
 | F4 option 发送三档与选项源（6） | 普通（tag 命中且 option 55 含该号；**无 option 55 全发**）、force（不看 55）、pxe-only（`DHOPT_PXE_OPT`，仅 `encap:` 能绕过 55）；保留 option 硬跳过 81/57/52/0/255/58/59；报文空间不足静默放弃 option；overload 腾出 `file`/`sname` | typed option compiler 拥有三档发布条件与报文预算；“无 55 全发”是反直觉行为，须显式表达；保留 option 与非法编码在**配置阶段显式拒绝**（不照搬运行期 `continue`）；`response_build` 结果携带每项 `included/omitted(reason)` |
 | F5 匹配与 tag 体系（10） | 接口名即 tag；`dhcp-mac`/`dhcp-match`/`dhcp-vendorclass`/`dhcp-userclass`/`dhcp-circuitid`/`dhcp-remoteid`/`dhcp-subscrid`/`dhcp-name-match`/`tag-if`/`dhcp-ignore`；`option_filter` 是同一号多条配置的唯一裁决点；iPXE 判据（175/77/60）在 dnsmasq 里 100% 靠配置者拼出 | DHCP Boot Coordination 拥有结构化匹配器 + 命中原因 + 规则编译；`matched_predicate` 与 `predicate_input_digest` 进输出；`tag-if` 表达式求值顺序/通配转 Loimi 规则语义；`dhcp-ignore` 映射为 `Reject` 结果 |
@@ -124,7 +124,7 @@ dnsmasq DHCP 面由 76 个长选项构成，按[总账 §1](</home/vcup/projects
 | F13 TFTP 交付（12） | 只读 RRQ；`/../` 字符串匹配拒；root 运行无条件 `S_IROTH`；`tftp-max` 会被 fd 预算静默下调；`tftp-no-fail` 目录不可读时退出进程 | TFTP adapter + 只读 artifact store；权限判据改为**显式 artifact store 策略**（不随运行身份变化）；容量钳制须报告实际生效值；目录不可读只降级 `artifact_delivery`，不带走 DHCP/DNS |
 | F14 日志、端口与运维（3） | `quiet-dhcp` 被 `log-dhcp` 覆盖且错误永不被静默；`log-dhcp` 打开报文/option/tag 明细；`dhcp-alternate-port` 只改端口不改角色 | 运维/观测 module 用结构化事件替代文本日志；端口不是角色身份（资源设计已以此为例） |
 
-**W 实测对既有断言的修正与加强（构建 sha256 `dhcpv4pxe`=123ea6d6…c60cca，各见[relay/lease 实验](</home/vcup/projects/loimi/docs/research/dnsmasq-relay-lease-experiment.md>)、[v6/RA/DNS 实验](</home/vcup/projects/loimi/docs/research/dnsmasq-v6-ra-dns-experiment.md>)、[TFTP 实验](</home/vcup/projects/loimi/docs/research/dnsmasq-tftp-experiment.md>)）：**
+**W 实测对既有断言的修正与加强（构建 sha256 `dhcpv4pxe`=123ea6d6…c60cca，各见[relay/lease 实验](<../../research/dnsmasq-relay-lease-experiment.md>)、[v6/RA/DNS 实验](<../../research/dnsmasq-v6-ra-dns-experiment.md>)、[TFTP 实验](<../../research/dnsmasq-tftp-experiment.md>)）：**
 
 - **租约恢复语义（W-12/W-13）**：写入租约文件后重启，同一客户端拿回同一地址；人工预写租约在 INIT-REBOOT 被认可；已过期条目启动时被 prune。`--leasefile-ro` 不带 `--dhcp-script` 时**完全不持久化**（不读也不写）仍正常发租约；带脚本时用脚本 `init` 输出当初始库——即 `leasefile-ro` 是“把租约库所有权交给外部脚本”，不是“只读文件”。Loimi 合同须把“发租约”与“落盘”分开记账（对应 §3 交付分账）。
 - **`--dhcp-lease-max` 耗尽时先 OFFER 后 NAK（W-14）**：达到上限时 OFFER 照发，到 REQUEST 才 NAK（`no leases left`）。这不是“拒绝 DISCOVER”，Loimi 若对齐须显式声明“上限的可观察表现是 OFFER 后 NAK”；若要避免“先给希望再拒绝”就不能照抄。
@@ -159,11 +159,11 @@ dnsmasq DHCP 面由 76 个长选项构成，按[总账 §1](</home/vcup/projects
 
 缺少 architecture 不得静默当成某个固件类型；未知字段只能匹配显式允许的 unknown 分支。
 
-**D（BOOTP 裁定，已确认）：** Loimi **明确不支持**纯 BOOTP 的地址服务与启动资料交付——理由：无 option 53、无 DHCP options 通道、vend 区仅 64 字节，与 typed option/`BootDecision` 模型不兼容；需求库无此场景。但**不得静默丢弃或误当 DHCP**：收到无 option 53 的报文必须产出 `Reject(UnsupportedExchangeForm{Bootp})` 并记诊断事件。即使不承担 BOOTP 服务，`BootDecision` 输入契约仍须显式声明 `exchange_form` 维度，并把 BOOTP 特有的 header `file`/`sname` 写为唯一合法输入来源——这既是拒绝判定的依据，也收口了 GLOSSARY 中“启动客户端”定义（DHCP/BOOTP）宽于 interface 现状的不一致（见[词汇 §启动客户端](</home/vcup/projects/loimi/docs/models/network/GLOSSARY.md#L52>)与 </home/vcup/projects/loimi/docs/research/dnsmasq-dhcp-surface.md#L397-L454>）。该拒绝路径的可观察判据见 NET-V21。
+**D（BOOTP 裁定，已确认）：** Loimi **明确不支持**纯 BOOTP 的地址服务与启动资料交付——理由：无 option 53、无 DHCP options 通道、vend 区仅 64 字节，与 typed option/`BootDecision` 模型不兼容；需求库无此场景。但**不得静默丢弃或误当 DHCP**：收到无 option 53 的报文必须产出 `Reject(UnsupportedExchangeForm{Bootp})` 并记诊断事件。即使不承担 BOOTP 服务，`BootDecision` 输入契约仍须显式声明 `exchange_form` 维度，并把 BOOTP 特有的 header `file`/`sname` 写为唯一合法输入来源——这既是拒绝判定的依据，也收口了 GLOSSARY 中“启动客户端”定义（DHCP/BOOTP）宽于 interface 现状的不一致（见[词汇 §启动客户端](<GLOSSARY.md#L52>)与 [DHCP 族 leaf 总账](<../../research/dnsmasq-dhcp-surface.md#L397-L454>)）。该拒绝路径的可观察判据见 NET-V21。
 
 DHCP 应答构造、UDP 本地发送、启动资料 listener 安装、TFTP/HTTP 读取和客户端实际启动分别记账。ACK 或 PXE response 成功不证明地址已安装、文件已读取、脚本已执行或设备已启动；取消/重载不能撤回已发出的 DHCP 应答。TFTP 和 HTTP 交付不自动进入 HTTP 业务插件链，iPXE script 的解析/执行结果也不由网关推断。
 
-**F：** 源码核查已确认 dnsmasq 的 PXE 由 `enable_pxe` 开关、独立 4011 socket、`CONTEXT_PROXY` 上下文标志和封装在 option 43 的 PXE 子选项共同构成；仅配 `--dhcp-boot` 得到的是普通 DHCP 应答 + BOOTP `file`/`sname`/`siaddr` 字段，不产生 4011 监听或 PXE menu（[dnsmasq 能力版图 §3.1](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md>)）。`--dhcp-option-pxe` 的封装形式经报文实验确认：tag 命中且客户端请求外层号或不发 option 55 时会外泄给非 PXE 客户端，且 arch 1（PC98）漏发（该构建上的行为观察，不写成上游 bug，§3.6）；DHCPv6 启动选项（RFC 5970 59–62）有真实 Reply 报文证据（W），但参考实现无专门逻辑，仅可用通用 `option6:` 手工拼出，缺 RFC 5970 的动态架构裁剪/回显/排序与长度校验（§3.4）。`enable_pxe` 三处耦合（`pxe-service`/`pxe-prompt`/`dhcp-option-pxe`）的完整组合矩阵、TFTP 权限与运行身份的关系、relay 全链等静态阅读未闭合项已由本轮 surface 总账与三个实验文档逐项闭合或具名，见 §9；管理入口与编译 feature 逐项见 [dnsmasq 能力版图](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md>) §6 与 [DHCP 面总账](</home/vcup/projects/loimi/docs/research/dnsmasq-dhcp-surface.md>)。
+**F：** 源码核查已确认 dnsmasq 的 PXE 由 `enable_pxe` 开关、独立 4011 socket、`CONTEXT_PROXY` 上下文标志和封装在 option 43 的 PXE 子选项共同构成；仅配 `--dhcp-boot` 得到的是普通 DHCP 应答 + BOOTP `file`/`sname`/`siaddr` 字段，不产生 4011 监听或 PXE menu（[dnsmasq 能力版图 §3.1](<../../research/dnsmasq-capability-map.md>)）。`--dhcp-option-pxe` 的封装形式经报文实验确认：tag 命中且客户端请求外层号或不发 option 55 时会外泄给非 PXE 客户端，且 arch 1（PC98）漏发（该构建上的行为观察，不写成上游 bug，§3.6）；DHCPv6 启动选项（RFC 5970 59–62）有真实 Reply 报文证据（W），但参考实现无专门逻辑，仅可用通用 `option6:` 手工拼出，缺 RFC 5970 的动态架构裁剪/回显/排序与长度校验（§3.4）。`enable_pxe` 三处耦合（`pxe-service`/`pxe-prompt`/`dhcp-option-pxe`）的完整组合矩阵、TFTP 权限与运行身份的关系、relay 全链等静态阅读未闭合项已由本轮 surface 总账与三个实验文档逐项闭合或具名，见 §9；管理入口与编译 feature 逐项见 [dnsmasq 能力版图](<../../research/dnsmasq-capability-map.md>) §6 与 [DHCP 面总账](<../../research/dnsmasq-dhcp-surface.md>)。
 
 ### F：PPPoE 不是“再一种静态地址”
 
@@ -234,7 +234,7 @@ Capture 结果至少含承载类型、方向、原目标/实际观察元组、�
 
 ## 6. DNS 贡献与网络投影
 
-**F：**原实现的隔离/贡献键及不兼容点已在[基线 DNS 行](</home/vcup/projects/loimi/docs/research/local-network-baseline.md#L32>)、[dae 投影行](</home/vcup/projects/loimi/docs/research/local-network-baseline.md#L46>)核查；答案类型、HTTPS hints、过滤前后记录和 fresh/stale 的最新证据归[DNS 设计](</home/vcup/projects/loimi/docs/models/dns/design.md>)。网络消费者不能把它们都解读成“客户端已访问该地址”。
+**F：**原实现的隔离/贡献键及不兼容点已在[基线 DNS 行](<../../research/local-network-baseline.md#L32>)、[dae 投影行](<../../research/local-network-baseline.md#L46>)核查；答案类型、HTTPS hints、过滤前后记录和 fresh/stale 的最新证据归[DNS 设计](<../dns/design.md>)。网络消费者不能把它们都解读成“客户端已访问该地址”。
 
 **D：**以 `producer/incarnation + contribution_id`标识视图内贡献，以该 producer 存在期内递增的事件 seq 续接；贡献携带解析角色、名称/qtype、DNS rule revision、RR 来源/kind、fresh/stale、时效依据及 `answer_disposition`（解析后过滤/拟回复状态，不证明客户端实收），而不是最终网络 mark。网络规则单独决定 eligible role/kind/disposition、视图关联、stale 可否参与及上限；HTTPS hint 不自动升级成 A/AAAA 答案，任何贡献都不冒充客户端实收或访问证据。每次本地发送的成功/失败/取消另记并可关联贡献；UDP send 成功仍不证明实收，不为此增加 ACK 或按 waiter 重绑 cache owner。
 
@@ -267,7 +267,7 @@ Landscape section scope 分 `Session`和`SessionAndLease`；NAT4/health 与 leas
 
 预算由 owner 明示：上联/租约/前缀数量、NAT port/CT/fragment 容量、投影贡献和待重同步队列、探针并发/超时、事件积压与重试上限。除上列参考默认外不自造产品数值。容量不足必须报告在哪一层拒绝/丢弃/背压；观测成本和默认关闭模式仍按完整能力保留。
 
-**U：**dae 双 routing slot、staged/fresh handoff、restart-only/cold-start 的资源级步骤由[资源设计](</home/vcup/projects/loimi/docs/models/resources/design.md>)展开；本稿不替代这些证据，也未验证跨进程 crash 一致性或并发安全。
+**U：**dae 双 routing slot、staged/fresh handoff、restart-only/cold-start 的资源级步骤由[资源设计](<../resources/design.md>)展开；本稿不替代这些证据，也未验证跨进程 crash 一致性或并发安全。
 
 ## 8. 具体输入 → 预期可观察结果
 
@@ -294,7 +294,7 @@ Landscape section scope 分 `Session`和`SessionAndLease`；NAT4/health 与 leas
 | NET-V17 / L-LAN-01、L-LAN-03 | 同网段两个地址分配 server 共用同一 server identifier 且地址池不相交（特定配置）；客户端先后收到 A 的 NAK 与 B 的 ACK；另观察双 OFFER | D：NAK（清 options 仅 type/server-id）与完整 ACK 可按 server-id/入接口归属区分；多 OFFER 时地址分配 owner 单一、client 选择结果可诊断；Loimi 不得在同一接口隐式成为第二 server；冲突报告保留原始报文证据。该 NAK+ACK 是上述特定配置的观察（不同 server-id + 池不相交未复现），不普遍化为“双 server 必冲突” |
 | NET-V18 / L-LAN-03 | relay 注入 giaddr 与 option82（circuit-id/remote-id）；server 回包 | D：应答目的为 giaddr 对应 relay 而非广播，按 relay 会话过滤回包 ingress；boot 策略可按 option82 子选项选择；缺 giaddr 的 relay 交互按非法输入拒绝；reply 过滤与 client 续租路径可达分开验收 |
 | NET-V19 / L-LAN-04 | DHCP ACK 已发出；随后 TFTP 文件缺失、读取超时、发送中断、HTTP 404/超时各一例 | D：每例单独报 `delivery_attempt` 失败及原因，不把 DHCP 成功回写为交付成功；文件 revision 切换后新读取得新版本并记录；客户端是否取得/执行脚本保持未知 |
-| NET-V20 / L-IP6-01、L-LAN-02 | DHCPv6 启动选项（RFC 5970 及 option 59/60/61/62 的编码、请求条件与适用客户端） | U：独立于 DHCPv4 66/67 建模；dnsmasq 侧已有真实 Reply 报文证据（W：59–62 按配置原样承载、61 不裁剪/不回显/不排序、61/62 无长度校验），但无专门实现，可用通用 `option6:` 手工拼出，缺 RFC 5970 的动态架构裁剪/回显/排序与长度校验（[dnsmasq 能力版图 §3.4](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md>)）；Landscape/dae 侧、有状态 DHCPv6 与真实 UEFI HTTP Boot 客户端接受度仍待核查，向量未运行 |
+| NET-V20 / L-IP6-01、L-LAN-02 | DHCPv6 启动选项（RFC 5970 及 option 59/60/61/62 的编码、请求条件与适用客户端） | U：独立于 DHCPv4 66/67 建模；dnsmasq 侧已有真实 Reply 报文证据（W：59–62 按配置原样承载、61 不裁剪/不回显/不排序、61/62 无长度校验），但无专门实现，可用通用 `option6:` 手工拼出，缺 RFC 5970 的动态架构裁剪/回显/排序与长度校验（[dnsmasq 能力版图 §3.4](<../../research/dnsmasq-capability-map.md>)）；Landscape/dae 侧、有状态 DHCPv6 与真实 UEFI HTTP Boot 客户端接受度仍待核查，向量未运行 |
 | NET-V21 / L-LAN-01 | 67 端口收到无 option 53、无 magic cookie、vend 区 ≤64 字节的 BOOTP 报文；对照一组正常 DHCP DISCOVER | D（设计合同，未运行）：产出 `Reject(UnsupportedExchangeForm{Bootp})` + 诊断事件，不静默丢弃、不误当 DHCP、不影响后续 DHCP 服务；`BootDecision` 输入显式带 `exchange_form=Bootp`，header `file`/`sname` 作为唯一合法输入来源进入拒绝判定。参考臂：**F（源码）；报文级 W 未执行**，转引 dhcp-surface §2.8——dnsmasq 独立分支 `mess_type==0 && !pxe`、vend 64 字节、`bootp` tag、`bootp-dynamic` 才动态分配（`harness/dnsmasq/cases/` 下无 bootp 用例，BOOTP 只有 S 证据，不得写成「参考已实测」） |
 | NET-V22 / L-LAN-03 | `dhcp-reply-delay=5s` 时并发 N 个 DISCOVER，另测延迟窗口内 SIGTERM | U（未运行）：统计应答率与信号响应时延；D 要求延迟窗口内“对后续 DHCP 报文失聪”的可达性窗口显式报告，不把它当“只是慢一点”（源码注释 </home/vcup/projects/dnsmasq/src/dnsmasq.c#L2438-L2440>；relay 拓扑下首条延后应答丢失 W-11，机制未闭合） |
 | NET-V23 / L-LAN-01 | 高负载使 30s 窗口内探测率 >60%（触发 `no-ping` 限流），再分配一个实际已占用的地址 | U（未运行）：观察是否分配了实际冲突地址；D 要求“地址可用”在探测被限流跳过时不得谎报，`address-available` 结果带 `probe_performed: bool`（源码限流 </home/vcup/projects/dnsmasq/src/dhcp.c#L775-L795>） |
@@ -312,7 +312,7 @@ Landscape section scope 分 `Session`和`SessionAndLease`；NAT4/health 与 leas
 
 验收需同时给配置/输入、状态转移、可观察包或操作结果及资源快照；只证明无崩溃、读取源码中的单元测试、或得到一次管理 success 都不构成这些向量通过。
 
-**归属提示：** 本轮验收裁定 4-8（未授权 AXFR 不得泄漏给上游）的合同与向量由 DNS 模型持有（[DNS 设计](</home/vcup/projects/loimi/docs/models/dns/design.md>) DNS-39、能力 ID L-DNS-04），本条目不新增 NET-V 编号，只要求在权威职能内终结拒绝、不得落回转发路径。
+**归属提示：** 本轮验收裁定 4-8（未授权 AXFR 不得泄漏给上游）的合同与向量由 DNS 模型持有（[DNS 设计](<../dns/design.md>) DNS-39、能力 ID L-DNS-04），本条目不新增 NET-V 编号，只要求在权威职能内终结拒绝、不得落回转发路径。
 
 ## 9. 未闭合清单与跨模型归属
 
@@ -322,12 +322,12 @@ Landscape section scope 分 `Session`和`SessionAndLease`；NAT4/health 与 leas
 | L-WAN-01/02、L-LAN-01 | active/defaults、DHCP 代表 FSM/回复、PPP NCP 失败、health evaluator | static 路径、全部 DHCP/PPPoE options/状态及 pppd 集成、长期租约恢复、MTU/MSS |
 | L-IP6-01 | 两道 PD 容量门、RA 分配/撤销次序 | WAN PD FSM、IA_NA/IA_PD 全部响应、DAD/ND/RA-only、多前缀冲突、有效期全链 |
 | L-ROUTE-01、L-FW-01、L-NAT-01 | TC blacklist、IPv4 NAT 建立/remote、端口区间 | 完整路由/规则编译、禁用入口、timeouts/hairpin/NAT66/XDP/ICMP/分片差分 |
-| L-BPF-01、D-HOOK-01、D-NS-01、D-RELOAD-01、D-OFFLOAD-01 | 与网络语义相关的状态寿命/失败输出 | 资源身份、加载/切换/恢复、内核能力由[资源模型](</home/vcup/projects/loimi/docs/models/resources/design.md>)验证，不能把源码内引用计数当静默证明 |
-| L-TPROXY-01、D-CAP-01、D-PATH-01、D-MARK-01、D-RULE-01、D-SNIFF-01 | 两套交接、direct 分支、回程 publisher | 全规则/捕获方向/协议、进程归因、metadata/probe、跨 CPU/tuple 竞争及 UDP pins；承载语义接[协议模型](</home/vcup/projects/loimi/docs/models/protocols/design.md>) |
-| L-DNS-01/02/03、D-DNS-01/02/03 | 网络消费者的贡献/投影合同 | DNS cache/transport/过滤/本地名由[DNS 模型](</home/vcup/projects/loimi/docs/models/dns/design.md>)负责；本稿不接管答案有效性的生产 |
-| D-NODE/TRANS/SUB/GROUP、L-DOCKER/GEO/DDNS/CERT/GW/OBS/OPS/UI 等既有系列 | 明确网络调用/数据来源 seam | 分别保留[出口](</home/vcup/projects/loimi/docs/models/egress/design.md>)、[管理](</home/vcup/projects/loimi/docs/models/management/design.md>)及其他模型的完整能力；列名不是已经闭合 leaf |
+| L-BPF-01、D-HOOK-01、D-NS-01、D-RELOAD-01、D-OFFLOAD-01 | 与网络语义相关的状态寿命/失败输出 | 资源身份、加载/切换/恢复、内核能力由[资源模型](<../resources/design.md>)验证，不能把源码内引用计数当静默证明 |
+| L-TPROXY-01、D-CAP-01、D-PATH-01、D-MARK-01、D-RULE-01、D-SNIFF-01 | 两套交接、direct 分支、回程 publisher | 全规则/捕获方向/协议、进程归因、metadata/probe、跨 CPU/tuple 竞争及 UDP pins；承载语义接[协议模型](<../protocols/design.md>) |
+| L-DNS-01/02/03、D-DNS-01/02/03 | 网络消费者的贡献/投影合同 | DNS cache/transport/过滤/本地名由[DNS 模型](<../dns/design.md>)负责；本稿不接管答案有效性的生产 |
+| D-NODE/TRANS/SUB/GROUP、L-DOCKER/GEO/DDNS/CERT/GW/OBS/OPS/UI 等既有系列 | 明确网络调用/数据来源 seam | 分别保留[出口](<../egress/design.md>)、[管理](<../management/design.md>)及其他模型的完整能力；列名不是已经闭合 leaf |
 
-**dnsmasq DHCP 面（F1–F14，76 项）未闭合清单收口。** F6 为 6 个本账 leaf + 1 个由 DNS 总账唯一记账的 `dynamic-host` 交叉引用。 已被 [DHCP 面总账](</home/vcup/projects/loimi/docs/research/dnsmasq-dhcp-surface.md>) 与三个实验文档闭合为“已由源码总账闭合，仍缺运行验证”的项：
+**dnsmasq DHCP 面（F1–F14，76 项）未闭合清单收口。** F6 为 6 个本账 leaf + 1 个由 DNS 总账唯一记账的 `dynamic-host` 交叉引用。 已被 [DHCP 面总账](<../../research/dnsmasq-dhcp-surface.md>) 与三个实验文档闭合为“已由源码总账闭合，仍缺运行验证”的项：
 
 - 纯 BOOTP 的交换形态、`BootDecision` 的 `exchange_form`/`boot_channel`/`capability_scope`、保留 option 与非法编码的显式失败判据、`option_filter` 同号多条裁决、iPXE 多判据不等价、`pxe-service` 自动编号坑、报文空间不足的 `response_build` 结果——**已由源码总账闭合**（dhcp-surface §2.4/§2.5/§2.7/§3.1/§4），运行验证见 NET-V21/V27。
 - 租约恢复、`--dhcp-lease-max` 耗尽、`leasefile-ro` 所有权、DUID 持久化载体、relay option 82 三处不对称、server 回包 UDP 67、relay+server 双 OFFER、split 才剥离、T1/T2 抖动、RDNSS/DNSSL 寿命——**已由 W 实测闭合**（relay-lease 实验 §3、v6/RA 实验 §3/§4/§5），运行验证见 NET-V24/V26/V28/V29/V34（V34 为**租约恢复语义的专属向量**，恢复本身不再只挂在 B-13 段落上）。

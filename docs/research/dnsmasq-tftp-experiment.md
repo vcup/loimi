@@ -1,14 +1,14 @@
 # dnsmasq TFTP 交付报文实验（RRQ / 选项协商 / 路径安全 / 错误面 / 限制）
 
 状态：本轮实验事实记录，**W 类证据**。测量日期 2026-11-25 UTC。所有结论仅来自
-[`harness/dnsmasq/cases/tftp-run.py`](</home/vcup/projects/loimi/harness/dnsmasq/cases/tftp-run.py>)
+[`harness/dnsmasq/cases/tftp-run.py`](<../../harness/dnsmasq/cases/tftp-run.py>)
 在隔离 netns 中的**实际报文**；日志与内核 socket 表为辅助证据，运行时序断言一律以抓到的帧为准。
 
 这不是 Loimi 的实现或验收结论，只是对参考实现 dnsmasq 在**一个固定 commit、一个固定构建**上的可观察行为测量。
 **不得**把本文任何结论写成 RFC 1350/2347/2348/2349 合规判定。
 
 **本文补充的是既有研究里整块未闭合的 U。**
-[`dnsmasq-capability-map.md` §2.5](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md>)
+[`dnsmasq-capability-map.md` §2.5](<dnsmasq-capability-map.md>)
 此前明确写着"本节全部为 S（静态阅读），没有任何 W……没有发起过 TFTP 请求、没有做过文件传输"。
 本次对那一节逐条发包核对，并**新发现两处静态阅读不可能发现的运行期串号缺陷**（§3.1、§3.2）。
 
@@ -21,12 +21,12 @@
 | 项 | 值 |
 | --- | --- |
 | 源码 | `/home/vcup/projects/dnsmasq`（只读挂载），commit `cf08eeee12b0f76a1259736c7795bfae82e08d2c`，`git describe` = `v2.93test4-11-gcf08eee`，工作树 clean |
-| 构建命令 | [`build-dnsmasq.sh`](</home/vcup/projects/loimi/harness/dnsmasq/build-dnsmasq.sh>) `--profile dhcpv4pxe --out /tmp/dmsq-build-tftp` |
+| 构建命令 | [`build-dnsmasq.sh`](<../../harness/dnsmasq/build-dnsmasq.sh>) `--profile dhcpv4pxe --out /tmp/dmsq-build-tftp` |
 | COPTS | `-DHAVE_DHCP -DHAVE_DHCP6 -DHAVE_TFTP -DHAVE_SCRIPT -DHAVE_LINUX_NETWORK -DNO_ID` |
 | **sha256** | `123ea6d652495e1a1ebc3f083c2f9ddfa4dedc02dd03af9b418b0e7444c60cca` |
 | 字节数 | 497696 |
 | `--version` | `Dnsmasq version 2.93test4-11-gcf08eee`；`Compile time options:` 含 `DHCP DHCPv6 TFTP … no-DNSSEC no-ID loop-detect inotify dumpfile` |
-| 哈希校验 | `build-dnsmasq.sh` 的预置哈希校验通过（exit 0），与 [`harness/dnsmasq/README.md` §3.1](</home/vcup/projects/loimi/harness/dnsmasq/README.md>) 记录一致 |
+| 哈希校验 | `build-dnsmasq.sh` 的预置哈希校验通过（exit 0），与 [`harness/dnsmasq/README.md` §3.1](<../../harness/dnsmasq/README.md>) 记录一致 |
 
 ### 0.2 运行环境
 
@@ -369,7 +369,7 @@ c2s  52445->43316  ACK  blk=3
 
 ### 3.4 其余与既有静态结论的差异/补充
 
-| 既有静态说法（[capability-map §2.5](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md>)） | 实测（W） |
+| 既有静态说法（[capability-map §2.5](<dnsmasq-capability-map.md>)） | 实测（W） |
 | --- | --- |
 | "`/../` 直接拒 [tftp.c:552-554]" | 确认拒，**code=2 (PERM)**，但拦截是**字符串匹配**而非规范化；且消息里带未规范化的原始路径 |
 | "root 时要求 `S_IROTH` [tftp.c:568-572]" | 确认。**补充**：`--tftp-secure` 在 root 下**不改变**判定；非 root 时判据换成"属主 == euid"且**不再看** `S_IROTH`（属主自己的 `0600` 可读、别人的 `0644` 被拒） |
@@ -387,8 +387,8 @@ c2s  52445->43316  ACK  blk=3
 ## 4. 对 Loimi 交付合同的约束（NET-V19 / B-08）
 
 以下每条都是**从实测出发**对 Loimi 的约束，不是对 dnsmasq 的评价。编号对应
-[`docs/models/network/design.md` 的 NET-V19](</home/vcup/projects/loimi/docs/models/network/design.md>)
-与 [`docs/acceptance.md` 的 B-08](</home/vcup/projects/loimi/docs/acceptance.md>)。
+[`docs/models/network/design.md` 的 NET-V19](<../models/network/design.md>)
+与 [`docs/acceptance.md` 的 B-08](<../acceptance.md>)。
 
 ### 4.1 `delivery_attempt` 不能以"服务器日志"作为成功依据（强化既有要求）
 
@@ -495,9 +495,9 @@ NET-V19 已经写了"不把 DHCP 成功回写为交付成功"。**实测把这�
 
 ## 6. 复现与产物索引
 
-- 用例脚本：[`harness/dnsmasq/cases/tftp-run.py`](</home/vcup/projects/loimi/harness/dnsmasq/cases/tftp-run.py>)（45 例，纯标准库，自带 userns 再执行）
-- 构建：[`harness/dnsmasq/build-dnsmasq.sh`](</home/vcup/projects/loimi/harness/dnsmasq/build-dnsmasq.sh>) `--profile dhcpv4pxe`
-- 证据边界总纲：[`harness/dnsmasq/README.md` §0](</home/vcup/projects/loimi/harness/dnsmasq/README.md>)
+- 用例脚本：[`harness/dnsmasq/cases/tftp-run.py`](<../../harness/dnsmasq/cases/tftp-run.py>)（45 例，纯标准库，自带 userns 再执行）
+- 构建：[`harness/dnsmasq/build-dnsmasq.sh`](<../../harness/dnsmasq/build-dnsmasq.sh>) `--profile dhcpv4pxe`
+- 证据边界总纲：[`harness/dnsmasq/README.md` §0](<../../harness/dnsmasq/README.md>)
 - 本轮产物（可丢弃）：
   - `/tmp/tftp-final1/`、`/tmp/tftp-final2/`、`/tmp/tftp-final3/` —— 三次完整 `--all --slow` 跑，各含 `summary.json`、`cases.jsonl`、每例 `dnsmasq-*.log`、`conf-*.conf`、`client-*.json`（含逐帧抓包）
   - `/tmp/dmsq-build-tftp/` —— 构建产物、`env.txt`、`recipe.txt`、`result.txt`

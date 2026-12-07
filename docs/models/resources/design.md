@@ -1,6 +1,6 @@
 # 网络资源协调：身份、写入权与可恢复安装
 
-状态：模型内部设计提案；仅文档研究，未编译、未运行内核探针、未安装程序或改变参考仓库。术语见[资源术语表](</home/vcup/projects/loimi/docs/models/resources/GLOSSARY.md>)，领域关系见[模型映射](</home/vcup/projects/loimi/docs/model-map.md>)，完整功能范围见[能力矩阵](</home/vcup/projects/loimi/docs/capability-matrix.md>)，Rust gates 见[数据面研究](</home/vcup/projects/loimi/docs/research/rust-dataplane.md#7-下一阶段-gates本轮全部未执行>)。本文细化 `observe / prepare / reconcile`，不引入全局 Policy、Generation、Client 或跨模型总事务。
+状态：模型内部设计提案；仅文档研究，未编译、未运行内核探针、未安装程序或改变参考仓库。术语见[资源术语表](<GLOSSARY.md>)，领域关系见[模型映射](<../../model-map.md>)，完整功能范围见[能力矩阵](<../../capability-matrix.md>)，Rust gates 见[数据面研究](<../../research/rust-dataplane.md#7-下一阶段-gates本轮全部未执行>)。本文细化 `observe / prepare / reconcile`，不引入全局 Policy、Generation、Client 或跨模型总事务。
 
 **阅读约定：F = 固定源码/一手规范可确认的事实；D = Loimi 拟采用的合同；U = 尚未验证或裁决的事项。** F 不等于运行通过；D 不冒充上游能力；U 不因此从完整 Landscape + dae 目标删除。除 §1 标为 F 的证据外，§2–§8 的规范性条款均为 D，§9 逐项列 U。
 
@@ -88,22 +88,22 @@ claim 是 coordinator 内的可审计写入权，不是 kernel 对所有 actor �
 
 ### 2.4 DHCP 监听、角色与冲突协调合同（D）
 
-本节把[网络设计 §4 的 DHCP 角色](</home/vcup/projects/loimi/docs/models/network/design.md#L104-L110>)和[集成核查](</home/vcup/projects/loimi/docs/research/ipxe-dhcp-integration.md>)提出的"单一地址分配 owner"落到资源层的精确键与可并存条件。**本节全部为 D：Loimi 尚未实现任何 DHCP 角色协调器，下述结论来自参考实现与一手规范，未在 Loimi 内验证。** 既有 F 事实的引用处均指向已存在的核查文档，不新增源码断言。
+本节把[网络设计 §4 的 DHCP 角色](<../network/design.md#L104-L110>)和[集成核查](<../../research/ipxe-dhcp-integration.md>)提出的"单一地址分配 owner"落到资源层的精确键与可并存条件。**本节全部为 D：Loimi 尚未实现任何 DHCP 角色协调器，下述结论来自参考实现与一手规范，未在 Loimi 内验证。** 既有 F 事实的引用处均指向已存在的核查文档，不新增源码断言。
 
 #### 2.4.1 既有事实（本节依据）
 
 | 编号 | 事实 | 出处 |
 | --- | --- | --- |
-| F-D01 | Landscape 的 LAN DHCPv4 server 绑定 UDP/67、绑定配置的 LAN interface、开启 broadcast，并向 255.255.255.255:68 发广播回复；其 checkout 中无 `giaddr`/relay/proxy 实现，option 82 只是可配置 raw 选项 | [集成核查 §2.2](</home/vcup/projects/loimi/docs/research/ipxe-dhcp-integration.md#L47>) |
-| F-D02 | dnsmasq 的 PXE/ProxyDHCP 是**独立 UDP/4011 socket**，只在 `enable_pxe` 时创建；`--dhcp-boot` 不置位该开关 | [能力版图 §3.1](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md#L154>) |
-| F-D03 | dnsmasq 的 ProxyDHCP 是 context 模式（`--dhcp-range=...,proxy` → `CONTEXT_PROXY`）：应答清零 `yiaddr`、只发 `dhcp-option-pxe` 选项、不创建地址租约；非 PXE 客户端无应答 | [能力版图 §3.2](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md#L164>) |
-| F-D04 | dnsmasq 的 relay 上行先于 server 应答执行，man 明确 relay 优先、**同一接口同时做 server 与 relay 不受支持**；relay 回包按 `giaddr` 匹配，split relay 按 remote-id 还原接口并删除 agent info | [能力版图 §2.6](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md#L116>) |
-| F-D05 | dnsmasq 在 `bind-interfaces` 时对 DHCP socket 启用 `SO_REUSEADDR`/`SO_REUSEPORT`；**端口 bind 成功不证明角色唯一**，同一 LAN 上两个 DHCP server 可同时产生多 OFFER | [能力版图 §2.6 与 bind 说明](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md#L148>) |
-| F-D06 | 隔离实验：两个地址分配者共用同一 server identifier 且地址池不相交时，同一 xid 上稳定出现 NAK+ACK（20/20），客户端唯一判别依据 option 54 失效；server-id 可区分 + 池不相交的对照未复现该矛盾（8/8 单 ACK）。该结果是特定配置的模拟 harness 观察，非现场诊断，不得普遍化为“双 server 必冲突” | [能力版图 §3.9](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md#L446>) |
-| F-D07 | 协议族与端口分离：DHCPv4 用 67/68，DHCPv6 用 547/546（relay 用 relay-message 封装，HOP_COUNT_LIMIT 32），PXE 用 4011，TFTP 用 69，DNS 用 53 | [能力版图 §2.2–2.6](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md#L46>) |
-| F-D08 | iPXE 第一方文档：option 176 `no-pxedhcp` 与 ProxyDHCP 互斥，同时启用会使 iPXE 忽略 proxy 应答 | [能力版图 §3.5](</home/vcup/projects/loimi/docs/research/dnsmasq-capability-map.md#L208>) |
-| F-D09 | dae 无 DHCP/PXE/TFTP 实现；其 tproxy UDP parser 无 67/68 专用 bypass，LAN ingress 无匹配规则时可直接 `TC_ACT_SHOT`，故 DHCP 广播可能到不了 listener | [集成核查 §3](</home/vcup/projects/loimi/docs/research/ipxe-dhcp-integration.md#L53>) |
-| F-D10 | 需求侧既有约束：relay 存在时同一接口不得再隐式运行 server；ProxyDHCP 只提供启动信息、不拥有租约；server/relay/proxy 的同接口角色冲突必须在 prepare 阶段拒绝或显式选择 | [requirements §DHCP](</home/vcup/projects/loimi/docs/requirements.md#L20-L33>)、[总设计 §DHCP seam](</home/vcup/projects/loimi/docs/design.md#L53-L57>) |
+| F-D01 | Landscape 的 LAN DHCPv4 server 绑定 UDP/67、绑定配置的 LAN interface、开启 broadcast，并向 255.255.255.255:68 发广播回复；其 checkout 中无 `giaddr`/relay/proxy 实现，option 82 只是可配置 raw 选项 | [集成核查 §2.2](<../../research/ipxe-dhcp-integration.md#L47>) |
+| F-D02 | dnsmasq 的 PXE/ProxyDHCP 是**独立 UDP/4011 socket**，只在 `enable_pxe` 时创建；`--dhcp-boot` 不置位该开关 | [能力版图 §3.1](<../../research/dnsmasq-capability-map.md#L154>) |
+| F-D03 | dnsmasq 的 ProxyDHCP 是 context 模式（`--dhcp-range=...,proxy` → `CONTEXT_PROXY`）：应答清零 `yiaddr`、只发 `dhcp-option-pxe` 选项、不创建地址租约；非 PXE 客户端无应答 | [能力版图 §3.2](<../../research/dnsmasq-capability-map.md#L164>) |
+| F-D04 | dnsmasq 的 relay 上行先于 server 应答执行，man 明确 relay 优先、**同一接口同时做 server 与 relay 不受支持**；relay 回包按 `giaddr` 匹配，split relay 按 remote-id 还原接口并删除 agent info | [能力版图 §2.6](<../../research/dnsmasq-capability-map.md#L116>) |
+| F-D05 | dnsmasq 在 `bind-interfaces` 时对 DHCP socket 启用 `SO_REUSEADDR`/`SO_REUSEPORT`；**端口 bind 成功不证明角色唯一**，同一 LAN 上两个 DHCP server 可同时产生多 OFFER | [能力版图 §2.6 与 bind 说明](<../../research/dnsmasq-capability-map.md#L148>) |
+| F-D06 | 隔离实验：两个地址分配者共用同一 server identifier 且地址池不相交时，同一 xid 上稳定出现 NAK+ACK（20/20），客户端唯一判别依据 option 54 失效；server-id 可区分 + 池不相交的对照未复现该矛盾（8/8 单 ACK）。该结果是特定配置的模拟 harness 观察，非现场诊断，不得普遍化为“双 server 必冲突” | [能力版图 §3.9](<../../research/dnsmasq-capability-map.md#L446>) |
+| F-D07 | 协议族与端口分离：DHCPv4 用 67/68，DHCPv6 用 547/546（relay 用 relay-message 封装，HOP_COUNT_LIMIT 32），PXE 用 4011，TFTP 用 69，DNS 用 53 | [能力版图 §2.2–2.6](<../../research/dnsmasq-capability-map.md#L46>) |
+| F-D08 | iPXE 第一方文档：option 176 `no-pxedhcp` 与 ProxyDHCP 互斥，同时启用会使 iPXE 忽略 proxy 应答 | [能力版图 §3.5](<../../research/dnsmasq-capability-map.md#L208>) |
+| F-D09 | dae 无 DHCP/PXE/TFTP 实现；其 tproxy UDP parser 无 67/68 专用 bypass，LAN ingress 无匹配规则时可直接 `TC_ACT_SHOT`，故 DHCP 广播可能到不了 listener | [集成核查 §3](<../../research/ipxe-dhcp-integration.md#L53>) |
+| F-D10 | 需求侧既有约束：relay 存在时同一接口不得再隐式运行 server；ProxyDHCP 只提供启动信息、不拥有租约；server/relay/proxy 的同接口角色冲突必须在 prepare 阶段拒绝或显式选择 | [requirements §DHCP](<../../requirements.md#L20-L33>)、[总设计 §DHCP seam](<../../design.md#L53-L57>) |
 
 #### 2.4.2 角色键与资源键
 
@@ -132,7 +132,7 @@ DhcpRoleKey ⊕ broadcast-domain identity   # 协议层耦合校验用
 | `Relay`(client-facing) + `AddressService`(server-facing，不同接口) | 可并存 | 职责分处不同接口存在期，键不同 |
 | `AddressService`(v4) + `AddressService`(v6) | 可并存 | F-D07：族与端口不同，键不同 |
 | `AddressService`(v6) + `RA`/SLAAC | 可并存 | 混合模式是既有目标；RA 回收顺序与地址分配是不同状态，分别记账 |
-| `PxeMenu`(4011) + 任一 67/547 角色 | 可并存 | F-D02/F-D07：独立 socket 与端口；两类 listener 与两类交互分别记账（与[网络设计 NET-V13](</home/vcup/projects/loimi/docs/models/network/design.md#L234>)一致） |
+| `PxeMenu`(4011) + 任一 67/547 角色 | 可并存 | F-D02/F-D07：独立 socket 与端口；两类 listener 与两类交互分别记账（与[网络设计 NET-V13](<../network/design.md#L234>)一致） |
 | `Client` + `AddressService`（同接口、同族） | **冲突** | 同一链路上本机取上游地址又被本机分配地址，客户端判据不可靠；点对点链路例外须显式声明 |
 | `ArtifactDelivery`(TFTP/HTTP) + 任一 DHCP 角色 | 可并存 | 交付与地址应答是不同状态机（F-D07 与 §7.1 的 writer 分工）；listener/file owner 单独记账 |
 
@@ -312,7 +312,7 @@ operation key 的作用域为 coordinator 安装身份 + 调用者 namespace + �
 
 ## 8. 可观察测试向量（D，全部未执行）
 
-R-V* 是本文新增的资源测试提案，不替换[原能力 ID](</home/vcup/projects/loimi/docs/capability-matrix.md>)或 [G0–G6](</home/vcup/projects/loimi/docs/research/rust-dataplane.md#7-下一阶段-gates本轮全部未执行>)。每个向量同时记录 mock/fault-injection interface 结果与目标 kernel 实测结果；前者不能冒充后者。观测最少包括 before/after 身份与 graph、journal steps、claims、真实 traffic/计数（适用时）、保留引用、未决原因；测试环境须与外部工具资源隔离。
+R-V* 是本文新增的资源测试提案，不替换[原能力 ID](<../../capability-matrix.md>)或 [G0–G6](<../../research/rust-dataplane.md#7-下一阶段-gates本轮全部未执行>)。每个向量同时记录 mock/fault-injection interface 结果与目标 kernel 实测结果；前者不能冒充后者。观测最少包括 before/after 身份与 graph、journal steps、claims、真实 traffic/计数（适用时）、保留引用、未决原因；测试环境须与外部工具资源隔离。
 
 | 向量：输入 / 注入点 | 可观察预期输出 | 原 ID / gate |
 | --- | --- | --- |
@@ -337,9 +337,9 @@ R-V* 是本文新增的资源测试提案，不替换[原能力 ID](</home/vcup/
 | R-V19 namespace 隔离与广播域：两个不同 netns 内的 DHCP server 处于同一 L2 段（对照：不同广播域） | 同一广播域场景返回 `Conflict`/`NeedsCoordination` 并说明"namespace 不同不构成豁免"；不同广播域场景不误报冲突；无法判定广播域时不默认放行 | L-LAN-02；G4 |
 | R-V20 协议族与 listener 分离：同接口同时配置 v4 `AddressService`、v6 `AddressService`、RA/SLAAC、4011 `PxeMenu`、TFTP/HTTP 交付 | 各角色/各 listener 按族与 bind tuple 分别记 claim 与 release；回收 RA 只撤销 RA 相关项，不影响 v6 地址角色或 4011 listener；端口改动（alternate-port 类）后角色身份不变，仅 listener 属性更新 | L-LAN-02、L-LAN-04、L-IP6-01；G4 |
 
-R-V10 的 `L-NAT-01` 对应[能力矩阵的 IPv4 NAT](</home/vcup/projects/loimi/docs/capability-matrix.md>)；不把资源向量当 NAT 语义全集。R-V09 的更安全恢复分支是待实现/验证的差异，不允许据“拒绝危险操作”就宣称 D-NS-01 的恢复能力已完成。所有向量在固定预算和拓扑下还需纳入 G6 评估配置时延、吞吐及观测开销。
+R-V10 的 `L-NAT-01` 对应[能力矩阵的 IPv4 NAT](<../../capability-matrix.md>)；不把资源向量当 NAT 语义全集。R-V09 的更安全恢复分支是待实现/验证的差异，不允许据“拒绝危险操作”就宣称 D-NS-01 的恢复能力已完成。所有向量在固定预算和拓扑下还需纳入 G6 评估配置时延、吞吐及观测开销。
 
-R-V15–R-V20 是 §2.4 DHCP 角色合同的配套向量，**同样全部未执行**：Loimi 侧尚无角色协调器实现，也未在真实网段上验证过同接口 server+proxy 并存、双地址分配者共用 server-id 时的 NAK+ACK 表现、或跨 namespace 广播域冲突。R-V15 的预期（server+proxy 并存为合法形态）来自 F-D03/F-D06 的既有核查结论，但具体报文级行为仍需在隔离环境中实测；R-V16 引用的 NAK+ACK 现象是模拟 harness 结果（20/20），不得写成现场诊断。这些向量不替代[网络设计 NET-V11/V13/V17/V18](</home/vcup/projects/loimi/docs/models/network/design.md#L232-L240>)与[验收 §4.2 的 B-05/B-07](</home/vcup/projects/loimi/docs/acceptance.md#L133-L136>)，而是把它们要求的“角色冲突在 prepare 阶段显式裁决”落到资源层的可观察输出上。
+R-V15–R-V20 是 §2.4 DHCP 角色合同的配套向量，**同样全部未执行**：Loimi 侧尚无角色协调器实现，也未在真实网段上验证过同接口 server+proxy 并存、双地址分配者共用 server-id 时的 NAK+ACK 表现、或跨 namespace 广播域冲突。R-V15 的预期（server+proxy 并存为合法形态）来自 F-D03/F-D06 的既有核查结论，但具体报文级行为仍需在隔离环境中实测；R-V16 引用的 NAK+ACK 现象是模拟 harness 结果（20/20），不得写成现场诊断。这些向量不替代[网络设计 NET-V11/V13/V17/V18](<../network/design.md#L232-L240>)与[验收 §4.2 的 B-05/B-07](<../../acceptance.md#L133-L136>)，而是把它们要求的“角色冲突在 prepare 阶段显式裁决”落到资源层的可观察输出上。
 
 ## 9. Module 深度、上游分工与未闭合项
 
@@ -354,7 +354,7 @@ R-V15–R-V20 是 §2.4 DHCP 角色合同的配套向量，**同样全部未执�
 | U 项 | 必须取得的证据 / 决策 | 归属与已有 gate |
 | --- | --- | --- |
 | 目标 kernel/driver/arch 的 identity 与条件操作 | TCX chain revision/query/attach/update、native/SKB XDP expected-old、classic/rule/route 匹配与 TOCTOU；具体 API/版本，不从版本号猜能力 | Linux/通用 Rust netlink/BPF crate；G1、G2、G4 |
-| ABI 与 producer/consumer | Rust ELF/BTF/relocation producer、timer/callback/loop/map-in-map/verifier，inner template introspection；Arena 或等价普通 maps 的可行性 | 通用库缺口 upstream；rustc/LLVM/bpf-linker producer 缺口修对应工具链。现有 [Rust 路线](</home/vcup/projects/loimi/docs/research/rust-dataplane.md>)不是已选定可发布组合；G0–G3 |
+| ABI 与 producer/consumer | Rust ELF/BTF/relocation producer、timer/callback/loop/map-in-map/verifier，inner template introspection；Arena 或等价普通 maps 的可行性 | 通用库缺口 upstream；rustc/LLVM/bpf-linker producer 缺口修对应工具链。现有 [Rust 路线](<../../research/rust-dataplane.md>)不是已选定可发布组合；G0–G3 |
 | kernel quiescence | 每类 program/map/timer/tail-call/socket 的引用和执行释放保证，支持内核源码/规范与组合运行证据，不能只延时 | kernel 与通用 crate 原语，Loimi 负责语义退休依赖图；G4/G5 |
 | coordinator/journal 实现 | 单机排他、旧进程 fencing、持久 Intent/Result、损坏/保留期/unknown operation、跨 boot 标识与 clock 恢复 | Loimi 资源领域；管理仅关联其操作结果；G4 |
 | 网络 publication/恢复窗口 | 多 hook/family/interface 的实际可见性、无损或有中断边界、management connectivity 独立恢复路径；网络 owner 需提供可验合同 | 网络 module + 资源装配，不是全域事务；G3/G4 |

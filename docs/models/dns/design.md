@@ -1,6 +1,6 @@
 # DNS 模型：解析答案、缓存与名称关联贡献
 
-状态：研究与设计，未实现、编译或运行。本文深入 `L-DNS-01/02/03`、`D-DNS-01/02/03` 的代表行为，并补齐 dnsmasq DNS 角色在同一组 ID 下的参考事实与转换合同（§1.6、§2.4），不替代[完整能力矩阵](</home/vcup/projects/loimi/docs/capability-matrix.md>)的逐字段覆盖。约束继承[需求](</home/vcup/projects/loimi/docs/requirements.md>)、[主设计](</home/vcup/projects/loimi/docs/design.md>)及[模型关系合同](</home/vcup/projects/loimi/docs/model-map.md>)；词汇见[名称解析词汇](</home/vcup/projects/loimi/docs/models/dns/GLOSSARY.md>)。
+状态：研究与设计，未实现、编译或运行。本文深入 `L-DNS-01/02/03`、`D-DNS-01/02/03` 的代表行为，并补齐 dnsmasq DNS 角色在同一组 ID 下的参考事实与转换合同（§1.6、§2.4），不替代[完整能力矩阵](<../../capability-matrix.md>)的逐字段覆盖。约束继承[需求](<../../requirements.md>)、[主设计](<../../design.md>)及[模型关系合同](<../../model-map.md>)；词汇见[名称解析词汇](<GLOSSARY.md>)。
 
 - **F**：固定参考源码已读事实，不表示已测试或 Loimi 已支持。
 - **D**：Loimi 设计合同；数值仅在标明“参考默认”或“向量输入”时使用，不冒充已决定的产品默认。
@@ -61,13 +61,13 @@
 
 **F / D.** 已取得 [RFC 7050](https://www.rfc-editor.org/rfc/rfc7050)与更新它的 [RFC 8880 §7.1](https://www.rfc-editor.org/rfc/rfc8880.html#section-7.1)：普通 forwarding resolver **SHOULD NOT** 特殊处理此名/子域，Loimi 以透传保留上游 DNS64 告知前缀的路径；API/library 的查询 **MUST** 使用目标接口获知的 resolver，不以手工/VPN覆盖替代；显式配套 NAT64 的 DNS64 resolver 才 **MUST** 本地权威回答 A=`192.0.0.170/171`、AAAA=实际前缀合成、其他类型 NOERROR/空（DS普通解析例外）、子域 NXDOMAIN。无 DNS64 的正常路径 AAAA NODATA 并非错误，不能伪造前缀使所有查询正答。这些运行职能与§1.1的业务解析用途角色是不同维度。
 
-**D.** 配置和 interface 必须能区分这些运行职能；接口定向查询携带目标接口存在期及配置来源，缓存/合并不得跨接口混用 Pref64。按 [RFC 8880 §5](https://www.rfc-editor.org/rfc/rfc8880.html#section-5)保留 insecure delegation、特殊 AAAA 不验证 DNSSEC 与 DS正常查询；不扩大成关闭其他名称验证。PTR 要区分 API/library 的本地响应建议、recursive 的默认不特殊处理、DNS64可选提供反向服务与自行合成客户端的强制反向处理。完整适用条件、源码反例及上游修复归属见[专项核查](</home/vcup/projects/loimi/docs/research/ipv4only-arpa.md>)；本轮未实现完整 DNS64/NAT64，也不发送该域名地址的连通性探针。
+**D.** 配置和 interface 必须能区分这些运行职能；接口定向查询携带目标接口存在期及配置来源，缓存/合并不得跨接口混用 Pref64。按 [RFC 8880 §5](https://www.rfc-editor.org/rfc/rfc8880.html#section-5)保留 insecure delegation、特殊 AAAA 不验证 DNSSEC 与 DS正常查询；不扩大成关闭其他名称验证。PTR 要区分 API/library 的本地响应建议、recursive 的默认不特殊处理、DNS64可选提供反向服务与自行合成客户端的强制反向处理。完整适用条件、源码反例及上游修复归属见[专项核查](<../../research/ipv4only-arpa.md>)；本轮未实现完整 DNS64/NAT64，也不发送该域名地址的连通性探针。
 
-**F：机制的理由。** [RFC 8880 §§2–4](https://www.rfc-editor.org/rfc/rfc8880.html#section-2)把此查询解释为接口上的客户端与 NAT64 网关之间的前缀发现通信：普通转发保留上游发现路径，DNS64 本地生成则避免已知常量的冗余权威查询及其时延/故障依赖。因此“少发一次上游请求”可支持具备真实前缀的本地回答，却不能单独证明全类型空答正确。**D：策略的理由。** 某视图可能有意抑制自动发现、隔离一个未验证的合成路径，或重现旧客户端行为；这需要比较“按接口正确选 resolver”“只过滤 AAAA”“全部空答”的代价。前者解决前缀来源，第二种保留 A 而抑制该发现机制，第三种还会改变 A 等调用者行为；过滤只抑制这条 DNS 发现路径，不能证明 NAT64 已关闭，也不能强制阻止缓存、RA 等其他前缀来源或已建立流量。**U：历史动机。** 这些是候选用途，不是对 Landscape 作者动机的认定；提交证据及其限度由[专项核查](</home/vcup/projects/loimi/docs/research/ipv4only-arpa.md>)记录。
+**F：机制的理由。** [RFC 8880 §§2–4](https://www.rfc-editor.org/rfc/rfc8880.html#section-2)把此查询解释为接口上的客户端与 NAT64 网关之间的前缀发现通信：普通转发保留上游发现路径，DNS64 本地生成则避免已知常量的冗余权威查询及其时延/故障依赖。因此“少发一次上游请求”可支持具备真实前缀的本地回答，却不能单独证明全类型空答正确。**D：策略的理由。** 某视图可能有意抑制自动发现、隔离一个未验证的合成路径，或重现旧客户端行为；这需要比较“按接口正确选 resolver”“只过滤 AAAA”“全部空答”的代价。前者解决前缀来源，第二种保留 A 而抑制该发现机制，第三种还会改变 A 等调用者行为；过滤只抑制这条 DNS 发现路径，不能证明 NAT64 已关闭，也不能强制阻止缓存、RA 等其他前缀来源或已建立流量。**U：历史动机。** 这些是候选用途，不是对 Landscape 作者动机的认定；提交证据及其限度由[专项核查](<../../research/ipv4only-arpa.md>)记录。
 
 ### 1.6 F：dnsmasq DNS 角色（固定只读 checkout，静态阅读）
 
-**范围与限度。** 参照 `/home/vcup/projects/dnsmasq`，HEAD `cf08eeee12b0f76a1259736c7795bfae82e08d2c`（提交时间 `2026-03-15T16:03:29Z`，`git describe` 为 `v2.93test4-11-gcf08eee`，`git status --short` 无输出；`VERSION` 文件是 git archive 占位符 `$Format:%d$`，不能当版本号）。本稿的 F 事实**只读源码与 man page**：未构建、未启动 dnsmasq、未抓包、未跑其测试；凡标 W 处均为**转引自本轮实验文档**（[v6/RA/DNS 实验](</home/vcup/projects/loimi/docs/research/dnsmasq-v6-ra-dns-experiment.md>)，构建 sha256 `dhcpv4pxe`=123ea6d6…c60cca），本稿不新增实测、也不把 DHCP 面 W 外推到 DNS 面。同一工作区另有仓库内 harness 的树外构建产物（见 [harness/dnsmasq/README.md](</home/vcup/projects/loimi/harness/dnsmasq/README.md>)）；本稿未执行其中二进制。下文“默认”一律指**源码默认编译配置**：`HAVE_DHCP/DHCP6/TFTP/SCRIPT/AUTH/IPSET/LOOP/DUMPFILE` 打开、`HAVE_DBUS/IDN/LIBIDN2/CONNTRACK/DNSSEC/NFTSET` 关闭（[M1] L185-L207），`HAVE_INOTIFY` 在 Linux 上自动打开（[M1] L380-L389）。**用户发行版包的编译选项未知（U）**；因此 DNSSEC、conntrack、nftset 相关条目只是“源码事实”，不能写成“部署已具备”。
+**范围与限度。** 参照 `/home/vcup/projects/dnsmasq`，HEAD `cf08eeee12b0f76a1259736c7795bfae82e08d2c`（提交时间 `2026-03-15T16:03:29Z`，`git describe` 为 `v2.93test4-11-gcf08eee`，`git status --short` 无输出；`VERSION` 文件是 git archive 占位符 `$Format:%d$`，不能当版本号）。本稿的 F 事实**只读源码与 man page**：未构建、未启动 dnsmasq、未抓包、未跑其测试；凡标 W 处均为**转引自本轮实验文档**（[v6/RA/DNS 实验](<../../research/dnsmasq-v6-ra-dns-experiment.md>)，构建 sha256 `dhcpv4pxe`=123ea6d6…c60cca），本稿不新增实测、也不把 DHCP 面 W 外推到 DNS 面。同一工作区另有仓库内 harness 的树外构建产物（见 [harness/dnsmasq/README.md](<../../../harness/dnsmasq/README.md>)）；本稿未执行其中二进制。下文“默认”一律指**源码默认编译配置**：`HAVE_DHCP/DHCP6/TFTP/SCRIPT/AUTH/IPSET/LOOP/DUMPFILE` 打开、`HAVE_DBUS/IDN/LIBIDN2/CONNTRACK/DNSSEC/NFTSET` 关闭（[M1] L185-L207），`HAVE_INOTIFY` 在 Linux 上自动打开（[M1] L380-L389）。**用户发行版包的编译选项未知（U）**；因此 DNSSEC、conntrack、nftset 相关条目只是“源码事实”，不能写成“部署已具备”。
 
 **F13. 角色是多职能单进程，DNS 只是其中之一。** 同一二进制同时承担转发/缓存、可选权威服务、DHCPv4/v6、RA、TFTP、PXE/ProxyDHCP 及若干宿主集成；DNS 侧监听只有 UDP 与 TCP 两种（[M3] L1087-L1098）。它**没有**本地迭代递归解析器（只转发）、**没有** DNS64、**没有** mDNS、**没有** 加密 DNS（DoT/DoH/DoQ）监听或加密上游：对 `src/*.c`、`src/*.h`、`Makefile` 检索 `dns-over-https|dnsoverhttps|dns-over-tls|libcurl|openssl|libssl` 无命中，`Makefile` 的加密相关链接只有 DNSSEC 用的 `nettle`/`hogweed`（[M16] L66-L68）；检索 `5353` 无监听；`dns64|ipv4only|pref64|64:ff9b` 与 `resolver.arpa|DDR` 全树无命中；`zonefile|named.conf|master file` 亦无命中。**这些都是本 commit 的阴性检索结果**，不构成“上游永远没有”的断言，发行版补丁与后续版本未知。结论：dnsmasq 的 DNS 覆盖单位是**转发器 + 缓存 + 本地名 + 可选权威**，不是“全套解析器职能”。
 
@@ -102,7 +102,7 @@
 - (e) **（新增第五类）RA 通告面的 tag 选择**：RDNSS/DNSSL 复用 DHCPv6 `dhcp_opts6` 并经 `option_filter(parm.tags, …)` 按 tag 过滤（</home/vcup/projects/dnsmasq/src/radv.c#L454-L470>、</home/vcup/projects/dnsmasq/src/radv.c#L297-L300>），即 DHCPv6 的 `dns-server`/`domain-search` 一旦带 tag，RA 通告内容就随接口名 + range tag 变化。这是“客户端从 dnsmasq 得到的 DNS 配置”的一部分，不是 DNS 应答，但属于 DNS 服务面。
 - **（另记）conntrack mark 准入**：`connmark-allowlist` 按入向 conntrack mark 决定是否服务 DNS（</home/vcup/projects/dnsmasq/src/forward.c#L1906-L1914>），是**唯一能在 DNS 侧按外部标记改变服务与否的机制**，但需 `HAVE_CONNTRACK`（默认未编译）。它是否属 Loimi 视图选择输入须单独判定（U8）。
 
-因此“把 dnsmasq 的 tag/子网选择上游或应答内容转成视图规则”需先纠正前提：**DNS 应答本身并不按 tag 变化**（tag 条件属于 DHCP option 发放以及 RA 的 RDNSS/DNSSL 选择）；DNS 侧的等价物是“监听器/源网段/目的地址 → 视图”的装配映射。方向与[需求第 28 行](</home/vcup/projects/loimi/docs/requirements.md#L28>)“dnsmasq 特有的配置化匹配方式（如按 tag/子网选择上游或应答内容）须转换为解析视图规则语义”一致，但要求按实际机制而非名称迁移。
+因此“把 dnsmasq 的 tag/子网选择上游或应答内容转成视图规则”需先纠正前提：**DNS 应答本身并不按 tag 变化**（tag 条件属于 DHCP option 发放以及 RA 的 RDNSS/DNSSL 选择）；DNS 侧的等价物是“监听器/源网段/目的地址 → 视图”的装配映射。方向与[需求第 28 行](<../../requirements.md#L28>)“dnsmasq 特有的配置化匹配方式（如按 tag/子网选择上游或应答内容）须转换为解析视图规则语义”一致，但要求按实际机制而非名称迁移。
 
 **F26. 与本项目已确认的规范回归交叉核对。** 下表只说明“参考默认与规范的相对位置”，不把参考当标准；“规范原文”一列均为本轮实际取得的 RFC 文本。
 
@@ -184,7 +184,7 @@ contributions(SnapshotRequest | ResumeCursor) -> ContributionStream
 
 ### 2.4 D：dnsmasq DNS 角色的转换合同
 
-**需求逐条对账。** [需求第 28 行](</home/vcup/projects/loimi/docs/requirements.md#L28>)的四项 DNS 覆盖要求与“不能直接移植 dnsmasq 术语”的约束，在本文的落点如下；每行都指向**待实现**条款与**未运行**向量，不表示已达标。
+**需求逐条对账。** [需求第 28 行](<../../requirements.md#L28>)的四项 DNS 覆盖要求与“不能直接移植 dnsmasq 术语”的约束，在本文的落点如下；每行都指向**待实现**条款与**未运行**向量，不表示已达标。
 
 | 需求子项 | 参考事实 | 本文落点 | 验收向量 |
 | --- | --- | --- | --- |
@@ -229,7 +229,7 @@ contributions(SnapshotRequest | ResumeCursor) -> ContributionStream
 | **无法表达**（须报错或明确降级，不得静默丢弃） | `tag:`/`set:`/`encap:`/`vendor:` 等 DHCP 专有构造（同一份配置里会出现）；`alias`（应答内改写地址，与视图规则不同层）；`synth-domain`（合成答案，若承诺须标 EDE 29）；`umbrella`（私有商业标识，**明确不支持**，理由已登记：复刻单一厂商私有编号等于绑定某家上游；厂商中立的“上游可见客户端标识”才是 Loimi 的交付形态目标） | `enable-dbus`/`enable-ubus`（宿主总线）、`log-malloc`（C 分配器追踪，Rust 无对应物）、`pid-file`/`user`/`group`（进程模型，须转管理模型） | 报错或具名降级；绝不自动映射 |
 | **参考默认已知，产品默认另决** | `cache-size`(150)、`neg-ttl`(未设)、`max-cache-ttl`/`min-cache-ttl`(未设)、`edns-packet-max`(1232)、`local-ttl`(0)、`dns-forward-max`(150)、`use-stale-cache`(关) | `max-tcp-connections`(20)、`auth-ttl`(600) | 报告分别写 `reference_resolved_default` 与 Loimi 默认；空配置可准确显示参考解析值，不得称其为 unknown，也不得未经决定就把参考数值当产品默认 |
 
-**U8：覆盖闭合待办（owner = DNS 模型）**。范围已定（权威与 DNSSEC 于 2026-11-25 裁定**均纳入**），仍待补齐的是**证据与验收**，不是范围：每种参考默认在 §6 有对应向量；`--hostsdir`/inotify 的原子性与失败可见性；TCP 满槽在 Loimi 侧选定的策略及其客户端可观察结果；`--auth-zone` 的子网/排除与反向区生成完整语义；DNSSEC 打开后负答案与 NSEC3 覆盖；ECS/MAC 注入下的 key 方案；“参考丢弃 vs Loimi 显式分类”的逐条差异表。这些记录**不改变覆盖目标**（[需求 §dnsmasq 功能覆盖范围](</home/vcup/projects/loimi/docs/requirements.md#L24-L36>)），只标记证据与验收状态。
+**U8：覆盖闭合待办（owner = DNS 模型）**。范围已定（权威与 DNSSEC 于 2026-11-25 裁定**均纳入**），仍待补齐的是**证据与验收**，不是范围：每种参考默认在 §6 有对应向量；`--hostsdir`/inotify 的原子性与失败可见性；TCP 满槽在 Loimi 侧选定的策略及其客户端可观察结果；`--auth-zone` 的子网/排除与反向区生成完整语义；DNSSEC 打开后负答案与 NSEC3 覆盖；ECS/MAC 注入下的 key 方案；“参考丢弃 vs Loimi 显式分类”的逐条差异表。这些记录**不改变覆盖目标**（[需求 §dnsmasq 功能覆盖范围](<../../requirements.md#L24-L36>)），只标记证据与验收状态。
 
 **U8 进展（本轮 surface 总账 + W 实测后的收口）：**
 
@@ -271,7 +271,7 @@ contributions(SnapshotRequest | ResumeCursor) -> ContributionStream
 
 ## 5. D：答案贡献的快照、增量与网络投影
 
-这是 DNS→网络的专用合同，不是全局 facts bus。网络投影由[网络模型](</home/vcup/projects/loimi/docs/models/network/GLOSSARY.md>)拥有；内核对象创建、替换和 writer 协调归资源模型。DNS 没有 `set_mark` 或 `rebuild_route_cache` 的外部职责。
+这是 DNS→网络的专用合同，不是全局 facts bus。网络投影由[网络模型](<../network/GLOSSARY.md>)拥有；内核对象创建、替换和 writer 协调归资源模型。DNS 没有 `set_mark` 或 `rebuild_route_cache` 的外部职责。
 
 ### 5.1 数据合同
 
@@ -315,7 +315,7 @@ Snapshot = {producer_id, incarnation, watermark, complete_contributions}
 | # | 参考中的耦合（S/W） | Loimi 侧的消费关系 | 必须走显式合同而非共享内部状态 |
 | --- | --- | --- | --- |
 | 1 | **DHCP 租约名 → DNS 本地名**：`lease_update_dns()` 把租约写进同一张 cache，`cache_add_dhcp_entry()` [M5] L1748-L1826 被 [lease.c:583-605](</home/vcup/projects/dnsmasq/src/lease.c#L583-L605>) 调用；`OPT_DHCP_FQDN` 决定是否只发 FQDN | 设备目录（DHCP 租约）→ DNS `Local` 答案来源；租约撤销须撤销对应 `AnswerContribution` | 参考是“同一个 `struct crec` 表 + `F_DHCP` 标志”。Loimi 须由 DHCP 模型通过**具名目录 adapter** 提供“当前租约名→地址”快照（带 revision 与有效期），DNS 不读租约文件、不共享 cache 行。撤销租约必须触发贡献撤销而不是覆盖 cache |
-| 2 | **DNS 本地名 → DHCP/PXE 应答字段**：`a_record_from_hosts()` [M5] L1715-L1730 被 rfc2131 多处调用（[rfc2131.c:1011](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1011>)、[rfc2131.c:2701](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2701>) 等）把 hosts 里的 A 记录填进 `siaddr` | 本地名目录 → 启动协调模块（填 `siaddr`/`next server`） | 参考是“DHCP 直接查 DNS 的 cache”。Loimi 须由启动协调模块**显式请求**“某名字的 A 记录”并记录该次查询的来源与结果；DHCP 应答失败与 DNS 查名失败必须分报（[需求](</home/vcup/projects/loimi/docs/requirements.md#L20>) 已要求启动结果分账） |
+| 2 | **DNS 本地名 → DHCP/PXE 应答字段**：`a_record_from_hosts()` [M5] L1715-L1730 被 rfc2131 多处调用（[rfc2131.c:1011](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1011>)、[rfc2131.c:2701](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2701>) 等）把 hosts 里的 A 记录填进 `siaddr` | 本地名目录 → 启动协调模块（填 `siaddr`/`next server`） | 参考是“DHCP 直接查 DNS 的 cache”。Loimi 须由启动协调模块**显式请求**“某名字的 A 记录”并记录该次查询的来源与结果；DHCP 应答失败与 DNS 查名失败必须分报（[需求](<../../requirements.md#L20>) 已要求启动结果分账） |
 | 3 | **DNS 答案 → 内核集合**：`--ipset`/`--nftset` 在 `extract_addresses()` 里直接写内核集合（[rfc1035.c:1010-1027](</home/vcup/projects/dnsmasq/src/rfc1035.c#L1010-L1027>)），TCP 子进程经管道回父进程（`cache_send_ipset()`） | `AnswerContribution` → 网络消费者的路由投影 | 参考让 DNS 进程持有内核写权限并直接写。Loimi 的 DNS **不写内核**：它发布带视图/有效期/来源的贡献，由网络 owner 决定投影与安装，并各自报告失败（§5.1/§5.2） |
 | 4 | **DNS 配置 ↔ RA 通告**：RA 复用 `daemon->dhcp_opts6` 发 RDNSS/DNSSL（[radv.c:455-524](</home/vcup/projects/dnsmasq/src/radv.c#L455-L524>)），且 `port==53` 时默认通告自己（[radv.c:527-535](</home/vcup/projects/dnsmasq/src/radv.c#L527-L535>)）；W：RDNSS/DNSSL 寿命取接口 preferred lifetime | DNS owner 发布带 revision 的解析服务地址贡献；**RA owner** 拥有 RDNSS/DNSSL 的 tag 选择、寿命与实际通告，**DHCPv6 owner** 拥有 option 23/24；后两者只在显式配置同一来源时消费该贡献 | DNS 监听面或 provider 交接触发 RA/DHCPv6 按新 revision 撤销或替换派生通告；旧 RDNSS/DNSSL 仍指向已停用 listener 时 handoff 不得成功。参考共享 option 表只证明耦合存在，不决定 Loimi 共享状态 |
 
@@ -343,7 +343,7 @@ Snapshot = {producer_id, incarnation, watermark, complete_contributions}
 | DNS-14 / D-DNS-03 | DNS答案已接受，但网络投影map满 | DNS解答与projection失败各有结果；网络按其硬约束降级/拒绝/重规划，绝不报告“已放行” |
 | DNS-15 / D-DNS-02/03 | 两个waiter共享已接受答案；一个发送前取消，另一个UDP send成功但网络丢包 | 保持同一cache/contribution owner与过滤/拟回复语义；两个delivery分别记录取消、本地发送成功，客户端实收均不由此证明；不预写Delivered、不新增DNS ACK |
 
-以下 6 项验证 Normal 模式下的 [RFC 7050/8880 专项核查](</home/vcup/projects/loimi/docs/research/ipv4only-arpa.md>)，标准为 oracle，参考全类型空答作为正常服务反例；其显式策略用途另由 DNS-22～25 验证。均用受控 fixture，不代表已运行。
+以下 6 项验证 Normal 模式下的 [RFC 7050/8880 专项核查](<../../research/ipv4only-arpa.md>)，标准为 oracle，参考全类型空答作为正常服务反例；其显式策略用途另由 DNS-22～25 验证。均用受控 fixture，不代表已运行。
 
 | 向量 / 能力 | 输入与角色前提 | 预期可观察输出 |
 | --- | --- | --- |
@@ -402,7 +402,7 @@ Snapshot = {producer_id, incarnation, watermark, complete_contributions}
 | D-DNS-02 | role匹配、scoped keys、负/stale、flush barrier | 全request/response matcher、bootstrap环检测、family preference等待、完整cache restore条件、近似TTL差分 |
 | D-DNS-03 | owner合并与slot/IP事实、贡献恢复设计 | 内核ABI/部分写入重放与严格网络约束由network/resources验证；不把slot当ViewId |
 
-**dnsmasq DNS 角色的归属。** §1.6 的事实按职能分摊到既有 ID，不新增能力项：转发/缓存/负答/stale 与 §7 的 `L-DNS-01`、`D-DNS-02` 同源；本地名、hosts 导入与接口相关来源选择归 `L-DNS-03`、`D-DNS-02`；答案贡献与网络投影（含“本地答案不进上游缓存”）归 `D-DNS-03`；权威与 DNSSEC 角色是**已裁定纳入的新增职能维度**，不占用上述 ID（权威为独立运行职能、DNSSEC 为可选运行职能），其实现与验收仍待立项（U8 的证据部分）。转换合同见 §2.4，覆盖目标见[需求](</home/vcup/projects/loimi/docs/requirements.md#L24-L36>)。
+**dnsmasq DNS 角色的归属。** §1.6 的事实按职能分摊到既有 ID，不新增能力项：转发/缓存/负答/stale 与 §7 的 `L-DNS-01`、`D-DNS-02` 同源；本地名、hosts 导入与接口相关来源选择归 `L-DNS-03`、`D-DNS-02`；答案贡献与网络投影（含“本地答案不进上游缓存”）归 `D-DNS-03`；权威与 DNSSEC 角色是**已裁定纳入的新增职能维度**，不占用上述 ID（权威为独立运行职能、DNSSEC 为可选运行职能），其实现与验收仍待立项（U8 的证据部分）。转换合同见 §2.4，覆盖目标见[需求](<../../requirements.md#L24-L36>)。
 
 **U5：规范复核（本轮部分关闭）。** 前一轮 fetch RFC 2308 与 RFC 8767 均失败，返回 `getaddrinfo ENOTFOUND ipv4only.arpa`；该错误是**本机名称解析/DNS 环境问题**，不是 RFC 不存在或不可引用。本轮已实际取得并阅读：RFC 2308 §3（负答 TTL = `min(SOA TTL, MINIMUM)`）、§5（无 SOA 的否定应答 SHOULD NOT 缓存；NXDOMAIN 按 `<QNAME,QCLASS>`、NODATA 按 `<QNAME,QTYPE,QCLASS>` 复用）、§6（回放时 SOA TTL 递减）、§7.1（SERVFAIL MAY 缓存，但 MUST NOT 超过 5 分钟且按 `<query name, type, class, server IP>`）；RFC 8767 §4（返回过期记录时 MUST 令 TTL > 0，RECOMMENDED 30 秒；过期数据可当作未过期使用的前置条件）、§5（示例方法含四个定时器，属示例而非唯一实现）、§9（讨论过 EDNS 选择加入与“已用 stale”上报，最终**均未采纳**，故不能用 EDE/EDNS 选项作为 stale 的授权或证据）、§10（stale 与 DNSSEC 有效期的风险）。结论已写入 §1.6 F18/F19/F26 与 §2.4，仅用于**说明参考默认与规范的相对位置**，不构成任何实现或运行验证。仍**未读**的规范（DNS64/NAT64 细节、DDR、DNSSEC 算法与 NSEC3 的完整条款）保持未读；不得因部分工具恢复就把它们标为已完成。
 

@@ -1,6 +1,6 @@
 # 管理装配：配置意图、执行结果与恢复
 
-状态：深入设计提案，未实现、未编译、未运行参考程序或验收。本文回答管理入口如何完成一次可解释的变更；不建立控制所有领域的全局模型。产品要求以[需求](</home/vcup/projects/loimi/docs/requirements.md>)、[主设计](</home/vcup/projects/loimi/docs/design.md>)、[模型关系合同](</home/vcup/projects/loimi/docs/model-map.md>)和[能力矩阵](</home/vcup/projects/loimi/docs/capability-matrix.md>)为准；用语见[管理术语](</home/vcup/projects/loimi/docs/models/management/GLOSSARY.md>)。
+状态：深入设计提案，未实现、未编译、未运行参考程序或验收。本文回答管理入口如何完成一次可解释的变更；不建立控制所有领域的全局模型。产品要求以[需求](<../../requirements.md>)、[主设计](<../../design.md>)、[模型关系合同](<../../model-map.md>)和[能力矩阵](<../../capability-matrix.md>)为准；用语见[管理术语](<GLOSSARY.md>)。
 
 - **F**：固定版本一手源码或已取得规范可直接支持的事实；静态路径分析不等于运行结果。
 - **D**：Loimi 的语义合同；包括对参考行为的有意改进，不冒充上游已有能力。
@@ -60,9 +60,9 @@
 | L-DDNS-01 | **DDNS发布module**拥有job、各record/family的期望与远端观察、provider请求/重试/cleanup；网络只提供地址来源证据。**DNS provider配置module**拥有provider profile、凭证与校验，供DDNS和证书明确引用 | 不属于递归resolver缓存；job_id不等于一次sync operation_id；provider账号不等于应用账号 |
 | L-GEO-01、D-RULE-01的geo消费、D-UNSUP-01 | **规则数据源module**拥有IP/site source、raw/snapshot/cache版本、导入/查询/刷新与取消；网络/DNS owner消费自己的编译投影。CLI fetch/build/inspect、管理lookup/search/DAT/snapshot/upload均保留。dae原`geodata/update` [unsupported路径](</home/vcup/projects/dae/component/nativeapi/server.go#L553-L560>)不能伪装为已支持 | 下载状态不是网络安装epoch；不将geo解释塞进全局规则上下文 |
 | L-OPS-01 time | **系统时间module**拥有NTP配置、来源、样本、设置时钟结果与backoff；管理只发update/sync_now与查询；诊断消费时钟关联证据 | UI timezone不是系统时钟；time配置更新不重建网络对象 |
-| L-CERT-01 | **TLS/证书owner**拥有ACME账户、provider引用、签发/续期/撤销、密钥和证书材料发布；管理转交命令和显示各阶段。参考schema默认Http challenge但issue路径只支持DNS-01，见[默认](</home/vcup/projects/landscape/landscape-common/src/cert/order.rs#L8-L36>)与[拒绝分支](</home/vcup/projects/landscape/landscape/src/cert/order_service.rs#L730-L734>) | 管理不把Processing等同旧材料失效；活跃证书与签发操作状态分离，由[TLS设计](</home/vcup/projects/loimi/docs/models/tls/design.md>)负责；无CA也不改变设备拓扑或接入权 |
+| L-CERT-01 | **TLS/证书owner**拥有ACME账户、provider引用、签发/续期/撤销、密钥和证书材料发布；管理转交命令和显示各阶段。参考schema默认Http challenge但issue路径只支持DNS-01，见[默认](</home/vcup/projects/landscape/landscape-common/src/cert/order.rs#L8-L36>)与[拒绝分支](</home/vcup/projects/landscape/landscape/src/cert/order_service.rs#L730-L734>) | 管理不把Processing等同旧材料失效；活跃证书与签发操作状态分离，由[TLS设计](<../tls/design.md>)负责；无CA也不改变设备拓扑或接入权 |
 | L-GW-01 | HTTP反向代理owner负责listener/rule/backend/streaming/WS；管理保留status/restart/config/rules操作 | 反向代理不是自动MITM；不因可选应用HTTP关闭而删除原产品能力 |
-| L-OBS-01、D-OBS-01、D-CLI-01 trace/sysdump/pprof | [诊断owner](</home/vcup/projects/loimi/docs/models/diagnostics/design.md>)负责指标、日志、事件、录制、profile与受控复现；管理负责认证、配置和用户发起的operation | 计数不是业务账目；观察证据不拥有对象寿命 |
+| L-OBS-01、D-OBS-01、D-CLI-01 trace/sysdump/pprof | [诊断owner](<../diagnostics/design.md>)负责指标、日志、事件、录制、profile与受控复现；管理负责认证、配置和用户发起的operation | 计数不是业务账目；观察证据不拥有对象寿命 |
 | L-OPS-01备份/DB/config、D-CFG/RELOAD/CLI、D-API/UI/UNSUP、L-UI-01 | 管理装配与各owner共同提供validate、import/export、schema迁移/恢复、reload/suspend/resume、CLI输出、认证、UI偏好、OpenAPI、PTY及能力发现。Rust实现UI与CLI，保留等价功能，不复制TS/Go产品代码 | 普通配置保存不暗示schema迁移；PTY是显式系统管理能力，不是插件sandbox，也不由诊断自动执行 |
 
 **D**：证书、DNS provider、订阅等专用module只接收所需引用及具名结果；没有传入所有store的万能context。业务插件的credential/subject/usage和业务保存仍归插件。通用Rust库缺陷优先更新上游；Loimi保留装配合同及领域翻译，不私有复制上游通用框架。

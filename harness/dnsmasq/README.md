@@ -122,7 +122,7 @@ cd harness/dnsmasq
 迁移只改**证据锚定与路径**（`DM` 参数化到本 harness 的树外构建产物、结果落 `${OUT}`、
 不写源码树），结论与限定未改。这些用例**不依赖任何本地克隆，也不依赖 `/tmp` 下的一次性脚本**。
 
-公共装配层：[`cases/lib/case-net.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/lib/case-net.sh>)。
+公共装配层：[`cases/lib/case-net.sh`](<cases/lib/case-net.sh>)。
 它做四件事：解析/校验被测二进制（缺则按 `CASE_PROFILE` 现场树外构建）、建统一 `OUT`、
 未在隔离内时 `unshare -Urn --map-root-user` 重新执行自身、登记所有后台进程并统一清理。
 因此用例不再需要调用方手写 `unshare` 前缀。
@@ -297,11 +297,11 @@ dnsmasq-dhcp: DHCPACK(srv0) 10.53.0.78 02:00:00:53:00:01
 
 以下各项过去列在本节，现已移出，**不再写作 U**（每项都指向真实用例文件与实验记录）：
 
-- **TFTP 传输** → 由 [`cases/tftp-run.py`](</home/vcup/projects/loimi/harness/dnsmasq/cases/tftp-run.py>) 覆盖（45 用例 ×3 轮，`dhcpv4pxe`=`123ea6d6…c60cca`），记录见 `docs/research/dnsmasq-tftp-experiment.md`。
-- **DHCPv6 / RA** → 由 [`cases/v6-stateful.py`](</home/vcup/projects/loimi/harness/dnsmasq/cases/v6-stateful.py>)、[`v6-relay.py`](</home/vcup/projects/loimi/harness/dnsmasq/cases/v6-relay.py>)、[`ra-flags.py`](</home/vcup/projects/loimi/harness/dnsmasq/cases/ra-flags.py>) 覆盖（57+35+60 断言 ×3 轮），记录见 `docs/research/dnsmasq-v6-ra-dns-experiment.md` §3/§4；启动选项 59–62 另由 `cases/dhcpv6/*` 在 `minimal` 构建上覆盖。
-- **中继** → 由 [`cases/relay-giaddr.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/relay-giaddr.sh>) 等 5 个 `relay-*.sh` 覆盖（9 用例 492 CHECK ×3 次重跑），记录见 `docs/research/dnsmasq-relay-lease-experiment.md`；DHCPv6 relay 另见 `v6-relay.py`。
-- **DNS 侧行为**（原「harness 固定 `port=0`」）→ 由 [`cases/dns-role.py`](</home/vcup/projects/loimi/harness/dnsmasq/cases/dns-role.py>) 覆盖（17 用例 81 断言 ×3 轮）；只有 **DNSSEC** 仍未覆盖（见下）。
-- **ProxyDHCP 的 4011 二次交换** → 由 [`cases/probe4011.sh`](</home/vcup/projects/loimi/harness/dnsmasq/cases/probe4011.sh>) 两臂对照覆盖（真实固件是否这样敲门仍 U，见下）。
+- **TFTP 传输** → 由 [`cases/tftp-run.py`](<cases/tftp-run.py>) 覆盖（45 用例 ×3 轮，`dhcpv4pxe`=`123ea6d6…c60cca`），记录见 `docs/research/dnsmasq-tftp-experiment.md`。
+- **DHCPv6 / RA** → 由 [`cases/v6-stateful.py`](<cases/v6-stateful.py>)、[`v6-relay.py`](<cases/v6-relay.py>)、[`ra-flags.py`](<cases/ra-flags.py>) 覆盖（57+35+60 断言 ×3 轮），记录见 `docs/research/dnsmasq-v6-ra-dns-experiment.md` §3/§4；启动选项 59–62 另由 `cases/dhcpv6/*` 在 `minimal` 构建上覆盖。
+- **中继** → 由 [`cases/relay-giaddr.sh`](<cases/relay-giaddr.sh>) 等 5 个 `relay-*.sh` 覆盖（9 用例 492 CHECK ×3 次重跑），记录见 `docs/research/dnsmasq-relay-lease-experiment.md`；DHCPv6 relay 另见 `v6-relay.py`。
+- **DNS 侧行为**（原「harness 固定 `port=0`」）→ 由 [`cases/dns-role.py`](<cases/dns-role.py>) 覆盖（17 用例 81 断言 ×3 轮）；只有 **DNSSEC** 仍未覆盖（见下）。
+- **ProxyDHCP 的 4011 二次交换** → 由 [`cases/probe4011.sh`](<cases/probe4011.sh>) 两臂对照覆盖（真实固件是否这样敲门仍 U，见下）。
 
 ### 5.3 仍未覆盖（仍是 U，不得以相邻实验外推）
 

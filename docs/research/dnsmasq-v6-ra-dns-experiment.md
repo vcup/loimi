@@ -4,7 +4,7 @@
 `cf08eeee12b0f76a1259736c7795bfae82e08d2c`（`v2.93test4-11-gcf08eee`）**树外构建出的
 一份二进制。本文不写 RFC 合规判定，只记录"这份二进制在这个内核 + 这份配置下发出的字节"。
 
-证据边界沿用 [`harness/dnsmasq/README.md` §0](../harness/dnsmasq/README.md)：合成报文 ≠
+证据边界沿用 [`harness/dnsmasq/README.md` §0](../../harness/dnsmasq/README.md)：合成报文 ≠
 真实客户端固件；隔离 netns ≠ 真实二层网络；构建哈希绑定工具链。所有报文都是本
 harness 手写的 DHCPv6/ICMPv6/DNS 码流，不是真机抓包。
 
@@ -268,7 +268,7 @@ opt 13 status  0002 "no addresses available"           ← 顶层
 - 首次启动后 dnsmasq 会把 DUID 写进租约文件（`file_dirty=1`），所以第二次启动起就以文件
   为准。这解释了一个反直觉现象：**改了 `--dhcp-duid` 重启，server-id 不变**。
 - **没有持久租约文件时**，DUID-LLT 的时间字段取自启动时刻，因而**可能**每次启动都变；本用例的条件是「每次全新租约文件 + 间隔 >1s」，且该构建正常取 `now`。更准确的边界：**在无持久 DUID 载体且 RTC 不稳定/不可用时**，DUID-LLT 以当前时间生成、可能每次启动都变，实际稳定性取决于启动配置、租约存储与 RTC 条件（`dhcp6.c:631-642`：`!OPT_LEASE_RO` 才取 `now`；`OPT_LEASE_RO` 且无脚本、或 `HAVE_BROKEN_RTC` 构建时 `newnow` 保持 0 → DUID-LL，逐次启动不再携带时间）。本用例**未测** `leasefile-ro`/不稳定 RTC 两种条件。这正对上
-  [B-11 验收行](</home/vcup/projects/loimi/docs/acceptance.md#L139>) 里"服务器 DUID 持久化、
+  [B-11 验收行](<../acceptance.md#L139>) 里"服务器 DUID 持久化、
   重启后不变须验收，否则客户端视为新服务器"的要求，但**载体是租约文件**这一点必须在
   Loimi 的合同里说清楚，否则照抄"DUID 在配置里"会得到一个会变的身份。
 
@@ -523,7 +523,7 @@ NXDOMAIN 对**任意** qtype 复用：带 SOA 的 NXDOMAIN 缓存后问 `AAAA` �
 
 不开 `use-stale-cache` 时，同样场景客户端拿不到应答（超时），不是返回 0 字节答案。
 
-这条与 [DNS 设计 §1.6 F19](</home/vcup/projects/loimi/docs/models/dns/design.md>) 记录的
+这条与 [DNS 设计 §1.6 F19](<../models/dns/design.md>) 记录的
 "参考实现 TTL=0，Loimi 必须 >0"完全对上，本轮给出报文证据。
 
 ### 5.4 本地名 TTL（D6）
@@ -634,7 +634,7 @@ cAse3.0X20.exaMPLe
 
 同样不缓存（第二次查询仍走上游）。
 
-对 Loimi 的意义见 [DNS 设计 §2.4](</home/vcup/projects/loimi/docs/models/dns/design.md>)：
+对 Loimi 的意义见 [DNS 设计 §2.4](<../models/dns/design.md>)：
 参考用"不缓存"回避了"缓存键缺 ECS/MAC 维度"的问题；Loimi 要么把这些字段纳入
 `CacheIdentity`，要么显式拒绝缓存，不能因为参考不缓存就当作已解决。
 

@@ -4,11 +4,11 @@
 
 **后续更新（同日）：** dnsmasq checkout 现已挂载于 `/home/vcup/projects/dnsmasq`（origin `https://github.com/imp/dnsmasq.git`，HEAD `cf08eeee12b0f76a1259736c7795bfae82e08d2c`，2026-03-15，工作树干净；`VERSION` 文件为 git archive 占位符，不可作版本引用）。本文第 4 节的 dnsmasq 语义仍来自一手 man page 对照；dnsmasq checkout 的源码逐项核查见 [dnsmasq 能力版图](./dnsmasq-capability-map.md)，本文不再重复其证据，引用 dnsmasq 源码的 F 事实以该版图为准。
 
-固定参考版本是 Landscape `22ae6ad93c1e3bfa40c1dd4be9b25d49cbfbbcd1`、dae `460cec77f4365abfd9ea6fae04b66466dd4861cb`。本地 checkout 与干净状态见[网络基线](</home/vcup/projects/loimi/docs/research/local-network-baseline.md#L7-L18>)。源码版本不等于生产部署版本。
+固定参考版本是 Landscape `22ae6ad93c1e3bfa40c1dd4be9b25d49cbfbbcd1`、dae `460cec77f4365abfd9ea6fae04b66466dd4861cb`。本地 checkout 与干净状态见[网络基线](<local-network-baseline.md#L7-L18>)。源码版本不等于生产部署版本。
 
 ## 1. Loimi 当前文档遗漏
 
-**F。**`docs/requirements.md` 已把 dnsmasq 的 DHCP 启动、PXE/iPXE、TFTP、relay 和 ProxyDHCP 列为网络基础要求（[requirements](</home/vcup/projects/loimi/docs/requirements.md#L5-L10>)），网络词汇也定义了 Boot Client、Boot Artifact、DHCP Boot Coordination、ProxyDHCP 和 Boot Delivery（[network glossary](</home/vcup/projects/loimi/docs/models/network/GLOSSARY.md#L52-L64>)）。但是现有网络设计只把 LAN DHCPv4、DHCPv6/RA、WAN DHCP client 作为地址分配与寻址问题；其明确未闭合清单仍写着“全部 DHCP options”与 relay（[network design](</home/vcup/projects/loimi/docs/models/network/design.md#L66-L106>)、[L215-L225](</home/vcup/projects/loimi/docs/models/network/design.md#L215-L228>)）。当前文档没有把以下语义落实到能力矩阵、启动链状态或验收向量：
+**F。**`docs/requirements.md` 已把 dnsmasq 的 DHCP 启动、PXE/iPXE、TFTP、relay 和 ProxyDHCP 列为网络基础要求（[requirements](<../requirements.md#L5-L10>)），网络词汇也定义了 Boot Client、Boot Artifact、DHCP Boot Coordination、ProxyDHCP 和 Boot Delivery（[network glossary](<../models/network/GLOSSARY.md#L52-L64>)）。但是现有网络设计只把 LAN DHCPv4、DHCPv6/RA、WAN DHCP client 作为地址分配与寻址问题；其明确未闭合清单仍写着“全部 DHCP options”与 relay（[network design](<../models/network/design.md#L66-L106>)、[L215-L225](<../models/network/design.md#L215-L228>)）。当前文档没有把以下语义落实到能力矩阵、启动链状态或验收向量：
 
 - DHCPv4 option 66/67、`filename`/`siaddr` 与 option-overload 的互操作；
 - PXE option 93/94/97、vendor class option 60、user class option 77，以及 iPXE encapsulated option 175；
@@ -42,7 +42,7 @@
 
 **F/U。**在 Landscape checkout 中检索 `pxe|ipxe|tftp|bootfile|proxy.?dhcp|http boot|dhcp-relay` 时，命中主要是上述 option 66/67、DHCP 测试和通用 DHCP 代码；未读取到 TFTP listener/file server、HTTP boot artifact server、ProxyDHCP 独立 responder 或 DHCP relay implementation。README 的网络描述也只提到 DHCP/容器 TProxy 等更宽能力，没有启动文件服务承诺。该结论是“本次静态检索未发现”，不是全库形式化证明；完整 feature/endpoint leaf 仍为 **U**。
 
-现有 Landscape 能力应准确描述为：**DHCP server 可以发送一部分启动提示（尤其 66/67），但不能据此宣称 Landscape 已提供 TFTP/HTTP boot delivery 或 ProxyDHCP。** LAN DHCP 的地址池、静态登记、租约和 hostname 语义见[配置与分配](</home/vcup/projects/landscape/landscape/src/lan_service/lan_dhcp4_server/status.rs#L77-L149>)、[网络设计](</home/vcup/projects/loimi/docs/models/network/design.md#L86-L106>)。
+现有 Landscape 能力应准确描述为：**DHCP server 可以发送一部分启动提示（尤其 66/67），但不能据此宣称 Landscape 已提供 TFTP/HTTP boot delivery 或 ProxyDHCP。** LAN DHCP 的地址池、静态登记、租约和 hostname 语义见[配置与分配](</home/vcup/projects/landscape/landscape/src/lan_service/lan_dhcp4_server/status.rs#L77-L149>)、[网络设计](<../models/network/design.md#L86-L106>)。
 
 **F。**服务实际绑定 UDP/67、绑定配置的 LAN interface、开启 broadcast，并向 255.255.255.255:68 发送广播回复：[socket/start](</home/vcup/projects/landscape/landscape/src/lan_service/lan_dhcp4_server/server.rs#L82-L127>)、[broadcast destination](</home/vcup/projects/landscape/landscape/src/lan_service/lan_dhcp4_server/server.rs#L257-L265>)、[reply destination](</home/vcup/projects/landscape/landscape/src/lan_service/lan_dhcp4_server/server.rs#L390-L415>)。源码检索没有 `giaddr`、relay handler、`proxyDHCP` 或 `next-server` 语义；option 82 只是可配置的 raw `RelayAgentInformation`，不是 relay 实现：[option 82 wrapper](</home/vcup/projects/landscape/landscape-common/src/lan_service/lan_dhcpv4/config.rs#L72-L80>)、[option encoding](</home/vcup/projects/landscape/landscape-common/src/lan_service/lan_dhcpv4/config.rs#L142-L154>)。这些负面结果仍标 **U**，因为没有运行时全量探针。
 
@@ -54,7 +54,7 @@
 
 **F。**Landscape checkout 还带有本地协同脚本，记录 LAN 期望顺序为 `dae ingress -> landscape ingress`、WAN 期望顺序为 `landscape ingress -> dae ingress`；脚本同时说明 dae v2.1.x 使用 TCX 时不能靠 classic tc priority 重排，dual-role hook 会被拒绝：[reorder script](</home/vcup/projects/landscape/reorder-landscape-dae-tc.sh#L4-L21>)、[dual-role/TCX handling](</home/vcup/projects/landscape/reorder-landscape-dae-tc.sh#L202-L229>)。这是集成约束文档，不是当前部署证明；对 DHCP/PXE 来说，仍须单独确认广播是否到达 Landscape UDP/67，以及 dae 是否在 LAN hook 先丢弃/重定向。
 
-**F。**dae 的 TC/TCX、namespace、mark、DNS routing map 和 reload 资源与 Landscape 各自有 owner；本地基线已记录两套接管合同不兼容、共享 hook/mark/return path 只能按真实 namespace/interface/direction/identity 比对：[资源与 hook](</home/vcup/projects/loimi/docs/research/local-network-baseline.md#L35-L49>)、[两套 TProxy 交接](</home/vcup/projects/loimi/docs/research/local-network-baseline.md#L53-L61>)。Landscape 的 `DnsResultSink` 与 dae 的 `{routing epoch slot, destination IP}` projection 也不是同一合同：[基线](</home/vcup/projects/loimi/docs/research/local-network-baseline.md#L31-L33>)、[dae DNS projection](</home/vcup/projects/loimi/docs/research/local-network-baseline.md#L45-L47>)。
+**F。**dae 的 TC/TCX、namespace、mark、DNS routing map 和 reload 资源与 Landscape 各自有 owner；本地基线已记录两套接管合同不兼容、共享 hook/mark/return path 只能按真实 namespace/interface/direction/identity 比对：[资源与 hook](<local-network-baseline.md#L35-L49>)、[两套 TProxy 交接](<local-network-baseline.md#L53-L61>)。Landscape 的 `DnsResultSink` 与 dae 的 `{routing epoch slot, destination IP}` projection 也不是同一合同：[基线](<local-network-baseline.md#L31-L33>)、[dae DNS projection](<local-network-baseline.md#L45-L47>)。
 
 **F。**dae 的 UDP 53 intercept 会影响本机 dnsmasq/Loimi DNS 的查询；只有 `must_direct` 可把发往本机 port 53 的 LAN 查询交给本地 socket，loopback 除外：[dae DNS 文档](</home/vcup/projects/dae/docs/en/configuration/dns.md#L1-L3>)、[中文文档](</home/vcup/projects/dae/docs/zh/configuration/dns.md#L1-L3>)。若启动资料通过被 dae 绑定路径的 TCP/80/443 提供，下载也可能被代理；dae API 默认 loopback:9527 本身不冲突，除非重新配置到相同地址/端口。
 
@@ -108,7 +108,7 @@ result = coordinator.apply(plan, resource_observer)
 
 这个 seam 比把 `dhcp-option`、`pxe-service`、TFTP socket 和地址租约字段逐一暴露给调用者更深：调用者只需声明启动意图与网络 owner，module 内部负责 option 93/60/77/175 匹配、legacy→iPXE chainload、防止重复 DHCP owner、relay/proxy 分流、TFTP/HTTP 交付依赖和失败分类。Landscape 的现有 66/67 enum 可作为 adapter 输入/兼容导入；其全局 option 与 per-MAC override 需转换为带优先级的 boot policy，而不能直接复制成最终接口。
 
-**D。**最小资源所有权规则：同一 `(network namespace, interface incarnation, address family, DHCP role)` 只能有一个地址分配 owner；ProxyDHCP 可并存，但必须声明它不分配 lease。TFTP/HTTP boot delivery 另有 listener/file owner。资源协调与 hook/mark/namespace 约束应接入现有资源模型，而不让每个 DHCP/PXE adapter 独自创建 socket 或删外部 listener。[资源模型](</home/vcup/projects/loimi/docs/models/resources/design.md>)、[网络资源协调建议](</home/vcup/projects/loimi/docs/research/local-network-baseline.md#L104-L110>)。
+**D。**最小资源所有权规则：同一 `(network namespace, interface incarnation, address family, DHCP role)` 只能有一个地址分配 owner；ProxyDHCP 可并存，但必须声明它不分配 lease。TFTP/HTTP boot delivery 另有 listener/file owner。资源协调与 hook/mark/namespace 约束应接入现有资源模型，而不让每个 DHCP/PXE adapter 独自创建 socket 或删外部 listener。[资源模型](<../models/resources/design.md>)、[网络资源协调建议](<local-network-baseline.md#L104-L110>)。
 
 ## 6. F/D/U 验收缺口
 

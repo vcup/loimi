@@ -1,6 +1,6 @@
 # 诊断与录制：观察证据、缺口与受控复现
 
-状态：深入设计提案，未实现、未编译、未运行参考程序或验收。诊断负责保存和解释“在哪里、以何种形式观察到了什么”，不统管各模型，也不替应用插件定义业务成功或保存政策。上位约束见[需求](</home/vcup/projects/loimi/docs/requirements.md>)、[主设计](</home/vcup/projects/loimi/docs/design.md>)、[模型关系合同](</home/vcup/projects/loimi/docs/model-map.md>)和[能力矩阵](</home/vcup/projects/loimi/docs/capability-matrix.md>)；用语见[诊断术语](</home/vcup/projects/loimi/docs/models/diagnostics/GLOSSARY.md>)。
+状态：深入设计提案，未实现、未编译、未运行参考程序或验收。诊断负责保存和解释“在哪里、以何种形式观察到了什么”，不统管各模型，也不替应用插件定义业务成功或保存政策。上位约束见[需求](<../../requirements.md>)、[主设计](<../../design.md>)、[模型关系合同](<../../model-map.md>)和[能力矩阵](<../../capability-matrix.md>)；用语见[诊断术语](<GLOSSARY.md>)。
 
 **F**=固定源码/已取得规范的事实；**D**=Loimi合同；**U**=未闭合研究或待运行验证。以下正常流程和验收均为D，不是已运行结果。
 
@@ -40,7 +40,7 @@
 
 ## 2. 责任与小interface
 
-**D**：诊断拥有记录选择、预算、记录文件/索引、观测能力与完整性描述、查询和受控回放计划。网络/DNS/出口/TLS/各协议/扩展/应用分别拥有产生事实的语义与本地ID；诊断引用不授予修改权或存活控制权。管理operation状态归[管理装配](</home/vcup/projects/loimi/docs/models/management/design.md>)；资源Applied只证明[资源owner](</home/vcup/projects/loimi/docs/models/resources/design.md>)的postconditions，不证明应用成功或全链路ready。
+**D**：诊断拥有记录选择、预算、记录文件/索引、观测能力与完整性描述、查询和受控回放计划。网络/DNS/出口/TLS/各协议/扩展/应用分别拥有产生事实的语义与本地ID；诊断引用不授予修改权或存活控制权。管理operation状态归[管理装配](<../management/design.md>)；资源Applied只证明[资源owner](<../resources/design.md>)的postconditions，不证明应用成功或全链路ready。
 
 | Interface | 输入/输出 | 隐藏的复杂度与硬限制 |
 | --- | --- | --- |
@@ -68,7 +68,7 @@
 
 **D：clock合同。** 不在同一全局时间轴里直接相减TAI、Unix ms与boot-relative值。校时前后分别保存映射段；未取得TAI offset时保留raw clock，不猜UTC。持续时间使用明确是否含suspend的基准；跨重启不能继续旧单调expiry。多个producer可只得偏序，关联图不能伪造精确总序。上游ConnectKey的timestamp+cpu是输入证据，Loimi记录仍需producer存在期以免跨重启碰撞。
 
-**D：表示层合同。** 捕获hook可能见到重组/分片/offload后的对象；记录实际长度、checksum状态及可得分段元数据，不能默认一条skb/一次recv就是wire上的一包。若无法恢复原datagram/packet边界，声明记录层更高或边界缺失，拒绝要求精确wire重放的实验。具体捕获与回注由[承载协议owner](</home/vcup/projects/loimi/docs/models/protocols/design.md>)决定；诊断不会自行重算协议序列状态。
+**D：表示层合同。** 捕获hook可能见到重组/分片/offload后的对象；记录实际长度、checksum状态及可得分段元数据，不能默认一条skb/一次recv就是wire上的一包。若无法恢复原datagram/packet边界，声明记录层更高或边界缺失，拒绝要求精确wire重放的实验。具体捕获与回注由[承载协议owner](<../protocols/design.md>)决定；诊断不会自行重算协议序列状态。
 
 ## 4. 正常流程
 

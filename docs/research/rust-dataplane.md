@@ -2,13 +2,13 @@
 
 状态：设计研究，未编译、未运行内核探针、未编写 demo、未验证性能。研究日期：2026-11-16。源码研究为共享 task-3；task-12/16 修订架构建议，task-20 全文审计证据边界及合同，参考仓库保持只读。
 
-本次架构修订遵循 [模型关系合同](</home/vcup/projects/loimi/docs/model-map.md>)与[领域语言地图](</home/vcup/projects/loimi/GLOSSARY-MAP.md>)：模型自治，通过具名值和入口/connector adapter 协作，不共享全局 Client、Policy 或 Generation。模型拆分与任意协议扩展是对旧提案的有意纠正，不是源码事实变化。全文审计又明确了 Rust 构件边界、承载表示、内核退休证据及 offload 失败切换条件；这些是合同修正，不冒充等义压缩。既有源码证据、风险及 G0–G6 验收目标保留，新 interface 和探针均未实现或执行。
+本次架构修订遵循 [模型关系合同](<../model-map.md>)与[领域语言地图](<../../GLOSSARY-MAP.md>)：模型自治，通过具名值和入口/connector adapter 协作，不共享全局 Client、Policy 或 Generation。模型拆分与任意协议扩展是对旧提案的有意纠正，不是源码事实变化。全文审计又明确了 Rust 构件边界、承载表示、内核退休证据及 offload 失败切换条件；这些是合同修正，不冒充等义压缩。既有源码证据、风险及 G0–G6 验收目标保留，新 interface 和探针均未实现或执行。
 
 ## 结论与约束
 
-Loimi 自有程序源码全部采用 Rust，**包括 eBPF**。保留 Landscape 的 C BPF object、在 Rust loader 下装载上游 C object、用 Go dae 作为最终用户态，都不能满足要求。目标仍是完整网关、透明代理及后续应用插件，不能用一个 TC/XDP 转发示例或代理 MVP 代替全部能力。依据是已确认的 [requirements](</home/vcup/projects/loimi/docs/requirements.md>)、[ADR 0002](</home/vcup/projects/loimi/docs/adr/0002-rust-source-and-reference-reuse.md>)；本文细化 [design](</home/vcup/projects/loimi/docs/design.md>) 的数据面部分，完整覆盖目标和待补索引由 [capability matrix](</home/vcup/projects/loimi/docs/capability-matrix.md>) 管理，不声称已穷尽接口或验证行为。
+Loimi 自有程序源码全部采用 Rust，**包括 eBPF**。保留 Landscape 的 C BPF object、在 Rust loader 下装载上游 C object、用 Go dae 作为最终用户态，都不能满足要求。目标仍是完整网关、透明代理及后续应用插件，不能用一个 TC/XDP 转发示例或代理 MVP 代替全部能力。依据是已确认的 [requirements](<../requirements.md>)、[ADR 0002](<../adr/0002-rust-source-and-reference-reuse.md>)；本文细化 [design](<../design.md>) 的数据面部分，完整覆盖目标和待补索引由 [capability matrix](<../capability-matrix.md>) 管理，不声称已穷尽接口或验证行为。
 
-构件审计区分 Loimi 自有/生成程序、基准程序、第三方库、系统及构建工具。Rust FFI 不是 C 源码，但 Rust wrapper、vendor 路径或嵌入预编译 C BPF 均不改变产品实现来源；不能借依赖名义保留被排除的 C/Go 数据面。全部自有程序含管理/UI、各协议和应用插件须 Rust；第三方依赖语言与链接关系另行登记，不能从“全 Rust”推导 Linux/LLVM 等依赖也均为 Rust。[ADR 0002](</home/vcup/projects/loimi/docs/adr/0002-rust-source-and-reference-reuse.md>)记录这一边界，不据此选定新的非 Rust 产品依赖。
+构件审计区分 Loimi 自有/生成程序、基准程序、第三方库、系统及构建工具。Rust FFI 不是 C 源码，但 Rust wrapper、vendor 路径或嵌入预编译 C BPF 均不改变产品实现来源；不能借依赖名义保留被排除的 C/Go 数据面。全部自有程序含管理/UI、各协议和应用插件须 Rust；第三方依赖语言与链接关系另行登记，不能从“全 Rust”推导 Linux/LLVM 等依赖也均为 Rust。[ADR 0002](<../adr/0002-rust-source-and-reference-reuse.md>)记录这一边界，不据此选定新的非 Rust 产品依赖。
 
 建议以 **Rust eBPF + Aya Rust loader + 普通 maps 优先**作为待验证主方案。这里的“普通 maps”仍包括 LPM、map-in-map、PROG_ARRAY、SOCKMAP/SOCKHASH；不是去掉网关、DNS、进程规则、offload 或热更新。上游内在算法可以改写，外部语义、配置表达力、默认行为、故障恢复和效率目标分别验收。
 
@@ -164,13 +164,13 @@ Landscape 已有 `NatDataplane`/`FlowRuleDataplane` 等较小 trait，可借鉴�
 
 后续应用能力通过用例 adapter 组合，而非 CapturedFlow→TLS/HTTP 的必经依赖链：网络可独立直转或 relay；入口 adapter 可接收显式入口，也可把有类型的包、双向流或数据报交给专用协议 module。按终结配置选择 TLS 的分支只在适用的承载和合法状态点执行；成功后再交给对应协议处理。HTTP 是一个具体例子：受支持 HTTP 才进入 HTTP module，明文 HTTP 无需 TLS；STARTTLS、HTTP Upgrade 等合法升级按协议合同交接剩余内容和状态。其他协议不伪装成 HTTP。
 
-各协议 module 将实际目标、应用出站选择与适用网络硬约束交给 connector，形成 `DialIntent`；消息或握手改写后重新验证约束，缺必需约束时拒绝或重规划。出口不解释账号，插件不直接写 TC/XDP/maps，业务身份不进入内核。协议处理版本按协议规定的连接、关联、频道、事务或独立消息范围固定；HTTP/2 同连接不同 Exchange 可取得不同 HTTP ChainRevision 并选择不同出口；其他协议能否切换出口由其状态合同决定，不能按任意包换路。动态 handler adapter 持有所用扩展运行代引用。处理版本、扩展运行代、TLS 连接模式与网络安装版本互不等同，旧处理器仍在使用时不得回收。需正文或消息观察/变换的组合选择 userspace 路径，内核 relay 不得绕过已选处理器。具体关系及失效责任以 [模型关系合同](</home/vcup/projects/loimi/docs/model-map.md#3-跨模型只交付需要的含义>)为准；本文不规定 around runtime。
+各协议 module 将实际目标、应用出站选择与适用网络硬约束交给 connector，形成 `DialIntent`；消息或握手改写后重新验证约束，缺必需约束时拒绝或重规划。出口不解释账号，插件不直接写 TC/XDP/maps，业务身份不进入内核。协议处理版本按协议规定的连接、关联、频道、事务或独立消息范围固定；HTTP/2 同连接不同 Exchange 可取得不同 HTTP ChainRevision 并选择不同出口；其他协议能否切换出口由其状态合同决定，不能按任意包换路。动态 handler adapter 持有所用扩展运行代引用。处理版本、扩展运行代、TLS 连接模式与网络安装版本互不等同，旧处理器仍在使用时不得回收。需正文或消息观察/变换的组合选择 userspace 路径，内核 relay 不得绕过已选处理器。具体关系及失效责任以 [模型关系合同](<../model-map.md#3-跨模型只交付需要的含义>)为准；本文不规定 around runtime。
 
 ## 6. ABI 与 state generations
 
 拟将 Loimi 网络用户态/BPF ABI 收入共同的 `no_std` Rust schema，采用显式 `repr(C)`、固定宽度整数、显式 padding、明确 host/network byte order；跨该 seam 不使用 Rust 默认布局、指针、usize、未定 discriminant enum。共用源码仍需独立验证不同 target 的 size/alignment/offset、BTF type、序列化 golden bytes，以及与只读参考 fixture 的差分；共享 Rust 类型不能消除大小端、非对齐和并发安全问题。[L11] [D1] [D10]
 
-该 schema 不是全产品领域模型。下表区分网络内部身份与相关模型的独立版本；没有跨网络、DNS、TLS、HTTP、扩展及业务的全局 Generation 或统一 SessionManager。跨模型变更只协调显式依赖、各自 revision、失败补偿和不可逆点，详见 [独立生命周期合同](</home/vcup/projects/loimi/docs/model-map.md#4-独立生命周期及必要协调>)。
+该 schema 不是全产品领域模型。下表区分网络内部身份与相关模型的独立版本；没有跨网络、DNS、TLS、HTTP、扩展及业务的全局 Generation 或统一 SessionManager。跨模型变更只协调显式依赖、各自 revision、失败补偿和不可逆点，详见 [独立生命周期合同](<../model-map.md#4-独立生命周期及必要协调>)。
 
 | 身份/状态类 | 提议的合同 | 为什么不能合并 |
 | --- | --- | --- |
@@ -192,7 +192,7 @@ Landscape 已有 `NatDataplane`/`FlowRuleDataplane` 等较小 trait，可借鉴�
 
 ## 7. 下一阶段 gates（本轮全部未执行）
 
-下列既有 gates 保留；G6 的 TLS/HTTP/API-key 组合是具体探针，不限制高级能力的协议范围。任意协议的新增架构与验收由 [模型关系合同](</home/vcup/projects/loimi/docs/model-map.md>)及[验收合同](</home/vcup/projects/loimi/docs/acceptance.md>)管理，不能用 HTTP 探针代替其验证。
+下列既有 gates 保留；G6 的 TLS/HTTP/API-key 组合是具体探针，不限制高级能力的协议范围。任意协议的新增架构与验收由 [模型关系合同](<../model-map.md>)及[验收合同](<../acceptance.md>)管理，不能用 HTTP 探针代替其验证。
 
 验证路径先从高风险组合开始，再扩展到完整网关与代理。每个 gate 保存精确输入/版本、实际日志、失败原因与结果；“源码有测试”标记为参考 fixture，不记作 Loimi 已通过。
 

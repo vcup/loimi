@@ -150,7 +150,7 @@ class ProbeMakeTests(unittest.TestCase):
     def test_probe_clippy_checks_host_and_bpf_targets_separately(self):
         result = self.make("-n", "probe-clippy")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("cargo clippy --manifest-path probes/Cargo.toml --target-dir target/probes --offline --workspace --exclude loimi-probe-ebpf --exclude loimi-map-probe-ebpf --all-targets --locked -- -D warnings", result.stdout)
+        self.assertIn("cargo clippy --manifest-path probes/Cargo.toml --target-dir target/probes --offline --workspace --exclude loimi-probe-ebpf --exclude loimi-map-probe-ebpf --exclude loimi-timer-probe-ebpf --all-targets --locked -- -D warnings", result.stdout)
         self.assertIn("cargo clippy --manifest-path probes/Cargo.toml --target-dir target/probes --offline -p loimi-probe-ebpf -Z build-std=core", result.stdout)
         self.assertIn("--target bpfel-unknown-none", result.stdout)
         self.assertIn("-- -D warnings", result.stdout)
@@ -163,7 +163,9 @@ class ProbeMakeTests(unittest.TestCase):
         self.assertIn("cargo test", result.stdout)
         self.assertIn("inspect --object", result.stdout)
         self.assertIn("harness/probe/vm.sh", result.stdout)
+        self.assertIn("harness/timer-probe/vm.sh", result.stdout)
         self.assertLess(result.stdout.index("verify.py run"), result.stdout.index("cargo clippy"))
+        self.assertLess(result.stdout.index("harness/probe/vm.sh"), result.stdout.index("harness/timer-probe/vm.sh"))
 
     def test_probe_vm_default_initramfs_is_bound_to_run_id(self):
         result = self.make("-n", "probe-vm", "VERIFY_RUN_ID=unique-probe-run")

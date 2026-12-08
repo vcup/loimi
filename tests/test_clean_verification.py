@@ -220,6 +220,80 @@ if (root / "fail-down").exists():
             self.assertTrue((root / "artifacts" / "vm" / "map-initramfs-build").exists())
             self.assertTrue((root / "artifacts" / "vm" / "evidence" / "loimi-map-probe-old").exists())
 
+    def make_timer_root(self, directory):
+        root = Path(directory)
+        (root / "tools").mkdir()
+        (root / "artifacts" / "vm").mkdir(parents=True)
+        (root / "tools" / "libvirt_vm.py").write_text("""import pathlib
+import sys
+root = pathlib.Path(__file__).resolve().parents[1]
+with (root / "down-argv").open("a", encoding="utf-8") as stream:
+    stream.write(" ".join(sys.argv[1:]) + "\\n")
+if (root / "fail-down").exists():
+    raise SystemExit(1)
+if (root / "unknown-down").exists():
+    print('{"status":"blocked","reason":"unknown cleanup outcome"}')
+    raise SystemExit(1)
+""", encoding="utf-8")
+        for parent, state in (("timer-probe", "run-state"), ("vm", "state-timer-run")):
+            state_dir = root / "artifacts" / parent / state
+            state_dir.mkdir(parents=True)
+            (state_dir / "owned.json").write_text(json.dumps({
+                "name": f"loimi-timer-{state}", "uri": "qemu:///session",
+            }), encoding="utf-8")
+        for relative in ("timer-probe/receipt", "vm/timer-initramfs-run.img",
+                         "vm/timer-initramfs-run.img.manifest.json",
+                         "vm/timer-initramfs-build/base.img",
+                         "vm/evidence/loimi-timer-probe-old/summary.json"):
+            path = root / "artifacts" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("generated", encoding="utf-8")
+        (root / "artifacts" / "vm" / "state-timer-empty").mkdir()
+        (root / "artifacts" / "vm" / "evidence" / "loimi-verify").mkdir(parents=True)
+        return root
+
+    def test_timer_receipts_are_downed_and_timer_outputs_removed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.make_timer_root(temporary)
+            result = self.run_probe_clean(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            calls = (root / "down-argv").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(any("--name loimi-timer-run-state --uri qemu:///session" in call for call in calls))
+            self.assertTrue(any("--name loimi-timer-state-timer-run --uri qemu:///session" in call for call in calls))
+            for relative in ("timer-probe", "vm/timer-initramfs-run.img",
+                             "vm/timer-initramfs-run.img.manifest.json", "vm/timer-initramfs-build",
+                             "vm/state-timer-empty", "vm/evidence/loimi-timer-probe-old"):
+                self.assertFalse((root / "artifacts" / relative).exists())
+            self.assertTrue((root / "artifacts" / "vm" / "evidence" / "loimi-verify").exists())
+
+    def test_timer_down_failure_or_unknown_preserves_receipts_and_outputs(self):
+        for marker in ("fail-down", "unknown-down"):
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as temporary:
+                root = self.make_timer_root(temporary)
+                (root / marker).touch()
+                result = self.run_probe_clean(root)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue((root / "artifacts" / "timer-probe" / "run-state" / "owned.json").exists())
+                self.assertTrue((root / "artifacts" / "vm" / "timer-initramfs-run.img").exists())
+                self.assertTrue((root / "artifacts" / "vm" / "timer-initramfs-build").exists())
+                self.assertTrue((root / "artifacts" / "vm" / "evidence" / "loimi-timer-probe-old").exists())
+
+    def test_timer_cleanup_rejects_symlink_escape_before_down(self):
+        with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryDirectory() as external:
+            root = self.make_timer_root(temporary)
+            outside = Path(external)
+            (outside / "keep").write_text("keep", encoding="utf-8")
+            (root / "artifacts" / "timer-probe" / "receipt").unlink()
+            (root / "artifacts" / "timer-probe" / "run-state" / "owned.json").unlink()
+            (root / "artifacts" / "timer-probe" / "run-state").rmdir()
+            (root / "artifacts" / "timer-probe").rmdir()
+            (root / "artifacts" / "timer-probe").symlink_to(outside, target_is_directory=True)
+            result = self.run_probe_clean(root)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertTrue((outside / "keep").exists())
+            self.assertFalse((root / "down-argv").exists())
+
     def test_clean_rejects_repository_root_and_external_paths(self):
         for path in (ROOT, Path("/tmp")):
             with self.subTest(path=path):

@@ -6,6 +6,9 @@ members = [
   "loimi-map-probe",
   "loimi-map-probe-ebpf",
   "loimi-map-probe-init",
+  "loimi-timer-probe",
+  "loimi-timer-probe-ebpf",
+  "loimi-timer-probe-init",
 ]
 resolver = "3"
 

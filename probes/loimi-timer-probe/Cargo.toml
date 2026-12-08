@@ -1,0 +1,13 @@
+[package]
+name = "loimi-timer-probe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+aya.workspace = true
+aya-obj.workspace = true
+object.workspace = true
+serde_json.workspace = true
+sha2.workspace = true

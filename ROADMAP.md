@@ -78,11 +78,13 @@ flowchart TD
 
 **前置。** R1设计基线及明确的实施范围；保持参考仓库只读，在隔离副本和验证拓扑中工作。
 
-**当前进展：两条探针通过，R2 未完成。** 第一条 Rust/Aya TCX ingress 探针已在真实 KVM（`qemu:///session`、direct boot、客户机内核 `7.3.6-arch1-2`）中完成加载、attach、隔离 netns 跨 veth 计数和 detach 验证，四阶段退出码均为 0；negative control 无流量时按阈值失败，detach 后增量均为 0 且数据面仍通。详见[工具链研究](./docs/research/r2-aya-toolchain.md)与[真实 KVM 实测报告](./docs/research/r2-aya-tc-probe-run.md)。
+**当前进展：三条 primitive 探针的真实 KVM 路径已通过，bpf_timer 四模型最终批准；R2 未完成。** 第一条 Rust/Aya TCX ingress 探针已在真实 KVM（`qemu:///session`、direct boot、客户机内核 `7.3.6-arch1-2`）中完成加载、attach、隔离 netns 跨 veth 计数和 detach 验证，四阶段退出码均为 0；negative control 无流量时按阈值失败，detach 后增量均为 0 且数据面仍通。详见[工具链研究](./docs/research/r2-aya-toolchain.md)与[真实 KVM 实测报告](./docs/research/r2-aya-tc-probe-run.md)。
 
 第二条 Rust/Aya map-in-map 双槽 primitive 探针也已在真实 KVM 中通过：`ArrayOfMaps` 的两个 distinct inner map 装槽、TCX ingress 计数、slot0→slot1 切换后旧槽在静默观测窗口内冻结/新槽增长、detach 后双槽冻结，negative control 无流量时失败；证据与修复/批准见[真实 KVM 实测报告](./docs/research/r2-map-in-map-run.md)及[四模型独立复审记录](./docs/research/r2-map-in-map-review-record.md)。该结果不证明生产配置 reload 原子性、并发旧 reader 的可见性或旧槽回收安全。
 
-两条探针的结果**不等于 G0–G2 全量 gate 通过，更不等于 R2 整体完成**：当前对象没有 CO-RE relocation，未证明跨内核版本可移植性；其他 TC 挂载点、并发、timer/loop/tailcall、至少两种 BTF 布局，以及 R2 其他并行分支仍在后续范围内。固定复跑入口为 `make probe-verify` 与 `make map-probe-verify`；`make verify` 仅覆盖通用基座四类检查，`make verify-all` 或 `scripts/verify-all.sh` 才同时包含通用基座与两条 Rust 探针。
+第三条 Rust/Aya `bpf_timer` callback/cancel primitive 探针已在真实 KVM 中通过：未初始化零增量、arm 边沿、callback 自续期周期增长、cancel 冻结及 detach 后计数不变；当前证据为 run-id `timer-step5-final-kvm-1`，见[真实 KVM 实测报告](./docs/research/r2-bpf-timer-run.md)与[四模型独立复审记录](./docs/research/r2-bpf-timer-review-record.md)。**四模型已最终批准 `timer-step5-final-kvm-1` 候选；R2 仍未完成。** 该 primitive 结果不证明生产周期刷新一致性、配置 reload 交互、多 timer 调度抖动或其他生命周期语义。
+
+三条探针的结果**不等于 G0–G2 全量 gate 通过，更不等于 R2 整体完成**：当前对象没有 CO-RE relocation，未证明跨内核版本可移植性；其他 TC 挂载点、并发、loop/tailcall、至少两种 BTF 布局，以及 R2 其他并行分支仍在后续范围内。固定复跑入口为 `make probe-verify`、`make map-probe-verify` 与 `make timer-probe-verify`；`make verify` 仅覆盖通用基座四类检查，`make verify-all` 或 `scripts/verify-all.sh` 才同时包含通用基座与三条 Rust 探针。
 
 | 并行分支 | 交付物与关键证据 |
 | --- | --- |
@@ -193,4 +195,4 @@ Agent Team共享任务记录owner、写入范围、依赖、输入合同和完�
 7. 全产品在已定条件下达到功能、资源和效率预算，发布材料与已知限制准确，独立审查没有遗留的必修项。
 8. A-ASSIST-01 的 MCP 互操作、委托/授权、敏感内容、三条核心路径、机会地图承诺与 AS-01–AS-21 均在支持环境取得证据；效率有固定基线对照，作者不自签验证，低风险 envelope 未覆盖生产高危动作，人工接管与 unknown 恢复闭合。
 
-当前已形成路线图与设计研究，并开始交付工程/验证基座及两条 R2 真实 KVM 技术探针；R1 尚待按上面的交付物收束，R2–R6 均未通过。下一步继续完成 R1 收束并推进 R2 剩余探针，不能把首条或第二条探针通过、首个应用演示当作设计图景、R2 全量 gate 或完整产品已完成的证据。
+当前已形成路线图与设计研究，并开始交付工程/验证基座及三条 R2 真实 KVM primitive 技术探针；R1 尚待按上面的交付物收束，R2–R6 均未通过。下一步继续完成 R1 收束、完成 timer 修复与四模型最终批准，并推进 R2 剩余探针；不能把任一条 primitive 探针通过或首个应用演示当作设计图景、R2 全量 gate 或完整产品已完成的证据。

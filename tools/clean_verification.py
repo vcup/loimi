@@ -42,13 +42,15 @@ def main(argv=None):
         probe_dir = contained(root, root / "artifacts" / "probe")
         probe_vm_dir = contained(root, root / "artifacts" / "probe-vm")
         map_probe_dir = contained(root, root / "artifacts" / "map-probe")
+        timer_probe_dir = contained(root, root / "artifacts" / "timer-probe")
 
         # Resolve every deletion target before any VM mutation. In particular,
         # reject a probe artifact symlink pointing outside the repository.
-        probe_outputs = [probe_dir, probe_vm_dir, map_probe_dir]
+        probe_outputs = [probe_dir, probe_vm_dir, map_probe_dir, timer_probe_dir]
         for pattern in ("probe-*", "state-probe*", "loimi-probe*-serial.log",
                         "evidence/loimi-probe*", "map-initramfs-*", "state-map*",
-                        "evidence/loimi-map-probe*"):
+                        "evidence/loimi-map-probe*", "timer-initramfs-*", "state-timer*",
+                        "evidence/loimi-timer-probe*"):
             probe_outputs += sorted(initramfs_dir.glob(pattern))
         probe_outputs += [contained(root, root / "artifacts" / "probe-toolchain")]
         probe_outputs = [contained(root, path) for path in probe_outputs]
@@ -57,8 +59,9 @@ def main(argv=None):
             (evidence, ("*-vm-state/*.json", "vm-state/*.json")),
             (probe_vm_dir, ("*-state/*.json",)),
             (map_probe_dir, ("*-state/*.json",)),
+            (timer_probe_dir, ("*-state/*.json",)),
             (initramfs_dir, ("state-probe*/*.json", "*-probe-state/*.json",
-                             "state-map*/*.json")),
+                             "state-map*/*.json", "state-timer*/*.json")),
         ]
         receipts = []
         for directory, patterns in receipt_roots:

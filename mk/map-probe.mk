@@ -28,7 +28,7 @@ map-probe-build: map-probe-toolchain
 map-probe-inspect: map-probe-build
 	@$(MAP_PROBE_BINARY) inspect --object $(MAP_PROBE_BPF_OBJECT)
 map-probe-clippy: map-probe-toolchain
-	@$(PROBE_CARGO) clippy $(PROBE_CARGO_FLAGS) --offline --workspace --exclude loimi-map-probe-ebpf --exclude loimi-probe-ebpf --all-targets --locked -- -D warnings
+	@$(PROBE_CARGO) clippy $(PROBE_CARGO_FLAGS) --offline --workspace --exclude loimi-map-probe-ebpf --exclude loimi-probe-ebpf --exclude loimi-timer-probe-ebpf --all-targets --locked -- -D warnings
 	@RUSTC_BOOTSTRAP=1 RUSTFLAGS='$(MAP_PROBE_RUSTFLAGS)' \
 		__CARGO_TESTS_ONLY_SRC_ROOT="$(MAP_PROBE_RUST_SRC_ROOT)" \
 		$(PROBE_CARGO) clippy $(PROBE_CARGO_FLAGS) --offline -p loimi-map-probe-ebpf -Z build-std=core --target bpfel-unknown-none --locked -- -D warnings

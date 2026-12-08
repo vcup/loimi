@@ -33,7 +33,7 @@ probe-inspect: probe-build
 	@$(PROBE_BINARY) inspect --object $(PROBE_BPF_OBJECT)
 
 probe-clippy: probe-toolchain
-	@$(PROBE_CARGO) clippy $(PROBE_CARGO_FLAGS) --offline --workspace --exclude loimi-probe-ebpf --exclude loimi-map-probe-ebpf --all-targets --locked -- -D warnings
+	@$(PROBE_CARGO) clippy $(PROBE_CARGO_FLAGS) --offline --workspace --exclude loimi-probe-ebpf --exclude loimi-map-probe-ebpf --exclude loimi-timer-probe-ebpf --all-targets --locked -- -D warnings
 	@RUSTC_BOOTSTRAP=1 RUSTFLAGS='$(PROBE_RUSTFLAGS)' \
 		__CARGO_TESTS_ONLY_SRC_ROOT="$(PROBE_RUST_SRC_ROOT)" \
 		$(PROBE_CARGO) clippy $(PROBE_CARGO_FLAGS) --offline -p loimi-probe-ebpf -Z build-std=core --target bpfel-unknown-none --locked -- -D warnings

@@ -51,15 +51,16 @@
 
 ```bash
 make verify                 # 通用基座必需检查：static/formal/build/vm
-./scripts/verify-all.sh      # make verify-all 的薄包装：通用基座 + 两条 Rust 探针
+./scripts/verify-all.sh      # make verify-all 的薄包装：通用基座 + 三条 Rust 探针
 make probe-verify           # 仅 TCX ingress 探针：probe-clippy/test/inspect/vm
 make map-probe-verify       # 仅 map-in-map 探针：map-probe-clippy/test/inspect/vm
+make timer-probe-verify     # 仅 bpf_timer 探针：timer-probe-clippy/test/inspect/vm
 make help                    # 查看入口与用途
 ```
 
-`make verify` 只覆盖通用基座的 static/formal/build/vm 四类检查，**不包含** Rust 探针。`make verify-all` 聚合 `make verify`、`make probe-verify` 与 `make map-probe-verify` 三层；`scripts/verify-all.sh` 已改为 `exec make verify-all "$@"`，因此它也覆盖完整三层，而不是只转发到 `make verify`。
+`make verify` 只覆盖通用基座的 static/formal/build/vm 四类检查，**不包含** Rust 探针。`make verify-all` 聚合 `make verify`、`make probe-verify`、`make map-probe-verify` 与 `make timer-probe-verify` 四层；`scripts/verify-all.sh` 以 `exec make verify-all "$@"` 转发，因此它也覆盖完整四层，而不是只转发到 `make verify`。
 
-诊断时可单独运行 `make verify-static`、`make verify-formal`、`make verify-build`、`make verify-vm`、`make probe-verify` 或 `make map-probe-verify`，但**分项通过不等于完整验证通过**。通用基座结论取 `make verify` 的聚合报告；完整工程结论取 `make verify-all` 或 `scripts/verify-all.sh` 的运行结果，并同时保留通用聚合报告与两条探针各项证据。任一探针子目标失败会使 `make verify-all` 整体非零。
+诊断时可单独运行 `make verify-static`、`make verify-formal`、`make verify-build`、`make verify-vm`、`make probe-verify`、`make map-probe-verify` 或 `make timer-probe-verify`，但**分项通过不等于完整验证通过**。通用基座结论取 `make verify` 的聚合报告；完整工程结论取 `make verify-all` 或 `scripts/verify-all.sh` 的运行结果，并同时保留通用聚合报告与三条探针各项证据。任一探针子目标失败会使 `make verify-all` 整体非零。
 
 每次 make 调用若未显式提供 `VERIFY_RUN_ID`，都会生成一个唯一值并导出给子进程。默认 initramfs、serial、state 与 VM evidence 路径都包含该 run id，因此裸 `make verify-vm` 或 `make verify` 可以连续重跑，不会覆盖上一轮产物或证据。需要关联多轮结果时应显式复用同一个 `VERIFY_RUN_ID`；自定义 serial 路径仍必须事先不存在，helper 拒绝覆盖，不能借 run id 语义改写这一保护。
 
@@ -85,7 +86,18 @@ R2 第二条探针使用 `make map-probe-verify`，依次运行：
 
 该探针验证 `ArrayOfMaps<PerCpuArray<u64,1>,2>` 的两个 distinct inner map 装槽、TCX ingress 计数、slot0→slot1 切换后旧槽在静默观测窗口内冻结/新槽增长，以及 detach 后双槽冻结。真实 KVM 通过证据与边界见[实测报告](research/r2-map-in-map-run.md)，四模型 findings、修复与批准见[独立复审记录](research/r2-map-in-map-review-record.md)。该结果只闭合记录环境中的 map-in-map primitive 探针，不证明生产代际切换、配置 reload 原子性、旧 reader 可见性或旧槽回收安全，也不证明跨内核 CO-RE、其他挂载点、并发、完整产品数据面、G0–G2 全量 gate 或 R2 整体完成。两条探针均不能替代通用 `make verify`。
 
-### 4.3 VM 启动模式与 direct serial 结果
+### 4.3 Rust/Aya bpf_timer 回调探针范围
+
+R2 第三条探针使用固定入口 `make timer-probe-verify`，依次运行：
+
+- `make timer-probe-clippy`：分别检查 host targets 与 `bpfel-unknown-none` eBPF target；
+- `make timer-probe-test`：Rust workspace 测试及公开 CLI/Make timer probe 测试；
+- `make timer-probe-inspect`：检查 ELF/BTF、timer map value 尺寸、callback 形状与对象哈希；
+- `make timer-probe-vm`：构建 timer initramfs，在显式 URI/VM 名管理的 direct-boot libvirt 客户机中执行真实 KVM 生命周期测试，并校验结果与清理证据。
+
+该探针验证 `bpf_timer` 未初始化时零增量、arm 边沿（control=2）、callback 自续期带来的周期增长、cancel 冻结、re-arm 后再增长、arm 后失败经真实控制流量 stop ACK 清理，以及 detach 后计数不变。真实 KVM 通过证据见[实测报告](research/r2-bpf-timer-run.md)，四模型 findings、修复与批准见[独立复审记录](research/r2-bpf-timer-review-record.md)。**当前状态：四模型已最终批准 `timer-step5-final-kvm-1` 候选；primitive 真实 KVM 已通过，R2 未完成。** 该结果不证明生产周期刷新一致性、配置 reload 交互、多 timer 调度抖动、其他挂载点、并发、跨内核 CO-RE、完整产品数据面、G0–G2 全量 gate 或 R2 整体完成。三条探针均不能替代通用 `make verify`。
+
+### 4.4 VM 启动模式与 direct serial 结果
 
 `VERIFY_VM_BOOT` 只接受 `kernel`（默认）或 `image`（显式可选）；其他值使 Makefile 立即失败。默认 `VERIFY_VM_URI=qemu:///session`、`VERIFY_VM_KERNEL=/usr/lib/modules/$(uname -r)/vmlinuz`，因此常规真实 KVM 验证只需 `make verify-vm`。`kernel` 模式通过 libvirt direct kernel boot 使用宿主内核与 initramfs，不创建磁盘镜像；需要镜像启动时必须显式设置 `VERIFY_VM_BOOT=image`、`VERIFY_VM_IMAGE`、`VERIFY_VM_POOL` 等变量。默认从纳入 Git 的 [`harness/vm/init.c`](../harness/vm/init.c) 与 [`harness/vm/build_initramfs.py`](../harness/vm/build_initramfs.py) 重建 initramfs；生成 initramfs、串口日志和构建日志可以不纳入 Git，但构建源码、脚本与串口协议必须可追踪。initramfs **可从源码重建，但并非逐位确定**（例如 gzip 时间戳会使不同构建的 SHA-256 不同）；证据必须绑定本次实际 kernel/initramfs/cmdline 及 kernel、initramfs 的 SHA-256，而不能只引用源码或旧产物。
 

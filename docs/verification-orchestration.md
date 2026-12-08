@@ -45,21 +45,35 @@
 5. **安全清理。** `make verify-vm` 只负责参数装配并 `exec` Python lifecycle；[`tools/libvirt_vm.py`](../tools/libvirt_vm.py) 的 `lifecycle` 在同一进程中管理 preflight/up/run/collect/down、TERM/INT 信号处理和清理，不再依赖 shell EXIT trap。每次 `virsh` 子进程默认单次超时 30s（`VERIFY_VM_VIRSH_TIMEOUT`/`--virsh-timeout` 可显式覆盖）；串口/客户机结果等待采用内层 600s，配置中的 VM 检查外层限制为 900s，外层到期必须终止进程组并进入清理。Python lifecycle 在退出阶段保留 180s 清理宽限，先尽力 collect，再执行带 `--if-present` 的幂等 down，并保留原失败状态。中断后可手工运行 `make verify-vm-down`，必须复用相同的 `VERIFY_VM_URI`、`VERIFY_VM_NAME` 与 `VERIFY_VM_STATE_DIR`，只按 ownership receipt 清理。清理后必须 postcheck：VM 不存在、本次创建的存储已删除、receipt/状态已移除；部分清理、postcheck 失败、身份不明或结果未知都保持非通过。`make clean` 调用 [`tools/clean_verification.py`](../tools/clean_verification.py)：先扫描 `artifacts/verification/*-vm-state` 与旧 `vm-state` 下的全部 receipt，按各 receipt 自己的 VM 名、URI 和 state-dir 清理；任一 receipt 无效、清理失败或结果未知时立即非零退出并保留 evidence，不得继续删除证据。只有全部 receipt 清理成功后才删除 evidence，再安全删除 `artifacts/vm/initramfs-*.img` 及对应 manifest；路径必须限制在仓库内，不得删除同名外国 VM、网络、存储或任意路径。
 6. **与代码同等审查。** Makefile 的增改必须带测试；测试目标失败、帮助入口缺失、配置与目标漂移都构成审查发现。不得绕过 Makefile 直接手写命令后宣称统一入口通过。
 
-`make verify` 读取配置并调用 [`tools/verify.py`](../tools/verify.py) 的 `run`；分项目标执行实际检查，不回调 `make verify`，避免递归。[`scripts/verify-all.sh`](../scripts/verify-all.sh) 仅以 `exec make verify "$@"` 转发参数，不复制检查逻辑。[`tools/libvirt_vm.py`](../tools/libvirt_vm.py) 提供 preflight/up/run/collect/down 与 Python `lifecycle`；preflight 和 dry-run 只能报告能力，不能生成真实 VM 通过证据。
+`make verify` 读取配置并调用 [`tools/verify.py`](../tools/verify.py) 的 `run`；分项目标执行实际检查，不回调 `make verify`，避免递归。[`scripts/verify-all.sh`](../scripts/verify-all.sh) 仅以 `exec make verify-all "$@"` 转发参数，不复制检查逻辑。[`tools/libvirt_vm.py`](../tools/libvirt_vm.py) 提供 preflight/up/run/collect/down 与 Python `lifecycle`；preflight 和 dry-run 只能报告能力，不能生成真实 VM 通过证据。
 
 ## 4. 一键入口与退出语义
 
 ```bash
-make verify                 # 完整必需检查：static/formal/build/vm
-./scripts/verify-all.sh      # 同一入口的薄包装
+make verify                 # 通用基座必需检查：static/formal/build/vm
+./scripts/verify-all.sh      # make verify-all 的薄包装：通用基座 + Rust 探针
+make probe-verify           # 仅 Rust 探针：probe-clippy/test/inspect/vm
 make help                    # 查看入口与用途
 ```
 
-诊断时可单独运行 `make verify-static`、`make verify-formal`、`make verify-build`、`make verify-vm`，但**分项通过不等于完整验证通过**。完整结论只取 `make verify` 或 `scripts/verify-all.sh` 的聚合报告。
+`make verify` 只覆盖通用基座的 static/formal/build/vm 四类检查，**不包含** Rust 探针的 `probe-clippy`、`probe-test`、`probe-inspect`、`probe-vm`。`make verify-all` 先执行 `make verify`，再执行 `make probe-verify`；`scripts/verify-all.sh` 已改为 `exec make verify-all "$@"`，因此它也覆盖这两层，而不是只转发到 `make verify`。
+
+诊断时可单独运行 `make verify-static`、`make verify-formal`、`make verify-build`、`make verify-vm`，但**分项通过不等于完整验证通过**。通用基座结论取 `make verify` 的聚合报告；通用基座加 Rust 探针的结论取 `make verify-all` 或 `scripts/verify-all.sh` 的运行结果，并同时保留通用聚合报告与探针各项证据。探针子目标失败会使 `make verify-all` 整体非零。
 
 每次 make 调用若未显式提供 `VERIFY_RUN_ID`，都会生成一个唯一值并导出给子进程。默认 initramfs、serial、state 与 VM evidence 路径都包含该 run id，因此裸 `make verify-vm` 或 `make verify` 可以连续重跑，不会覆盖上一轮产物或证据。需要关联多轮结果时应显式复用同一个 `VERIFY_RUN_ID`；自定义 serial 路径仍必须事先不存在，helper 拒绝覆盖，不能借 run id 语义改写这一保护。
 
-### 4.1 VM 启动模式与 direct serial 结果
+### 4.1 Rust/Aya TC 探针范围
+
+R2 首条探针是独立于通用四类检查的 Rust/Aya TCX ingress 验证。`make probe-verify` 依次运行：
+
+- `make probe-clippy`：分别检查 host targets 与 `bpfel-unknown-none` eBPF target；
+- `make probe-test`：Rust workspace 测试及公开 CLI/Make 探针测试；
+- `make probe-inspect`：检查 eBPF ELF/BTF/maps/sections/license/hash；
+- `make probe-vm`：构建探针 initramfs，在显式 URI/VM 名管理的 direct-boot libvirt 客户机中执行真实 KVM 测试，并校验结果与清理证据。
+
+首条探针的真实 KVM 通过证据与边界见[实测报告](research/r2-aya-tc-probe-run.md)。该报告只证明当前环境中 TCX ingress 的加载、attach、计数和 detach 路径；不证明 CO-RE 跨内核可移植性、其他 TC 挂载点、并发或完整产品数据面，也不等于 G0–G2 全量 gate 或 R2 整体完成。探针通过不能替代通用 `make verify`，通用基座通过也不能替代探针检查。
+
+### 4.2 VM 启动模式与 direct serial 结果
 
 `VERIFY_VM_BOOT` 只接受 `kernel`（默认）或 `image`（显式可选）；其他值使 Makefile 立即失败。默认 `VERIFY_VM_URI=qemu:///session`、`VERIFY_VM_KERNEL=/usr/lib/modules/$(uname -r)/vmlinuz`，因此常规真实 KVM 验证只需 `make verify-vm`。`kernel` 模式通过 libvirt direct kernel boot 使用宿主内核与 initramfs，不创建磁盘镜像；需要镜像启动时必须显式设置 `VERIFY_VM_BOOT=image`、`VERIFY_VM_IMAGE`、`VERIFY_VM_POOL` 等变量。默认从纳入 Git 的 [`harness/vm/init.c`](../harness/vm/init.c) 与 [`harness/vm/build_initramfs.py`](../harness/vm/build_initramfs.py) 重建 initramfs；生成 initramfs、串口日志和构建日志可以不纳入 Git，但构建源码、脚本与串口协议必须可追踪。initramfs **可从源码重建，但并非逐位确定**（例如 gzip 时间戳会使不同构建的 SHA-256 不同）；证据必须绑定本次实际 kernel/initramfs/cmdline 及 kernel、initramfs 的 SHA-256，而不能只引用源码或旧产物。
 

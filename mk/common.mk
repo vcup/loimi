@@ -1,5 +1,7 @@
 # Shared verification variables and discoverability
 PYTHON := python3
+PROBE_CARGO := cargo
+PROBE_CARGO_FLAGS := --manifest-path probes/Cargo.toml --target-dir target/probes
 VERIFY_CONFIG := config/verification.json
 VERIFY_EVIDENCE_DIR := artifacts/verification
 ifeq ($(strip $(VERIFY_RUN_ID)),)
@@ -30,10 +32,11 @@ VERIFY_VM_IMAGE :=
 VERIFY_VM_BOOT := kernel
 VERIFY_VM_KERNEL := /usr/lib/modules/$(shell uname -r)/vmlinuz
 VERIFY_VM_VIRSH_TIMEOUT := 30
-VERIFY_VM_CMDLINE := console=ttyS0
+VERIFY_VM_CMDLINE := console=ttyS0 rdinit=/init
 VERIFY_VM_COMMAND := uname -a
 VERIFY_VM_DRY_RUN :=
 VERIFY_TIMEOUT := 600
+export VERIFY_TIMEOUT
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := help
@@ -48,15 +51,14 @@ help:
 	  '  make verify-docs       Check relative links in Markdown documentation' \
 	  '  make verify-static     Run public-seam tests and machine-readable organization policy' \
 	  '  make verify-formal     Exhaustively check the verification state machine' \
-	  '  make verify-build      Check the engineering foundation (currently no product workspace)' \
+	  '  make verify-build      Check the production workspace; WebUI uses its wasm gate' \
 	  '  make verify-vm         Run the explicit, ownership-scoped libvirt VM check' \
 	  '                       (VERIFY_VM_BOOT=kernel uses --kernel/--initramfs and serial results)' \
 	  '  make verify-vm-down    Safely clean the explicit owned VM, if a receipt exists' \
 	  '  VM variables: VERIFY_VM_BOOT (image|kernel), VERIFY_VM_URI, VERIFY_VM_NAME,' \
 	  '               VERIFY_VM_IMAGE, VERIFY_VM_POOL, VERIFY_VM_KERNEL, VERIFY_VM_INITRAMFS,' \
 	  '               VERIFY_VM_CMDLINE, VERIFY_VM_SERIAL_LOG, VERIFY_VM_STATE_DIR,' \
-	  '               VERIFY_VM_EVIDENCE_DIR, VERIFY_VM_COMMAND, VERIFY_VM_DRY_RUN, VERIFY_TIMEOUT,' \
-	  '               VERIFY_VM_INITRAMFS, VERIFY_VM_VIRSH_TIMEOUT' \
+	  '               VERIFY_VM_EVIDENCE_DIR, VERIFY_VM_COMMAND, VERIFY_VM_DRY_RUN, VERIFY_VM_VIRSH_TIMEOUT, VERIFY_TIMEOUT' \
 	  '  make verify            Run static -> formal -> build -> vm and write JSON evidence' \
 	  '  make verify-report     Read the latest JSON evidence (nonzero unless passed)' \
 	  '  make clean             Safely down the owned VM, then remove generated evidence'

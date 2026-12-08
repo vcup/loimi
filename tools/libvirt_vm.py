@@ -203,8 +203,16 @@ def _build_manifest_binding(initramfs):
         source = root / relative
         if source.is_file():
             sources[relative] = hashlib.sha256(source.read_bytes()).hexdigest()
+    manifest_bytes = manifest.read_bytes()
+    try:
+        manifest_sources = json.loads(manifest_bytes).get("sources", {})
+    except (json.JSONDecodeError, AttributeError):
+        manifest_sources = {}
+    if isinstance(manifest_sources, dict):
+        sources.update({name: digest for name, digest in manifest_sources.items()
+                        if isinstance(name, str) and name and isinstance(digest, str) and digest})
     return {"build_manifest": str(manifest.resolve()),
-            "build_manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
+            "build_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
             "build_sources": sources}
 
 

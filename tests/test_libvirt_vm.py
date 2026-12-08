@@ -110,7 +110,9 @@ class LibvirtVmCliTests(unittest.TestCase):
             "sha256": __import__("hashlib").sha256(initramfs.read_bytes()).hexdigest(),
             "bytes": initramfs.stat().st_size,
             "sources": {name: __import__("hashlib").sha256((ROOT / "harness" / "vm" / name).read_bytes()).hexdigest()
-                        for name in ("init.c", "build_initramfs.py")},
+                        for name in ("init.c", "build_initramfs.py")} | {
+                            "crates/probe/src/lib.rs": "a" * 64,
+                        },
             "bitwise_deterministic": False,
         }), encoding="utf-8")
         fake = bindir / "virsh"
@@ -160,6 +162,8 @@ else:
         self.assertEqual(receipt["build_manifest_sha256"], __import__("hashlib").sha256(build_manifest.read_bytes()).hexdigest())
         self.assertIn("harness/vm/init.c", receipt["build_sources"])
         self.assertIn("harness/vm/build_initramfs.py", receipt["build_sources"])
+        self.assertEqual(receipt["build_sources"]["crates/probe/src/lib.rs"], "a" * 64)
+        self.assertEqual(json.loads(up.stdout)["build_sources"]["crates/probe/src/lib.rs"], "a" * 64)
         self.assertFalse(receipt["volume_created"])
         xml = captured_xml.read_text(encoding="utf-8")
         self.assertIn(f"<kernel>{kernel}</kernel>", xml)

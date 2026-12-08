@@ -4,7 +4,7 @@
   "bytes": 17,
   "sources": {
     "init.c": "adf7eb707a6e0cffd82d204e70ec25627733d71532169a78782a9d7c8a79e719",
-    "build_initramfs.py": "3ff83256cddc4695f09a7bf5dbf34e1f3290f67a65d002b87aacd1a81162e2d6"
+    "build_initramfs.py": "af54f1e2facf33dc17f669b6e545067bd70bcc57fa95e6ed8edcee4c6ade0e0a"
   },
   "bitwise_deterministic": false,
   "output": "initramfs.bin",

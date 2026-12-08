@@ -30,6 +30,19 @@
 - [管理 Web UI 设计](./docs/ui/README.md)：UI 范畴总账（62 个能力 ID 的覆盖分母、两套隔离视图、必表达的硬约束）与核对记录。
 - [领域语言地图](./GLOSSARY-MAP.md)：各模型独立的词汇表；[产品用语](./GLOSSARY.md)仅保留跨产品概念。
 
+## 工程验证与 R2 首条探针
+
+```bash
+make verify                 # 通用基座：static/formal/build/vm 四类检查
+make verify-all             # 通用基座 + Rust 探针 probe-clippy/test/inspect/vm
+./scripts/verify-all.sh      # make verify-all 的薄包装
+make probe-verify           # 仅 Rust 探针四项检查
+```
+
+`make verify` **不包含** Rust 探针检查；需要完整覆盖时必须运行 `make verify-all` 或 `scripts/verify-all.sh`。探针失败会使 `make verify-all` 非零，不能用通用基座通过代替探针通过。Rust/Aya TC 探针的构建、ELF/BTF 检查和真实 KVM 运行方式见[验证编排 §4.1](./docs/verification-orchestration.md#41-rustaya-tc-探针范围)。
+
+R2 首条 Rust/Aya TCX ingress 探针已在真实 KVM 客户机中通过：加载、attach、隔离 netns 跨 veth 计数及 detach 后计数停止且数据面仍通，并包含 negative/positive/detach 对照。当前有效证据见[真实 KVM 实测报告](./docs/research/r2-aya-tc-probe-run.md)，工具链与版本依据见[工具链研究](./docs/research/r2-aya-toolchain.md)。该结果只闭合首条探针在记录环境中的 G0/G1/G2 工具链与 TC 路径，不等于 G0–G2 全量 gate 或 R2 整体完成；CO-RE、其他挂载点、并发及完整产品数据面仍未验证。
+
 ## 已接受的决定
 
 - [签名信任的插件模型](./docs/adr/0001-trusted-plugin-model.md)。

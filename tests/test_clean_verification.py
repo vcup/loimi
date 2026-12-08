@@ -34,9 +34,11 @@ class CleanVerificationTests(unittest.TestCase):
         return evidence, images, receipt
 
     def run_clean(self, directory, evidence, images, env):
+        # Keep the repository's real probe evidence out of generic clean tests.
+        (directory / "tools").symlink_to(ROOT / "tools", target_is_directory=True)
         return subprocess.run(
-            ["make", "clean", f"VERIFY_EVIDENCE_DIR={evidence}",
-             f"VERIFY_VM_INITRAMFS_DIR={images}", "VERIFY_RUN_ID=new-run"],
+            [sys.executable, str(CLEAN), "--root", str(directory),
+             "--evidence-dir", str(evidence), "--initramfs-dir", str(images)],
             cwd=ROOT, env=env, text=True, capture_output=True, check=False,
         )
 
@@ -77,6 +79,92 @@ exit 0
             self.assertTrue(evidence.exists())
             self.assertTrue(receipt.exists())
             self.assertTrue((images / "initramfs-old.img").exists())
+
+    def make_probe_root(self, directory):
+        root = Path(directory)
+        (root / "tools").mkdir()
+        (root / "artifacts" / "vm").mkdir(parents=True)
+        helper = root / "tools" / "libvirt_vm.py"
+        helper.write_text("""import pathlib
+import sys
+root = pathlib.Path(__file__).resolve().parents[1]
+with (root / "down-argv").open("a", encoding="utf-8") as stream:
+    stream.write(" ".join(sys.argv[1:]) + "\\n")
+if (root / "fail-down").exists():
+    print("simulated down failure", file=sys.stderr)
+    raise SystemExit(1)
+""", encoding="utf-8")
+        states = (("probe-vm", "run-state"), ("vm", "state-probe-run"))
+        for parent, state in states:
+            state_dir = root / "artifacts" / parent / state
+            state_dir.mkdir(parents=True)
+            (state_dir / "owned.json").write_text(json.dumps({
+                "name": f"loimi-{state}", "uri": "qemu:///session",
+            }), encoding="utf-8")
+        for relative in ("probe/receipt", "probe-toolchain/bin/rustc",
+                         "vm/probe-initramfs-build/base.img",
+                         "vm/probe-initramfs-run.img",
+                         "vm/probe-initramfs-run.img.manifest.json",
+                         "vm/probe-test-initramfs.img",
+                         "vm/loimi-probe-serial.log",
+                         "vm/evidence/loimi-probe-old/summary.json"):
+            path = root / "artifacts" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("generated", encoding="utf-8")
+        (root / "artifacts" / "vm" / "keep.bin").write_text("keep", encoding="utf-8")
+        (root / "artifacts" / "vm" / "state-probe-empty").mkdir()
+        (root / "artifacts" / "vm" / "evidence" / "loimi-verify").mkdir(parents=True)
+        return root
+
+    def run_probe_clean(self, root):
+        return subprocess.run(
+            [sys.executable, str(CLEAN), "--root", str(root)],
+            cwd=ROOT, text=True, capture_output=True, check=False,
+        )
+
+    def test_probe_receipts_are_downed_by_identity_and_all_probe_outputs_removed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.make_probe_root(temporary)
+            result = self.run_probe_clean(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            calls = (root / "down-argv").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(any("--name loimi-run-state --uri qemu:///session" in call for call in calls))
+            self.assertTrue(any("--name loimi-state-probe-run --uri qemu:///session" in call for call in calls))
+            self.assertFalse((root / "artifacts" / "probe").exists())
+            self.assertFalse((root / "artifacts" / "probe-toolchain").exists())
+            self.assertFalse((root / "artifacts" / "probe-vm").exists())
+            for relative in ("probe-initramfs-build", "probe-initramfs-run.img",
+                             "probe-initramfs-run.img.manifest.json", "probe-test-initramfs.img"):
+                self.assertFalse((root / "artifacts" / "vm" / relative).exists())
+            self.assertFalse((root / "artifacts" / "vm" / "state-probe-empty").exists())
+            self.assertFalse((root / "artifacts" / "vm" / "loimi-probe-serial.log").exists())
+            self.assertFalse((root / "artifacts" / "vm" / "evidence" / "loimi-probe-old").exists())
+            self.assertTrue((root / "artifacts" / "vm" / "evidence" / "loimi-verify").exists())
+            self.assertTrue((root / "artifacts" / "vm" / "keep.bin").exists())
+
+    def test_probe_down_failure_preserves_all_receipts_and_outputs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.make_probe_root(temporary)
+            (root / "fail-down").touch()
+            result = self.run_probe_clean(root)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue((root / "artifacts" / "probe-vm" / "run-state" / "owned.json").exists())
+            self.assertTrue((root / "artifacts" / "probe-toolchain").exists())
+            self.assertTrue((root / "artifacts" / "vm" / "probe-initramfs-build").exists())
+
+    def test_probe_cleanup_rejects_symlink_escape_before_down(self):
+        with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryDirectory() as external:
+            root = self.make_probe_root(temporary)
+            outside = Path(external)
+            (outside / "keep").write_text("keep", encoding="utf-8")
+            (root / "artifacts" / "probe" / "receipt").unlink()
+            (root / "artifacts" / "probe").rmdir()
+            (root / "artifacts" / "probe").symlink_to(outside, target_is_directory=True)
+            result = self.run_probe_clean(root)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertTrue((outside / "keep").exists())
+            self.assertFalse((root / "down-argv").exists())
 
     def test_clean_rejects_repository_root_and_external_paths(self):
         for path in (ROOT, Path("/tmp")):

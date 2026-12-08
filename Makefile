@@ -5,3 +5,6 @@ include mk/formal.mk
 include mk/build.mk
 include mk/vm.mk
 include mk/verify.mk
+include mk/probe.mk
+
+help: probe-help

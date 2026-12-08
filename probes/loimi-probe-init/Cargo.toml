@@ -1,0 +1,19 @@
+[package]
+name = "loimi-probe-init"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints.cargo]
+# The topology lib tests do not use the init binary's libc/serde_json dependencies.
+unused_dependencies = "allow"
+
+[[bin]]
+name = "loimi-probe-init"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+libc = "=0.2.191"
+serde_json.workspace = true

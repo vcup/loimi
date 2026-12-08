@@ -4,4 +4,4 @@ set -euo pipefail
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   exec make help
 fi
-exec make verify "$@"
+exec make verify-all "$@"

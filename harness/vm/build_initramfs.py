@@ -25,7 +25,7 @@ DEFAULT_OUTPUT = ROOT / "artifacts" / "vm" / "initramfs.img"
 DEFAULT_INIT_C = ROOT / "harness" / "vm" / "init.c"
 
 BINARIES = [
-    "/usr/bin/python3.14", "/usr/bin/make", "/usr/bin/bash", "/usr/bin/git",
+    "/usr/bin/python3.14", "/usr/bin/make", "/usr/bin/bash", "/usr/bin/git", "/usr/bin/rsync",
     # coreutils / common tools
     "/usr/bin/cat", "/usr/bin/echo", "/usr/bin/mkdir", "/usr/bin/rm",
     "/usr/bin/cp", "/usr/bin/mv", "/usr/bin/ls", "/usr/bin/ln",
@@ -45,7 +45,7 @@ BINARIES = [
 # `artifacts` contents are excluded but an empty `artifacts/` directory is
 # recreated because tests/test_clean_evidence.py and tests/test_verify.py
 # create TemporaryDirectory(dir=ROOT/"artifacts").
-REPO_EXCLUDES = [".scratch", ".agents", "artifacts", "__pycache__", "*.pyc", "*.pyo"]
+REPO_EXCLUDES = [".scratch", ".agents", "artifacts", "target", "__pycache__", "*.pyc", "*.pyo"]
 
 
 def sh(*args):

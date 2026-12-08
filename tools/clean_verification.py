@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Safely clean all owned VM receipts, evidence, and run-id initramfs images."""
+"""Safely clean owned VM receipts, evidence, and verification/probe images."""
 
 import argparse
 import json
@@ -9,7 +9,6 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPER = ROOT / "tools" / "libvirt_vm.py"
 
 
 def contained(root, path):
@@ -23,22 +22,52 @@ def contained(root, path):
     return resolved
 
 
+def remove_path(path):
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("--evidence-dir", type=Path, default=ROOT / "artifacts" / "verification")
-    parser.add_argument("--initramfs-dir", type=Path, default=ROOT / "artifacts" / "vm")
+    parser.add_argument("--evidence-dir", type=Path, default=None)
+    parser.add_argument("--initramfs-dir", type=Path, default=None)
     args = parser.parse_args(argv)
     root = args.root.resolve()
     try:
-        evidence = contained(root, args.evidence_dir)
-        initramfs_dir = contained(root, args.initramfs_dir)
+        evidence = contained(root, args.evidence_dir or root / "artifacts" / "verification")
+        initramfs_dir = contained(root, args.initramfs_dir or root / "artifacts" / "vm")
+        probe_dir = contained(root, root / "artifacts" / "probe")
+        probe_vm_dir = contained(root, root / "artifacts" / "probe-vm")
+
+        # Resolve every deletion target before any VM mutation. In particular,
+        # reject a probe artifact symlink pointing outside the repository.
+        probe_outputs = [probe_dir, probe_vm_dir]
+        for pattern in ("probe-*", "state-probe*", "loimi-probe*-serial.log",
+                        "evidence/loimi-probe*"):
+            probe_outputs += sorted(initramfs_dir.glob(pattern))
+        probe_outputs += [contained(root, root / "artifacts" / "probe-toolchain")]
+        probe_outputs = [contained(root, path) for path in probe_outputs]
+
+        receipt_roots = [
+            (evidence, ("*-vm-state/*.json", "vm-state/*.json")),
+            (probe_vm_dir, ("*-state/*.json",)),
+            (initramfs_dir, ("state-probe*/*.json", "*-probe-state/*.json")),
+        ]
+        receipts = []
+        for directory, patterns in receipt_roots:
+            for pattern in patterns:
+                for receipt in sorted(directory.glob(pattern)):
+                    contained(root, receipt)
+                    if receipt not in receipts:
+                        receipts.append(receipt)
     except ValueError as error:
         print(json.dumps({"status": "failed", "reason": str(error)}), file=sys.stderr)
         return 2
-    receipts = []
-    for pattern in ("*-vm-state/*.json", "vm-state/*.json"):
-        receipts.extend(sorted(evidence.glob(pattern)))
+
+    helper = root / "tools" / "libvirt_vm.py"
     cleaned = []
     for receipt in receipts:
         try:
@@ -50,7 +79,7 @@ def main(argv=None):
             print(json.dumps({"status": "failed", "reason": f"invalid receipt {receipt}: {error}"}), file=sys.stderr)
             return 1
         process = subprocess.run(
-            [sys.executable, str(HELPER), "down", "--name", name, "--uri", uri,
+            [sys.executable, str(helper), "down", "--name", name, "--uri", uri,
              "--state-dir", str(receipt.parent), "--if-present"],
             cwd=root, text=True, capture_output=True, check=False,
         )
@@ -59,16 +88,25 @@ def main(argv=None):
                               "stdout": process.stdout, "stderr": process.stderr}), file=sys.stderr)
             return 1
         cleaned.append(str(receipt))
-    if evidence.exists():
-        shutil.rmtree(evidence)
+
     removed_images = []
-    if initramfs_dir.exists():
-        for path in sorted(initramfs_dir.glob("initramfs-*")):
-            if path.is_file() and (path.name.endswith(".img") or path.name.endswith(".manifest.json")):
-                path.unlink()
+    try:
+        remove_path(evidence)
+        for path in probe_outputs:
+            if path.exists() or path.is_symlink():
+                remove_path(path)
                 removed_images.append(str(path))
+        if initramfs_dir.exists():
+            for path in sorted(initramfs_dir.glob("initramfs-*")):
+                if path.is_file() and (path.name.endswith(".img") or path.name.endswith(".manifest.json")):
+                    path.unlink()
+                    removed_images.append(str(path))
+    except OSError as error:
+        print(json.dumps({"status": "failed", "reason": f"artifact cleanup failed: {error}"}), file=sys.stderr)
+        return 1
     print(json.dumps({"status": "passed", "receipts": cleaned,
-                      "evidence_removed": not evidence.exists(), "initramfs_removed": removed_images}, indent=2))
+                      "evidence_removed": not evidence.exists(),
+                      "initramfs_removed": removed_images}, indent=2))
     return 0
 
 

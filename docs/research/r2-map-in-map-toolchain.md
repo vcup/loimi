@@ -43,6 +43,8 @@
 
 **构建产物**：`target/bpfel-unknown-none/release/map-probe-ebpf`，ELF64-BPF，`75040` 字节，`sha256=c43a342f325a341874ebe12061fbcb7fc464e0f4d947254439521a92bc942982`。段表含 `.text`、`classifier`、`.relclassifier`、`license`、`.maps`(0x50)、`.BTF`、`.rel.BTF`、`.BTF.ext`、`.rel.BTF.ext` [P]。
 
+**路径说明（2026-12-09 更新，不改写历史实测）**：本文 `target/` 下的产物与 §8 命令输出均属于当时 `/var/tmp/r2map` 实验，不是当前入口。当前 map probe 经 `probes/Cargo.toml` 与 `--target-dir target/probes` 构建：eBPF 产物为 `target/probes/bpfel-unknown-none/release/loimi-map-probe-ebpf`，userspace 产物为 `target/probes/{debug,release}/loimi-map-probe`。
+
 ## 2. 构建 flags（与探针一一致，无新增）
 
 ```bash
@@ -254,7 +256,7 @@ load 后立即枚举 `aya::maps::loaded_maps()`（按 id ≥ outer 过滤）[P]�
 
 ## 5. 必须显式处理的 API 事实（全部实测踩到）
 
-1. **`SchedClassifier` 不自动 load**。`bpf.program_mut("x")?.try_into::<&mut SchedClassifier>()` 之后必须 `program.load()?`，否则 `attach` 返回 `ProgramError::NotLoaded`。探针一（`crates/loimi-bpf-probe/src/runner.rs`）显式调用了 `.load()`，所以没踩到；本实验第一版漏了这一步，实测报 `NotLoaded` 后才补上——因此这条要在实现里当硬约束，不能靠「抄到 attach 就直接跑」。
+1. **`SchedClassifier` 不自动 load**。`bpf.program_mut("x")?.try_into::<&mut SchedClassifier>()` 之后必须 `program.load()?`，否则 `attach` 返回 `ProgramError::NotLoaded`。探针一（`probes/loimi-bpf-probe/src/runner.rs`）显式调用了 `.load()`，所以没踩到；本实验第一版漏了这一步，实测报 `NotLoaded` 后才补上——因此这条要在实现里当硬约束，不能靠「抄到 attach 就直接跑」。
 2. **attach 的接口参数不是 `&str`**：`NetworkInterface::Name(c"lo")`（`&CStr`），或 `NetworkInterface::Index(u32)`；`&str` 不满足 `Into<NetworkInterface>`。
 3. **`&mut bpf` 会被 program 长期借用**。`program` 是 `&mut SchedClassifier`，活到作用域结尾；这期间任何 `bpf.map_mut(...)` 都是第二次可变借用，编译失败。解法：`program.take_link(link_id)?` 拿 `SchedClassifierLink`（自有），再用 `aya::programs::links::Link::detach(link)` 显式 detach。
 4. **typed map 句柄没有 `info()` / `fd()`**。`PerCpuArray<MapData, u64>`、`Array<MapData,u32>` 只暴露 map 操作；`info()` 和 `fd()` 在 `MapData` 上。取 map ID 的可行路径只有：pin 到 bpffs → `MapInfo::from_pin(path)?.id()`，或者自己持有 `MapData`（`bpf.take_map()` 返回的 `Map::PerCpuArray(MapData)`）。`MapInfo::new_from_fd` 是 `pub(crate)`，外部无法直接构造。

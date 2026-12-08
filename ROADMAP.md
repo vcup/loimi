@@ -29,7 +29,7 @@
 
 ### 2.1 工程版本与发布合同
 
-工程版本以 [`VERSION`](./VERSION) 为单一事实源，按 [Semantic Versioning](https://semver.org/lang/zh-CN/) 管理；变更加 [`CHANGELOG.md`](./CHANGELOG.md) 按 Keep a Changelog 记录。`tools/version.py check` 必须同时核对 VERSION、Cargo workspace 及其成员/lock 版本、CHANGELOG 当前发布标题，任一漂移都阻止发布。`bump` 默认同步更新 VERSION、CHANGELOG、Cargo workspace 成员与 lock 版本元数据，并在写入前校验旧版本、写入后确认新版本一致；`--no-cargo` 才仅更新 VERSION 与 CHANGELOG，但该结果不通过发布版本检查。
+工程版本以 [`VERSION`](./VERSION) 为单一事实源，按 [Semantic Versioning](https://semver.org/lang/zh-CN/) 管理；变更加 [`CHANGELOG.md`](./CHANGELOG.md) 按 Keep a Changelog 记录。`tools/version.py check` 必须同时核对 VERSION、生产与 probes Cargo workspace 及其成员/lock 版本、CHANGELOG 当前发布标题，任一漂移都阻止发布。`bump` 默认同步更新 VERSION、CHANGELOG、Cargo workspace 成员与 lock 版本元数据，并在写入前校验旧版本、写入后确认新版本一致；`--no-cargo` 才仅更新 VERSION 与 CHANGELOG，但该结果不通过发布版本检查。
 
 **`v0.x` 是工程迭代线，不是完整产品承诺线。** 0.1.0 标识首个生产切片（`loimi-core`/`loimi` API/CLI、Leptos CSR WebUI、gateway/client/upstream 三 VM 场景），同时保留工程/验证基座与三条 R2 primitive 探针；当前配置 `version=1`、API `schema_version=1` 与健康检查 `version`/`source_revision` 是这一快照的公开合同。后续 0.x 版本可以按实际工程交付调整 API、配置、数据格式与内部工具，但每次仍须准确记录变化和证据边界。探针通过、构建成功、单一切片或局部演示都不能被解释为 v1.0.0 的产品完整性。
 

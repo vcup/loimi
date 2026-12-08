@@ -16,7 +16,7 @@
 
 ```bash
 make version-show                 # 读取 VERSION
-make version-check                # 校验 VERSION、Cargo workspace/lock 与 CHANGELOG 一致
+make version-check                # 校验 VERSION、生产/probes Cargo workspace/lock 与 CHANGELOG 一致
 make version-bump VERSION_BUMP=patch  # 默认同步 VERSION/CHANGELOG/Cargo workspace/lock，并自动复检
 ```
 
@@ -61,6 +61,8 @@ make verify-all             # 以上八个必需前置聚合
 ```
 
 `make verify` **不包含** 生产切片、WebUI、三 VM 或 Rust 探针检查；需要完整覆盖时必须运行 `make verify-all` 或 `scripts/verify-all.sh`。`verify-all` 的八个前置按 Makefile 声明顺序为 `verify`、`version-check`、`probe-verify`、`product-test`、`webui-verify`、`product-vm-verify`、`map-probe-verify` 与 `timer-probe-verify`；任一前置失败都会使整体非零，不能用另一层通过代替。WebUI 真实浏览器验收使用合同形状的 fixture API，不等于生产后端联调；三 VM 场景也不等于完整网络底座。浏览器层要求 `WEBUI_PYTHON` 指定的解释器安装 Selenium 4、所选浏览器 binary 与匹配 driver；可用可选 `make webui-browser-env` 创建 `tests/webui/.venv` 后复现，详见[验证编排 §4.2](./docs/verification-orchestration.md#42-leptos-csr-webui)。入口合同见[验证编排 §4](./docs/verification-orchestration.md#4-一键入口与退出语义)。
+
+技术探针隔离在 [`probes/`](./probes/Cargo.toml) 独立 workspace 与 lockfile 中，使用 `target/probes/`；它们不进入生产 workspace、生产 `Cargo.lock` 或发布依赖。
 
 R2 首条 Rust/Aya TCX ingress 探针已在真实 KVM 客户机中通过：加载、attach、隔离 netns 跨 veth 计数及 detach 后计数停止且数据面仍通，并包含 negative/positive/detach 对照。证据见[TCX 真实 KVM 实测报告](./docs/research/r2-aya-tc-probe-run.md)与[工具链研究](./docs/research/r2-aya-toolchain.md)。
 

@@ -174,14 +174,14 @@ class MapProbeMakeTests(unittest.TestCase):
         self.assertIn("harness/map-probe/vm.sh", result.stdout)
         self.assertIn("-p loimi-timer-probe-ebpf", result.stdout)
         self.assertIn("harness/timer-probe/vm.sh", result.stdout)
-        self.assertLess(result.stdout.index("cargo clippy"), result.stdout.index("-p loimi-map-probe-ebpf"))
+        self.assertLess(result.stdout.index("cargo clippy --manifest-path probes/Cargo.toml"), result.stdout.index("-p loimi-map-probe-ebpf"))
         self.assertLess(result.stdout.index("harness/map-probe/vm.sh"), result.stdout.index("harness/timer-probe/vm.sh"))
 
     def test_verify_orders_lint_test_inspect_vm(self):
         result = self.make("-n", "map-probe-verify")
         self.assertEqual(result.returncode, 0, result.stderr)
         positions = [result.stdout.index(token) for token in
-                     ("cargo clippy", "cargo test", "inspect --object", "harness/map-probe/vm.sh")]
+                     ("cargo clippy --manifest-path probes/Cargo.toml", "test --manifest-path probes/Cargo.toml", "inspect --object", "harness/map-probe/vm.sh")]
         self.assertEqual(positions, sorted(positions))
 
 

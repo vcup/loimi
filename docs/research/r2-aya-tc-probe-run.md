@@ -52,7 +52,7 @@
 
 ### manifest sources 与 receipt build_sources 对齐
 
-manifest `artifacts/vm/probe-initramfs-final-no-drift.img.manifest.json` 的 `sources` 共 **16 项**；receipt `build_sources` 共 **18 项**（16 项 sources + `harness/vm/init.c`、`harness/vm/build_initramfs.py` 两项通用 builder 绑定），与当前文件逐项一致：
+manifest `artifacts/vm/probe-initramfs-final-no-drift.img.manifest.json` 的 `sources` 共 **16 项**；receipt `build_sources` 共 **18 项**（16 项 sources + `harness/vm/init.c`、`harness/vm/build_initramfs.py` 两项通用 builder 绑定），两者内部逐项一致：
 
 - `Cargo.lock` `a7085a62…`、`Cargo.toml` `62fc5e47…`、`Makefile` `9fd87281…`
 - `crates/loimi-bpf-probe/src/{cli.rs,inspect.rs,main.rs,runner.rs}`、`crates/loimi-bpf-probe/tests/cli.rs`
@@ -60,7 +60,9 @@ manifest `artifacts/vm/probe-initramfs-final-no-drift.img.manifest.json` 的 `so
 - `harness/probe/{build_initramfs.py,toolchain.sh,vm.sh}`、`mk/{common.mk,probe.mk}`
 - receipt 额外含 `harness/vm/init.c` `adf7eb70…`、`harness/vm/build_initramfs.py` `af54f1e2…`
 
-receipt 的 `build_manifest_sha256` = `62ce929a…288ed8`，与 manifest 文件实际 sha256 一致；`initramfs_sha256` = `d7269f87…b2268` 与 manifest `sha256` 一致。
+上述 `crates/` 路径及全部 manifest/receipt 哈希均保留 **历史 `final-no-drift` run 当时快照**，不是当前文件路径或当前文件哈希。当前源码已从 `crates/` 重定位到 `probes/`（对应关系：`crates/loimi-bpf-probe/` → `probes/loimi-bpf-probe/`、`crates/loimi-probe-ebpf/` → `probes/loimi-probe-ebpf/`、`crates/loimi-probe-init/` → `probes/loimi-probe-init/`）；历史 manifest 与 receipt 不改写，重跑须以新 run 的绑定为准。
+
+receipt 的 `build_manifest_sha256` = `62ce929a…288ed8`，与历史 manifest 文件实际 sha256 一致；`initramfs_sha256` = `d7269f87…b2268` 与历史 manifest `sha256` 一致。
 
 ### 清理
 

@@ -84,7 +84,7 @@ def main(argv=None):
     if veth.is_file():
         shutil.copy2(veth, rootfs / "veth.ko.zst")
     pack(rootfs, output)
-    sources = [ROOT / "Makefile", ROOT / "mk/map-probe.mk",
+    sources = [ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "Makefile", ROOT / "mk/map-probe.mk",
                ROOT / "mk/common.mk", ROOT / "harness/probe/toolchain.sh",
                ROOT / "probes/Cargo.toml", ROOT / "probes/Cargo.lock",
                ROOT / "probes/loimi-map-probe/Cargo.toml", *ROOT.glob("probes/loimi-map-probe/src/*.rs"),

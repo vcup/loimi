@@ -20,7 +20,7 @@ class TimerProbeVmTests(unittest.TestCase):
         self.assertIs(manifest["bitwise_deterministic"], False)
         self.assertEqual(set(manifest["repository"]), {"head", "dirty"})
         required_sources = {
-            "probes/Cargo.toml", "probes/Cargo.lock",
+            "Cargo.toml", "Cargo.lock", "probes/Cargo.toml", "probes/Cargo.lock",
             "Makefile", "mk/timer-probe.mk", "mk/common.mk",
             "harness/timer-probe/vm.sh", "harness/timer-probe/build_initramfs.py",
             "harness/probe/toolchain.sh",

@@ -155,17 +155,37 @@ class ProbeMakeTests(unittest.TestCase):
         self.assertIn("--target bpfel-unknown-none", result.stdout)
         self.assertIn("-- -D warnings", result.stdout)
 
-    def test_verify_all_orders_generic_then_probe_verification(self):
+    def test_verify_all_help_describes_all_eight_layers(self):
+        result = self.make("help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "make verify-all        Run generic, version, TCX, product, WebUI, 3-VM, map, and timer verification",
+            result.stdout,
+        )
+
+    def test_verify_all_orders_all_eight_layers(self):
         result = self.make("-n", "verify-all")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("verify.py run", result.stdout)
-        self.assertIn("cargo clippy", result.stdout)
-        self.assertIn("cargo test", result.stdout)
-        self.assertIn("inspect --object", result.stdout)
-        self.assertIn("harness/probe/vm.sh", result.stdout)
-        self.assertIn("harness/timer-probe/vm.sh", result.stdout)
-        self.assertLess(result.stdout.index("verify.py run"), result.stdout.index("cargo clippy"))
-        self.assertLess(result.stdout.index("harness/probe/vm.sh"), result.stdout.index("harness/timer-probe/vm.sh"))
+        layers = (
+            "verify.py run",                    # generic
+            "tools/version.py --root . check",  # version
+            "cargo clippy --manifest-path probes/Cargo.toml",  # TCX
+            "cargo test --locked -p loimi-core -p loimi",  # product
+            "python3 -m unittest discover -s tests/webui -v",  # WebUI
+            "python3 -m unittest discover -s tests/product_vm -p 'test_*.py' -v",  # 3-VM product
+            "harness/map-probe/vm.sh",          # map
+            "harness/timer-probe/vm.sh",        # timer
+        )
+        positions = []
+        for layer in layers:
+            with self.subTest(layer=layer):
+                self.assertIn(layer, result.stdout)
+                positions.append(result.stdout.index(layer))
+        self.assertEqual(positions, sorted(positions))
+        self.assertLess(
+            result.stdout.index("harness/probe/vm.sh"),
+            result.stdout.index("harness/map-probe/vm.sh"),
+        )
 
     def test_probe_vm_default_initramfs_is_bound_to_run_id(self):
         result = self.make("-n", "probe-vm", "VERIFY_RUN_ID=unique-probe-run")
@@ -219,7 +239,7 @@ class ProbeMakeTests(unittest.TestCase):
             self.assertIn("rustc", result.stderr)
 
     def test_test_profile_panic_declaration_is_removed(self):
-        self.assertNotIn("[profile.test]", (ROOT / "probes/Cargo.toml").read_text(encoding="utf-8"))
+        self.assertNotIn("[profile.test]", (ROOT / "Cargo.toml").read_text(encoding="utf-8"))
 
     def test_probe_test_does_not_build_initramfs_and_static_does_not_discover_it(self):
         probe = self.make("-n", "probe-test")

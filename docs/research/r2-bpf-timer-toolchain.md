@@ -56,6 +56,8 @@
 
 主探针段表：`.text`、`classifier`、`.relclassifier`、`license`（`Dual BSD/GPL`）、`.maps`(0x50)、`.BTF`、`.rel.BTF`、`.BTF.ext`、`.rel.BTF.ext` [P]。
 
+**路径说明（2026-12-09 更新，不改写历史实测）**：本文 `target/` 下的产物与 §8 命令输出均属于当时 `/var/tmp/r2timer` 实验，不是当前入口。当前 timer probe 经 `probes/Cargo.toml` 与 `--target-dir target/probes` 构建：eBPF 产物为 `target/probes/bpfel-unknown-none/release/loimi-timer-probe-ebpf`，userspace 产物为 `target/probes/{debug,release}/loimi-timer-probe`。
+
 ## 2. 构建 flags（与前两个探针一致，无新增）
 
 ```bash

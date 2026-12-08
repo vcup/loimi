@@ -20,7 +20,7 @@ class MapProbeVmTests(unittest.TestCase):
         self.assertIs(manifest["bitwise_deterministic"], False)
         self.assertEqual(set(manifest["repository"]), {"head", "dirty"})
         required_sources = {
-            "probes/Cargo.toml", "probes/Cargo.lock",
+            "Cargo.toml", "Cargo.lock", "probes/Cargo.toml", "probes/Cargo.lock",
             "Makefile", "mk/map-probe.mk", "mk/common.mk",
             "harness/map-probe/vm.sh", "harness/map-probe/build_initramfs.py",
             "harness/probe/toolchain.sh",

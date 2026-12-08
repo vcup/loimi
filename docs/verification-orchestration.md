@@ -53,7 +53,7 @@
 
 ```bash
 make verify                 # 通用基座必需检查：static/formal/build/vm
-make version-check          # VERSION、Cargo workspace/lock 与 CHANGELOG 一致性
+make version-check          # VERSION、生产/probes Cargo workspace/lock 与 CHANGELOG 一致性
 make review-candidate       # 提交 approved manifest 后，为干净 HEAD 生成候选 receipt
 make product-test           # loimi-core/loimi 生产后端测试
 make webui-verify           # Leptos 构建、wire-contract 测试与真实浏览器验收
@@ -101,6 +101,8 @@ v0.1.0 的实现是 Leptos **CSR**，只读且无离线快照；不得把它写�
 该场景使用静态地址与共享 mcast L2，不覆盖 DHCP、VLAN、NAT、防火墙、真实二层硬件、透明代理、生产 HTTP 栈、TLS、插件或完整 R3 网络底座。dry-run 或单元测试通过不能替代真实三 VM 证据。
 
 ### 4.4 Rust/Aya TC 探针范围
+
+三条 Rust/Aya 技术探针位于 [`probes/`](../probes/Cargo.toml) 独立 workspace，使用独立 `probes/Cargo.lock` 与 `target/probes/`。它们不进入生产 workspace、生产 lockfile 或发布依赖；`make verify-build` 只检查生产 crate，探针由各自 `*-probe-verify` 目标构建和验证。
 
 R2 首条探针是独立于通用四类检查的 Rust/Aya TCX ingress 验证。`make probe-verify` 依次运行：
 
@@ -205,11 +207,11 @@ LOIMI_VM_RESULT=<mask>
 3. 运行 `make review-candidate`，为该干净 HEAD 生成并校验候选 receipt。
 4. `make verify` 通过：通用 static/formal/build/真实 libvirt VM 取得本轮证据。
 5. `make verify-all` 通过：八个前置 `verify`、`version-check`、`probe-verify`、`product-test`、`webui-verify`、`product-vm-verify`、`map-probe-verify`、`timer-probe-verify` 全部取得本轮证据；不能用旧报告、dry-run、mock 或分项通过替代。
-6. `make version-check` 通过：VERSION 是合法 SemVer，Cargo workspace、成员与 lock 版本一致，CHANGELOG 存在当前版本发布标题。`verify-all` 已执行此检查，发布序列仍显式确认其结果。
+6. `make version-check` 通过：VERSION 是合法 SemVer，生产与 probes Cargo workspace、成员与 lock 版本一致，CHANGELOG 存在当前版本发布标题。`verify-all` 已执行此检查，发布序列仍显式确认其结果。
 7. 发布候选证据索引绑定 Git HEAD、干净工作树、工具链、产物来源与摘要、依赖/许可、已知限制、目标环境与复现入口；目标环境发布/迁移/恢复验收未执行时不得声明 v1.0.0 完整交付。
 8. 从该干净提交创建 `vX.Y.Z` **annotated tag**（`git tag -a vX.Y.Z -m <release-notes>`），tag 说明包含变更日志引用、证据索引与已知限制。轻量 tag、dirty 树或无法绑定证据的 tag 不满足发布合同。
 
-`make version-bump VERSION_BUMP=patch|minor|major` 默认原子同步 VERSION、CHANGELOG、Cargo.toml 与 Cargo.lock；仅在显式设置 `VERSION_NO_CARGO=1` 时跳过 Cargo 元数据。随后审阅 diff 并再次运行 `make version-check`。`bump` 成功不等于发布许可。v1.0.0 之后，破坏公开合同升主版本，兼容新能力升次版本，兼容修复升修订号。
+`make version-bump VERSION_BUMP=patch|minor|major` 默认原子同步 VERSION、CHANGELOG、生产与 probes 的 Cargo.toml/Cargo.lock；仅在显式设置 `VERSION_NO_CARGO=1` 时跳过 Cargo 元数据。随后审阅 diff 并再次运行 `make version-check`。`bump` 成功不等于发布许可。v1.0.0 之后，破坏公开合同升主版本，兼容新能力升次版本，兼容修复升修订号。
 
 ## 6. 本轮完成边界
 

@@ -13,4 +13,4 @@
 - 交付 gateway/client/upstream 三 VM 真实 KVM 场景、角色化 initramfs、串口证据、资源清理与证据门禁；以静态地址和共享 mcast L2 验证最小管理/DNS/HTTP 闭环，不表示完整网络底座。
 - 建立 Rust workspace、固定依赖和公开 CLI/Make 测试缝。
 - 建立 static/formal/build/真实 libvirt VM 验证编排、JSON 证据及安全清理入口。
-- 增加 TCX ingress、map-in-map 双槽与 `bpf_timer` 回调 primitive 探针，并在记录环境中取得真实 KVM 证据。
+- 增加 TCX ingress、map-in-map 双槽与 `bpf_timer` 回调 primitive 探针，并在记录环境中取得真实 KVM 证据；探针隔离在独立 `probes/` workspace、lockfile 与 `target/probes/`，不进入生产依赖。

@@ -25,6 +25,8 @@
 
 ---
 
+**路径说明（2026-12-09 更新，不改写历史实测）**：本文的 `target/` 路径（包括 `target/release/build/<loader>/<hash>/out/`、`target/bpfel-unknown-none/release/` 与 §8 的 `target/bpfel-unknown-none/release/loimi-probe-ebpf`）均为当时实验输出位置，不是当前入口。当前探针统一经 `probes/Cargo.toml` 与 `--target-dir target/probes` 构建：eBPF 产物为 `target/probes/bpfel-unknown-none/release/loimi-probe-ebpf`，userspace 产物为 `target/probes/{debug,release}/loimi-bpf-probe`。
+
 ## 1. 固定版本与来源
 
 全部从 crates.io 官方 API 与 `static.crates.io` 取得，记录 SHA-256 以便复现 [P]。

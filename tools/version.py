@@ -27,25 +27,32 @@ def read_version(root):
     return version
 
 
+def check_workspace_release(root, prefix, version, errors):
+    base = root / prefix
+    manifest = tomllib.loads((base / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
+    cargo_version = manifest["package"]["version"]
+    if cargo_version != version:
+        errors.append(f"{prefix}Cargo.toml: workspace.package.version is {cargo_version}, expected {version}")
+    lock = tomllib.loads((base / "Cargo.lock").read_text(encoding="utf-8"))
+    locked = {item["name"]: item.get("version") for item in lock.get("package", [])}
+    for member in manifest.get("members", []):
+        path = base / member / "Cargo.toml"
+        package = tomllib.loads(path.read_text(encoding="utf-8")).get("package", {})
+        name = package.get("name", member)
+        member_version = package.get("version")
+        if member_version not in (None, {"workspace": True}) and member_version != version:
+            errors.append(f"{path.relative_to(root)}: package.version is {member_version}, expected {version}")
+        if locked.get(name) != version:
+            errors.append(f"{prefix}Cargo.lock: {name} is {locked.get(name)}, expected {version}")
+
+
 def check_release(root):
     version = read_version(root)
     errors = []
     try:
-        workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
-        cargo_version = workspace["package"]["version"]
-        if cargo_version != version:
-            errors.append(f"Cargo.toml: workspace.package.version is {cargo_version}, expected {version}")
-        lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
-        locked = {item["name"]: item.get("version") for item in lock.get("package", [])}
-        for member in workspace.get("members", []):
-            path = root / member / "Cargo.toml"
-            package = tomllib.loads(path.read_text(encoding="utf-8")).get("package", {})
-            name = package.get("name", member)
-            member_version = package.get("version")
-            if member_version not in (None, {"workspace": True}) and member_version != version:
-                errors.append(f"{path.relative_to(root)}: package.version is {member_version}, expected {version}")
-            if locked.get(name) != version:
-                errors.append(f"Cargo.lock: {name} is {locked.get(name)}, expected {version}")
+        check_workspace_release(root, "", version, errors)
+        if (root / "probes/Cargo.toml").is_file():
+            check_workspace_release(root, "probes/", version, errors)
     except (OSError, KeyError, TypeError, ValueError, tomllib.TOMLDecodeError) as error:
         errors.append(f"Cargo metadata: {error}")
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
@@ -86,12 +93,13 @@ def replace_toml_version(text, version):
     return updated
 
 
-def cargo_updates(root, old_version, new_version):
-    manifest_path = root / "Cargo.toml"
+def cargo_updates(root, old_version, new_version, prefix=""):
+    base = root / prefix
+    manifest_path = base / "Cargo.toml"
     manifest = manifest_path.read_text(encoding="utf-8")
     workspace = tomllib.loads(manifest)["workspace"]
     if workspace["package"]["version"] != old_version:
-        raise ValueError("Cargo.toml workspace version changed before bump")
+        raise ValueError(f"{prefix}Cargo.toml workspace version changed before bump")
     section = re.search(r"(?ms)^\[workspace\.package\][^\n]*\n.*?(?=^\[|\Z)", manifest)
     if section is None:
         raise ValueError("Cargo.toml is missing [workspace.package]")
@@ -101,9 +109,9 @@ def cargo_updates(root, old_version, new_version):
     if tomllib.loads(updated_manifest)["workspace"]["package"]["version"] != new_version:
         raise ValueError("failed to update Cargo.toml workspace version")
 
-    lock_path = root / "Cargo.lock"
+    lock_path = base / "Cargo.lock"
     lock = lock_path.read_text(encoding="utf-8")
-    names = workspace_package_names(root, workspace)
+    names = workspace_package_names(base, workspace)
     found = set()
 
     def update_package(match):
@@ -187,6 +195,8 @@ def bump_release(root, part, include_cargo=True):
     updates = {root / "VERSION": bumped + "\n", changelog_path: changelog}
     if include_cargo:
         updates.update(cargo_updates(root, version, bumped))
+        if (root / "probes/Cargo.toml").is_file():
+            updates.update(cargo_updates(root, version, bumped, prefix="probes/"))
     replace_files(updates)
     return bumped
 

@@ -25,7 +25,7 @@ class ProbeVmManifestTests(unittest.TestCase):
             with self.subTest(source=relative):
                 current = hashlib.sha256((ROOT / relative).read_bytes()).hexdigest()
                 self.assertEqual(expected, current, f"manifest source drift: {relative}")
-        for required in ("probes/Cargo.toml", "probes/Cargo.lock",
+        for required in ("Cargo.toml", "Cargo.lock", "probes/Cargo.toml", "probes/Cargo.lock",
                          "mk/probe.mk", "harness/probe/vm.sh",
                          "harness/probe/build_initramfs.py", "probes/loimi-bpf-probe/src/runner.rs",
                          "probes/loimi-probe-ebpf/src/main.rs", "probes/loimi-probe-init/src/main.rs",

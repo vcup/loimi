@@ -6,5 +6,8 @@ include mk/build.mk
 include mk/vm.mk
 include mk/verify.mk
 include mk/probe.mk
+include mk/map-probe.mk
 
-help: probe-help
+verify-all: map-probe-verify
+
+help: probe-help map-probe-help

@@ -150,7 +150,7 @@ class ProbeMakeTests(unittest.TestCase):
     def test_probe_clippy_checks_host_and_bpf_targets_separately(self):
         result = self.make("-n", "probe-clippy")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("cargo clippy --manifest-path probes/Cargo.toml --target-dir target/probes --offline --workspace --exclude loimi-probe-ebpf --all-targets --locked -- -D warnings", result.stdout)
+        self.assertIn("cargo clippy --manifest-path probes/Cargo.toml --target-dir target/probes --offline --workspace --exclude loimi-probe-ebpf --exclude loimi-map-probe-ebpf --all-targets --locked -- -D warnings", result.stdout)
         self.assertIn("cargo clippy --manifest-path probes/Cargo.toml --target-dir target/probes --offline -p loimi-probe-ebpf -Z build-std=core", result.stdout)
         self.assertIn("--target bpfel-unknown-none", result.stdout)
         self.assertIn("-- -D warnings", result.stdout)

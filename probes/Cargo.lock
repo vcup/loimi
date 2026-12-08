@@ -286,6 +286,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "loimi-map-probe"
+version = "0.1.0"
+dependencies = [
+ "aya",
+ "aya-obj",
+ "object",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "loimi-map-probe-ebpf"
+version = "0.1.0"
+dependencies = [
+ "aya-ebpf",
+]
+
+[[package]]
+name = "loimi-map-probe-init"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "loimi-probe-init",
+ "serde_json",
+]
+
+[[package]]
 name = "loimi-probe-ebpf"
 version = "0.1.0"
 dependencies = [

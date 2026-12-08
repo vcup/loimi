@@ -205,15 +205,24 @@ def _build_manifest_binding(initramfs):
             sources[relative] = hashlib.sha256(source.read_bytes()).hexdigest()
     manifest_bytes = manifest.read_bytes()
     try:
-        manifest_sources = json.loads(manifest_bytes).get("sources", {})
+        document = json.loads(manifest_bytes)
+        manifest_sources = document.get("sources", {})
     except (json.JSONDecodeError, AttributeError):
+        document = {}
         manifest_sources = {}
     if isinstance(manifest_sources, dict):
         sources.update({name: digest for name, digest in manifest_sources.items()
                         if isinstance(name, str) and name and isinstance(digest, str) and digest})
-    return {"build_manifest": str(manifest.resolve()),
-            "build_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
-            "build_sources": sources}
+    binding = {"build_manifest": str(manifest.resolve()),
+               "build_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+               "build_sources": sources}
+    object_sha256 = document.get("object_sha256")
+    if isinstance(object_sha256, str) and re.fullmatch(r"[0-9a-fA-F]{64}", object_sha256):
+        binding["object_sha256"] = object_sha256
+    object_bytes = document.get("object_bytes")
+    if isinstance(object_bytes, int) and not isinstance(object_bytes, bool) and object_bytes >= 0:
+        binding["object_bytes"] = object_bytes
+    return binding
 
 
 def _boot_identity(arguments):

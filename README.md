@@ -26,22 +26,28 @@
 - [验收合同](./docs/acceptance.md)：内核技术探针、全功能对照、生命周期、插件热替换与性能验证。
 - [验证编排与组织策略](./docs/verification-orchestration.md)：固定模型分工、静态/形式化/编译/真实 libvirt VM 检验、一级 Makefile 维护规则与一键入口。
 - [真实 VM 构建源码](./harness/vm/README.md)与[实测报告](./docs/research/verification-vm-run.md)：可重建 initramfs、串口协议、KVM 证据和清理记录。
-- [独立审查记录](./docs/research/verification-review-record.md)：四模型 findings、修复处置与最终批准状态。
+- [验证基座独立审查记录](./docs/research/verification-review-record.md)：四模型 findings、修复处置与最终批准状态。
+- [map-in-map 探针独立复审记录](./docs/research/r2-map-in-map-review-record.md)：第二条 R2 探针的四模型 findings、修复与批准及证据边界。
 - [管理 Web UI 设计](./docs/ui/README.md)：UI 范畴总账（62 个能力 ID 的覆盖分母、两套隔离视图、必表达的硬约束）与核对记录。
 - [领域语言地图](./GLOSSARY-MAP.md)：各模型独立的词汇表；[产品用语](./GLOSSARY.md)仅保留跨产品概念。
 
-## 工程验证与 R2 首条探针
+## 工程验证与 R2 技术探针
 
 ```bash
 make verify                 # 通用基座：static/formal/build/vm 四类检查
-make verify-all             # 通用基座 + Rust 探针 probe-clippy/test/inspect/vm
+make verify-all             # 通用基座 + TCX 探针 + map-in-map 探针
 ./scripts/verify-all.sh      # make verify-all 的薄包装
-make probe-verify           # 仅 Rust 探针四项检查
+make probe-verify           # 仅 TCX ingress 探针：probe-clippy/test/inspect/vm
+make map-probe-verify       # 仅 map-in-map 探针：map-probe-clippy/test/inspect/vm
 ```
 
-`make verify` **不包含** Rust 探针检查；需要完整覆盖时必须运行 `make verify-all` 或 `scripts/verify-all.sh`。探针失败会使 `make verify-all` 非零，不能用通用基座通过代替探针通过。Rust/Aya TC 探针的构建、ELF/BTF 检查和真实 KVM 运行方式见[验证编排 §4.1](./docs/verification-orchestration.md#41-rustaya-tc-探针范围)。
+`make verify` **不包含** Rust 探针检查；需要完整覆盖时必须运行 `make verify-all` 或 `scripts/verify-all.sh`。任一探针失败都会使 `make verify-all` 非零，不能用通用基座或另一条探针通过代替。入口合同见[验证编排 §4](./docs/verification-orchestration.md#4-一键入口与退出语义)。
 
-R2 首条 Rust/Aya TCX ingress 探针已在真实 KVM 客户机中通过：加载、attach、隔离 netns 跨 veth 计数及 detach 后计数停止且数据面仍通，并包含 negative/positive/detach 对照。当前有效证据见[真实 KVM 实测报告](./docs/research/r2-aya-tc-probe-run.md)，工具链与版本依据见[工具链研究](./docs/research/r2-aya-toolchain.md)。该结果只闭合首条探针在记录环境中的 G0/G1/G2 工具链与 TC 路径，不等于 G0–G2 全量 gate 或 R2 整体完成；CO-RE、其他挂载点、并发及完整产品数据面仍未验证。
+R2 首条 Rust/Aya TCX ingress 探针已在真实 KVM 客户机中通过：加载、attach、隔离 netns 跨 veth 计数及 detach 后计数停止且数据面仍通，并包含 negative/positive/detach 对照。证据见[TCX 真实 KVM 实测报告](./docs/research/r2-aya-tc-probe-run.md)与[工具链研究](./docs/research/r2-aya-toolchain.md)。
+
+第二条 Rust/Aya map-in-map 双槽探针已在真实 KVM 客户机中通过：两个 distinct `PerCpuArray` inner map 装入 `ArrayOfMaps`，TCX ingress 计数从 slot0 增长切换为 slot1 增长，切换后旧槽在静默观测窗口内冻结，detach 后双槽均冻结；negative control 无流量时按阈值失败。固定入口为 `make map-probe-verify`，API 与工具链事实见[map-in-map 研究](./docs/research/r2-map-in-map-toolchain.md)，当前有效证据见[map-in-map 真实 KVM 实测报告](./docs/research/r2-map-in-map-run.md)，四模型 findings、修复与批准见[独立复审记录](./docs/research/r2-map-in-map-review-record.md)。
+
+两条探针都只闭合记录环境中的具名 primitive 路径，不等于 G0–G2 全量 gate 或 R2 整体完成。CO-RE 跨内核可移植性、其他挂载点、并发、生产代际切换/旧槽回收、timer/loop/tailcall、至少两种 BTF 布局及完整产品数据面仍未验证。
 
 ## 已接受的决定
 

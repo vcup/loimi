@@ -27,6 +27,7 @@ rustc-ice-*.txt
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
+tests/webui/.venv/
 *.py[codz]
 *$py.class
 

@@ -96,10 +96,36 @@ esac
             result = self.run_build(root, env=env)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             arguments = argv.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(arguments[:3], ["check", "--workspace", "--config"])
+            self.assertEqual(arguments[:5], ["check", "--workspace", "--exclude", "loimi-webui", "--config"])
             self.assertIn('profile.dev.panic="abort"', arguments)
             self.assertIn('--config', arguments)
             self.assertTrue(json.loads(result.stdout)["product_compiled"])
+
+    def test_host_workspace_excludes_webui_and_reports_wasm_gate(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_root(root, cargo=True)
+            bindir = root / "bin"
+            bindir.mkdir()
+            cargo = bindir / "cargo"
+            cargo.write_text("""#!/bin/sh
+printf '%s\\n' "$@" > "$CARGO_ARGV"
+exit 0
+""", encoding="utf-8")
+            cargo.chmod(0o755)
+            argv = root / "cargo-argv"
+            env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", CARGO_ARGV=str(argv))
+            result = self.run_build(root, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            arguments = argv.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(arguments[arguments.index("--exclude") + 1], "loimi-webui")
+            report = json.loads(result.stdout)
+            self.assertIn("--exclude loimi-webui", report["scope_note"])
+            self.assertIn("webui-build wasm32 target", report["scope_note"])
+
+            webui_makefile = (ROOT / "mk" / "webui.mk").read_text(encoding="utf-8")
+            self.assertIn("build --locked -p loimi-webui --target $(WEBUI_TARGET)", webui_makefile)
+            self.assertIn("WEBUI_TARGET := wasm32-unknown-unknown", webui_makefile)
 
     def test_source_package_without_git_passes_and_marks_unavailable(self):
         with tempfile.TemporaryDirectory() as temporary:

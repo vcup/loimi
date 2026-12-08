@@ -1,6 +1,6 @@
 # Public-seam regression tests and static organization checks
 .PHONY: verify-static verify-tests verify-policy verify-docs
-verify-static: verify-tests verify-policy verify-docs
+verify-static: verify-tests verify-policy verify-docs version-check
 verify-tests:
 	$(PYTHON) -m unittest discover -s tests -p 'test_*.py' -v
 verify-policy:

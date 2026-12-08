@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Loimi</title>
+  <link data-trunk rel="css" href="design-tokens.css">
+  <link data-trunk rel="css" href="style.css">
+  <script>
+    // Synchronous and before first paint; only a non-secret theme preference lives here.
+    (() => {
+      let theme = "system";
+      try { theme = localStorage.getItem("loimi.theme") || "system"; } catch (_) {}
+      if (!["system", "light", "dark"].includes(theme)) theme = "system";
+      const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: light)").matches === false);
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.style.colorScheme = theme === "system" ? (dark ? "dark" : "light") : theme;
+    })();
+  </script>
+</head>
+<body></body>
+</html>

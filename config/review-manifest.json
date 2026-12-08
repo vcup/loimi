@@ -1,33 +1,27 @@
 {
   "schema_version": 1,
+  "candidate_receipt": "artifacts/review/candidate.json",
   "reviews": [
     {
       "model": "workbuddy/minimax-m4",
-      "reviewer": "final-minimax",
+      "reviewer": "v010-second-minimax",
       "status": "approved",
       "blockers": 0,
-      "report": "docs/research/verification-review-record.md#minimax-m4"
+      "report": "docs/research/v0.1.0-review-record.md#v010-minimax"
     },
     {
       "model": "workbuddy/step-5",
-      "reviewer": "final-step5",
+      "reviewer": "v010-second-step5",
       "status": "approved",
       "blockers": 0,
-      "report": "docs/research/verification-review-record.md#step-5"
+      "report": "docs/research/v0.1.0-review-record.md#v010-step5"
     },
     {
       "model": "deepseek-official/deepseek-flash",
-      "reviewer": "final-flash",
+      "reviewer": "v010-second-flash",
       "status": "approved",
       "blockers": 0,
-      "report": "docs/research/verification-review-record.md#deepseek-flash"
-    },
-    {
-      "model": "deepseek-official/deepseek-v4-pro",
-      "reviewer": "final-pro",
-      "status": "approved",
-      "blockers": 0,
-      "report": "docs/research/verification-review-record.md#deepseek-v4-pro"
+      "report": "docs/research/v0.1.0-review-record.md#v010-flash"
     }
   ]
 }

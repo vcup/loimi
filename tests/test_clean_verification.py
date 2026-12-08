@@ -294,6 +294,177 @@ if (root / "unknown-down").exists():
             self.assertTrue((outside / "keep").exists())
             self.assertFalse((root / "down-argv").exists())
 
+    def make_product_root(self, directory):
+        root = Path(directory)
+        (root / "tools").mkdir()
+        (root / "harness" / "product").mkdir(parents=True)
+        (root / "tools" / "libvirt_vm.py").write_text(
+            'raise SystemExit("generic helper must not handle product receipts")\n', encoding="utf-8")
+        (root / "harness" / "product" / "orchestrator.py").write_text("""import argparse
+import json
+import pathlib
+import sys
+root = pathlib.Path(__file__).resolve().parents[2]
+parser = argparse.ArgumentParser()
+parser.add_argument("action")
+parser.add_argument("--prefix")
+parser.add_argument("--uri")
+parser.add_argument("--kernel")
+parser.add_argument("--initramfs", nargs=3)
+parser.add_argument("--state-dir", type=pathlib.Path)
+parser.add_argument("--serial-dir", type=pathlib.Path)
+args = parser.parse_args()
+assert args.action == "down"
+with (root / "down-argv").open("a", encoding="utf-8") as stream:
+    stream.write(json.dumps(vars(args), default=str) + "\\n")
+state = args.state_dir
+if (root / "unknown-success").exists():
+    print('{"status":"unknown"}')
+    raise SystemExit(0)
+for role in ("gateway", "client", "upstream"):
+    receipt = state / f"{args.prefix}-{role}.json"
+    if (root / "fail-down").exists() or (root / f"fail-{role}").exists():
+        raise SystemExit(1)
+    if receipt.exists():
+        receipt.unlink()
+print('{"status":"passed","deleted":[]}')
+""", encoding="utf-8")
+        for run, prefix, uri in (("run", "loimi-product", "qemu:///session"),
+                                 ("other", "scene-other", "qemu:///system")):
+            state_dir = root / "artifacts" / "product-vm" / f"{run}-state"
+            serial_dir = root / "artifacts" / "product-vm" / f"{run}-serial"
+            state_dir.mkdir(parents=True)
+            serial_dir.mkdir()
+            for role in ("gateway", "client", "upstream"):
+                (state_dir / f"{prefix}-{role}.json").write_text(json.dumps({
+                    "schema_version": 1, "task": "loimi-product-scene", "name": f"{prefix}-{role}",
+                    "uri": uri, "role": role, "domain_uuid": f"uuid-{run}-{role}",
+                    "kernel": "/missing/product-kernel", "domain_defined": True,
+                }), encoding="utf-8")
+            (serial_dir / f"{prefix}-gateway-serial.log").write_text("LOIMI_VM_RESULT=0\n", encoding="utf-8")
+            (state_dir / "lifecycle-summary.json").write_text(
+                '{"status":"passed","markers":{}}\n', encoding="utf-8")
+        for relative in ("verification/evidence.json", "vm/product-gateway-run.img",
+                         "vm/product-client-run.img", "vm/product-upstream-run.img",
+                         "vm/product-gateway-run.img.manifest.json",
+                         "vm/product-client-run.img.manifest.json",
+                         "vm/product-upstream-run.img.manifest.json",
+                         "vm/product-initramfs-build/product-gateway-run/rootfs/base.img",
+                         "vm/keep.bin"):
+            path = root / "artifacts" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("generated", encoding="utf-8")
+        return root
+
+    def product_calls(self, root):
+        path = root / "down-argv"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def test_product_scenes_are_downed_by_receipt_identity_and_outputs_removed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.make_product_root(temporary)
+            result = self.run_probe_clean(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            calls = self.product_calls(root)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual({(call["prefix"], call["uri"], call["state_dir"]) for call in calls}, {
+                ("loimi-product", "qemu:///session", str(root / "artifacts/product-vm/run-state")),
+                ("scene-other", "qemu:///system", str(root / "artifacts/product-vm/other-state")),
+            })
+            for relative in ("product-vm", "vm/product-gateway-run.img",
+                             "vm/product-client-run.img", "vm/product-upstream-run.img",
+                             "vm/product-gateway-run.img.manifest.json",
+                             "vm/product-client-run.img.manifest.json",
+                             "vm/product-upstream-run.img.manifest.json",
+                             "vm/product-initramfs-build", "verification"):
+                self.assertFalse((root / "artifacts" / relative).exists())
+            self.assertTrue((root / "artifacts" / "vm" / "keep.bin").exists())
+            summary = json.loads(result.stdout)
+            self.assertEqual(len(summary["product_scenes"]), 2)
+
+    def test_product_down_failure_or_unknown_preserves_receipts_and_outputs(self):
+        for marker in ("fail-down", "unknown-success"):
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as temporary:
+                root = self.make_product_root(temporary)
+                (root / marker).touch()
+                result = self.run_probe_clean(root)
+                self.assertNotEqual(result.returncode, 0)
+                for run, prefix in (("run", "loimi-product"), ("other", "scene-other")):
+                    for role in ("gateway", "client", "upstream"):
+                        self.assertTrue((root / "artifacts/product-vm" / f"{run}-state" /
+                                         f"{prefix}-{role}.json").exists())
+                for relative in ("verification/evidence.json", "vm/product-gateway-run.img",
+                                 "vm/product-gateway-run.img.manifest.json",
+                                 "vm/product-initramfs-build/product-gateway-run/rootfs/base.img",
+                                 "product-vm/run-serial/loimi-product-gateway-serial.log"):
+                    self.assertTrue((root / "artifacts" / relative).exists())
+
+    def test_partial_product_scene_is_safely_downed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.make_product_root(temporary)
+            state = root / "artifacts/product-vm/run-state"
+            (state / "loimi-product-client.json").unlink()
+            (state / "loimi-product-upstream.json").unlink()
+            result = self.run_probe_clean(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            calls = self.product_calls(root)
+            self.assertEqual(len(calls), 2)
+            self.assertIn("loimi-product", {call["prefix"] for call in calls})
+            self.assertFalse((root / "artifacts/product-vm").exists())
+
+    def test_invalid_or_foreign_product_receipt_is_rejected_before_down(self):
+        mutations = {
+            "wrong task": ('"task": "loimi-product-scene"', '"task": "loimi-verification"'),
+            "wrong name": ('"name": "loimi-product-gateway"', '"name": "foreign-gateway"'),
+            "wrong role": ('"role": "gateway"', '"role": "unknown"'),
+            "mixed uri": ('"uri": "qemu:///session"', '"uri": "qemu:///system"'),
+        }
+        for label, (old, new) in mutations.items():
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temporary:
+                root = self.make_product_root(temporary)
+                receipt = root / "artifacts/product-vm/run-state/loimi-product-gateway.json"
+                receipt.write_text(receipt.read_text(encoding="utf-8").replace(old, new, 1), encoding="utf-8")
+                result = self.run_probe_clean(root)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertEqual(self.product_calls(root), [])
+                self.assertTrue(receipt.exists())
+                self.assertTrue((root / "artifacts/vm/product-gateway-run.img").exists())
+
+    def test_unknown_product_receipt_is_rejected_before_down(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.make_product_root(temporary)
+            state = root / "artifacts/product-vm/run-state"
+            (state / "unknown.json").write_text('{"name":"mystery"}\n', encoding="utf-8")
+            result = self.run_probe_clean(root)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertEqual(self.product_calls(root), [])
+            self.assertTrue((root / "artifacts/product-vm").exists())
+
+    def test_product_build_symlink_escape_is_rejected_before_down(self):
+        with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryDirectory() as external:
+            root = self.make_product_root(temporary)
+            outside = Path(external)
+            (outside / "keep").write_text("keep", encoding="utf-8")
+            build = root / "artifacts/vm/product-initramfs-build"
+            build.rename(root / "artifacts/vm/saved-build")
+            build.symlink_to(outside, target_is_directory=True)
+            result = self.run_probe_clean(root)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertTrue((outside / "keep").exists())
+            self.assertEqual(self.product_calls(root), [])
+
+    def test_missing_product_orchestrator_preserves_product_artifacts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.make_product_root(temporary)
+            (root / "harness/product/orchestrator.py").unlink()
+            result = self.run_probe_clean(root)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.product_calls(root), [])
+            self.assertTrue((root / "artifacts/product-vm/run-state/loimi-product-gateway.json").exists())
+            self.assertTrue((root / "artifacts/vm/product-gateway-run.img").exists())
+
     def test_clean_rejects_repository_root_and_external_paths(self):
         for path in (ROOT, Path("/tmp")):
             with self.subTest(path=path):

@@ -1,6 +1,6 @@
 # 验证编排与组织策略
 
-状态：工程/验证基座合同。本文规定本轮验证基座的入口、证据与维护规则；**本轮只实现工程与验证基座，不实现完整 Loimi 产品，也不把基座通过记作产品验收通过。** 产品范围、阶段依赖和完成判据仍以[路线图](../ROADMAP.md)、[已确认要求](requirements.md)与[分阶段验收合同](acceptance.md)为准。
+状态：工程验证与 v0.1.0 生产切片合同。本文规定通用基座、生产后端、Leptos WebUI、三 VM 场景与 R2 探针的入口、证据及维护规则；**v0.1.0 已交付首个生产垂直切片，但不是完整 Loimi 产品，也不把任一子层通过记作产品验收通过。** 范围、证据与限制见[v0.1.0 发布记录](product/v0.1.0-release-record.md)；阶段依赖和完成判据仍以[路线图](../ROADMAP.md)、[已确认要求](requirements.md)与[分阶段验收合同](acceptance.md)为准。
 
 机器可读策略见 [`config/verification.json`](../config/verification.json)。[`tools/verify.py`](../tools/verify.py) 消费该配置执行检查并生成报告；本文与配置冲突时，先修复策略或实现，不得由执行者临时选择更弱的规则。
 
@@ -10,14 +10,16 @@
 
 | 角色 | 固定 provider/model | 职责与边界 |
 | --- | --- | --- |
-| 前端与交互设计 | `workbuddy/minimax-m4` | 设计 `make help`、CLI 与一键入口的可发现性和错误体验；本轮不实现产品 UI |
-| 功能实现 | `workbuddy/step-5` | 实现 Makefile、验证工具、薄包装与测试；不得自签最终验收 |
-| 独立冗余审查 | `workbuddy/minimax-m4`、`workbuddy/step-5`、`deepseek-official/deepseek-flash`、`deepseek-official/deepseek-v4-pro` | 四份独立审查，分别检查最终 diff、策略、测试有效性和证据边界 |
+| 前端与交互设计 | `workbuddy/minimax-m4` | 设计 `make help`、CLI 与一键入口的可发现性和错误体验；v0.1.0 另交付 Leptos CSR WebUI 的具名只读视图 |
+| 功能实现 | `workbuddy/step-5` | 实现 Makefile、验证工具、薄包装与测试，并承担 Step-5 文档实现；不得自签最终验收 |
+| 独立冗余审查 | 已知路由：`deepseek-official/deepseek-flash`、`workbuddy/minimax-m4`、`workbuddy/step-5`、`deepseek-official/deepseek-v4-pro` | v0.1.0 必需 Flash + MiniMax + Step-5，覆盖 WebUI 与复杂 Rust/API；V4 Pro 仅按风险增派，不固定全模型 |
 | 专职测试 | 本轮由 Lead 指派的专职 libvirt 测试角色执行 | 独立检查真实 libvirt/KVM/QEMU 环境，执行 VM 实测、收集证据并清理；不得以 dry-run/preflight 代替真实 VM 通过 |
 
 独立审查必须是新的、只读的审查上下文：阅读最终文件与 diff，执行适用检查，给出 blocker/major/minor、命令与结果、是否批准。实现者可以担任 Step-5 审查模型，但必须由另一独立会话复核其自己的工作，且不得修改被审查文件。
 
-审查还有机器门槛：`config/verification.json` 的 `review_policy` 必须声明 `manifest`、与 `required_review_models` 完全一致的 `required_models`，并设置 `require_approved: true`；[`config/review-manifest.json`](../config/review-manifest.json) 必须存在且 schema 有效。manifest 中**每个模型只能有一条记录**，重复模型（包括重复的必需模型）直接拒绝，不采用“最后一条生效”。每条记录必须有合法且非占位的 `reviewer`（空值及 `pending`/`todo`/`tbd`/`n/a`/`none`/`-` 均拒绝）、`approved`/`rejected`/`blocked` 状态、非负整数 `blockers` 与仓库内报告路径；报告若带 `#anchor`，该 anchor 必须真实存在。每个必需模型都要存在，且 `status` 必须为 `approved`、`blockers` 必须为 `0`、报告文件必须存在。历史审查与多轮意见保留在 [`docs/research/verification-review-record.md`](research/verification-review-record.md)，当前 manifest 只列每个模型的唯一有效结论。缺策略、缺/无效 manifest、重复/缺模型、非 `approved`、`blockers > 0`、占位 reviewer、非法字段、anchor 缺失或报告路径越界/缺失都使聚合状态为 `blocked` 并非零退出。生产入口只接受仓库内固定的 `config/review-manifest.json`，不接受 review manifest 的 CLI/配置覆盖；`LOIMI_TEST_REVIEW_MANIFEST` 仅用于隔离测试，一旦出现在生产验证进程就强制阻止 `passed`。审查门槛在本地检查之后求值，因此本地 static/formal/build/vm 仍会执行并保留各自证据；审查未过不能把本地通过提升为整体通过。
+审查还有机器门槛：`config/verification.json` 的 `required_review_models` 必须是 `models.independent_review` 已知路由的非空子集且不得重复；`review_policy` 必须声明 `manifest`、与 `required_review_models` 集合完全一致的 `required_models`，并设置 `require_approved: true`。v0.1.0 的必需子集固定为 Flash + MiniMax + Step-5；V4 Pro 保留在已知路由中，仅多 VM 因果、receipt 身份、清理或证明范围需要时增派。增派必须显式修订配置与发布合同，不得由执行者临时把可选模型改称必需或伪造批准。[`config/review-manifest.json`](../config/review-manifest.json) 必须存在且 schema 有效。manifest 中**每个模型只能有一条记录**，重复模型（包括重复的必需模型）直接拒绝，不采用“最后一条生效”。每条记录必须有合法且非占位的 `reviewer`（空值及 `pending`/`todo`/`tbd`/`n/a`/`none`/`-` 均拒绝）、`approved`/`rejected`/`blocked` 状态、非负整数 `blockers` 与仓库内报告路径；报告若带 `#anchor`，该 anchor 必须真实存在。每个必需模型都要存在，且 `status` 必须为 `approved`、`blockers` 必须为 `0`、报告文件必须存在；非必需模型可以没有记录，已有记录也仍须通过 schema 与路径校验，但其未批准状态不替代必需模型门槛。历史审查与多轮意见保留在 [`docs/research/verification-review-record.md`](research/verification-review-record.md)，当前 manifest 只列每个模型的唯一有效结论。缺策略、缺/无效 manifest、重复/缺必需模型、必需模型非 `approved`、必需模型 `blockers > 0`、占位 reviewer、非法字段、anchor 缺失或报告路径越界/缺失都使聚合状态为 `blocked` 并非零退出。生产入口只接受仓库内固定的 `config/review-manifest.json`，不接受 review manifest 的 CLI/配置覆盖；`LOIMI_TEST_REVIEW_MANIFEST` 仅用于隔离测试，一旦出现在生产验证进程就强制阻止 `passed`。审查门槛在本地检查之后求值，因此本地 static/formal/build/vm 仍会执行并保留各自证据；审查未过不能把本地通过提升为整体通过。
+
+生产 manifest 通过顶层 `candidate_receipt: "artifacts/review/candidate.json"` 绑定唯一发布候选，不在已提交 manifest 内写提交 SHA，避免提交引用自身。receipt 由 `make review-candidate` 在最终提交后生成，包含 `schema_version: 1`、完整 40 位 `commit`、代码补丁 `diff_sha256` 与 UTC `created_at`；它位于已 gitignore 的 `artifacts/`，不会污染 clean 工作树；生成器还通过 `git check-ignore` 确认 receipt 路径确实被忽略，否则拒绝生成。验证器在生产 manifest 模式下依次要求 Git HEAD 等于 receipt 的 `commit`、`git status --porcelain --untracked-files=all` 为空、`git show --no-ext-diff --no-textconv --format= --binary <commit> -- . ':(exclude)config/review-manifest.json' ':(exclude)docs/product/v0.1.0-release-record.md' ':(exclude)docs/research/v0.1.0-review-record.md'` 原始 stdout 的 SHA-256 等于 receipt 的 `diff_sha256`。这三个排除项是审查结论和发布证据文件；候选仍必须覆盖其余全部已提交文件。任一条件不满足、receipt 路径不符/缺失/字段非法、Git 不可用或命令失败，审查状态都为 `blocked` 并非零退出；不得以 dirty 树、旧提交或摘要不匹配的补丁冒充候选审查。审查证据同时记录 receipt 候选值与实际 HEAD、dirty、diff 摘要。测试专用 manifest 覆盖不要求候选绑定，但生产验证进程出现 `LOIMI_TEST_REVIEW_MANIFEST` 时仍强制阻止 `passed`。候选更新后必须重新取得独立审查；在最终批准前 manifest 保持 `blocked`/`rejected`，不得仅因本地检查通过而伪造 `approved`。最终顺序为当次必需模型批准 → 提交 approved manifest → `make review-candidate` → `make verify` → `make verify-all` → `make version-check` → 从该干净提交创建 annotated tag；候选、manifest 或证据更新后，相关检查与批准须对应当次内容重新取得。
 
 ## 2. 四类必需检查
 
@@ -51,20 +53,54 @@
 
 ```bash
 make verify                 # 通用基座必需检查：static/formal/build/vm
-./scripts/verify-all.sh      # make verify-all 的薄包装：通用基座 + 三条 Rust 探针
-make probe-verify           # 仅 TCX ingress 探针：probe-clippy/test/inspect/vm
-make map-probe-verify       # 仅 map-in-map 探针：map-probe-clippy/test/inspect/vm
-make timer-probe-verify     # 仅 bpf_timer 探针：timer-probe-clippy/test/inspect/vm
+make version-check          # VERSION、Cargo workspace/lock 与 CHANGELOG 一致性
+make review-candidate       # 提交 approved manifest 后，为干净 HEAD 生成候选 receipt
+make product-test           # loimi-core/loimi 生产后端测试
+make webui-verify           # Leptos 构建、wire-contract 测试与真实浏览器验收
+make product-vm-verify      # gateway/client/upstream 三 VM 场景与证据门禁
+make probe-verify           # TCX ingress 探针：probe-clippy/test/inspect/vm
+make map-probe-verify       # map-in-map 探针：map-probe-clippy/test/inspect/vm
+make timer-probe-verify     # bpf_timer 探针：timer-probe-clippy/test/inspect/vm
+make verify-all             # 聚合八个必需前置
+./scripts/verify-all.sh      # make verify-all 的薄包装
 make help                    # 查看入口与用途
 ```
 
-`make verify` 只覆盖通用基座的 static/formal/build/vm 四类检查，**不包含** Rust 探针。`make verify-all` 聚合 `make verify`、`make probe-verify`、`make map-probe-verify` 与 `make timer-probe-verify` 四层；`scripts/verify-all.sh` 以 `exec make verify-all "$@"` 转发，因此它也覆盖完整四层，而不是只转发到 `make verify`。
+`make verify` 只覆盖通用基座的 static/formal/build/vm 四类检查，**不包含**生产后端、WebUI、三 VM 或 Rust 探针。`make verify-all` 有八个必需前置，按 Makefile 声明顺序为 `verify`、`version-check`、`probe-verify`、`product-test`、`webui-verify`、`product-vm-verify`、`map-probe-verify` 与 `timer-probe-verify`；`scripts/verify-all.sh` 以 `exec make verify-all "$@"` 转发，因此也覆盖完整八层，而不是只转发到 `make verify`。
 
-诊断时可单独运行 `make verify-static`、`make verify-formal`、`make verify-build`、`make verify-vm`、`make probe-verify`、`make map-probe-verify` 或 `make timer-probe-verify`，但**分项通过不等于完整验证通过**。通用基座结论取 `make verify` 的聚合报告；完整工程结论取 `make verify-all` 或 `scripts/verify-all.sh` 的运行结果，并同时保留通用聚合报告与三条探针各项证据。任一探针子目标失败会使 `make verify-all` 整体非零。
+诊断时可单独运行各层入口，但**分项通过不等于完整验证通过**。通用基座结论取 `make verify` 的聚合报告；完整工程结论取 `make verify-all` 或 `scripts/verify-all.sh` 的运行结果，并同时保留通用聚合报告、后端测试、WebUI 测试/浏览器产物、三 VM 生命周期与串口证据、三条探针各项证据。八个前置中任一目标失败、不可用、被阻塞或缺少本轮证据都会使 `make verify-all` 整体非零，不能用另一层通过代替。`verify-all` 已包含 `make version-check`，但仍不替代独立审查、候选 receipt 或发布授权，也不自动授予打 tag 许可。
 
 每次 make 调用若未显式提供 `VERIFY_RUN_ID`，都会生成一个唯一值并导出给子进程。默认 initramfs、serial、state 与 VM evidence 路径都包含该 run id，因此裸 `make verify-vm` 或 `make verify` 可以连续重跑，不会覆盖上一轮产物或证据。需要关联多轮结果时应显式复用同一个 `VERIFY_RUN_ID`；自定义 serial 路径仍必须事先不存在，helper 拒绝覆盖，不能借 run id 语义改写这一保护。
 
-### 4.1 Rust/Aya TC 探针范围
+### 4.1 生产后端与 CLI
+
+`make product-test` 执行 `cargo test --locked -p loimi-core -p loimi`，覆盖 TOML 配置与校验、网络接口观察、DNS A/AAAA 与 TCP fallback、状态 API、Bearer 认证、错误 envelope，以及 `loimi serve`/`loimi status` 的公开合同。当前具名测试见 [`tests/product/backend.rs`](../tests/product/backend.rs)，实现边界见[v0.1.0 发布记录 §1.1](product/v0.1.0-release-record.md#11-后端与-cli-合同)。
+
+这些测试证明当前源码的单元与进程内合同，不证明目标内核/硬件、真实上游多样性、透明代理或完整网络产品。它们不能替代通用 VM 层或三 VM 层。
+
+### 4.2 Leptos CSR WebUI
+
+`make webui-verify` 依赖 `webui-test` 与 `webui-browser-test`：
+
+- `webui-test` 校验设计令牌、运行 Python/Rust wire-model 测试，并通过 wasm target 构建公开 UI；
+- `webui-browser-test` 先执行 `webui-build`（令牌检查、wasm 构建、trunk release），再用真实浏览器/Selenium 验证凭据门、总览、接口表格/拓扑、DNS 查询、错误态、主题与响应式行为；`WEBUI_BROWSER=chrome` 选择 Chrome/Chromium（当前证据为 Chrome 157），`WEBUI_BROWSER=firefox` 选择 Firefox，留空时自动探测；
+- 浏览器测试使用合同形状的本地 fixture API，产物在 `webui/artifacts/`；它不连接生产后端，因此**不证明浏览器到真实网关的端到端联调**。
+
+浏览器门禁的环境前置必须显式满足：`WEBUI_PYTHON` 指定的解释器（默认 `python3`）安装 Selenium 4；可用 `make webui-browser-env` 在默认 `tests/webui/.venv` 创建环境并安装锁定依赖，再以 `make webui-browser-test WEBUI_PYTHON=tests/webui/.venv/bin/python` 或 `make webui-verify WEBUI_PYTHON=tests/webui/.venv/bin/python` 运行。该环境目标是可选复现入口，不会自动成为门禁依赖。Firefox 需要 `PATH` 上的 `geckodriver` 与 Firefox binary（默认 `/opt/firefox-nightly/firefox`，可用 `LOIMI_WEBUI_FIREFOX` 覆盖）；Chrome 需要 chromedriver（`PATH`、`LOIMI_WEBUI_CHROMEDRIVER` 或 Selenium Manager 缓存）与 Chrome binary（`LOIMI_WEBUI_CHROME` 或缓存）。`WEBUI_BROWSER` 可选 `firefox`（默认）、`chrome` 或留空自动探测；缺解释器依赖、浏览器或匹配 driver 时按失败/不可用处理，不得跳过浏览器层。
+
+浏览器证据以 `webui/artifacts/browser-report.json` 的 `dist.sha256` 与具名 `checks` 为稳定锚点：当前已记录 dist sha256 `6a3c7cf99103160e9df462e32a8d4310176cf9bf662f7da5ddb2bfa1e7e4b8dd` 的 **104 项 Chrome 157 检查**。`run_id` 随重跑变化，引用时以当次报告为准，不把历史 run-id 当作固定证据身份。
+
+v0.1.0 的实现是 Leptos **CSR**，只读且无离线快照；不得把它写成既有 UI 研究中的 SSR + islands 已交付。具体范围与已知偏离见[WebUI 设计规格](product/v0.1.0-webui-design.md)与[发布记录](product/v0.1.0-release-record.md)。
+
+### 4.3 gateway/client/upstream 三 VM 场景
+
+`make product-vm-verify` 依赖 `product-vm-test` 与 `product-vm-run`。前者运行无 hypervisor 的单元/dry-run 测试；后者构建 release `loimi` 与三个角色 initramfs，在显式 `PRODUCT_VM_URI`/`PRODUCT_VM_PREFIX` 下运行真实 libvirt/KVM 场景，并在编排结束后执行 `product_vm_evidence_check.py`。
+
+场景固定为 gateway（`loimi serve`、管理 API 与 DNS resolver）、client（跨 VM 检查与权威串口报告）、upstream（合成 DNS/HTTP fixture）。证据要求包含 13 个具名标记均为 `True`、client `LOIMI_VM_RESULT=0`、三份串口日志存在，以及三 domain receipt 已清理；缺证据、标记不一致或残留 receipt 都非零。真实 run-id、环境、哈希与结果见[三 VM 实测报告](research/v0.1.0-multi-vm.md)，协议与源码入口见[场景说明](../harness/product/README.md)。
+
+该场景使用静态地址与共享 mcast L2，不覆盖 DHCP、VLAN、NAT、防火墙、真实二层硬件、透明代理、生产 HTTP 栈、TLS、插件或完整 R3 网络底座。dry-run 或单元测试通过不能替代真实三 VM 证据。
+
+### 4.4 Rust/Aya TC 探针范围
 
 R2 首条探针是独立于通用四类检查的 Rust/Aya TCX ingress 验证。`make probe-verify` 依次运行：
 
@@ -75,7 +111,7 @@ R2 首条探针是独立于通用四类检查的 Rust/Aya TCX ingress 验证。`
 
 首条探针的真实 KVM 通过证据与边界见[实测报告](research/r2-aya-tc-probe-run.md)。该报告只证明当前环境中 TCX ingress 的加载、attach、计数和 detach 路径；不证明 CO-RE 跨内核可移植性、其他 TC 挂载点、并发或完整产品数据面，也不等于 G0–G2 全量 gate 或 R2 整体完成。探针通过不能替代通用 `make verify`，通用基座通过也不能替代探针检查。
 
-### 4.2 Rust/Aya map-in-map 双槽探针范围
+### 4.5 Rust/Aya map-in-map 双槽探针范围
 
 R2 第二条探针使用 `make map-probe-verify`，依次运行：
 
@@ -86,7 +122,7 @@ R2 第二条探针使用 `make map-probe-verify`，依次运行：
 
 该探针验证 `ArrayOfMaps<PerCpuArray<u64,1>,2>` 的两个 distinct inner map 装槽、TCX ingress 计数、slot0→slot1 切换后旧槽在静默观测窗口内冻结/新槽增长，以及 detach 后双槽冻结。真实 KVM 通过证据与边界见[实测报告](research/r2-map-in-map-run.md)，四模型 findings、修复与批准见[独立复审记录](research/r2-map-in-map-review-record.md)。该结果只闭合记录环境中的 map-in-map primitive 探针，不证明生产代际切换、配置 reload 原子性、旧 reader 可见性或旧槽回收安全，也不证明跨内核 CO-RE、其他挂载点、并发、完整产品数据面、G0–G2 全量 gate 或 R2 整体完成。两条探针均不能替代通用 `make verify`。
 
-### 4.3 Rust/Aya bpf_timer 回调探针范围
+### 4.6 Rust/Aya bpf_timer 回调探针范围
 
 R2 第三条探针使用固定入口 `make timer-probe-verify`，依次运行：
 
@@ -97,7 +133,7 @@ R2 第三条探针使用固定入口 `make timer-probe-verify`，依次运行：
 
 该探针验证 `bpf_timer` 未初始化时零增量、arm 边沿（control=2）、callback 自续期带来的周期增长、cancel 冻结、re-arm 后再增长、arm 后失败经真实控制流量 stop ACK 清理，以及 detach 后计数不变。真实 KVM 通过证据见[实测报告](research/r2-bpf-timer-run.md)，四模型 findings、修复与批准见[独立复审记录](research/r2-bpf-timer-review-record.md)。**当前状态：四模型已最终批准 `timer-step5-final-kvm-1` 候选；primitive 真实 KVM 已通过，R2 未完成。** 该结果不证明生产周期刷新一致性、配置 reload 交互、多 timer 调度抖动、其他挂载点、并发、跨内核 CO-RE、完整产品数据面、G0–G2 全量 gate 或 R2 整体完成。三条探针均不能替代通用 `make verify`。
 
-### 4.4 VM 启动模式与 direct serial 结果
+### 4.7 通用 VM 启动模式与 direct serial 结果
 
 `VERIFY_VM_BOOT` 只接受 `kernel`（默认）或 `image`（显式可选）；其他值使 Makefile 立即失败。默认 `VERIFY_VM_URI=qemu:///session`、`VERIFY_VM_KERNEL=/usr/lib/modules/$(uname -r)/vmlinuz`，因此常规真实 KVM 验证只需 `make verify-vm`。`kernel` 模式通过 libvirt direct kernel boot 使用宿主内核与 initramfs，不创建磁盘镜像；需要镜像启动时必须显式设置 `VERIFY_VM_BOOT=image`、`VERIFY_VM_IMAGE`、`VERIFY_VM_POOL` 等变量。默认从纳入 Git 的 [`harness/vm/init.c`](../harness/vm/init.c) 与 [`harness/vm/build_initramfs.py`](../harness/vm/build_initramfs.py) 重建 initramfs；生成 initramfs、串口日志和构建日志可以不纳入 Git，但构建源码、脚本与串口协议必须可追踪。initramfs **可从源码重建，但并非逐位确定**（例如 gzip 时间戳会使不同构建的 SHA-256 不同）；证据必须绑定本次实际 kernel/initramfs/cmdline 及 kernel、initramfs 的 SHA-256，而不能只引用源码或旧产物。
 
@@ -145,7 +181,7 @@ LOIMI_VM_RESULT=<mask>
 | `schema_version` | 证据格式版本，与工具约定一致 |
 | `status` | `passed` / `failed` / `unavailable` / `blocked` 之一 |
 | `checks` | 按四类检查记录实际结果，不能只写汇总 |
-| `review` | 审查 manifest、必需模型、逐模型状态/blockers/报告与门槛结论 |
+| `review` | 审查 manifest、必需模型、逐模型状态/blockers/报告、候选 commit/diff 绑定校验与门槛结论 |
 | `counterexamples` | 失败、不可用、阻塞及边界反例；无时显式为空列表 |
 
 每个检查记录包含 `kind`、`status`、实际命令、开始时间、退出码与标准输出/错误内容；适用时记录耗时、`VERIFY_RUN_ID`、环境快照和日志路径。VM lifecycle 记录另含 URI、显式 VM 名、启动模式、镜像或内核/initramfs/cmdline、实际执行入口、采集结果与清理状态；direct 模式必须绑定 `kernel`、`initramfs`、`cmdline`、`kernel_sha256`、`initramfs_sha256`、manifest 路径与 `build_manifest_sha256`，缺少路径或合法 SHA-256 不可签署。image 模式记录客户机内命令；direct 模式记录三阶段退出码、汇总掩码、串口标记与 initramfs 构建来源，**不得声称执行了 `VERIFY_VM_COMMAND`**。资源身份不明、清理未 postcheck、部分清理、清理失败或结果未知时保持非通过。
@@ -156,8 +192,27 @@ LOIMI_VM_RESULT=<mask>
 
 `check_docs` 的扫描范围包括 `README.md`、`ROADMAP.md`、`GLOSSARY*.md`、`docs/**/*.md` 与 `harness/**/README.md`；行内/引用式链接、HTML `href`/`src` 和 `<...>` autolink 都纳入检查，fenced code 与行内代码作为示例数据排除。文档中的内部绝对链接若以当前仓库根路径开头，检查器必须映射到**当前仓库根**后校验，而不是依赖原机器的目录仍然存在；相对链接仍相对来源文件解析。参考 checkout、系统目录等外部绝对路径不属于仓库链接，必须单列为外部依赖/证据来源并计数，记录其可用性、版本与访问边界，不得当作当前仓库文件或可复现交付物。
 
-每项结论必须区分**预期、实际结果、证据范围、未覆盖项**。四份独立审查各留下具名报告与批准状态；审查意见未关闭时，聚合状态不得签署为 `passed`。禁止跳过、伪报、复用不适用证据或把“已通知”当作验收。
+每项结论必须区分**预期、实际结果、证据范围、未覆盖项**。每个必需模型各留下具名报告与批准状态；按需增派模型同样须独立绑定当次候选，不得读取他人结论后冒充独立发现。审查意见未关闭时，聚合状态不得签署为 `passed`。禁止跳过、伪报、复用不适用证据或把“已通知”当作验收。
+
+### 5.2 发布版本与证据门槛
+
+工程版本以 [`VERSION`](../VERSION) 为单一事实源，遵循 Semantic Versioning；[`CHANGELOG.md`](../CHANGELOG.md) 遵循 Keep a Changelog，区分 Added/Changed/Deprecated/Removed/Fixed/Security 并保留 Unreleased。当前 `0.1.0` 属于 `v0.x` 工程迭代线：API、配置与数据格式可能变化，每次发布标识源码、生产切片、探针和证据快照，不承诺完整产品或稳定兼容性。当前版本合同包括配置 `version=1`、API/观测 `schema_version=1`、健康检查包 `version` 与 `source_revision`，以及 CLI 具名 `stage` 错误 envelope；详见[v0.1.0 发布记录](product/v0.1.0-release-record.md)。`v1.0.0` 只有[路线图 R1–R6](../ROADMAP.md)和第 6 节八项最终判据全部满足、完整设计功能真实兑现后才能发布；任何工程基座、生产切片或 primitive 探针通过都不满足该条件。
+
+发布必须按以下顺序完成，不得倒置候选绑定与验证门槛：
+
+1. 当次 `required_review_models` 所列独立审查均为 `approved` 且 `blockers = 0`，报告可追踪；v0.1.0 必需模型固定为 Flash + MiniMax + Step-5，V4 Pro 仅在显式增派并修订配置后成为必需。遗留必修项未关闭时不得签署。
+2. 提交 approved `config/review-manifest.json`。
+3. 运行 `make review-candidate`，为该干净 HEAD 生成并校验候选 receipt。
+4. `make verify` 通过：通用 static/formal/build/真实 libvirt VM 取得本轮证据。
+5. `make verify-all` 通过：八个前置 `verify`、`version-check`、`probe-verify`、`product-test`、`webui-verify`、`product-vm-verify`、`map-probe-verify`、`timer-probe-verify` 全部取得本轮证据；不能用旧报告、dry-run、mock 或分项通过替代。
+6. `make version-check` 通过：VERSION 是合法 SemVer，Cargo workspace、成员与 lock 版本一致，CHANGELOG 存在当前版本发布标题。`verify-all` 已执行此检查，发布序列仍显式确认其结果。
+7. 发布候选证据索引绑定 Git HEAD、干净工作树、工具链、产物来源与摘要、依赖/许可、已知限制、目标环境与复现入口；目标环境发布/迁移/恢复验收未执行时不得声明 v1.0.0 完整交付。
+8. 从该干净提交创建 `vX.Y.Z` **annotated tag**（`git tag -a vX.Y.Z -m <release-notes>`），tag 说明包含变更日志引用、证据索引与已知限制。轻量 tag、dirty 树或无法绑定证据的 tag 不满足发布合同。
+
+`make version-bump VERSION_BUMP=patch|minor|major` 默认原子同步 VERSION、CHANGELOG、Cargo.toml 与 Cargo.lock；仅在显式设置 `VERSION_NO_CARGO=1` 时跳过 Cargo 元数据。随后审阅 diff 并再次运行 `make version-check`。`bump` 成功不等于发布许可。v1.0.0 之后，破坏公开合同升主版本，兼容新能力升次版本，兼容修复升修订号。
 
 ## 6. 本轮完成边界
 
-本基座交付验证编排、机器可读策略、Makefile 分域入口、测试与证据工具，以及可取得的真实 VM 证据。它不交付 Loimi 网络数据面、DHCP/DNS/PXE、代理、插件、管理产品或完整迁移能力。即使四类检查全部通过，也只能声明**工程/验证基座在其记录环境中通过**；[验收合同](acceptance.md)中的产品向量仍保持未执行，[路线图](../ROADMAP.md)的阶段状态不得据此提前完成。
+本轮交付验证编排、机器可读策略、Makefile 分域入口、测试与证据工具，以及 v0.1.0 首个生产切片：Rust 后端/API/CLI、Leptos CSR 管理 WebUI、gateway/client/upstream 三 VM 场景和三条 R2 primitive 探针。它不交付完整 Loimi 网络数据面、DHCP/PXE/TFTP/relay、透明代理、出口选择、插件、完整管理产品或迁移能力。
+
+即使通用四类检查、生产后端、WebUI、三 VM 与三条探针全部通过，也只能声明**相应具名路径在记录环境中通过**；WebUI fixture 浏览器验收不是生产端到端联调，合成三 VM 不是 R3 网络底座，primitive 探针不是 G0–G2 全量 gate。[验收合同](acceptance.md)的其余产品向量仍未执行，[路线图](../ROADMAP.md)的 R1–R6 阶段状态不得据此提前完成。发布批准仍以 §5.2 与[v0.1.0 发布记录 §5](product/v0.1.0-release-record.md#5-三模型独立复审与可选增派)为准。

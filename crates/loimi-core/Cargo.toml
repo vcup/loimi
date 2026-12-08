@@ -1,0 +1,18 @@
+[package]
+name = "loimi-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+libc.workspace = true
+serde.workspace = true
+time.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { version = "=1.54.1", features = ["test-util"] }

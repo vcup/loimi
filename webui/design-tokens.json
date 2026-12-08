@@ -1,0 +1,617 @@
+{
+  "$schema": "https://design-tokens.github.io/community-group/format/",
+  "$description": "Loimi v0.1.0 WebUI 设计令牌。取值唯一来源是 docs/ui/visual-spec.md；本文件是它的机器可读转写，两者不一致时以 visual-spec.md 为准。约定：语义颜色令牌的 $value 为深色值（visual-spec 以深色为主基线），浅色值在 $extensions['loimi.mode'].light；组件层只引用语义层，不写原始值；$extensions['loimi.evidence'] 取 adjudicated | derived-candidate | loimi-custom；$extensions['loimi.source'] 给出取值出处。",
+  "meta": {
+    "version": "0.1.0",
+    "status": "implemented-spec",
+    "statusNote": "v0.1.0 WebUI 已实现为 Leptos CSR（webui/，crate loimi-webui）。本文件是已实现规格的令牌转写；实现与本文件的偏离必须回写 docs/product/v0.1.0-webui-design.md §16.1。",
+    "owner": "docs/product/v0.1.0-webui-design.md",
+    "sourceOfTruth": "docs/ui/visual-spec.md",
+    "framework": "docs/ui/design-framework.md",
+    "dataContract": "docs/ui/data-contract.md",
+    "themes": ["dark", "light"],
+    "nonDtcgTypes": {
+      "$description": "本文件在 DTCG 类型之外使用 boolean 与 string 两类 $type，用于表达可判定的设计约束（是否允许、格式、计数）。生成器遇到这两类时应原样透传，不得当作颜色或尺寸解析。",
+      "types": ["boolean", "string"]
+    },
+    "defaultTheme": {
+      "$value": "system",
+      "$type": "string",
+      "$description": "无显式偏好时跟随 prefers-color-scheme，两者都不可用时用 dark。待裁定 U-08。",
+      "$extensions": { "loimi.evidence": "loimi-custom", "loimi.source": "docs/product/v0.1.0-webui-design.md §11.4" }
+    },
+    "cssGeneration": {
+      "function": "light-dark(<light>, <dark>)",
+      "firstArgument": "light",
+      "note": "第一个参数必须是浅色。styling-layer.md §3.4 实测：写反会让整个主题镜像且浏览器不报错。",
+      "themeAttribute": "html[data-theme]",
+      "beforeFirstPaint": true
+    }
+  },
+
+  "primitive": {
+    "color": {
+      "chrome.dark": { "$value": "#0A0B0D", "$type": "color", "$description": "深色 chrome。亮度 10.93。" },
+      "canvas.dark": { "$value": "#141619", "$type": "color", "$description": "深色 canvas。亮度 21.79。" },
+      "card.dark": { "$value": "#1D2024", "$type": "color", "$description": "深色 card。亮度 31.65。" },
+      "inset.dark": { "$value": "#282C31", "$type": "color", "$description": "第四层，深色历史名 raised。亮度 43.51。" },
+      "chrome.light": { "$value": "#E7EBF0", "$type": "color", "$description": "浅色 chrome（浅色最差表面）。亮度 234.51。" },
+      "canvas.light": { "$value": "#F5F7FA", "$type": "color", "$description": "浅色 canvas。亮度 246.79。" },
+      "card.light": { "$value": "#FFFFFF", "$type": "color", "$description": "浅色 card（最亮表面）。亮度 255.00。" },
+      "inset.light": { "$value": "#EFF3F8", "$type": "color", "$description": "第四层，浅色语义为凹陷。亮度 242.51。" },
+
+      "text-primary.dark": { "$value": "#EDEFF2", "$type": "color" },
+      "text-secondary.dark": { "$value": "#A8AFB9", "$type": "color" },
+      "text-tertiary.dark": { "$value": "#8A93A0", "$type": "color" },
+      "text-disabled.dark": { "$value": "#5E6B7A", "$type": "color" },
+      "line.dark": { "$value": "#2A2E33", "$type": "color" },
+      "line-strong.dark": { "$value": "#71777E", "$type": "color" },
+      "focus.dark": { "$value": "#8EC5FF", "$type": "color" },
+      "accent.dark": { "$value": "#7FA8F0", "$type": "color" },
+      "accent-solid": { "$value": "#2A5FB8", "$type": "color", "$description": "两主题同值。" },
+      "on-accent.dark": { "$value": "#EDEFF2", "$type": "color" },
+      "accent-model.dark": { "$value": "#4FD1C5", "$type": "color" },
+
+      "text-primary.light": { "$value": "#14171B", "$type": "color" },
+      "text-secondary.light": { "$value": "#4A5462", "$type": "color" },
+      "text-tertiary.light": { "$value": "#5F6B7A", "$type": "color" },
+      "text-tertiary-hardened.light": { "$value": "#5C6877", "$type": "color", "$description": "硬化候选（对 chrome 4.74:1）。v0.1.0 不采用，待裁定 U-10。" },
+      "text-disabled.light": { "$value": "#8A93A0", "$type": "color" },
+      "line.light": { "$value": "#DCE2EA", "$type": "color" },
+      "line-strong.light": { "$value": "#6B7684", "$type": "color" },
+      "focus.light": { "$value": "#1D5FBF", "$type": "color" },
+      "accent.light": { "$value": "#1D5FBF", "$type": "color" },
+      "on-accent.light": { "$value": "#F5F9FF", "$type": "color" },
+      "accent-model.light": { "$value": "#00766A", "$type": "color", "$description": "推导候选，v0.1.0 不使用（无 B 域）。" },
+      "canvas-hardened.light": { "$value": "#F2F5F9", "$type": "color", "$description": "可选硬化候选。v0.1.0 不采用，待裁定 U-10。" },
+
+      "status-success-fg.dark": { "$value": "#5FCB93", "$type": "color" },
+      "status-warn-fg.dark": { "$value": "#E0A95C", "$type": "color" },
+      "status-danger-fg.dark": { "$value": "#E8797F", "$type": "color" },
+      "status-handoff-fg.dark": { "$value": "#B7A2F2", "$type": "color" },
+      "status-info-fg.dark": { "$value": "#6FC0D4", "$type": "color" },
+      "status-success-bg.dark": { "$value": "#00180C", "$type": "color", "$description": "对 card ΔL* −5.96。" },
+      "status-warn-bg.dark": { "$value": "#1C1200", "$type": "color", "$description": "对 card ΔL* −5.96。" },
+      "status-danger-bg.dark": { "$value": "#240C11", "$type": "color", "$description": "对 card ΔL* −5.97。" },
+      "status-handoff-bg.dark": { "$value": "#150F2A", "$type": "color", "$description": "对 card ΔL* −6.06。" },
+      "status-info-bg.dark": { "$value": "#001620", "$type": "color", "$description": "对 card ΔL* −5.98。" },
+
+      "status-success-fg.light": { "$value": "#0E6B45", "$type": "color" },
+      "status-warn-fg.light": { "$value": "#8A5A00", "$type": "color" },
+      "status-danger-fg.light": { "$value": "#A8222B", "$type": "color" },
+      "status-handoff-fg.light": { "$value": "#6B4FBB", "$type": "color" },
+      "status-info-fg.light": { "$value": "#0F6B7D", "$type": "color" },
+      "status-success-bg.light": { "$value": "#E3F2EA", "$type": "color", "$description": "对 card ΔL* −5.78。" },
+      "status-warn-bg.light": { "$value": "#F7EDD9", "$type": "color", "$description": "R-34 裁定改值（原 #FBF0DC 的 ΔL* 4.84 低于下限）。对 card ΔL* −5.96。" },
+      "status-danger-bg.light": { "$value": "#FBE7E8", "$type": "color", "$description": "对 card ΔL* −6.77。" },
+      "status-handoff-bg.light": { "$value": "#EDE7FB", "$type": "color", "$description": "对 card ΔL* −7.37。" },
+      "status-info-bg.light": { "$value": "#E0F0F4", "$type": "color", "$description": "对 card ΔL* −6.25。" }
+    },
+
+    "dimension": {
+      "space.4": { "$value": "4px", "$type": "dimension" },
+      "space.8": { "$value": "8px", "$type": "dimension" },
+      "space.12": { "$value": "12px", "$type": "dimension" },
+      "space.16": { "$value": "16px", "$type": "dimension" },
+      "space.20": { "$value": "20px", "$type": "dimension" },
+      "space.24": { "$value": "24px", "$type": "dimension" },
+      "space.32": { "$value": "32px", "$type": "dimension" },
+      "space.40": { "$value": "40px", "$type": "dimension" },
+      "radius.0": { "$value": "0px", "$type": "dimension" },
+      "radius.6": { "$value": "6px", "$type": "dimension", "$description": "输入框、按钮。" },
+      "radius.10": { "$value": "10px", "$type": "dimension", "$description": "卡片、抽屉。" },
+      "radius.12": { "$value": "12px", "$type": "dimension", "$description": "pill / 模式指示器。" },
+      "border.0": { "$value": "0px", "$type": "dimension", "$description": "深色卡片零描边。" },
+      "border.1": { "$value": "1px", "$type": "dimension" },
+      "border.2": { "$value": "2px", "$type": "dimension", "$description": "焦点环、选中指示、Notice 左缘竖条。" },
+      "focus.offset": { "$value": "2px", "$type": "dimension" },
+      "row.default": { "$value": "44px", "$type": "dimension" },
+      "row.dense": { "$value": "36px", "$type": "dimension" },
+      "row.double": { "$value": "52px", "$type": "dimension" },
+      "thead.height": { "$value": "32px", "$type": "dimension" },
+      "nav.l1": { "$value": "40px", "$type": "dimension" },
+      "nav.l2": { "$value": "32px", "$type": "dimension" },
+      "appbar.height": { "$value": "56px", "$type": "dimension" },
+      "sidenav.width": { "$value": "200px", "$type": "dimension" },
+      "sidenav.width.compact": { "$value": "160px", "$type": "dimension" },
+      "drawer.width": { "$value": "480px", "$type": "dimension" },
+      "drawer.width.compact": { "$value": "400px", "$type": "dimension" },
+      "page.padding": { "$value": "24px", "$type": "dimension" },
+      "card.padding": { "$value": "24px", "$type": "dimension" },
+      "card.gap": { "$value": "32px", "$type": "dimension" },
+      "section.gap": { "$value": "24px", "$type": "dimension" },
+      "page.bottom-space": { "$value": "32px", "$type": "dimension", "$description": "页面底部留白 28–40px。" },
+      "page.width": { "$value": "1440px", "$type": "dimension" },
+      "page.width.responsive": { "$value": "1024px", "$type": "dimension" },
+      "viewport.judge.width": { "$value": "1440px", "$type": "dimension", "$description": "首屏判定视口宽。" },
+      "viewport.judge.height": { "$value": "900px", "$type": "dimension", "$description": "首屏判定视口高。" },
+      "page.height.max": { "$value": "1200px", "$type": "dimension", "$description": "单页高度上限（约束整页，与首屏判定视口是两个量）。" },
+      "status-dot": { "$value": "6px", "$type": "dimension" },
+      "status-word.width": { "$value": "100px", "$type": "dimension" },
+      "mode-indicator.width": { "$value": "150px", "$type": "dimension" },
+      "mode-indicator.height": { "$value": "24px", "$type": "dimension" },
+      "target.min": { "$value": "24px", "$type": "dimension", "$description": "WCAG 2.5.8 指针目标下限。" },
+      "target.touch": { "$value": "44px", "$type": "dimension", "$description": "AppBar / SideNav / 表单控件目标。" },
+      "topology.viewbox.width": { "$value": "960", "$type": "number" },
+      "topology.node.min": { "$value": "24px", "$type": "dimension", "$description": "缩放后节点最小可点尺寸。" }
+    },
+
+    "font": {
+      "family.ui": { "$value": "Noto Sans SC", "$type": "fontFamily", "$description": "UI 与中文正文；支持 100–900。" },
+      "family.mono": { "$value": "JetBrains Mono", "$type": "fontFamily", "$description": "ID / 数值 / 地址 / MAC / 时刻。" },
+      "family.mono.fallback": { "$value": "ui-monospace, monospace", "$type": "fontFamily" },
+      "size.h1": { "$value": "24px", "$type": "dimension" },
+      "size.h2": { "$value": "15px", "$type": "dimension" },
+      "size.body": { "$value": "13px", "$type": "dimension" },
+      "size.meta": { "$value": "12px", "$type": "dimension", "$description": "绝对下限，不得出现 11 / 11.5 / 12.5。" },
+      "size.number": { "$value": "22px", "$type": "dimension" },
+      "weight.h1": { "$value": "600", "$type": "fontWeight" },
+      "weight.h2": { "$value": "500", "$type": "fontWeight" },
+      "weight.body": { "$value": "400", "$type": "fontWeight" },
+      "weight.meta": { "$value": "400", "$type": "fontWeight" },
+      "weight.number": { "$value": "600", "$type": "fontWeight" },
+      "lineHeight.h1": { "$value": "1.25", "$type": "number" },
+      "lineHeight.h2": { "$value": "1.4", "$type": "number" },
+      "lineHeight.body": { "$value": "1.45", "$type": "number" },
+      "lineHeight.meta": { "$value": "1.4", "$type": "number" },
+      "lineHeight.number": { "$value": "1.1", "$type": "number" }
+    },
+
+    "duration": {
+      "none": { "$value": "0ms", "$type": "duration", "$description": "prefers-reduced-motion 下全部过渡取此值。" },
+      "state": { "$value": "150ms", "$type": "duration", "$description": "唯一允许的过渡时长上限（悬停底色、抽屉进出）。" }
+    },
+
+    "number": {
+      "z.sticky-col": { "$value": "1", "$type": "number" },
+      "z.sticky-head": { "$value": "2", "$type": "number" },
+      "z.drawer": { "$value": "3", "$type": "number" }
+    }
+  },
+
+  "semantic": {
+    "color": {
+      "surface": {
+        "chrome": {
+          "$value": "{primitive.color.chrome.dark}",
+          "$type": "color",
+          "$description": "顶栏、侧栏。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.chrome.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §1 / §10.4 A" }
+        },
+        "canvas": {
+          "$value": "{primitive.color.canvas.dark}",
+          "$type": "color",
+          "$description": "页面底；SVG 拓扑画布。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.canvas.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §1 / §10.4 A" }
+        },
+        "card": {
+          "$value": "{primitive.color.card.dark}",
+          "$type": "color",
+          "$description": "卡片、表头、对话框、抽屉、拓扑节点。浅色下是最亮表面。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.card.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §1 / §10.4 A" }
+        },
+        "inset": {
+          "$value": "{primitive.color.inset.dark}",
+          "$type": "color",
+          "$description": "第四层：深色为凸起（历史名 raised），浅色为凹陷（inset）。只许落在 card 之上（输入框、pill 底、表头内嵌、行悬停）；浅色下对 canvas 只差 4.28，禁止落在 canvas 上。跨主题统一命名待裁定 U-11。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.inset.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §1 / §10.4 A、B-1" }
+        }
+      },
+
+      "text": {
+        "primary": {
+          "$value": "{primitive.color.text-primary.dark}",
+          "$type": "color",
+          "$description": "主文本、表格主值、状态词。对 card 14.19:1 / 对 raised 12.20:1（深）；对 chrome 15.01:1（浅）。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.text-primary.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §2 / §10.4 C" }
+        },
+        "secondary": {
+          "$value": "{primitive.color.text-secondary.dark}",
+          "$type": "color",
+          "$description": "次文本、说明句。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.text-secondary.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §2 / §10.4 C" }
+        },
+        "tertiary": {
+          "$value": "{primitive.color.text-tertiary.dark}",
+          "$type": "color",
+          "$description": "元信息、表头、ID（12px）。深色对 raised 4.52:1、浅色对 chrome 4.53:1——余量 0.02–0.03，禁止在其上叠加 opacity 或半透明遮罩。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.text-tertiary.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §2 / §10.4 C" }
+        },
+        "disabled": {
+          "$value": "{primitive.color.text-disabled.dark}",
+          "$type": "color",
+          "$description": "禁用态，WCAG 1.4.3 豁免，不设下限。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.text-disabled.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §2 / §10.4 C" }
+        }
+      },
+
+      "line": {
+        "subtle": {
+          "$value": "{primitive.color.line.dark}",
+          "$type": "color",
+          "$description": "行间与区块分隔（装饰，无对比度下限）。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.line.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §2 / §10.4 C" }
+        },
+        "strong": {
+          "$value": "{primitive.color.line-strong.dark}",
+          "$type": "color",
+          "$description": "可交互控件边框。深色对 raised 3.11:1、浅色对 inset 4.14:1（1.4.11 ≥3）。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.line-strong.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §2 / §10.4 C" }
+        }
+      },
+
+      "accent": {
+        "default": {
+          "$value": "{primitive.color.accent.dark}",
+          "$type": "color",
+          "$description": "链接、当前导航指示条、选中指示。绝不作状态色。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.accent.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §3 / §10.4 C" }
+        },
+        "solid": {
+          "$value": "{primitive.color.accent-solid}",
+          "$type": "color",
+          "$description": "主按钮实底。v0.1.0 无写入口，全站 0 个实底元素；令牌保留供后续版本使用。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.accent-solid}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §3" }
+        },
+        "on-solid": {
+          "$value": "{primitive.color.on-accent.dark}",
+          "$type": "color",
+          "$description": "实底强调色之上的文字，独立角色，禁用 text-primary 代替（浅色下 2.93:1）。对 accent-solid：深 5.32:1 / 浅 5.80:1。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.on-accent.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §3 / §10.1" }
+        },
+        "model": {
+          "$value": "{primitive.color.accent-model.dark}",
+          "$type": "color",
+          "$description": "仅 B 模型域。v0.1.0 无 B 域，不使用。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.accent-model.light}" }, "loimi.evidence": "derived-candidate", "loimi.source": "visual-spec.md §3 / §10.4 C" }
+        }
+      },
+
+      "focus": {
+        "ring": {
+          "$value": "{primitive.color.focus.dark}",
+          "$type": "color",
+          "$description": "焦点环（2px + 2px offset）。深色对 raised 7.75:1、浅色对 chrome 5.10:1（≥3）。SVG 内用显式图形描边实现。",
+          "$extensions": { "loimi.mode": { "light": "{primitive.color.focus.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §2 / §10.4 C" }
+        }
+      },
+
+      "status": {
+        "success": {
+          "fg": { "$value": "{primitive.color.status-success-fg.dark}", "$type": "color", "$description": "v0.1.0 无落点（success 不得用于当前正常）。", "$extensions": { "loimi.mode": { "light": "{primitive.color.status-success-fg.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §3 / §10.4 D" } },
+          "bg": { "$value": "{primitive.color.status-success-bg.dark}", "$type": "color", "$description": "状态底色块，只许落 card（浅）/ card+raised（深）。", "$extensions": { "loimi.mode": { "light": "{primitive.color.status-success-bg.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §3 状态底色块（R-34）" } }
+        },
+        "warn": {
+          "fg": { "$value": "{primitive.color.status-warn-fg.dark}", "$type": "color", "$description": "降级 / 暂不可用。浅色前景为推导候选（U-09）。", "$extensions": { "loimi.mode": { "light": "{primitive.color.status-warn-fg.light}" }, "loimi.evidence": "derived-candidate", "loimi.source": "visual-spec.md §3 / §10.4 D" } },
+          "bg": { "$value": "{primitive.color.status-warn-bg.dark}", "$type": "color", "$extensions": { "loimi.mode": { "light": "{primitive.color.status-warn-bg.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §3 状态底色块（R-34）" } }
+        },
+        "danger": {
+          "fg": { "$value": "{primitive.color.status-danger-fg.dark}", "$type": "color", "$description": "拒绝 / 词表外值。深色对 raised 5.00:1。", "$extensions": { "loimi.mode": { "light": "{primitive.color.status-danger-fg.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §3 / §10.4 D" } },
+          "bg": { "$value": "{primitive.color.status-danger-bg.dark}", "$type": "color", "$extensions": { "loimi.mode": { "light": "{primitive.color.status-danger-bg.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §3 状态底色块（R-34）" } }
+        },
+        "handoff": {
+          "fg": { "$value": "{primitive.color.status-handoff-fg.dark}", "$type": "color", "$description": "v0.1.0 无落点（无交接）。", "$extensions": { "loimi.mode": { "light": "{primitive.color.status-handoff-fg.light}" }, "loimi.evidence": "derived-candidate", "loimi.source": "visual-spec.md §3 / §10.4 D" } },
+          "bg": { "$value": "{primitive.color.status-handoff-bg.dark}", "$type": "color", "$extensions": { "loimi.mode": { "light": "{primitive.color.status-handoff-bg.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §3 状态底色块（R-34）" } }
+        },
+        "info": {
+          "fg": { "$value": "{primitive.color.status-info-fg.dark}", "$type": "color", "$description": "截断提示。浅色前景为推导候选（U-09）。", "$extensions": { "loimi.mode": { "light": "{primitive.color.status-info-fg.light}" }, "loimi.evidence": "derived-candidate", "loimi.source": "visual-spec.md §3 / §10.4 D" } },
+          "bg": { "$value": "{primitive.color.status-info-bg.dark}", "$type": "color", "$extensions": { "loimi.mode": { "light": "{primitive.color.status-info-bg.light}" }, "loimi.evidence": "adjudicated", "loimi.source": "visual-spec.md §3 状态底色块（R-34）" } }
+        },
+        "unknown": {
+          "fg": {
+            "$value": "{semantic.color.text.secondary}",
+            "$type": "color",
+            "$description": "未知必须用中性前景色，不得使用任何状态色（S-1.19）。",
+            "$extensions": { "loimi.evidence": "adjudicated", "loimi.source": "design-framework.md S-1.19 / visual-spec.md §3" }
+          }
+        }
+      }
+    },
+
+    "space": {
+      "page": { "$value": "{primitive.dimension.page.padding}", "$type": "dimension" },
+      "card": { "$value": "{primitive.dimension.card.padding}", "$type": "dimension" },
+      "card-gap": { "$value": "{primitive.dimension.card.gap}", "$type": "dimension" },
+      "section": { "$value": "{primitive.dimension.section.gap}", "$type": "dimension" },
+      "inline-tight": { "$value": "{primitive.dimension.space.8}", "$type": "dimension" },
+      "inline": { "$value": "{primitive.dimension.space.12}", "$type": "dimension" },
+      "stack": { "$value": "{primitive.dimension.space.16}", "$type": "dimension" }
+    },
+
+    "typography": {
+      "h1": { "$value": { "fontFamily": "{primitive.font.family.ui}", "fontSize": "{primitive.font.size.h1}", "fontWeight": "{primitive.font.weight.h1}", "lineHeight": "{primitive.font.lineHeight.h1}" }, "$type": "typography", "$description": "页标题。" },
+      "h2": { "$value": { "fontFamily": "{primitive.font.family.ui}", "fontSize": "{primitive.font.size.h2}", "fontWeight": "{primitive.font.weight.h2}", "lineHeight": "{primitive.font.lineHeight.h2}" }, "$type": "typography", "$description": "区块标题。" },
+      "body": { "$value": { "fontFamily": "{primitive.font.family.ui}", "fontSize": "{primitive.font.size.body}", "fontWeight": "{primitive.font.weight.body}", "lineHeight": "{primitive.font.lineHeight.body}" }, "$type": "typography", "$description": "正文、表格主值。" },
+      "meta": { "$value": { "fontFamily": "{primitive.font.family.mono}", "fontSize": "{primitive.font.size.meta}", "fontWeight": "{primitive.font.weight.meta}", "lineHeight": "{primitive.font.lineHeight.meta}" }, "$type": "typography", "$description": "元信息、表头、ID、地址、MAC、时刻。" },
+      "number": { "$value": { "fontFamily": "{primitive.font.family.mono}", "fontSize": "{primitive.font.size.number}", "fontWeight": "{primitive.font.weight.number}", "lineHeight": "{primitive.font.lineHeight.number}" }, "$type": "typography", "$description": "KPI 数字（每屏 ≤3；v0.1.0 不使用）。" }
+    },
+
+    "motion": {
+      "state": { "$value": "{primitive.duration.state}", "$type": "duration", "$description": "唯一允许的过渡时长上限。" },
+      "reduced": { "$value": "{primitive.duration.none}", "$type": "duration", "$description": "prefers-reduced-motion: reduce 下全部取此值。" }
+    },
+
+    "focus": {
+      "width": { "$value": "{primitive.dimension.border.2}", "$type": "dimension" },
+      "offset": { "$value": "{primitive.dimension.focus.offset}", "$type": "dimension" }
+    },
+
+    "target": {
+      "min": { "$value": "{primitive.dimension.target.min}", "$type": "dimension", "$description": "WCAG 2.5.8。" },
+      "touch": { "$value": "{primitive.dimension.target.touch}", "$type": "dimension" }
+    }
+  },
+
+  "component": {
+    "appbar": {
+      "bg": { "$value": "{semantic.color.surface.chrome}", "$type": "color" },
+      "height": { "$value": "{primitive.dimension.appbar.height}", "$type": "dimension" },
+      "padding-x": { "$value": "{semantic.space.page}", "$type": "dimension" },
+      "title": { "$value": "{semantic.typography.h2}", "$type": "typography" },
+      "subtitle": { "$value": "{semantic.typography.body}", "$type": "typography" }
+    },
+    "sidenav": {
+      "bg": { "$value": "{semantic.color.surface.chrome}", "$type": "color" },
+      "width": { "$value": "{primitive.dimension.sidenav.width}", "$type": "dimension" },
+      "width.compact": { "$value": "{primitive.dimension.sidenav.width.compact}", "$type": "dimension" },
+      "row.l1": { "$value": "{primitive.dimension.nav.l1}", "$type": "dimension" },
+      "row.l2": { "$value": "{primitive.dimension.nav.l2}", "$type": "dimension" },
+      "active-bar": { "$value": "{semantic.color.accent.default}", "$type": "color", "$description": "2px 当前项指示条 + aria-current=page。" },
+      "active-bar.width": { "$value": "{primitive.dimension.border.2}", "$type": "dimension" },
+      "item.text": { "$value": "{semantic.color.text.secondary}", "$type": "color" },
+      "item.text.current": { "$value": "{semantic.color.text.primary}", "$type": "color" }
+    },
+    "page-header": {
+      "title": { "$value": "{semantic.typography.h1}", "$type": "typography" },
+      "description": { "$value": "{semantic.typography.body}", "$type": "typography" },
+      "description.color": { "$value": "{semantic.color.text.secondary}", "$type": "color" },
+      "meta": { "$value": "{semantic.typography.meta}", "$type": "typography", "$description": "观察时点 · revision。" },
+      "meta.color": { "$value": "{semantic.color.text.tertiary}", "$type": "color" }
+    },
+    "card": {
+      "bg": { "$value": "{semantic.color.surface.card}", "$type": "color", "$description": "偏离 D-05：visual-spec §6 Card 行写 raised 底，本文取 card 底，待设计侧裁定。", "$extensions": { "loimi.evidence": "loimi-custom", "loimi.source": "docs/product/v0.1.0-webui-design.md §8.4" } },
+      "border": { "$value": "{semantic.color.line.subtle}", "$type": "color", "$description": "深色 0 描边（用 border-width 0 表达）；浅色 1px 描边作为 canvas→card 的第二通道。" },
+      "border-width.dark": { "$value": "{primitive.dimension.border.0}", "$type": "dimension" },
+      "border-width.light": { "$value": "{primitive.dimension.border.1}", "$type": "dimension" },
+      "radius": { "$value": "{primitive.dimension.radius.10}", "$type": "dimension" },
+      "padding": { "$value": "{semantic.space.card}", "$type": "dimension" },
+      "gap": { "$value": "{semantic.space.card-gap}", "$type": "dimension" },
+      "shadow": { "$value": "none", "$type": "shadow", "$description": "层级靠表面色差 + 浅色描边，不靠阴影。" }
+    },
+    "table": {
+      "bg": { "$value": "{semantic.color.surface.card}", "$type": "color" },
+      "head.bg": { "$value": "{semantic.color.surface.card}", "$type": "color", "$description": "必须不透明，否则内容从表头下透出。" },
+      "head.height": { "$value": "{primitive.dimension.thead.height}", "$type": "dimension" },
+      "head.text": { "$value": "{semantic.color.text.tertiary}", "$type": "color" },
+      "row.height": { "$value": "{primitive.dimension.row.default}", "$type": "dimension" },
+      "row.height.dense": { "$value": "{primitive.dimension.row.dense}", "$type": "dimension" },
+      "row.height.double": { "$value": "{primitive.dimension.row.double}", "$type": "dimension" },
+      "row.border": { "$value": "{semantic.color.line.subtle}", "$type": "color", "$description": "行分隔线；不用斑马纹。" },
+      "row.hover.bg": { "$value": "{semantic.color.surface.inset}", "$type": "color" },
+      "row.selected.bg": { "$value": "{semantic.color.surface.inset}", "$type": "color" },
+      "row.selected.indicator": { "$value": "{semantic.color.accent.default}", "$type": "color", "$description": "inset 2px 0 0，不用 border-left（避免整表横跳 2px）。" },
+      "row.selected.indicator.width": { "$value": "{primitive.dimension.border.2}", "$type": "dimension" },
+      "sticky-col.bg": { "$value": "{semantic.color.surface.card}", "$type": "color", "$description": "必须不透明。" },
+      "z.sticky-col": { "$value": "{primitive.number.z.sticky-col}", "$type": "number" },
+      "z.sticky-head": { "$value": "{primitive.number.z.sticky-head}", "$type": "number" },
+      "cell.text": { "$value": "{semantic.color.text.primary}", "$type": "color" },
+      "cell.number": { "$value": "{semantic.typography.meta}", "$type": "typography", "$description": "右对齐 + tabular-nums + JetBrains Mono。" },
+      "id.text": { "$value": "{semantic.typography.meta}", "$type": "typography", "$description": "主键与 ID；任何宽度下不得截断。" }
+    },
+    "status-cell": {
+      "dot.size": { "$value": "{primitive.dimension.status-dot}", "$type": "dimension" },
+      "word.width": { "$value": "{primitive.dimension.status-word.width}", "$type": "dimension" },
+      "word.text": { "$value": "{semantic.color.text.primary}", "$type": "color", "$description": "状态词用主文本色，不用状态色（色点=色通道，词=文字通道）。" },
+      "word.typography": { "$value": "{semantic.typography.body}", "$type": "typography" },
+      "mark.weak.color": { "$value": "{semantic.color.status.unknown.fg}", "$type": "color", "$description": "弱标记与未知一律中性前景色，不占状态色、不计注意力预算。" },
+      "mark.strong.color": { "$value": "{semantic.color.status.danger.fg}", "$type": "color", "$description": "示例：强标记颜色由处置类型决定（danger / warn / info），仅强标记使用状态色。" },
+      "chain.points": { "$value": "0", "$type": "number", "$description": "v0.1.0 不渲染 4 点生效链（五视图未实现；不得用四点假装四面齐全）。" },
+      "budget.strong-per-screen": { "$value": "3", "$type": "number", "$description": "强标记 ≤3/屏；弱标记不计；超出给聚合计数 + 一个入口。" }
+    },
+    "button": {
+      "primary.bg": { "$value": "{semantic.color.accent.solid}", "$type": "color", "$description": "v0.1.0 全站 0 个 primary。" },
+      "primary.text": { "$value": "{semantic.color.accent.on-solid}", "$type": "color", "$description": "不得用 text-primary。" },
+      "secondary.bg": { "$value": "{semantic.color.surface.inset}", "$type": "color" },
+      "secondary.border": { "$value": "{semantic.color.line.strong}", "$type": "color" },
+      "secondary.text": { "$value": "{semantic.color.text.primary}", "$type": "color" },
+      "ghost.text": { "$value": "{semantic.color.text.secondary}", "$type": "color" },
+      "ghost.hover.bg": { "$value": "{semantic.color.surface.inset}", "$type": "color" },
+      "disabled.text": { "$value": "{semantic.color.text.disabled}", "$type": "color" },
+      "disabled.border": { "$value": "{semantic.color.line.subtle}", "$type": "color" },
+      "radius": { "$value": "{primitive.dimension.radius.6}", "$type": "dimension" },
+      "min-target": { "$value": "{semantic.target.touch}", "$type": "dimension" },
+      "count.primary-per-screen": { "$value": "0", "$type": "number", "$description": "v0.1.0 无阶段转换 → 0 个 primary、0 个 accent-solid 实底。" }
+    },
+    "input": {
+      "bg": { "$value": "{semantic.color.surface.inset}", "$type": "color", "$description": "浅色下 inset 只许落在 card 之上。" },
+      "border": { "$value": "{semantic.color.line.strong}", "$type": "color" },
+      "border.hover": { "$value": "{semantic.color.accent.default}", "$type": "color" },
+      "text": { "$value": "{semantic.color.text.primary}", "$type": "color" },
+      "label": { "$value": "{semantic.color.text.secondary}", "$type": "color", "$description": "标签必须可见，不得用 placeholder 当标签。" },
+      "error.text": { "$value": "{semantic.color.status.danger.fg}", "$type": "color", "$description": "错误就地显示并由 aria-describedby 关联；错误文字不只靠颜色（配图标/文字）。" },
+      "radius": { "$value": "{primitive.dimension.radius.6}", "$type": "dimension" },
+      "min-target": { "$value": "{semantic.target.touch}", "$type": "dimension" }
+    },
+    "notice": {
+      "bar.width": { "$value": "{primitive.dimension.border.2}", "$type": "dimension" },
+      "bar.color": { "$value": "{semantic.color.status.danger.fg}", "$type": "color", "$description": "竖条取对应状态色；v0.1.0 用 danger / warn / info。" },
+      "text": { "$value": "{semantic.color.text.primary}", "$type": "color" },
+      "bg": { "$value": "none", "$type": "color", "$description": "无底色块（visual-spec §6）。" }
+    },
+    "tabbar": {
+      "text": { "$value": "{semantic.color.text.secondary}", "$type": "color" },
+      "text.selected": { "$value": "{semantic.color.text.primary}", "$type": "color" },
+      "indicator": { "$value": "{semantic.color.accent.default}", "$type": "color" },
+      "indicator.width": { "$value": "{primitive.dimension.border.2}", "$type": "dimension" },
+      "min-target": { "$value": "{semantic.target.touch}", "$type": "dimension" }
+    },
+    "drawer": {
+      "bg": { "$value": "{semantic.color.surface.card}", "$type": "color" },
+      "border": { "$value": "{semantic.color.line.subtle}", "$type": "color", "$description": "浅色 1px 描边（与 card 同规则）。" },
+      "width": { "$value": "{primitive.dimension.drawer.width}", "$type": "dimension" },
+      "width.compact": { "$value": "{primitive.dimension.drawer.width.compact}", "$type": "dimension" },
+      "radius": { "$value": "{primitive.dimension.radius.10}", "$type": "dimension" },
+      "z": { "$value": "{primitive.number.z.drawer}", "$type": "number" },
+      "modal": { "$value": "false", "$type": "boolean", "$description": "非模态：不得遮挡当前焦点（WCAG 2.4.11）。" }
+    },
+    "placeholder": {
+      "bg": { "$value": "{semantic.color.surface.inset}", "$type": "color" },
+      "text": { "$value": "{semantic.color.text.secondary}", "$type": "color" },
+      "skeleton": { "$value": "false", "$type": "boolean", "$description": "不使用骨架屏：骨架会把“正在取”渲染成近似数据，与 unknown 混淆（S-1.10）。" }
+    },
+    "topology": {
+      "canvas.bg": { "$value": "{semantic.color.surface.canvas}", "$type": "color" },
+      "node.bg": { "$value": "{semantic.color.surface.card}", "$type": "color" },
+      "node.border": { "$value": "{semantic.color.line.subtle}", "$type": "color" },
+      "node.border.hover": { "$value": "{semantic.color.line.strong}", "$type": "color" },
+      "node.selected.border": { "$value": "{semantic.color.accent.default}", "$type": "color" },
+      "node.selected.border-width": { "$value": "{primitive.dimension.border.2}", "$type": "dimension" },
+      "node.focus.ring": { "$value": "{semantic.color.focus.ring}", "$type": "color", "$description": "必须以 SVG 内显式图形元素实现，不得依赖 CSS outline。" },
+      "node.focus.width": { "$value": "{semantic.focus.width}", "$type": "dimension" },
+      "node.focus.offset": { "$value": "{semantic.focus.offset}", "$type": "dimension" },
+      "node.min-target": { "$value": "{primitive.dimension.topology.node.min}", "$type": "dimension", "$description": "缩放后不得小于 24×24 CSS px，否则该档退化为表格。" },
+      "edge.color": { "$value": "{semantic.color.line.strong}", "$type": "color" },
+      "edge.up": { "$value": "solid", "$type": "strokeStyle", "$description": "线型承载链路 L2 值，不靠颜色。" },
+      "edge.down": { "$value": "dashed", "$type": "strokeStyle" },
+      "edge.unknown": { "$value": "dotted", "$type": "strokeStyle" },
+      "peer.label": { "$value": "{semantic.color.text.tertiary}", "$type": "color", "$description": "端口节点右侧“对端未观察”文字；v0.1.0 不画远端节点。" },
+      "status-block.allowed": { "$value": "false", "$type": "boolean", "$description": "画布是 canvas，状态底色块禁止出现在拓扑节点上；改用角标形状 + 文字。" },
+      "viewbox.width": { "$value": "{primitive.dimension.topology.viewbox.width}", "$type": "number" },
+      "pan-zoom": { "$value": "false", "$type": "boolean", "$description": "不提供平移/缩放控件（避免拖拽依赖，WCAG 2.5.7）。" },
+      "motion": { "$value": "none", "$type": "duration", "$description": "拓扑无动效。" }
+    },
+    "timestamp": {
+      "typography": { "$value": "{semantic.typography.meta}", "$type": "typography" },
+      "color": { "$value": "{semantic.color.text.tertiary}", "$type": "color" },
+      "format": { "$value": "YYYY-MM-DD HH:mm:ss ±ZZ", "$type": "string", "$description": "绝对时刻 + 时区偏移；禁止“刚刚/现在/当前/最新”。传输用 RFC 3339 UTC。" }
+    },
+    "kpi": {
+      "label": { "$value": "{semantic.typography.meta}", "$type": "typography" },
+      "value": { "$value": "{semantic.typography.number}", "$type": "typography" },
+      "count-per-screen": { "$value": "3", "$type": "number", "$description": "上限 3；v0.1.0 总览不使用 KPI（P-3 无全局健康分）。" }
+    },
+    "focus-ring": {
+      "color": { "$value": "{semantic.color.focus.ring}", "$type": "color" },
+      "width": { "$value": "{semantic.focus.width}", "$type": "dimension" },
+      "offset": { "$value": "{semantic.focus.offset}", "$type": "dimension" },
+      "removable": { "$value": "false", "$type": "boolean", "$description": "任何组件不得移除焦点环。" }
+    }
+  },
+
+  "loimi": {
+    "constraints": {
+      "$description": "可机检的不变量。实现层应写成构建期或测试期断言；任一不满足即视为设计未落地。",
+      "surfaceAdjacentLuminance": {
+        "formula": "0.2126*R + 0.7152*G + 0.0722*B（sRGB 0–255，非线性）",
+        "minAbsDelta": 8,
+        "direction": "theme-defined",
+        "dark": { "chrome→canvas": 10.86, "canvas→card": 9.86, "card→inset": 11.86 },
+        "light": { "chrome→canvas": 12.28, "canvas→card": 8.21, "card→inset": -12.49 },
+        "note": "阈值 8 是 Loimi 自定加严条款，不是业界标准。浅色第四层反转（凹陷）是规则的一部分。",
+        "source": "visual-spec.md §0 / §0.1 / §10.4 A"
+      },
+      "contrast": {
+        "text": { "min": 4.5, "wcag": "1.4.3 AA", "worstDark": { "token": "text.tertiary", "surface": "inset", "ratio": 4.52 }, "worstLight": { "token": "text.tertiary", "surface": "chrome", "ratio": 4.53 } },
+        "largeText": { "min": 3, "wcag": "1.4.3 AA" },
+        "nonText": { "min": 3, "wcag": "1.4.11 AA", "worstDark": { "token": "line.strong", "surface": "inset", "ratio": 3.11 }, "worstLight": { "token": "line.strong", "surface": "inset", "ratio": 4.14 } },
+        "onAccentSolid": { "min": 4.5, "dark": 5.32, "light": 5.8 },
+        "statusFgOnBlock": { "min": 4.5, "worstDark": { "status": "danger", "ratio": 6.58 }, "worstLight": { "status": "handoff", "ratio": 5.03 } },
+        "rounding": "none（4.499:1 不通过 4.5）",
+        "source": "visual-spec.md §2 / §3 / §10.4 C、D"
+      },
+      "statusBlockDeltaL": {
+        "range": [5.0, 7.5],
+        "target": 6.0,
+        "space": "CIELAB D65",
+        "allowedHosts": { "dark": ["card", "inset"], "light": ["card"] },
+        "note": "下限 5.0 是本项目自定阈值，不是业界标准。拓扑画布（canvas）禁止承载状态底色块。",
+        "source": "visual-spec.md §3 状态底色块（R-34）"
+      },
+      "typography": {
+        "allowedFontSizesPx": [24, 15, 13, 12, 22],
+        "minFontSizePx": 12,
+        "forbidden": [11, 11.5, 12.5],
+        "cjkItalic": "forbidden（font-synthesis-style: none）",
+        "source": "visual-spec.md §4"
+      },
+      "layout": {
+        "pageWidthPx": [1440, 1024],
+        "undeclaredViewport": "<1024 = 降级只读区：无写入口、不声明布局基线、不新增视图",
+        "judgeViewport": "1440x900 内容区（首屏判定）",
+        "pageHeightMaxPx": 1200,
+        "rowHeightsPx": [44, 36, 52],
+        "theadHeightPx": 32,
+        "navRowHeightsPx": [40, 32],
+        "spacingScalePx": [4, 8, 12, 16, 20, 24, 32, 40],
+        "source": "visual-spec.md §5 / design-framework.md S-9.1、R-29"
+      },
+      "perScreenLimits": {
+        "independentSubjects": 4,
+        "primaryActions": 1,
+        "visualFoci": 1,
+        "kpis": 3,
+        "strongMarks": 3,
+        "v010Actual": { "independentSubjects": 4, "primaryActions": 0, "visualFoci": 0, "kpis": 0 },
+        "note": "primary = 0 与视觉焦点 = 0 是 v0.1.0 无阶段转换的推论（S-4.4）。强标记计法 = 实心色点 + 空心环强档，弱标记不计。",
+        "source": "visual-spec.md §7 第 4 条 / design-framework.md S-4.4、S-9.1、R-36"
+      },
+      "motion": {
+        "maxDurationMs": 150,
+        "reducedMotion": "prefers-reduced-motion: reduce 下全部 0ms",
+        "skeleton": "forbidden",
+        "source": "docs/product/v0.1.0-webui-design.md §10.6"
+      },
+      "targetSize": {
+        "minPx": 24,
+        "touchPx": 44,
+        "source": "WCAG 2.2 SC 2.5.8 + 本设计 §10.4"
+      },
+      "theme": {
+        "beforeFirstPaint": true,
+        "noFouc": true,
+        "lightDarkFirstArg": "light",
+        "source": "visual-spec.md §11 / styling-layer.md §3.3、§3.4"
+      },
+      "tokenHygiene": {
+        "noRawHexInComponents": true,
+        "componentLayerReferencesSemanticOnly": true,
+        "singleSourceOfTruth": "docs/ui/visual-spec.md",
+        "source": "visual-spec.md §11 硬要求 1"
+      }
+    },
+
+    "evidence": {
+      "$description": "取值证据分级。derived-candidate 表示满足约束但未经设计侧逐值确认，入库前需确认。",
+      "adjudicated": ["surface.*", "text.*", "line.*", "accent.default", "accent.solid", "accent.on-solid", "focus.ring", "status.success.fg", "status.danger.fg", "status.*.bg"],
+      "derived-candidate": ["accent.model", "status.warn.fg", "status.handoff.fg", "status.info.fg"],
+      "unused-in-v010": ["accent.model", "accent.solid", "status.success.*", "status.handoff.*"],
+      "open": ["text-tertiary 硬化 #5C6877（U-10）", "canvas 硬化 #F2F5F9（U-10）", "第四层跨主题统一命名（U-11）"]
+    },
+
+    "v010": {
+      "offlineLevel": {
+        "allViews": "L0",
+        "recompute": { "shellCacheable": true, "snapshotSerializable": false, "writeIntentQueueable": "n/a" },
+        "consequence": "不可达时不得显示任何业务数据；只给“重新查询”与具名说明“本视图无离线快照，因为 v0.1.0 未实现本地快照存储”。",
+        "source": "design-framework.md S-15.1、S-15.5"
+      },
+      "renderTargetSet": {
+        "value": "I-（CSR 子集）",
+        "note": "v0.1.0 已接受（2026-12-08）：静态壳 + 客户端渲染 + HttpPort，即 I-（CSR subset）。它既非 I（无 SSR/islands）也非 II（无浏览器侧本地数据源）；实现层不得标为 I 或 II，也不得省略该声明。design-framework.md S-15.1 的枚举（I / II / I+II）尚未增补此形态，属框架文档滞后。",
+        "source": "design-framework.md S-15.1"
+      },
+      "stateProjection": {
+        "uiDerivesL1": false,
+        "note": "UI 不得把 L2 轴值投影成 L1 判断词；L1 词只能来自后端，且必须在 data-contract.md §R3 的 12 词封闭表内。表外值渲染为“未知 + 具名：后端返回词表外的值”。2026-12-08 回写：实现侧词表与 §R3 不一致（D-09），接口 state 被标为 L1 槽但实为 L2 链路值（D-11）；判据不变，偏离登记在设计文档 §16.1。",
+        "source": "design-framework.md S-1.18、S-5.1 / data-contract.md §R3.0"
+      },
+      "writes": {
+        "stageTransitions": 0,
+        "primaryButtons": 0,
+        "accentSolidElements": 0,
+        "note": "DNS 查询是证据收集（secondary），不是阶段转换；待裁定 U-02。",
+        "source": "design-framework.md S-4.4"
+      }
+    }
+  }
+}

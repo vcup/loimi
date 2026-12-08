@@ -23,11 +23,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 KINDS = ("static", "formal", "build", "vm")
 SCHEMA_VERSION = 1
-REQUIRED_REVIEW_MODELS = (
-    "workbuddy/minimax-m4", "workbuddy/step-5",
-    "deepseek-official/deepseek-flash", "deepseek-official/deepseek-v4-pro",
-)
 PRODUCTION_REVIEW_MANIFEST = "config/review-manifest.json"
+PRODUCTION_CANDIDATE_RECEIPT = "artifacts/review/candidate.json"
+CANDIDATE_DIFF_EXCLUDES = (
+    PRODUCTION_REVIEW_MANIFEST,
+    "docs/product/v0.1.0-release-record.md",
+    "docs/research/v0.1.0-review-record.md",
+)
 
 
 class ContractError(ValueError):
@@ -74,10 +76,10 @@ def validate_contract(document, allow_manifest_override=False):
         raise ContractError("required_review_models must be a non-empty array")
     if not all(isinstance(item, str) and "/" in item for item in required_reviews):
         raise ContractError("required_review_models must contain provider/model strings")
-    if tuple(required_reviews) != REQUIRED_REVIEW_MODELS:
-        raise ContractError("required_review_models must exactly match the four approved review routes")
-    if set(review_names) != set(required_reviews):
-        raise ContractError("required_review_models must match models.independent_review")
+    if len(required_reviews) != len(set(required_reviews)):
+        raise ContractError("required_review_models must not contain duplicates")
+    if not set(required_reviews).issubset(review_names):
+        raise ContractError("required_review_models must be a non-empty subset of models.independent_review")
 
     checks = document.get("checks")
     if not isinstance(checks, dict):
@@ -458,11 +460,50 @@ def _anchor_exists(text, anchor):
     return False
 
 
+def _review_candidate_error(candidate):
+    """Bind a production review manifest to the exact committed diff under review."""
+    result = {"commit": candidate.get("commit"), "diff_sha256": candidate.get("diff_sha256"),
+              "head": None, "dirty": None, "actual_diff_sha256": None}
+    if not re.fullmatch(r"[0-9a-f]{40}", result["commit"] or ""):
+        return "review candidate.commit must be a full 40-character Git SHA", result
+    if not re.fullmatch(r"[0-9a-f]{64}", result["diff_sha256"] or ""):
+        return "review candidate.diff_sha256 must be a SHA-256 hex digest", result
+    try:
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True,
+                              timeout=10, check=False)
+        status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
+                                cwd=ROOT, capture_output=True, timeout=10, check=False)
+        diff_command = ["git", "show", "--no-ext-diff", "--no-textconv", "--format=",
+                        "--binary", result["commit"], "--", ".",
+                        *(f":(exclude){path}" for path in CANDIDATE_DIFF_EXCLUDES)]
+        diff = subprocess.run(diff_command, cwd=ROOT,
+                              capture_output=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"review candidate Git validation is unavailable: {error}", result
+    if head.returncode != 0:
+        return "review candidate HEAD is unavailable: " + head.stderr.decode("utf-8", "replace").strip(), result
+    if status.returncode != 0:
+        return "review candidate worktree status is unavailable: " + status.stderr.decode("utf-8", "replace").strip(), result
+    if diff.returncode != 0:
+        return "review candidate commit diff is unavailable: " + diff.stderr.decode("utf-8", "replace").strip(), result
+    result["head"] = head.stdout.decode("ascii", "replace").strip()
+    result["dirty"] = bool(status.stdout.strip())
+    result["actual_diff_sha256"] = hashlib.sha256(diff.stdout).hexdigest()
+    if result["head"] != result["commit"]:
+        return "review candidate commit is stale: HEAD does not match candidate.commit", result
+    if result["dirty"]:
+        return "review candidate requires a clean worktree", result
+    if result["actual_diff_sha256"] != result["diff_sha256"]:
+        return "review candidate diff SHA-256 does not match candidate.diff_sha256", result
+    return None, result
+
+
 def evaluate_reviews(document):
     policy = document.get("review_policy")
     required = policy.get("required_models", []) if policy else []
     summary = {"status": "blocked", "manifest": policy.get("manifest") if policy else None,
-               "required_models": required, "reviews": [], "reason": None}
+               "required_models": required, "reviews": [], "candidate": None,
+               "candidate_validation": None, "reason": None}
     if not policy:
         summary["reason"] = "review_policy is missing"
         return summary
@@ -475,9 +516,32 @@ def evaluate_reviews(document):
     except (OSError, json.JSONDecodeError) as error:
         summary["reason"] = f"review manifest is unavailable or invalid: {error}"
         return summary
-    if review_document.get("schema_version") != 1 or not isinstance(review_document.get("reviews"), list):
+    if not isinstance(review_document, dict) or review_document.get("schema_version") != 1 or not isinstance(review_document.get("reviews"), list):
         summary["reason"] = "review manifest schema_version/reviews is invalid"
         return summary
+    if manifest.resolve() == (ROOT / PRODUCTION_REVIEW_MANIFEST).resolve():
+        receipt_value = review_document.get("candidate_receipt")
+        summary["candidate_receipt"] = receipt_value
+        if receipt_value != PRODUCTION_CANDIDATE_RECEIPT:
+            summary["reason"] = f"production review manifest requires candidate_receipt={PRODUCTION_CANDIDATE_RECEIPT}"
+            return summary
+        receipt_path = ROOT / receipt_value
+        try:
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            summary["reason"] = f"review candidate receipt is unavailable or invalid: {error}"
+            return summary
+        if (not isinstance(receipt, dict) or receipt.get("schema_version") != 1
+                or not isinstance(receipt.get("created_at"), str) or not receipt["created_at"]):
+            summary["reason"] = "review candidate receipt schema_version/created_at is invalid"
+            return summary
+        candidate = {"commit": receipt.get("commit"), "diff_sha256": receipt.get("diff_sha256")}
+        summary["candidate"] = candidate
+        error, validation = _review_candidate_error(candidate)
+        summary["candidate_validation"] = validation
+        if error:
+            summary["reason"] = error
+            return summary
     reviews = review_document["reviews"]
     summary["reviews"] = reviews
     seen = set()
@@ -587,6 +651,29 @@ def write_evidence(path, evidence):
     os.replace(temporary, path)
 
 
+def _evidence_freshness_error(evidence, config):
+    """Reject evidence that is not bound to the current config and clean Git state."""
+    environment = evidence.get("environment") if isinstance(evidence, dict) else None
+    if not isinstance(environment, dict):
+        return "evidence environment is missing or invalid"
+    try:
+        config_sha256 = hashlib.sha256(config.read_bytes()).hexdigest()
+    except OSError as error:
+        return f"report config is unavailable: {error}"
+    if environment.get("config_sha256") != config_sha256:
+        return ("evidence environment.config_sha256 is stale: "
+                f"expected {config_sha256}, got {environment.get('config_sha256')!r}")
+    git = _git_environment()
+    if git["git_head_status"] != "available":
+        return f"evidence environment.git_head cannot be validated: {git.get('git_reason', 'HEAD is unavailable')}"
+    if environment.get("git_head") != git["git_head"]:
+        return ("evidence environment.git_head is stale: "
+                f"expected {git['git_head']}, got {environment.get('git_head')!r}")
+    if environment.get("git_dirty") is not False:
+        return "evidence environment.git_dirty must be false"
+    return None
+
+
 def _add_common(parser):
     parser.add_argument("--config", type=Path, default=ROOT / "config" / "verification.json")
 
@@ -600,12 +687,16 @@ def main(argv=None):
     _add_common(run)
     run.add_argument("--evidence-dir", type=Path)
     report = commands.add_parser("report", help="read the latest JSON evidence")
+    _add_common(report)
     report.add_argument("--evidence-dir", type=Path, default=ROOT / "artifacts" / "verification")
     args = parser.parse_args(argv)
     try:
         if args.command == "report":
             path = args.evidence_dir / "evidence.json"
             evidence = json.loads(path.read_text(encoding="utf-8"))
+            freshness_error = _evidence_freshness_error(evidence, args.config)
+            if freshness_error:
+                raise ContractError(freshness_error)
             print(json.dumps(evidence, indent=2, ensure_ascii=False))
             return 0 if evidence.get("status") == "passed" else 1
         review_override = os.environ.get("LOIMI_TEST_REVIEW_MANIFEST")

@@ -1,6 +1,7 @@
 """Public CLI contract for verification planning, execution, and evidence."""
 
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -8,10 +9,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
 VERIFY = ROOT / "tools" / "verify.py"
+SPEC = importlib.util.spec_from_file_location("loimi_verify", VERIFY)
+verify = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(verify)
 FIXTURE_INITRAMFS = ROOT / "tests" / "fixtures" / "initramfs.bin"
 FIXTURE_MANIFEST = ROOT / "tests" / "fixtures" / "initramfs.manifest.json"
 FIXTURE_SOURCES = {
@@ -114,8 +119,14 @@ raise SystemExit(127)
             ],
         }), encoding="utf-8")
 
-    def write_config(self, commands=None, required=True):
+    def write_config(self, commands=None, required=True, required_review_models=None,
+                     independent_review=None):
         self.write_manifest()
+        known_review_models = [
+            "workbuddy/minimax-m4", "workbuddy/step-5",
+            "deepseek-official/deepseek-flash", "deepseek-official/deepseek-v4-pro",
+        ]
+        required_review_models = required_review_models or known_review_models
         checks = {}
         for kind in ("static", "formal", "build", "vm"):
             default = [sys.executable, "-c", f"import json; print(json.dumps({vm_summary()!r}))"] if kind == "vm" else (
@@ -133,24 +144,15 @@ raise SystemExit(127)
                 "frontend_design": {"provider": "workbuddy", "model": "minimax-m4"},
                 "implementation": {"provider": "workbuddy", "model": "step-5"},
                 "independent_review": [
-                    {"provider": "workbuddy", "model": "minimax-m4"},
-                    {"provider": "workbuddy", "model": "step-5"},
-                    {"provider": "deepseek-official", "model": "deepseek-flash"},
-                    {"provider": "deepseek-official", "model": "deepseek-v4-pro"},
+                    {"provider": model.split("/", 1)[0], "model": model.split("/", 1)[1]}
+                    for model in (independent_review or known_review_models)
                 ],
             },
-            "required_review_models": [
-                "workbuddy/minimax-m4", "workbuddy/step-5",
-                "deepseek-official/deepseek-flash",
-                "deepseek-official/deepseek-v4-pro",
-            ],
+            "required_review_models": required_review_models,
             "checks": checks,
             "review_policy": {
                 "manifest": str(self.manifest),
-                "required_models": [
-                    "workbuddy/minimax-m4", "workbuddy/step-5",
-                    "deepseek-official/deepseek-flash", "deepseek-official/deepseek-v4-pro",
-                ],
+                "required_models": required_review_models,
                 "require_approved": True,
             },
             "makefile_policy": {"first_class": True, "domains": ["static", "formal", "build", "vm"]},
@@ -176,6 +178,49 @@ raise SystemExit(127)
         self.assertTrue(all(item["required"] for item in plan["checks"]))
         self.assertEqual(plan["schema_version"], 1)
 
+    def test_production_config_requires_flash_minimax_and_step5(self):
+        result = self.cli("plan", "--config", str(ROOT / "config" / "verification.json"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        document = json.loads((ROOT / "config" / "verification.json").read_text(encoding="utf-8"))
+        self.assertEqual(document["required_review_models"], [
+            "deepseek-official/deepseek-flash",
+            "workbuddy/minimax-m4",
+            "workbuddy/step-5",
+        ])
+        self.assertEqual(document["review_policy"]["required_models"],
+                         document["required_review_models"])
+        known = {
+            f"{route['provider']}/{route['model']}"
+            for route in document["models"]["independent_review"]
+        }
+        self.assertEqual(known, {
+            "deepseek-official/deepseek-flash",
+            "deepseek-official/deepseek-v4-pro",
+            "workbuddy/minimax-m4",
+            "workbuddy/step-5",
+        })
+
+    def test_required_review_models_accept_known_nonempty_subset(self):
+        required = [
+            "deepseek-official/deepseek-flash",
+            "workbuddy/minimax-m4",
+            "workbuddy/step-5",
+        ]
+        self.write_config(required_review_models=required)
+        reviews = json.loads(self.manifest.read_text(encoding="utf-8"))["reviews"]
+        for review in reviews:
+            if review["model"] == "deepseek-official/deepseek-v4-pro":
+                review["status"] = "blocked"
+        self.write_manifest(reviews)
+        plan = self.cli("plan", "--config", str(self.config))
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertNotEqual(result.returncode, 0)
+        evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["review"]["status"], "passed", evidence["review"]["reason"])
+        self.assertEqual(evidence["review"]["required_models"], required)
+        self.assertEqual(evidence["required_review_models"], required)
+
     def test_run_writes_ordered_evidence_and_report_reads_it(self):
         marker = self.directory / "order.txt"
         commands = {
@@ -197,7 +242,9 @@ raise SystemExit(127)
         self.assertEqual(len(evidence["policy"]["sha256"]), 64)
         self.assertEqual(marker.read_text(encoding="utf-8").splitlines(),
                          ["static", "formal", "build", "vm"])
-        report = self.cli("report", "--evidence-dir", str(self.evidence))
+        evidence["environment"]["git_dirty"] = False
+        (self.evidence / "evidence.json").write_text(json.dumps(evidence), encoding="utf-8")
+        report = self.cli("report", "--config", str(self.config), "--evidence-dir", str(self.evidence))
         self.assertEqual(report.returncode, 1, report.stderr)
         self.assertEqual(json.loads(report.stdout)["status"], "blocked")
 
@@ -214,7 +261,11 @@ raise SystemExit(127)
         self.assertEqual(evidence["status"], "failed")
         self.assertEqual(evidence["checks"][0]["exit_code"], 7)
         self.assertEqual(evidence["checks"][1]["status"], "not_run")
-        self.assertEqual(self.cli("report", "--evidence-dir", str(self.evidence)).returncode, 1)
+        evidence["environment"]["git_dirty"] = False
+        (self.evidence / "evidence.json").write_text(json.dumps(evidence), encoding="utf-8")
+        report = self.cli("report", "--config", str(self.config), "--evidence-dir", str(self.evidence))
+        self.assertEqual(report.returncode, 1, report.stderr)
+        self.assertEqual(json.loads(report.stdout)["status"], "failed")
 
     def test_missing_dependency_is_unavailable_not_silently_skipped(self):
         self.write_config()
@@ -326,6 +377,47 @@ raise SystemExit(127)
         self.assertIn("evidence.json", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
+    def fresh_report_evidence(self):
+        self.write_config()
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
+                              text=True, capture_output=True, check=True).stdout.strip()
+        evidence = {
+            "schema_version": 1,
+            "status": "passed",
+            "environment": {
+                "config_sha256": hashlib.sha256(self.config.read_bytes()).hexdigest(),
+                "git_head": head,
+                "git_dirty": False,
+            },
+        }
+        self.evidence.mkdir(exist_ok=True)
+        (self.evidence / "evidence.json").write_text(json.dumps(evidence), encoding="utf-8")
+        return evidence
+
+    def test_report_accepts_fresh_clean_evidence(self):
+        self.fresh_report_evidence()
+        result = self.cli("report", "--config", str(self.config),
+                          "--evidence-dir", str(self.evidence))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["status"], "passed")
+
+    def test_report_rejects_stale_config_head_and_dirty_evidence(self):
+        mutations = {
+            "config_sha256": ("0" * 64, "config_sha256"),
+            "git_head": ("0" * 40, "git_head"),
+            "git_dirty": (True, "git_dirty"),
+        }
+        for field, (value, reason) in mutations.items():
+            with self.subTest(field=field):
+                evidence = self.fresh_report_evidence()
+                evidence["environment"][field] = value
+                (self.evidence / "evidence.json").write_text(json.dumps(evidence), encoding="utf-8")
+                result = self.cli("report", "--config", str(self.config),
+                                  "--evidence-dir", str(self.evidence))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
     def test_failed_check_is_not_masked_by_missing_review(self):
         self.write_config({"static": [sys.executable, "-c", "raise SystemExit(7)"]})
         self.manifest.unlink()
@@ -426,7 +518,7 @@ raise SystemExit(127)
 
     def test_weakened_policy_invariants_are_rejected(self):
         for mutation in ("required", "allow_skip", "require_approved", "required_fields",
-                         "models", "command", "fail_closed", "first_class"):
+                         "command", "fail_closed", "first_class"):
             with self.subTest(mutation=mutation):
                 self.write_config()
                 document = json.loads(self.config.read_text(encoding="utf-8"))
@@ -436,8 +528,6 @@ raise SystemExit(127)
                     document["evidence_policy"]["allow_skip"] = True
                 elif mutation == "require_approved":
                     document["review_policy"]["require_approved"] = False
-                elif mutation == "models":
-                    document["required_review_models"] = ["workbuddy/minimax-m4"]
                 elif mutation == "command":
                     document["checks"]["static"]["command"] = ["make", "verify-other"]
                 elif mutation == "fail_closed":
@@ -602,6 +692,157 @@ raise SystemExit(127)
         self.assertNotEqual(result.returncode, 0)
         evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
         self.assertTrue(evidence["counterexamples"])
+
+    def production_review(self, commit, diff):
+        """Evaluate the fixed manifest path in an isolated production-shaped root."""
+        root = self.directory / "production"
+        config = root / "config"
+        config.mkdir(parents=True, exist_ok=True)
+        report = root / "review.md"
+        report.write_text("# review\n", encoding="utf-8")
+        manifest = config / "review-manifest.json"
+        manifest.write_text(json.dumps({
+            "schema_version": 1,
+            "candidate_receipt": "artifacts/review/candidate.json",
+            "reviews": [{"model": "workbuddy/step-5", "reviewer": "reviewer",
+                         "status": "approved", "blockers": 0, "report": "review.md#review"}],
+        }), encoding="utf-8")
+        receipt = root / "artifacts" / "review" / "candidate.json"
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        receipt.write_text(json.dumps({
+            "schema_version": 1, "commit": commit, "diff_sha256": diff,
+            "created_at": "2026-01-01T00:00:00+00:00",
+        }), encoding="utf-8")
+        document = {"review_policy": {"manifest": "config/review-manifest.json",
+                                      "required_models": [], "require_approved": True}}
+        return root, document
+
+    def git_result(self, stdout):
+        return subprocess.CompletedProcess([], 0, stdout=stdout, stderr=b"")
+
+    def evaluate_candidate(self, commit, diff, head=None, dirty=b"", actual_diff=b"candidate diff\n"):
+        root, document = self.production_review(commit, diff)
+        responses = {
+            ("rev-parse", "HEAD"): self.git_result((head or commit).encode("ascii")),
+            ("status", "--porcelain", "--untracked-files=all"): self.git_result(dirty),
+        }
+        self.git_commands = []
+        def run(command, **kwargs):
+            self.git_commands.append(command)
+            if command[1] == "show":
+                return self.git_result(actual_diff)
+            return responses[tuple(command[1:])]
+        with mock.patch.object(verify, "ROOT", root), mock.patch.object(verify.subprocess, "run", side_effect=run):
+            return verify.evaluate_reviews(document)
+
+    def test_production_review_candidate_valid_clean_head_and_diff(self):
+        commit = "a" * 40
+        diff = b"candidate diff\n"
+        summary = self.evaluate_candidate(commit, hashlib.sha256(diff).hexdigest(), actual_diff=diff)
+        self.assertEqual(summary["status"], "passed", summary["reason"])
+        self.assertEqual(summary["candidate_validation"]["actual_diff_sha256"], hashlib.sha256(diff).hexdigest())
+        self.assertFalse(summary["candidate_validation"]["dirty"])
+        diff_command = next(command for command in self.git_commands if command[1] == "show")
+        self.assertEqual(diff_command[7:], [
+            "--", ".", ":(exclude)config/review-manifest.json",
+            ":(exclude)docs/product/v0.1.0-release-record.md",
+            ":(exclude)docs/research/v0.1.0-review-record.md",
+        ])
+
+    def test_production_review_candidate_rejects_stale_commit(self):
+        commit = "a" * 40
+        summary = self.evaluate_candidate(commit, hashlib.sha256(b"candidate diff\n").hexdigest(), head="b" * 40)
+        self.assertEqual(summary["status"], "blocked")
+        self.assertIn("stale", summary["reason"])
+
+    def test_production_review_candidate_rejects_dirty_worktree(self):
+        commit = "a" * 40
+        summary = self.evaluate_candidate(commit, hashlib.sha256(b"candidate diff\n").hexdigest(),
+                                          dirty=b"?? untracked-evidence\n")
+        self.assertEqual(summary["status"], "blocked")
+        self.assertIn("clean worktree", summary["reason"])
+        self.assertTrue(summary["candidate_validation"]["dirty"])
+
+    def test_production_review_candidate_rejects_diff_mismatch(self):
+        summary = self.evaluate_candidate("a" * 40, "0" * 64, actual_diff=b"different diff\n")
+        self.assertEqual(summary["status"], "blocked")
+        self.assertIn("diff SHA-256", summary["reason"])
+
+    def test_production_review_candidate_rejects_malformed_receipt(self):
+        for receipt in ({}, {"commit": "HEAD", "diff_sha256": "0" * 64},
+                        {"commit": "a" * 40, "diff_sha256": "not-a-digest"}):
+            with self.subTest(receipt=receipt):
+                root, document = self.production_review("a" * 40, "0" * 64)
+                path = root / "artifacts" / "review" / "candidate.json"
+                value = json.loads(path.read_text(encoding="utf-8"))
+                value.update(receipt)
+                path.write_text(json.dumps(value), encoding="utf-8")
+                with mock.patch.object(verify, "ROOT", root):
+                    summary = verify.evaluate_reviews(document)
+                self.assertEqual(summary["status"], "blocked")
+                self.assertIn("candidate", summary["reason"])
+
+    def test_production_review_candidate_receipt_is_required(self):
+        root, document = self.production_review("a" * 40, "0" * 64)
+        (root / "artifacts" / "review" / "candidate.json").unlink()
+        with mock.patch.object(verify, "ROOT", root):
+            summary = verify.evaluate_reviews(document)
+        self.assertEqual(summary["status"], "blocked")
+        self.assertIn("receipt", summary["reason"])
+
+    def test_production_review_manifest_requires_fixed_candidate_receipt(self):
+        root, document = self.production_review("a" * 40, "0" * 64)
+        path = root / "config" / "review-manifest.json"
+        value = json.loads(path.read_text(encoding="utf-8"))
+        value["candidate_receipt"] = "artifacts/other.json"
+        path.write_text(json.dumps(value), encoding="utf-8")
+        with mock.patch.object(verify, "ROOT", root):
+            summary = verify.evaluate_reviews(document)
+        self.assertEqual(summary["status"], "blocked")
+        self.assertIn("candidate_receipt", summary["reason"])
+
+    def test_test_manifest_override_does_not_require_candidate(self):
+        self.write_config()
+        with mock.patch.object(verify, "ROOT", ROOT):
+            summary = verify.evaluate_reviews({
+                "review_policy": {"manifest": str(self.manifest), "required_models": [],
+                                  "require_approved": True},
+            })
+        self.assertEqual(summary["status"], "passed", summary["reason"])
+        self.assertIsNone(summary["candidate"])
+
+    def test_invalid_required_review_subsets_are_rejected_by_plan(self):
+        flash = "deepseek-official/deepseek-flash"
+        minimax = "workbuddy/minimax-m4"
+        pro = "deepseek-official/deepseek-v4-pro"
+        mutations = ("empty", "unknown", "not-known", "policy-mismatch", "duplicate-required")
+        for mutation in mutations:
+            with self.subTest(mutation=mutation):
+                self.write_config()
+                document = json.loads(self.config.read_text(encoding="utf-8"))
+                if mutation == "empty":
+                    document["required_review_models"] = []
+                    document["review_policy"]["required_models"] = []
+                elif mutation == "unknown":
+                    document["required_review_models"] = ["other/model"]
+                    document["review_policy"]["required_models"] = ["other/model"]
+                elif mutation == "not-known":
+                    document["models"]["independent_review"] = [
+                        route for route in document["models"]["independent_review"]
+                        if f"{route['provider']}/{route['model']}" != pro
+                    ]
+                    document["required_review_models"] = [pro]
+                    document["review_policy"]["required_models"] = [pro]
+                elif mutation == "policy-mismatch":
+                    document["required_review_models"] = [flash]
+                    document["review_policy"]["required_models"] = [flash, minimax]
+                else:
+                    document["required_review_models"] = [flash, flash]
+                    document["review_policy"]["required_models"] = [flash]
+                self.config.write_text(json.dumps(document), encoding="utf-8")
+                result = self.cli("plan", "--config", str(self.config))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("required_review_models", result.stderr)
 
     def test_invalid_review_contract_is_rejected_by_plan(self):
         document = json.loads(self.config.read_text(encoding="utf-8"))

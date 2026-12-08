@@ -3,8 +3,9 @@
 
 With no Cargo workspace this validates Python syntax, the shell wrapper, and
 required verification files.  When a real root Cargo workspace exists it runs
-`cargo check --workspace` instead; its result is never inferred from helpers.
-A direct-boot guest only validates that foundation and skips the host Cargo check.
+`cargo check --workspace` instead, excluding the wasm-only WebUI package; its
+result is never inferred from helpers.  A direct-boot guest only validates that
+foundation and skips the host Cargo check.
 """
 
 import argparse
@@ -72,7 +73,8 @@ def main(argv=None):
             # A workspace-wide host check also sees no_std crates whose panic
             # handler is incompatible with the default unwind dev profile.
             cargo_result = subprocess.run(
-                [executable, "check", "--workspace", "--config", 'profile.dev.panic="abort"'],
+                [executable, "check", "--workspace", "--exclude", "loimi-webui",
+                 "--config", 'profile.dev.panic="abort"'],
                 cwd=root, text=True, capture_output=True, check=False,
             )
             checks.append({"name": "cargo_workspace", "status": "passed" if cargo_result.returncode == 0 else "failed",
@@ -89,8 +91,9 @@ def main(argv=None):
         "scope_note": "Direct-boot guest; Python/shell/foundation checks only, not product compilation."
         if guest else "No Cargo workspace exists; helper syntax and engineering base only, not product compilation."
         if not product_compiled else
-        'Cargo workspace exists; host cargo check --workspace used profile.dev.panic="abort"; '
-        'no_std eBPF target artifacts are built by the dedicated probe targets.',
+        'Cargo workspace exists; host cargo check --workspace --exclude loimi-webui used '
+        'profile.dev.panic="abort"; no_std eBPF target artifacts are built by the dedicated '
+        'probe targets; the CSR/wasm-only WebUI is validated by the webui-build wasm32 target.',
         "checks": checks,
     }, indent=2, ensure_ascii=False))
     return 0 if status == "passed" else 1

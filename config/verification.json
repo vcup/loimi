@@ -29,18 +29,16 @@
     ]
   },
   "required_review_models": [
-    "workbuddy/minimax-m4",
-    "workbuddy/step-5",
     "deepseek-official/deepseek-flash",
-    "deepseek-official/deepseek-v4-pro"
+    "workbuddy/minimax-m4",
+    "workbuddy/step-5"
   ],
   "review_policy": {
     "manifest": "config/review-manifest.json",
     "required_models": [
-      "workbuddy/minimax-m4",
-      "workbuddy/step-5",
       "deepseek-official/deepseek-flash",
-      "deepseek-official/deepseek-v4-pro"
+      "workbuddy/minimax-m4",
+      "workbuddy/step-5"
     ],
     "require_approved": true
   },

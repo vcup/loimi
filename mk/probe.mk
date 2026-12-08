@@ -16,7 +16,7 @@ probe-help:
 	  '  make probe-test        Run Rust and public CLI/Make probe tests' \
 	  '  make probe-clippy      Lint host targets and the bpfel eBPF target separately' \
 	  '  make probe-verify      Run probe-clippy/probe-test/probe-inspect/probe-vm' \
-	  '  make verify-all        Run generic verify followed by probe-verify' \
+	  '  make verify-all        Run generic, version, TCX, product, WebUI, 3-VM, map, and timer verification' \
 	  '  Probe VM variables: VERIFY_RUN_ID, VERIFY_VM_NAME, VERIFY_VM_URI, PROBE_VM_INITRAMFS'
 probe-toolchain:
 	@bash harness/probe/toolchain.sh
@@ -50,5 +50,3 @@ probe-test: probe-build
 	@PROBE_REQUIRE_BUILD=1 $(PYTHON) tests/probe_cli_test.py -v
 
 probe-verify: probe-clippy probe-test probe-inspect probe-vm
-
-verify-all: verify probe-verify

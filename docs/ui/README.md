@@ -1,6 +1,8 @@
 # `docs/ui/`：管理 Web UI 设计文档
 
-状态：**设计阶段，UI 未实现**。本目录存放 Loimi 管理 Web UI 的**设计文档**，不含实现、不含视觉资产、不含上一轮的中间产物。
+状态：**设计文档目录；v0.1.0 管理 WebUI 已实现**。v0.1.0 的实现是 **Leptos CSR**（[`webui/`](../../webui)，crate `loimi-webui`），其规格见 [`docs/product/v0.1.0-webui-design.md`](../product/v0.1.0-webui-design.md)。本目录仍**只存放设计文档**，不含实现、不含视觉资产、不含上一轮的中间产物。
+
+**范围边界（避免误读）**：v0.1.0 只实现 **status / 网络接口 / DNS 查询** 垂直切片；本目录其余文档描述的 **62 个固定能力 ID 与 39 个视图均未实现**。
 
 ## 这个目录是什么
 
@@ -70,7 +72,7 @@ Loimi 的管理面不是一套通用 DevOps 面板，而是**多个自治模型�
 
 | 文档 | 内容 | 状态 |
 | --- | --- | --- |
-| [`ui-framework-selection.md`](../research/ui-framework-selection.md) | **重估后的框架选型**：按「心智模型简洁性 / 自建组件成本 / 状态可预测性 / Rust 类型贯通」评估，**不含组件库成熟度**。推荐 **Leptos SSR + islands**（33 视图零 WASM，6 个客户端岛） | **当前结论** |
+| [`ui-framework-selection.md`](../research/ui-framework-selection.md) | **重估后的框架选型**：按「心智模型简洁性 / 自建组件成本 / 状态可预测性 / Rust 类型贯通」评估，**不含组件库成熟度**。推荐 **Leptos SSR + islands**（33 视图零 WASM，6 个客户端岛） | **研究结论（未变）**；**v0.1.0 实际交付形态与之不同**，见下方「v0.1.0 的实际交付形态」 |
 | [`hypermedia-routes.md`](../research/hypermedia-routes.md) | 超媒体与极简路线研究：34/39 视图可纯服务端渲染；5 个必须客户端化的视图**均无写路径**；Datastar 的「状态在服务端」不成立 | **条件性备选**（不是并列的当前结论）：仅当 `ui-framework-selection.md` §5.1 采纳条件 5(b) hydration spike 失败、且不选全 SPA 时，按该文 §5.2.A 的第一顺位替代。它**不被**列为独立推荐，见下方「两条路线的次序」 |
 | [`ui-tech-feasibility.md`](../research/ui-tech-feasibility.md) | 四方案技术可行性（A 全 Rust / B Yew+pwt / C TS+React / D 混合），含框架约束反推 | 参考，推荐结论已被 `ui-framework-selection.md` 取代；其一手实测（`pwt` 移植 81 error / `leptos-struct-table` 6,796 行 0 ARIA）仍是 `F-11` 的证据来源 |
 | [`rust-wasm-ui-landscape.md`](../research/rust-wasm-ui-landscape.md) | Rust WASM 生态初查 | **方法论已修正**：其主依据是组件库成熟度，而组件库可自建 |
@@ -80,6 +82,8 @@ Loimi 的管理面不是一套通用 DevOps 面板，而是**多个自治模型�
 | [`light-theme-practices.md`](../research/light-theme-practices.md) | **浅色主题业界实践**（940 行）：8 个设计系统的浅色层级/阴影/描边取色对比、WCAG 与 APCA 的适用边界、双主题令牌架构；回答 D-1，推荐「**C 的形式 + A 的内容**」，并给出浅色令牌建议值（§6.3） | **当前结论**：D-1 已据此裁定，值落入 `visual-spec.md` §10.4 |
 
 **两条路线的次序（不是两个并列的当前结论）**：默认目标是 [`ui-framework-selection.md`](../research/ui-framework-selection.md) 的 **Leptos SSR + islands**；[`hypermedia-routes.md`](../research/hypermedia-routes.md) 的 **Askama/Maud + htmx + 5 个岛**是同一条路线的另一份推导，地位是**条件性备选**——触发条件是 `ui-framework-selection.md` §5.1 采纳条件 5(b)（`<table>`/`<tbody>` 的 hydration spike）失败，且不采用全 SPA（其条件 6）。触发时优先改的是**渲染目标**（切到目标 II），备选路线只在"目标 I 不可修"时启用；理由见该文 §5.2.A 的排列顺序。两份文档的视图分布计数不同（33/6 vs 34/5，差在 V-39），该差异已被判定为**不影响结论**（`ui-framework-selection.md` §3.4.2），不得据它二选一。**结论：任何时刻只有一条"当前结论"（Leptos SSR + islands），另一条是它的有条件替代。**
+
+**v0.1.0 的实际交付形态（2026-12-08）**：v0.1.0 WebUI 以 **Leptos CSR**（静态壳 + 客户端渲染 + `HttpPort`）交付，**不是**上面的 SSR + islands 结论。该形态在 [`docs/product/v0.1.0-webui-design.md`](../product/v0.1.0-webui-design.md) §1.3(b) 被声明为 **v0.1.0 已接受的显式渲染目标 `I-（CSR 子集）`**（离线等级 L0，界面元信息行可见）。本目录的**选型研究结论本身未被修改**——两者是"研究推荐"与"v0.1.0 交付"的关系，**不得互相覆盖**：既不得把 v0.1.0 的 CSR 交付改写成研究结论已变更，也不得用研究结论否定 v0.1.0 已接受的形态。`design-framework.md` S-15.1 的渲染目标枚举（`I` / `II` / `I+II`）尚未增补 CSR 形态，属框架文档滞后。
 
 **选型的关键约束**：框架选型服务于 `design-framework.md` 的 131 条标准，**不因技术便利而降低标准**。若某标准被证明无框架可满足，应记为冲突（`design-framework.md §7`），而非删除标准。
 
@@ -107,7 +111,7 @@ Loimi 的管理面不是一套通用 DevOps 面板，而是**多个自治模型�
 
 ### 3. 本文档不声称任何能力已实现
 
-Loimi 当前处于设计研究与文档审计阶段，尚未开始程序实现（[根 README](../../README.md)）。UI 文档描述的是**设计目标**，不是产品现状。任何"UI 应显示 X"的表述都不意味着 X 现在存在。
+v0.1.0 **已有程序实现**（`crates/loimi`、`webui/`），但**只覆盖 status / 网络接口 / DNS 查询垂直切片**；62 个固定能力 ID 与 39 个视图**均未实现**。UI 文档描述的是**设计目标**，不是产品现状；除 v0.1.0 切片已实现的部分外，任何"UI 应显示 X"的表述都不意味着 X 现在存在。实现与设计的偏离以 [`docs/product/v0.1.0-webui-design.md`](../product/v0.1.0-webui-design.md) §16 为准（该文 §15 验收清单尚未对实现逐条执行）。
 
 ## 与其它设计文档的阅读顺序
 

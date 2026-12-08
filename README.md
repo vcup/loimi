@@ -8,11 +8,24 @@
 
 **网关基础功能不要求设备安装 CA。** “信赖网络”是在指定范围内信任 CA 的客户端关系视图，不是全局设备类型；同设备不同应用也可能不同。依赖相应 TLS 明文的功能按终结条件启用；其他协议的高级能力不因此受限，无需拓扑分离。
 
-**当前已开始工程/验证基座实现，Loimi 产品功能仍处于设计与分阶段实施准备阶段。** 验证编排、模型分工、Makefile、帮助程序和真实 VM 实测入口见[验证编排与组织策略](./docs/verification-orchestration.md)；基座通过不代表网络数据面、协议、插件或完整产品已经实现。
+**v0.1.0 已从工程/验证基座进入首个生产垂直切片，但完整产品仍在分阶段实施中。** `loimi-core`/`loimi` 已提供配置校验、网络接口观察、DNS 解析、状态 API 与 `serve`/`status` CLI；Leptos CSR WebUI 已实现管理凭据、概览、接口与链路、DNS 解析界面；gateway/client/upstream 三 VM 场景已在真实 libvirt/KVM 环境贯通。范围、证据与已知限制见 [v0.1.0 发布记录](./docs/product/v0.1.0-release-record.md)。该切片不表示完整网络数据面、参考功能、插件或 R1–R6 已经完成。
+
+## 版本与发布合同
+
+当前工程版本为 [`VERSION`](./VERSION) 中的 **0.1.0**，变更加[变更日志](./CHANGELOG.md)管理。版本遵循 SemVer；`v0.x` 表示工程迭代版本，用于标识源码、生产切片、探针与验证证据的快照，不承诺稳定 API、配置格式或数据迁移兼容，也不表示完整产品验收。当前公开合同为配置 `version=1`、API/观测响应 `schema_version=1`、健康检查携带包版本与 `source_revision`；CLI 失败输出具名 `stage` 的结构化错误。**`v1.0.0` 只有在路线图 R1–R6 与最终完成判据全部满足、完整设计功能真实兑现并取得发布证据后才能发布**；达到某个探针、生产切片或内部演示节点不得提前升级主版本。
+
+```bash
+make version-show                 # 读取 VERSION
+make version-check                # 校验 VERSION、Cargo workspace/lock 与 CHANGELOG 一致
+make version-bump VERSION_BUMP=patch  # 默认同步 VERSION/CHANGELOG/Cargo workspace/lock，并自动复检
+```
+
+每次发布使用 `vX.Y.Z` 格式的 **annotated tag**，指向通过版本检查、完整验证和独立审查的干净发布提交。v0.1.0 的固定顺序为：**Flash + MiniMax + Step-5 三模型对同一候选 `approved` 且零 blocker → 提交 approved manifest → `make review-candidate` → `make verify` → `make verify-all` → `make version-check` → 证据索引齐全后打 tag**。V4 Pro 为非必需专项模型，仅显式增派时纳入门槛。tag 必须绑定变更日志、完整证据索引、产物来源与已知限制；dirty 工作树、缺少真实 VM 证据、未关闭 blocker 或未批准审查均阻止打 tag。详细门槛见[验证编排 §5.2](./docs/verification-orchestration.md#52-发布版本与证据门槛)。
 
 ## 设计评审入口
 
 - [完整交付路线图](./ROADMAP.md)：当前成熟度、先完善整个设计图景，再推进技术验证、全功能实现及迁移发布的依赖与退出条件。
+- [v0.1.0 发布记录](./docs/product/v0.1.0-release-record.md)：首个生产切片范围、版本/API 合同、验证证据、已知限制与独立审查状态。
 - [设计演进日志](./docs/design-evolution.md)：不记录日期时间，按推进顺序回溯问题、证据、修正及方法反思。
 - [文档审计记录](./docs/documentation-audit.md)：逐份覆盖、实质修正、需求到验收的对照及尚未闭合的证据。
 - [模型关系与取舍](./docs/model-map.md)：模型所有者、关联基数、跨模型合同、生命周期与设计纠正。
@@ -32,18 +45,22 @@
 - [管理 Web UI 设计](./docs/ui/README.md)：UI 范畴总账（62 个能力 ID 的覆盖分母、两套隔离视图、必表达的硬约束）与核对记录。
 - [领域语言地图](./GLOSSARY-MAP.md)：各模型独立的词汇表；[产品用语](./GLOSSARY.md)仅保留跨产品概念。
 
-## 工程验证与 R2 技术探针
+## 生产切片验证与 R2 技术探针
 
 ```bash
 make verify                 # 通用基座：static/formal/build/vm 四类检查
-make verify-all             # 通用基座 + TCX + map-in-map + bpf_timer 探针
-./scripts/verify-all.sh      # make verify-all 的薄包装
+make version-check          # VERSION、Cargo workspace/lock 与 CHANGELOG 一致性
 make probe-verify           # 仅 TCX ingress 探针：probe-clippy/test/inspect/vm
+make product-test           # loimi-core/loimi 的 API、DNS、配置与 CLI 测试
+make webui-verify           # Leptos 构建、wire-contract 测试与真实浏览器验收
+make product-vm-verify      # gateway/client/upstream 三 VM 真实场景及证据门禁
 make map-probe-verify       # 仅 map-in-map 探针：map-probe-clippy/test/inspect/vm
 make timer-probe-verify     # 仅 bpf_timer 探针：timer-probe-clippy/test/inspect/vm
+make verify-all             # 以上八个必需前置聚合
+./scripts/verify-all.sh      # make verify-all 的薄包装
 ```
 
-`make verify` **不包含** Rust 探针检查；需要完整覆盖时必须运行 `make verify-all` 或 `scripts/verify-all.sh`。任一探针失败都会使 `make verify-all` 非零，不能用通用基座或另一条探针通过代替。入口合同见[验证编排 §4](./docs/verification-orchestration.md#4-一键入口与退出语义)。
+`make verify` **不包含** 生产切片、WebUI、三 VM 或 Rust 探针检查；需要完整覆盖时必须运行 `make verify-all` 或 `scripts/verify-all.sh`。`verify-all` 的八个前置按 Makefile 声明顺序为 `verify`、`version-check`、`probe-verify`、`product-test`、`webui-verify`、`product-vm-verify`、`map-probe-verify` 与 `timer-probe-verify`；任一前置失败都会使整体非零，不能用另一层通过代替。WebUI 真实浏览器验收使用合同形状的 fixture API，不等于生产后端联调；三 VM 场景也不等于完整网络底座。浏览器层要求 `WEBUI_PYTHON` 指定的解释器安装 Selenium 4、所选浏览器 binary 与匹配 driver；可用可选 `make webui-browser-env` 创建 `tests/webui/.venv` 后复现，详见[验证编排 §4.2](./docs/verification-orchestration.md#42-leptos-csr-webui)。入口合同见[验证编排 §4](./docs/verification-orchestration.md#4-一键入口与退出语义)。
 
 R2 首条 Rust/Aya TCX ingress 探针已在真实 KVM 客户机中通过：加载、attach、隔离 netns 跨 veth 计数及 detach 后计数停止且数据面仍通，并包含 negative/positive/detach 对照。证据见[TCX 真实 KVM 实测报告](./docs/research/r2-aya-tc-probe-run.md)与[工具链研究](./docs/research/r2-aya-toolchain.md)。
 

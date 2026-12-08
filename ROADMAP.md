@@ -1,16 +1,16 @@
 # Loimi：从设计图景到完整交付
 
-状态：路线提案，**R1 设计收束与 R2 首批技术探针并行推进，R2 尚未完成**。按[已确认要求](./docs/requirements.md)，设计确认后进入技术探针与正式实施；首批探针用于提前解除关键技术不确定性，不代表产品实现或 R1 收束已经完成。阶段状态以证据更新，不以文档篇幅、任务数量或预计日期推算进度。
+状态：路线提案，**R1 设计收束与 R2 技术探针并行推进，R2 尚未完成；v0.1.0 已交付首个生产垂直切片，但未完成 R3**。按[已确认要求](./docs/requirements.md)，设计确认后进入技术探针与正式实施；首批探针与生产切片用于提前解除关键技术不确定性，不代表 R1 收束或完整产品已经完成。阶段状态以证据更新，不以文档篇幅、任务数量或预计日期推算进度。v0.1.0 的准确范围见[发布记录](./docs/product/v0.1.0-release-record.md)。
 
 ## 1. 目前处于什么阶段
 
-**已经形成高细度的架构与行为合同，部分模型进入详细设计；整体设计收束尚未完成，产品功能仍未进入完整实现阶段。** 工程/验证基座与 R2 首条内核探针已开始产出真实证据；当前仍以补齐覆盖、依赖清楚、可以据此分工的设计基线为主，不把局部探针外推为产品实现完成。
+**已经形成高细度的架构与行为合同，部分模型进入详细设计；整体设计收束尚未完成，完整产品功能仍未实现。** 工程/验证基座、三条 R2 primitive 探针与 v0.1.0 生产切片已产出真实证据；当前一边补齐覆盖与设计基线，一边按阶段实现并验证具名能力，不把局部探针或单一切片外推为产品完成。
 
 | 维度 | 当前已有证据 | 尚缺什么，意味着什么 |
 | --- | --- | --- |
-| 产品范围 | 完整Landscape网关与dae代理、作为已确认覆盖目标的dnsmasq相关网络功能（DHCP启动/PXE/iPXE/TFTP/relay/ProxyDHCP、DNS角色）、全Rust、应用插件化、上游优先及新增 MCP/Agent 智能协作等要求已记录。dnsmasq 侧已从“部分静态核查”推进到**完整 leaf 总账（DHCP 族 76 选项/14 族、DNS 与全局/平台族 119 选项，合计 195 个具名长选项无遗漏无重复）+ 隔离 harness 合成报文实测 + 三类静态阅读发现不了的运行期缺陷**（TFTP 同进程内容串号与跨客户端泄漏、`--tftp-single-port` 成功率约 50%、未授权 AXFR 落回转发而泄漏给上游），并完成 Landscape×dae×dnsmasq 三方对账；**但仍未进入实现，Loimi 自身没有任何一行产品代码** | “全部功能”尚未穷举到配置字段、管理操作、协议分支及组合；不能按当前62个能力标题宣布覆盖完毕。实测只覆盖合成报文与合成拓扑：真实固件、真实 relay 硬件、真实 NAT、发行版编译配置仍为 U，不能由“已实测”外推为“参考行为已被替代” |
+| 产品范围 | 完整Landscape网关与dae代理、作为已确认覆盖目标的dnsmasq相关网络功能（DHCP启动/PXE/iPXE/TFTP/relay/ProxyDHCP、DNS角色）、全Rust、应用插件化、上游优先及新增 MCP/Agent 智能协作等要求已记录。**v0.1.0 已交付首个生产切片**：`loimi-core`/`loimi` 的配置、接口观察、DNS、状态 API 与 `serve`/`status` CLI，Leptos CSR WebUI，以及 gateway/client/upstream 三 VM 场景；范围与证据见[发布记录](./docs/product/v0.1.0-release-record.md)，不表示完整参考功能已实现。dnsmasq 侧已从“部分静态核查”推进到**完整 leaf 总账（DHCP 族 76 选项/14 族、DNS 与全局/平台族 119 选项，合计 195 个具名长选项无遗漏无重复）+ 隔离 harness 合成报文实测 + 三类静态阅读发现不了的运行期缺陷**（TFTP 同进程内容串号与跨客户端泄漏、`--tftp-single-port` 成功率约 50%、未授权 AXFR 落回转发而泄漏给上游），并完成 Landscape×dae×dnsmasq 三方对账；**dnsmasq 替代功能本身仍未实现，Loimi 当前只有 v0.1.0 的具名生产切片** | “全部功能”尚未穷举到配置字段、管理操作、协议分支及组合；不能按当前62个能力标题宣布覆盖完毕。实测只覆盖合成报文与合成拓扑：真实固件、真实 relay 硬件、真实 NAT、发行版编译配置仍为 U，不能由“已实测”外推为“参考行为已被替代” |
 | 模型与责任 | 十二份内部设计及词汇，区分网络、DNS、出口、承载/协议、TLS、HTTP、应用、扩展、智能协作与支撑职责 | 局部合同深度不均；完整用例的装配、配置来源、持久化、管理体验及失效传播需合起来复核 |
-| 行为合同 | 正常路径、状态、恢复、身份/版本作用域；十二份模型设计各自的“向量/预期可观察结果”小节已累计局部验收向量 | 都是待执行合同，尚无实现、真实adapter、差分或生产验证证据；代表场景不代替所有leaf。向量条数随展开持续变化，需按日期重数，不引用旧数字 |
+| 行为合同 | 正常路径、状态、恢复、身份/版本作用域；十二份模型设计各自的“向量/预期可观察结果”小节已累计局部验收向量。v0.1.0 已为配置、接口观察、DNS、状态 API 与 CLI 错误建立实现和测试 | 完整模型向量仍是待执行合同；生产切片只有具名路径的单元/合同/真实 VM 证据，没有完整 adapter 差分或生产验收。代表场景不代替所有 leaf；向量条数随展开持续变化，需按日期重数，不引用旧数字 |
 | 事实与理由 | 固定源码、一手规范、F/D/U区分及交叉复核。dnsmasq 侧新增 S/W 分层：两份 leaf 总账给出每项的可追溯源码行号与「取用判据」五值（照搬语义／规范修正／显式兼容选项／新增语义／明确不支持），三方对账给出 12 行对账矩阵、冲突三档（源码证实 6／仅假说 4／需现场证据 5）、归属判定 12 项与差异登记 16 项，四份实验记录给出构建哈希、用例名与重跑次数 | 部分规范、resolved依赖和历史理由未核实；ipv4only案例已说明源码与其测试可能共享盲点。dnsmasq 的 W 只锚定单一构建（`dhcpv4pxe=123ea6d6…c60cca`）与单一内核，换编译器或 CFLAGS 即改变哈希；`full` 构建依赖宿主库、哈希可复现性弱，其 DNSSEC/conntrack 面**未在其上跑过用例**。发行版是否编译 DNSSEC/nftset/dbus/conntrack 仍未知，源码存在不等于部署可用 |
 | 技术可行性 | Rust数据面、Around及协议组合的候选方案、探针和失败路线 | Rust产物/内核、ABI与卸载、协议依赖、Rust UI方案及构件许可尚未全部实证 |
 | 交付与运行 | 已定义迁移、恢复、性能和诊断的原则 | 支持矩阵、量化预算、完整安装升级方案和实际部署复现仍待建立 |
@@ -26,6 +26,16 @@
 每条能力同时记录三种预期：正常协议服务的规范要求、显式策略的意图/效果、与参考实现的兼容差异。发现差异先查目的与假设，再选择修正、替代或有边界的配置选项；不能盲从旧测试，也不能仅加开关就消除规范冲突。通用缺口修到所属上游crate或工具链，Loimi保留领域装配与规则。
 
 阶段通过指**交付物和退出条件均有证据**。用户要求的平台或特性若仍未验证，就保留未完成；参考本来禁用/不支持的入口则须保留准确的能力发现和错误合同。样例、局部集成版与测试安装包均为途中交付物，不能代替全部功能终点。
+
+### 2.1 工程版本与发布合同
+
+工程版本以 [`VERSION`](./VERSION) 为单一事实源，按 [Semantic Versioning](https://semver.org/lang/zh-CN/) 管理；变更加 [`CHANGELOG.md`](./CHANGELOG.md) 按 Keep a Changelog 记录。`tools/version.py check` 必须同时核对 VERSION、Cargo workspace 及其成员/lock 版本、CHANGELOG 当前发布标题，任一漂移都阻止发布。`bump` 默认同步更新 VERSION、CHANGELOG、Cargo workspace 成员与 lock 版本元数据，并在写入前校验旧版本、写入后确认新版本一致；`--no-cargo` 才仅更新 VERSION 与 CHANGELOG，但该结果不通过发布版本检查。
+
+**`v0.x` 是工程迭代线，不是完整产品承诺线。** 0.1.0 标识首个生产切片（`loimi-core`/`loimi` API/CLI、Leptos CSR WebUI、gateway/client/upstream 三 VM 场景），同时保留工程/验证基座与三条 R2 primitive 探针；当前配置 `version=1`、API `schema_version=1` 与健康检查 `version`/`source_revision` 是这一快照的公开合同。后续 0.x 版本可以按实际工程交付调整 API、配置、数据格式与内部工具，但每次仍须准确记录变化和证据边界。探针通过、构建成功、单一切片或局部演示都不能被解释为 v1.0.0 的产品完整性。
+
+**`v1.0.0` 是完整设计兑现版本。** 只有 R1–R6 全部退出条件及第 6 节八项最终判据同时满足，所有固定参考功能、可选/默认关闭分支、新增协议与应用承诺、管理/迁移/恢复能力都有适用真实验证，并完成发布材料与独立审查后，才能创建 `v1.0.0` annotated tag。不得用范围豁免、未实现项改名 `unsupported`、降低验证门槛或只选取代表性场景来满足主版本条件。
+
+正式发布顺序固定为：**当次必需模型对同一候选全部 `approved` 且零 blocker → 提交 approved manifest → `make review-candidate` → `make verify` → `make verify-all` → `make version-check` → 证据索引齐全后从该干净提交创建 `vX.Y.Z` annotated tag**。v0.1.0 必需模型为 Flash + MiniMax + Step-5，V4 Pro 仅按风险显式增派；`make verify-all` 包含 `verify`、`version-check`、`probe-verify`、`product-test`、`webui-verify`、`product-vm-verify`、`map-probe-verify` 与 `timer-probe-verify` 八个前置。tag 说明绑定变更日志、证据索引、产物来源/摘要和已知限制；dirty 工作树、缺证据或未关闭的必修项都阻止打 tag。v1.0.0 之后，破坏已公开合同的变化升主版本，向后兼容的新能力升次版本，向后兼容的修复升修订号。
 
 ## 3. 阶段总览与依赖
 
@@ -60,7 +70,7 @@ flowchart TD
 
 | 工作包 | 必须形成的设计交付物 | 闭合方式 |
 | --- | --- | --- |
-| R1.1 范围和leaf总账 | 从固定源码的配置字段、CLI/env、实际router、UI调用、内核程序/maps、依赖协议枚举逐项展开；记录未启用、外部集成及新增能力；新增 dnsmasq DHCP/PXE/iPXE/TFTP/relay/ProxyDHCP leaf。**dnsmasq 侧本轮已交两份 leaf 总账**：[DHCP 族配置面 leaf 总账](./docs/research/dnsmasq-dhcp-surface.md)（76 个长选项/14 族，含地址池、监听面、静态登记、option 三档、tag 体系、启动协调、纯 BOOTP、租约与事件、LEASEQUERY、relay/代理、DHCPv6/RA、TFTP、日志运维，每项带源码行号、源码默认、生效期、证据级别与五值取用判据）与[DNS 族与全局/平台配置面 leaf 总账](./docs/research/dnsmasq-dns-surface.md)（119 个长选项：DNS 97 + 全局/平台 22，含监听器与准入、上游与视图规则、本地名与配置 RR、缓存与 TTL、过滤/反投毒/环检测、权威、DNSSEC、EDNS 改写、内核联动、进程模型与诊断面）；两者合计覆盖 `opts[]` 全部 195 个具名长选项，无遗漏无重复归属 | 每个入口/分支映射稳定能力ID，明确默认、验证错误、适用模式和未决项。**闭合方式（dnsmasq 部分）**：①三方交叉对账见[Landscape × dae × dnsmasq 对账](./docs/research/three-way-reconciliation.md)——12 行对账矩阵（同一可观察行为由谁生产/消费/占资源）、冲突候选三档（源码证实 6／仅假说 4／需现场证据 5，每条写清升级所需证据）、归属判定 12 项（含“为什么不能简单相加”）、差异登记 16 项（兼容差异／有意修正分列），而非只整理现有61行；②**证据入口是仓库内 [harness/dnsmasq](./harness/dnsmasq)**：`build-dnsmasq.sh` 对只读挂载源码树做树外构建（`dhcpv4pxe=123ea6d6…c60cca`，换编译器即变哈希、脚本以 exit 2 拒绝假装通过），`cases/` 下为可复跑用例，README §0 写死证据边界（合成报文≠真实固件、单 netns≠真实二层、哈希绑定工具链），**不依赖任何本地克隆、不把 `/tmp` 脚本当资产**；③四份实验记录把已跑分支从 U 推进到 W：[TFTP 交付](./docs/research/dnsmasq-tftp-experiment.md)（45 用例×3 轮）、[relay/租约/脚本](./docs/research/dnsmasq-relay-lease-experiment.md)（9 用例 492 CHECK×3 轮）、[DHCPv6/RA/DNS 角色](./docs/research/dnsmasq-v6-ra-dns-experiment.md)（46 用例 233 断言×3 轮），另有两份迁移后的 DHCPv4/PXE 与 DHCPv6 实验记录；④**仍为 U 的必须具名**：真实 PXE/UEFI/iPXE 固件、真实 relay 硬件与二级 relay、真实 NAT、真实客户端接受度、发行版编译配置（DNSSEC/nftset/dbus/conntrack）、`--max-tcp-connections` 真满槽、DNSSEC 全部路径、`netascii`、大文件块号回绕、服务端磁盘读失败、IA_PD、多级 relay 嵌套。四条差异判定中「明确不支持」须写理由并获用户确认（纯 BOOTP 已按此裁定），不得以“参考没有”代替。⑤**交付结论的范围限定（S1 已裁定）**：L-DNS-04（权威服务与 AXFR）与 L-DNS-05（DNSSEC 验证）已由用户裁定**均纳入**替代范围（L-DNS-04 独立运行职能、L-DNS-05 可选运行职能），**范围不确定性已消除**。但两项仍**不计入已覆盖**直到取得运行证据（L-DNS-04 为 S + 部分 W；L-DNS-05 为 S/N/U，无任何运行验证），且**交付结论仍不得写成替代完成**——理由是全仓仍处设计研究阶段、Loimi 侧尚无实现与运行验证，而非范围未定。裁定见[覆盖矩阵 §全功能完成判据与开放项](./docs/capability-matrix.md#全功能完成判据与开放项)与[独立审计 §6](./docs/research/dnsmasq-integration-audit.md) |
+| R1.1 范围和leaf总账 | 从固定源码的配置字段、CLI/env、实际router、UI调用、内核程序/maps、依赖协议枚举逐项展开；记录未启用、外部集成及新增能力；新增 dnsmasq DHCP/PXE/iPXE/TFTP/relay/ProxyDHCP leaf。**dnsmasq 侧本轮已交两份 leaf 总账**：[DHCP 族配置面 leaf 总账](./docs/research/dnsmasq-dhcp-surface.md)（76 个长选项/14 族，含地址池、监听面、静态登记、option 三档、tag 体系、启动协调、纯 BOOTP、租约与事件、LEASEQUERY、relay/代理、DHCPv6/RA、TFTP、日志运维，每项带源码行号、源码默认、生效期、证据级别与五值取用判据）与[DNS 族与全局/平台配置面 leaf 总账](./docs/research/dnsmasq-dns-surface.md)（119 个长选项：DNS 97 + 全局/平台 22，含监听器与准入、上游与视图规则、本地名与配置 RR、缓存与 TTL、过滤/反投毒/环检测、权威、DNSSEC、EDNS 改写、内核联动、进程模型与诊断面）；两者合计覆盖 `opts[]` 全部 195 个具名长选项，无遗漏无重复归属 | 每个入口/分支映射稳定能力ID，明确默认、验证错误、适用模式和未决项。**闭合方式（dnsmasq 部分）**：①三方交叉对账见[Landscape × dae × dnsmasq 对账](./docs/research/three-way-reconciliation.md)——12 行对账矩阵（同一可观察行为由谁生产/消费/占资源）、冲突候选三档（源码证实 6／仅假说 4／需现场证据 5，每条写清升级所需证据）、归属判定 12 项（含“为什么不能简单相加”）、差异登记 16 项（兼容差异／有意修正分列），而非只整理现有61行；②**证据入口是仓库内 [harness/dnsmasq](./harness/dnsmasq)**：`build-dnsmasq.sh` 对只读挂载源码树做树外构建（`dhcpv4pxe=123ea6d6…c60cca`，换编译器即变哈希、脚本以 exit 2 拒绝假装通过），`cases/` 下为可复跑用例，README §0 写死证据边界（合成报文≠真实固件、单 netns≠真实二层、哈希绑定工具链），**不依赖任何本地克隆、不把 `/tmp` 脚本当资产**；③四份实验记录把已跑分支从 U 推进到 W：[TFTP 交付](./docs/research/dnsmasq-tftp-experiment.md)（45 用例×3 轮）、[relay/租约/脚本](./docs/research/dnsmasq-relay-lease-experiment.md)（9 用例 492 CHECK×3 轮）、[DHCPv6/RA/DNS 角色](./docs/research/dnsmasq-v6-ra-dns-experiment.md)（46 用例 233 断言×3 轮），另有两份迁移后的 DHCPv4/PXE 与 DHCPv6 实验记录；④**仍为 U 的必须具名**：真实 PXE/UEFI/iPXE 固件、真实 relay 硬件与二级 relay、真实 NAT、真实客户端接受度、发行版编译配置（DNSSEC/nftset/dbus/conntrack）、`--max-tcp-connections` 真满槽、DNSSEC 全部路径、`netascii`、大文件块号回绕、服务端磁盘读失败、IA_PD、多级 relay 嵌套。四条差异判定中「明确不支持」须写理由并获用户确认（纯 BOOTP 已按此裁定），不得以“参考没有”代替。⑤**交付结论的范围限定（S1 已裁定）**：L-DNS-04（权威服务与 AXFR）与 L-DNS-05（DNSSEC 验证）已由用户裁定**均纳入**替代范围（L-DNS-04 独立运行职能、L-DNS-05 可选运行职能），**范围不确定性已消除**。但两项仍**不计入已覆盖**直到取得运行证据（L-DNS-04 为 S + 部分 W；L-DNS-05 为 S/N/U，无任何运行验证），且**交付结论仍不得写成替代完成**——理由是 dnsmasq 替代功能尚无对应实现与运行验证，而非范围未定；v0.1.0 的其他具名切片不能替代这些 leaf。裁定见[覆盖矩阵 §全功能完成判据与开放项](./docs/capability-matrix.md#全功能完成判据与开放项)与[独立审计 §6](./docs/research/dnsmasq-integration-audit.md) |
 | R1.2 理由和产品选择 | 各重要行为的目的、规范/更新、作者证据或假说、备选方案、默认及可配置策略 | 对ipv4only等案例分别说明标准服务、策略效果、迁移兼容；未知动机不杜撰，有争议的公开行为不得交实现者临时决定 |
 | R1.3 完整用例与装配 | 普通无CA网关、DNS视图/策略、透明回程、订阅选出口、反向TLS服务、可选检查、HTTP账号路由、非HTTP处理、自动化和诊断的端到端图 | 跟踪输入→领域转换→副作用→可见结果；每条正常流程配取消/失败/重启/恢复，说明不可逆点及其owner |
 | R1.4 模型与interface收束 | 更新模型关系、词汇、各module输入输出/所有权/错误/预算/版本；配置与数据的生产者、消费者、存储位置及唯一写入者；按[热重组合同](./docs/runtime-composition.md)为每个已交付module/能力补齐稳定ID、依赖/反向依赖、资源claim及同进程启停路径；补齐 MCP adapter、Agent 委托/grant、应用工坊、runbook、受控实验与证据失效合同 | 网络flow组、DNS视图、接口前缀、应用身份分别成立；核对缓存/复用、跨模型重试、在途换代、资源退休和foreign资源恢复；TaskId/RunId 不成为全局身份，MCP 通知不替代领域 receipt；restart/import_on_boot 不是能力热开关的退出路径 |
@@ -84,7 +94,7 @@ flowchart TD
 
 第三条 Rust/Aya `bpf_timer` callback/cancel primitive 探针已在真实 KVM 中通过：未初始化零增量、arm 边沿、callback 自续期周期增长、cancel 冻结及 detach 后计数不变；当前证据为 run-id `timer-step5-final-kvm-1`，见[真实 KVM 实测报告](./docs/research/r2-bpf-timer-run.md)与[四模型独立复审记录](./docs/research/r2-bpf-timer-review-record.md)。**四模型已最终批准 `timer-step5-final-kvm-1` 候选；R2 仍未完成。** 该 primitive 结果不证明生产周期刷新一致性、配置 reload 交互、多 timer 调度抖动或其他生命周期语义。
 
-三条探针的结果**不等于 G0–G2 全量 gate 通过，更不等于 R2 整体完成**：当前对象没有 CO-RE relocation，未证明跨内核版本可移植性；其他 TC 挂载点、并发、loop/tailcall、至少两种 BTF 布局，以及 R2 其他并行分支仍在后续范围内。固定复跑入口为 `make probe-verify`、`make map-probe-verify` 与 `make timer-probe-verify`；`make verify` 仅覆盖通用基座四类检查，`make verify-all` 或 `scripts/verify-all.sh` 才同时包含通用基座与三条 Rust 探针。
+三条探针的结果**不等于 G0–G2 全量 gate 通过，更不等于 R2 整体完成**：当前对象没有 CO-RE relocation，未证明跨内核版本可移植性；其他 TC 挂载点、并发、loop/tailcall、至少两种 BTF 布局，以及 R2 其他并行分支仍在后续范围内。固定复跑入口为 `make probe-verify`、`make map-probe-verify` 与 `make timer-probe-verify`；`make verify` 仅覆盖通用基座四类检查，`make verify-all` 或 `scripts/verify-all.sh` 聚合八个必需前置：`verify`、`version-check`、`probe-verify`、`product-test`、`webui-verify`、`product-vm-verify`、`map-probe-verify` 与 `timer-probe-verify`。生产切片入口为 `make product-test`、`make webui-verify`、`make product-vm-verify`，详见[验证编排 §4](./docs/verification-orchestration.md#4-一键入口与退出语义)。
 
 | 并行分支 | 交付物与关键证据 |
 | --- | --- |
@@ -101,6 +111,8 @@ flowchart TD
 ### R3：网络底座与首条完整运行闭环
 
 **前置。** 相关R2技术gate通过，resource/network/DNS/egress的interface已有可测试adapter。
+
+**当前边界。** v0.1.0 已用三 VM 合成拓扑贯通“网关运行 loimi → 上游 DNS/HTTP fixture → 客户端经管理 API 查询 → 证据与清理”的最小切片；该场景使用静态地址和共享 mcast L2，不覆盖 DHCP、资源 observe/prepare/reconcile、透明代理、出口选择、故障恢复或完整网络底座，因此 R3 仍未完成。
 
 交付资源observe/prepare/reconcile和身份/归属恢复；链路、地址与基础路由；双栈TCP/UDP透明交接、直接/代理路径和回程；独立DNS解析、视图策略/缓存/贡献及网络投影；节点、组、健康、订阅与出口选择。管理配置、认证、状态查询、预算和必要诊断同时贯通，不用固定写死配置代替产品流程。
 
@@ -141,7 +153,7 @@ flowchart TD
 
 在固定硬件/内核/网卡offload/MTU/规则规模/协议比例/观测模式下，比较吞吐、尾延迟、CPU、内存、更新停顿、冷启动及长期资源增长；按R1/R2已锁定的数值预算验收。覆盖持续负载、链路抖动、map/队列满、磁盘失败、进程重启、插件卡住、证书轮换、订阅失效和升级回退。无损、热更新或性能提升仅对真实通过的条件作声明。A-ASSIST-01 在相同条件下补充 Agent 与固定 UI/脚本基线对照、runbook 重启续接、envelope 穿透和实际 canary 影响证据；是否允许 P3 低风险持续自治须独立评估，生产高危动作仍逐次精确授权。
 
-**退出条件。** 第6节最终判据全部满足，独立审查签出可追踪的发布候选；生产部署及发布按届时明确的授权执行。无法取得目标环境或现场材料时，保留对应迁移/平台验收未完成，不用实验室结果替代，也不阻止其他已授权工作继续。
+**退出条件。** 第6节最终判据全部满足，独立审查签出可追踪的发布候选；发布版本按 §2.1 的模型批准、manifest 提交、候选 receipt、`make verify`、八层 `make verify-all`、`make version-check` 与证据索引顺序，从干净提交创建 `vX.Y.Z` annotated tag，并绑定目标环境证据。生产部署及发布按届时明确的授权执行。无法取得目标环境或现场材料时，保留对应迁移/平台验收未完成，不用实验室结果替代，也不阻止其他已授权工作继续。
 
 ## 4. 全部能力的实施归属
 
@@ -152,7 +164,7 @@ flowchart TD
 | 接口、地址与接入 | L-NET-01、L-NET-02、L-WAN-01、L-WAN-02、L-LAN-01、L-LAN-02、L-LAN-03、L-LAN-04、L-LAN-05、L-LAN-06、L-IP6-01、L-WIFI-01 | R3/R4；DHCP 启动、PXE/iPXE、TFTP、relay/ProxyDHCP 与 VLAN/overlay 外部集成范围在 R1 先核定 |
 | 路由、防火墙、NAT与接管 | L-ROUTE-01、L-FW-01、L-NAT-01、L-TPROXY-01、D-CAP-01、D-PATH-01、D-MARK-01、D-RULE-01、D-SNIFF-01 | R3/R4；含内核/用户态一致性、回程及异常包 |
 | 内核资源与更新 | L-BPF-01、D-HOOK-01、D-NS-01、D-OFFLOAD-01、D-RELOAD-01 | R2证据→R3/R4；含默认关闭offload、退休和恢复 |
-| DNS与名称投影 | L-DNS-01、L-DNS-02、L-DNS-03、L-DNS-04、L-DNS-05、L-DNS-06、D-DNS-01、D-DNS-02、D-DNS-03 | R3/R4；含本地名/mDNS、全部运输、标准与显式策略。L-DNS-04（权威/AXFR）与 L-DNS-05（DNSSEC）的**承诺状态已裁定为「纳入」**（2026-11-25，用户确认）：L-DNS-04 为**独立运行职能**，L-DNS-05 为**可选运行职能**（参考实现编译默认关闭，故承诺是「能力可交付」）；两项均为**有承诺待实现的覆盖目标**，但仍**不计入已覆盖**直到取得运行证据（L-DNS-04 目前 S + 部分 W，L-DNS-05 为 S/N/U），且**交付结论不得写成替代完成**——理由是全仓仍处设计研究阶段、Loimi 侧尚无实现与运行验证，而不是范围未定。裁定见[覆盖矩阵 §全功能完成判据与开放项](./docs/capability-matrix.md#全功能完成判据与开放项)与[独立审计 §6](./docs/research/dnsmasq-integration-audit.md)。L-DNS-06（EDNS 改写）默认全关且属隐私/信任边界，验收须含“默认不发”与四项审计问题 |
+| DNS与名称投影 | L-DNS-01、L-DNS-02、L-DNS-03、L-DNS-04、L-DNS-05、L-DNS-06、D-DNS-01、D-DNS-02、D-DNS-03 | R3/R4；含本地名/mDNS、全部运输、标准与显式策略。L-DNS-04（权威/AXFR）与 L-DNS-05（DNSSEC）的**承诺状态已裁定为「纳入」**（2026-11-25，用户确认）：L-DNS-04 为**独立运行职能**，L-DNS-05 为**可选运行职能**（参考实现编译默认关闭，故承诺是「能力可交付」）；两项均为**有承诺待实现的覆盖目标**，但仍**不计入已覆盖**直到取得运行证据（L-DNS-04 目前 S + 部分 W，L-DNS-05 为 S/N/U），且**交付结论不得写成替代完成**——理由是 dnsmasq 替代功能尚无对应实现与运行验证，而不是范围未定；v0.1.0 的其他具名切片不能替代这些 leaf。裁定见[覆盖矩阵 §全功能完成判据与开放项](./docs/capability-matrix.md#全功能完成判据与开放项)与[独立审计 §6](./docs/research/dnsmasq-integration-audit.md)。L-DNS-06（EDNS 改写）默认全关且属隐私/信任边界，验收须含“默认不发”与四项审计问题 |
 | 出口协议与选择 | D-NODE-01、D-TRANS-01、D-SUB-01、D-GROUP-01 | R3/R4；全部协议/transport适用组合与健康、订阅 |
 | 容器、规则数据与动态地址 | L-DOCKER-01、L-GEO-01、L-DDNS-01 | R4；管理操作、任务/取消、数据更新与网络装配 |
 | 证书与反向网关 | L-CERT-01、L-GW-01 | R4；签发/续期/撤销、listener、backend及WebSocket等完整leaf |
@@ -195,4 +207,4 @@ Agent Team共享任务记录owner、写入范围、依赖、输入合同和完�
 7. 全产品在已定条件下达到功能、资源和效率预算，发布材料与已知限制准确，独立审查没有遗留的必修项。
 8. A-ASSIST-01 的 MCP 互操作、委托/授权、敏感内容、三条核心路径、机会地图承诺与 AS-01–AS-21 均在支持环境取得证据；效率有固定基线对照，作者不自签验证，低风险 envelope 未覆盖生产高危动作，人工接管与 unknown 恢复闭合。
 
-当前已形成路线图与设计研究，并开始交付工程/验证基座及三条 R2 真实 KVM primitive 技术探针；R1 尚待按上面的交付物收束，R2–R6 均未通过。下一步继续完成 R1 收束、完成 timer 修复与四模型最终批准，并推进 R2 剩余探针；不能把任一条 primitive 探针通过或首个应用演示当作设计图景、R2 全量 gate 或完整产品已完成的证据。
+当前已形成路线图与设计研究，交付工程/验证基座、三条 R2 真实 KVM primitive 技术探针，以及 v0.1.0 后端/CLI、Leptos WebUI 与三 VM 生产切片；R1 尚待按上面的交付物收束，R2–R6 均未通过。下一步继续完成 R1 收束、推进 R2 剩余探针，并按 R3 条件扩展生产切片；不能把 primitive 探针通过、合成三 VM 场景或首个应用演示当作设计图景、R2 全量 gate 或完整产品已完成的证据。

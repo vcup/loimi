@@ -63,6 +63,22 @@ fn rejects_duplicate_upstreams() {
 }
 
 #[test]
+fn rejects_empty_or_directory_state_path_with_named_error() {
+    let error = Config::parse(&valid().replace("[dns]", "[network]\nstate_path = \"\"\n[dns]"))
+        .unwrap_err();
+    assert_eq!(error.stage(), "config_network_state_path");
+    assert!(error.message().contains("network.state_path"));
+    let dir = tempfile::tempdir().unwrap();
+    let error = Config::parse(&valid().replace(
+        "[dns]",
+        &format!("[network]\nstate_path = {:?}\n[dns]", dir.path()),
+    ))
+    .unwrap_err();
+    assert_eq!(error.stage(), "config_network_state_path");
+    assert!(error.message().contains(&dir.path().display().to_string()));
+}
+
+#[test]
 fn load_reads_file_and_reports_io_errors() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("loimi.toml");

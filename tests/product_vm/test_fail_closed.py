@@ -93,14 +93,37 @@ class IdentityTests(unittest.TestCase):
                 self.assertEqual(libvirt.calls, [])
                 self.assertTrue(self.receipt_path.exists())
 
-    def test_down_deletes_matching_complete_receipt(self):
+    def test_down_dry_run_plans_deletion_without_mutation(self):
+        # product-vm-test must never exercise the mutating down branch: a unit
+        # test that destroys/undefines a domain is a hypervisor-side-effect
+        # hazard. Dry-run still validates identity, then plans without mutating.
         value = receipt()
         self.write_receipt(value)
         libvirt = FakeLibvirt([self.name], {self.name: value["domain_uuid"]})
-        orchestrator.down(self.arguments, libvirt, {})
-        self.assertIn(("destroy", self.name), libvirt.calls)
-        self.assertIn(("undefine", self.name), libvirt.calls)
-        self.assertFalse(self.receipt_path.exists())
+        self.arguments.dry_run = True
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            orchestrator.down(self.arguments, libvirt, {})
+        # Regression guard: a revert to dry_run=False makes libvirt.calls
+        # non-empty and removes the receipt, failing these assertions.
+        self.assertEqual(libvirt.calls, [])
+        self.assertTrue(self.receipt_path.exists())
+        self.assertIn('"status": "planned"', buffer.getvalue())
+        self.assertIn('"action": "down"', buffer.getvalue())
+
+    def test_down_dry_run_never_spawns_real_virsh(self):
+        # The only down path a unit test may reach is dry-run. Use the real
+        # Libvirt backend (dry-run) and patch its process spawn: any code path
+        # that reaches a real virsh process fails this test.
+        value = receipt()
+        self.write_receipt(value)
+        libvirt = orchestrator.Libvirt("qemu:///session", dry_run=True)
+        self.arguments.dry_run = True
+        with mock.patch.object(orchestrator.subprocess, "Popen") as popen, \
+                contextlib.redirect_stdout(io.StringIO()):
+            orchestrator.down(self.arguments, libvirt, {})
+        popen.assert_not_called()
+        self.assertTrue(self.receipt_path.exists())
 
     def test_down_rejects_malformed_uuid_and_wrong_live_uuid(self):
         for receipt_uuid, live_uuid in (("not-a-uuid", str(uuid.uuid4())),
@@ -118,7 +141,7 @@ class IdentityTests(unittest.TestCase):
     def test_up_later_adopt_refusal_rolls_back_and_removes_new_receipts(self):
         arguments = SimpleNamespace(
             prefix="loimi-product", uri="qemu:///session", state_dir=self.state,
-            serial_dir=self.state, dry_run=False, mcast_port=4242,
+            serial_dir=self.state, dry_run=False, mcast_port=4242, lan_mcast_port=4243,
             kernel=self.state / "kernel", initramfs=[self.state / "gateway",
                                                      self.state / "client",
                                                      self.state / "upstream"])
@@ -137,7 +160,7 @@ class IdentityTests(unittest.TestCase):
         self.write_receipt(existing)
         arguments = SimpleNamespace(
             prefix="loimi-product", uri="qemu:///session", state_dir=self.state,
-            serial_dir=self.state, dry_run=False, mcast_port=4242,
+            serial_dir=self.state, dry_run=False, mcast_port=4242, lan_mcast_port=4243,
             kernel=self.state / "kernel", initramfs=[self.state / "gateway",
                                                      self.state / "client",
                                                      self.state / "upstream"])

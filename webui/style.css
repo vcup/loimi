@@ -69,6 +69,8 @@
   .notice.info { border-color: var(--semantic-color-status-info-fg); }
   .placeholder { background: var(--semantic-color-surface-inset); color: var(--semantic-color-text-secondary); padding: var(--semantic-space-card); border-radius: var(--component-card-radius); margin-block-end: var(--semantic-space-section); }
   .field-error { color: var(--semantic-color-status-danger-fg); font-weight: var(--primitive-font-weight-h2); }
+   .stale-mark { color: var(--semantic-color-status-warn-fg); font-weight: var(--primitive-font-weight-h2); }
+   .write-status:focus { outline: var(--semantic-focus-width) solid var(--semantic-color-focus-ring); outline-offset: var(--semantic-focus-offset); }
   .tabbar { display: flex; border-block-end: var(--primitive-dimension-border-1) solid var(--semantic-color-line-subtle); }
   .table-scroll { overflow: auto; max-width: 100%; background: var(--semantic-color-surface-card); }
   table { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--semantic-color-surface-card); }
@@ -115,6 +117,48 @@
   .evidence-field { display: grid; grid-template-columns: minmax(var(--primitive-dimension-space-40), 1fr) 2fr; gap: var(--primitive-dimension-space-12); border-block-start: var(--primitive-dimension-border-1) solid var(--semantic-color-line-subtle); padding-block: var(--primitive-dimension-space-12); }
   .evidence-field dd { margin: 0; overflow-wrap: anywhere; }
   footer { padding: var(--semantic-space-stack) var(--semantic-space-page); color: var(--semantic-color-text-tertiary); font-size: var(--primitive-font-size-meta); }
+  /* v0.2.0 write path: tokens only, no new colour or size. */
+  .button.primary { background: var(--component-button-primary-bg); color: var(--component-button-primary-text); border: var(--primitive-dimension-border-1) solid var(--component-button-primary-bg); }
+  .button.primary:hover:not(:disabled) { background: var(--semantic-color-accent-default); }
+  .card h4, .card h5, .plan-panel h4, .plan-panel h5 { font: var(--semantic-typography-body); font-weight: var(--primitive-font-weight-h2); margin-block-end: var(--primitive-dimension-space-4); }
+  .presented { display: inline-flex; align-items: center; gap: var(--primitive-dimension-space-8); }
+  /* Status shapes. The class is the shape; the word next to it is the meaning. */
+  .status-mark.mark-progress, .status-mark.mark-running { border-color: var(--semantic-color-accent-default); border-width: var(--primitive-dimension-border-2); }
+  .status-mark.mark-confirmed, .status-mark.mark-completed { background: var(--semantic-color-text-secondary); border-color: var(--semantic-color-text-secondary); }
+  .status-mark.mark-failed, .status-mark.mark-recovery, .status-mark.mark-rejected { background: var(--semantic-color-status-danger-fg); border-color: var(--semantic-color-status-danger-fg); border-radius: var(--primitive-dimension-radius-0); }
+  .status-mark.mark-unknown, .status-mark.mark-foreign { border-radius: var(--primitive-dimension-radius-0); border-style: dashed; border-width: var(--primitive-dimension-border-2); border-color: var(--semantic-color-text-secondary); }
+  .status-mark.mark-not-started { border-style: dotted; }
+  .status-mark.mark-not-applicable, .status-mark.mark-missing { display: none; }
+  /* The slot keeps its height once a submit has failed, so validating a field on
+     blur cannot move the buttons under the pointer before the click lands. */
+  .error-summary-slot { height: calc(2 * var(--primitive-font-lineHeight-body) * var(--primitive-font-size-body) + 2 * var(--primitive-dimension-space-12)); overflow: auto; border-inline-start: var(--component-notice-bar-width) solid var(--semantic-color-status-danger-fg); padding: var(--primitive-dimension-space-12) var(--primitive-dimension-space-16); margin-block-end: var(--semantic-space-stack); }
+  .error-summary-slot.empty { visibility: hidden; }
+  .error-summary-slot ul { margin: 0; padding-inline-start: var(--primitive-dimension-space-20); }
+  /* Two lines are reserved for a field message: a blur-time validation must not
+     move the buttons before the click lands. */
+  .form-field .field-error { min-height: calc(2 * var(--primitive-font-lineHeight-body) * var(--primitive-font-size-body)); }
+  .form-field { margin-block-end: var(--semantic-space-stack); }
+  .form-field label, .form-field legend, .dialog label { display: block; color: var(--semantic-color-text-secondary); margin-block-end: var(--primitive-dimension-space-4); }
+  .form-field input[type="text"], .form-field select { width: 100%; }
+  .form-field input[aria-invalid="true"], .form-field select[aria-invalid="true"] { border-color: var(--semantic-color-status-danger-fg); }
+  .action-group { display: flex; flex-wrap: wrap; gap: var(--primitive-dimension-space-8); }
+  .action-group button { min-height: var(--semantic-target-touch); min-width: var(--semantic-target-touch); padding: var(--primitive-dimension-space-8) var(--primitive-dimension-space-12); background: var(--semantic-color-surface-inset); border: var(--primitive-dimension-border-1) solid var(--semantic-color-line-strong); border-radius: var(--component-button-radius); }
+  .action-group button[aria-checked="true"] { border-color: var(--semantic-color-accent-default); box-shadow: inset 0 calc(-1 * var(--primitive-dimension-border-2)) var(--semantic-color-accent-default); }
+  .action-unavailable { display: flex; flex-direction: column; padding: var(--primitive-dimension-space-8) var(--primitive-dimension-space-12); color: var(--semantic-color-text-secondary); }
+  .action-row { display: flex; flex-wrap: wrap; gap: var(--primitive-dimension-space-12); margin-block: var(--semantic-space-stack); }
+  .blocker-reason { color: var(--semantic-color-text-secondary); }
+  .blocker-list { margin: 0; padding-inline-start: var(--primitive-dimension-space-20); }
+  .plan-panel { background: var(--semantic-color-surface-inset); border-radius: var(--primitive-dimension-radius-10); padding: var(--primitive-dimension-space-24); margin-block: var(--semantic-space-stack); }
+  .step-list { padding-inline-start: var(--primitive-dimension-space-20); }
+  .step-list li { padding-block: var(--primitive-dimension-space-4); }
+  .irreversible-mark { font-weight: var(--primitive-font-weight-h2); margin-inline-start: var(--primitive-dimension-space-8); }
+  .recovery-actions { list-style: none; margin: 0; padding: 0; }
+  .cli { display: block; overflow-wrap: anywhere; padding: var(--primitive-dimension-space-8); background: var(--semantic-color-surface-inset); border-radius: var(--primitive-dimension-radius-6); }
+  /* No scrim token exists: the background is inert and the 1px strong line is the boundary. */
+  .dialog { position: fixed; inset-block-start: var(--primitive-dimension-space-40); inset-inline: 0; margin-inline: auto; width: min(var(--primitive-dimension-page-width-responsive), 100%); max-height: calc(100% - 2 * var(--primitive-dimension-space-40)); overflow: auto; z-index: var(--primitive-number-z-drawer); background: var(--semantic-color-surface-card); border: var(--primitive-dimension-border-1) solid var(--semantic-color-line-strong); border-radius: var(--primitive-dimension-radius-10); padding: var(--primitive-dimension-space-24); }
+  .dialog-actions { display: flex; gap: var(--primitive-dimension-space-12); margin-block-start: var(--semantic-space-stack); }
+  .confirm-ack { display: flex; align-items: center; gap: var(--primitive-dimension-space-8); min-height: var(--semantic-target-touch); }
+  .confirm-ack input { min-height: var(--semantic-target-min); min-width: var(--semantic-target-min); }
 }
 
 @layer responsive {

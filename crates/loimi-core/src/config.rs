@@ -10,6 +10,28 @@ pub struct Config {
     pub version: u32,
     pub management: ManagementConfig,
     pub dns: DnsConfig,
+    #[serde(default)]
+    pub network: NetworkConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkConfig {
+    /// Durable desired-state and operation ledger file (not a directory).
+    #[serde(default = "default_state_path")]
+    pub state_path: std::path::PathBuf,
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            state_path: default_state_path(),
+        }
+    }
+}
+
+fn default_state_path() -> std::path::PathBuf {
+    "loimi-state.toml".into()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +77,21 @@ impl Config {
                 format!(
                     "unsupported config version {}; expected {}",
                     self.version, SUPPORTED_CONFIG_VERSION
+                ),
+            ));
+        }
+        if self.network.state_path.as_os_str().is_empty() {
+            return Err(Error::new(
+                "config_network_state_path",
+                "network.state_path must not be empty",
+            ));
+        }
+        if self.network.state_path.is_dir() {
+            return Err(Error::new(
+                "config_network_state_path",
+                format!(
+                    "network.state_path must name a file, not a directory: {}",
+                    self.network.state_path.display()
                 ),
             ));
         }

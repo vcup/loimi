@@ -8,11 +8,11 @@
 
 **网关基础功能不要求设备安装 CA。** “信赖网络”是在指定范围内信任 CA 的客户端关系视图，不是全局设备类型；同设备不同应用也可能不同。依赖相应 TLS 明文的功能按终结条件启用；其他协议的高级能力不因此受限，无需拓扑分离。
 
-**v0.1.0 已从工程/验证基座进入首个生产垂直切片，但完整产品仍在分阶段实施中。** `loimi-core`/`loimi` 已提供配置校验、网络接口观察、DNS 解析、状态 API 与 `serve`/`status` CLI；Leptos CSR WebUI 已实现管理凭据、概览、接口与链路、DNS 解析界面；gateway/client/upstream 三 VM 场景已在真实 libvirt/KVM 环境贯通。范围、证据与已知限制见 [v0.1.0 发布记录](./docs/product/v0.1.0-release-record.md)。该切片不表示完整网络数据面、参考功能、插件或 R1–R6 已经完成。
+**v0.2.0 在 v0.1.0 只读切片上交付网络写入闭环，但完整产品仍在分阶段实施中。** `loimi-core`/`loimi` 现提供接口配置四面、desired CAS 持久化、`plan`/`apply`、独立 operation 账本、readback、补偿与显式 `reconcile`；Leptos CSR WebUI 增加接口配置抽屉和 operation 详情，覆盖 admin up/down、IPv4 add/replace、自锁拒绝、冲突与未知结果重查。双 NIC gateway/client/upstream 场景已在真实 KVM 中贯通 LAN 地址配置、连通、CAS 拒绝、进程重启恢复与清理。范围、证据与已知限制见 [v0.2.0 发布记录](./docs/product/v0.2.0-release-record.md)和[双 NIC 实测报告](./docs/research/v0.2.0-multi-vm.md)。该切片不表示完整网络数据面、参考功能、插件或 R1–R6 已经完成。
 
 ## 版本与发布合同
 
-当前工程版本为 [`VERSION`](./VERSION) 中的 **0.1.0**，变更加[变更日志](./CHANGELOG.md)管理。版本遵循 SemVer；`v0.x` 表示工程迭代版本，用于标识源码、生产切片、探针与验证证据的快照，不承诺稳定 API、配置格式或数据迁移兼容，也不表示完整产品验收。当前公开合同为配置 `version=1`、API/观测响应 `schema_version=1`、健康检查携带包版本与 `source_revision`；CLI 失败输出具名 `stage` 的结构化错误。**`v1.0.0` 只有在路线图 R1–R6 与最终完成判据全部满足、完整设计功能真实兑现并取得发布证据后才能发布**；达到某个探针、生产切片或内部演示节点不得提前升级主版本。
+当前工程版本为 [`VERSION`](./VERSION) 中的 **0.2.0**，变更加[变更日志](./CHANGELOG.md)管理。版本遵循 SemVer；`v0.x` 表示工程迭代版本，用于标识源码、生产切片、探针与验证证据的快照，不承诺稳定 API、配置格式或数据迁移兼容，也不表示完整产品验收。当前公开合同为配置 `version=1`、API/观测响应 `schema_version=1`、健康检查携带包版本与 `source_revision`；CLI 失败输出具名 `stage` 的结构化错误。**`v1.0.0` 只有在路线图 R1–R6 与最终完成判据全部满足、完整设计功能真实兑现并取得发布证据后才能发布**；达到某个探针、生产切片或内部演示节点不得提前升级主版本。
 
 ```bash
 make version-show                 # 读取 VERSION
@@ -20,12 +20,15 @@ make version-check                # 校验 VERSION、生产/probes Cargo workspa
 make version-bump VERSION_BUMP=patch  # 默认同步 VERSION/CHANGELOG/Cargo workspace/lock，并自动复检
 ```
 
-每次发布使用 `vX.Y.Z` 格式的 **annotated tag**，指向通过版本检查、完整验证和独立审查的干净发布提交。v0.1.0 的固定顺序为：**Flash + MiniMax + Step-5 三模型对同一候选 `approved` 且零 blocker → 提交 approved manifest → `make review-candidate` → `make verify` → `make verify-all` → `make version-check` → 证据索引齐全后打 tag**。V4 Pro 为非必需专项模型，仅显式增派时纳入门槛。tag 必须绑定变更日志、完整证据索引、产物来源与已知限制；dirty 工作树、缺少真实 VM 证据、未关闭 blocker 或未批准审查均阻止打 tag。详细门槛见[验证编排 §5.2](./docs/verification-orchestration.md#52-发布版本与证据门槛)。
+每次发布使用 `vX.Y.Z` 格式的 **annotated tag**，指向通过版本检查、完整验证和独立审查的干净发布提交。v0.2.0 的固定顺序为：**当次必需模型对同一候选 `approved` 且零 blocker → 提交 approved manifest → `make review-candidate` → `make verify` → `make verify-all` → `make version-check` → 证据索引齐全后打 tag**。当前必需复审只有 **`deepseek-official/deepseek-flash`**：同一 Flash 以三个**独立上下文 + 异构 prompt**分别承担集成/证据、WebUI/无障碍、Rust/API/形式化视角（锚点 `v020-flash`、`v020-webui`、`v020-rust`，均待返回），manifest 中唯一的 Flash 记录汇总三视角结论；MiniMax-M4、Step-5 与 V4 Pro 不是发布必需模型，仅在显式修订配置后按风险增派。tag 必须绑定变更日志、完整证据索引、产物来源与已知限制；dirty 工作树、缺少真实 VM 证据、未关闭 blocker 或未批准审查均阻止打 tag。详细门槛见[验证编排 §5.2](./docs/verification-orchestration.md#52-发布版本与证据门槛)。
 
 ## 设计评审入口
 
 - [完整交付路线图](./ROADMAP.md)：当前成熟度、先完善整个设计图景，再推进技术验证、全功能实现及迁移发布的依赖与退出条件。
-- [v0.1.0 发布记录](./docs/product/v0.1.0-release-record.md)：首个生产切片范围、版本/API 合同、验证证据、已知限制与独立审查状态。
+- [v0.2.0 发布记录](./docs/product/v0.2.0-release-record.md)：网络写入切片范围、版本/API 合同、验证证据、已知限制与独立审查状态。
+- [v0.2.0 WebUI 设计](./docs/product/v0.2.0-webui-design.md)：写入口、operation 呈现与后端最终字段合同；§1.4/§16 已回写实现边界。
+- [v0.2.0 复审记录](./docs/research/v0.2.0-review-record.md)：历史首轮/二复审/三复审与各轮修复映射，以及当前 Flash 三视角锚点的 pending 状态。
+- [v0.1.0 发布记录](./docs/product/v0.1.0-release-record.md)：此前只读生产切片的历史范围与证据。
 - [设计演进日志](./docs/design-evolution.md)：不记录日期时间，按推进顺序回溯问题、证据、修正及方法反思。
 - [文档审计记录](./docs/documentation-audit.md)：逐份覆盖、实质修正、需求到验收的对照及尚未闭合的证据。
 - [模型关系与取舍](./docs/model-map.md)：模型所有者、关联基数、跨模型合同、生命周期与设计纠正。
@@ -61,6 +64,8 @@ make verify-all             # 以上八个必需前置聚合
 ```
 
 `make verify` **不包含** 生产切片、WebUI、三 VM 或 Rust 探针检查；需要完整覆盖时必须运行 `make verify-all` 或 `scripts/verify-all.sh`。`verify-all` 的八个前置按 Makefile 声明顺序为 `verify`、`version-check`、`probe-verify`、`product-test`、`webui-verify`、`product-vm-verify`、`map-probe-verify` 与 `timer-probe-verify`；任一前置失败都会使整体非零，不能用另一层通过代替。WebUI 真实浏览器验收使用合同形状的 fixture API，不等于生产后端联调；三 VM 场景也不等于完整网络底座。浏览器层要求 `WEBUI_PYTHON` 指定的解释器安装 Selenium 4、所选浏览器 binary 与匹配 driver；可用可选 `make webui-browser-env` 创建 `tests/webui/.venv` 后复现，详见[验证编排 §4.2](./docs/verification-orchestration.md#42-leptos-csr-webui)。入口合同见[验证编排 §4](./docs/verification-orchestration.md#4-一键入口与退出语义)。
+
+v0.2.0 写路径的固定顺序是 **读取 config revision → 无持久化副作用的 plan → 绑定 plan/revision/idempotency key 的 apply → 查询 operation → readback**。`applied` 只能由 owner 在 readback 命中后确认；`persisted`、`applied`、`actual` 三列不得合并为单一成功布尔。提交超时、不可达或 5xx 按结果未知处理，只允许按原幂等 key 重查，不自动重发。当前后端已提供按 key 查询，但不提供 operation 列表或取消。
 
 技术探针隔离在 [`probes/`](./probes/Cargo.toml) 独立 workspace 与 lockfile 中，使用 `target/probes/`；它们不进入生产 workspace、生产 `Cargo.lock` 或发布依赖。
 

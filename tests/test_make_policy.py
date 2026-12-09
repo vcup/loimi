@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,68 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Budget contract shared by mk/common.mk (inner guest wait), mk/vm.mk (the value
+# actually handed to the VM helper) and config/verification.json (outer limit).
+# tools/libvirt_vm.py reserves a 180s cleanup grace after the guest wait and
+# tools/verify.py allows 180s of SIGTERM grace before escalating to SIGKILL, so
+# the outer limit must cover the guest run, the graceful cleanup and the
+# initramfs build that precede it.  See docs/verification-orchestration.md §3.
+INNER_GUEST_FLOOR_SECONDS = 1200
+CLEANUP_GRACE_SECONDS = 180
+OUTER_ESCALATION_GRACE_SECONDS = 180
+INITRAMFS_BUILD_ALLOWANCE_SECONDS = 60
+OUTER_FLOOR_SECONDS = {"static": 900, "formal": 900, "build": 120}
+
+
+def budget_violations(checks, inner_seconds):
+    """Return named violations of the inner/outer VM timeout budget.
+
+    The inner wait must cover the guest stages (static + formal + build) and the
+    outer limit must let that wait expire and its cleanup finish before the
+    orchestrator starts killing process groups.  An outer limit at or below the
+    inner wait turns a slow guest into an unobservable kill instead of a named
+    timeout with preserved evidence, which is exactly how N-1 failed.
+    """
+    violations = []
+    vm_outer = checks.get("vm", {}).get("timeout_seconds")
+    required = (inner_seconds + CLEANUP_GRACE_SECONDS + OUTER_ESCALATION_GRACE_SECONDS
+                + INITRAMFS_BUILD_ALLOWANCE_SECONDS)
+    if not isinstance(vm_outer, (int, float)) or isinstance(vm_outer, bool):
+        violations.append("checks.vm.timeout_seconds must be a number")
+    elif vm_outer < required:
+        violations.append(
+            f"checks.vm.timeout_seconds={vm_outer} must be >= {required} "
+            f"(inner {inner_seconds}s + cleanup {CLEANUP_GRACE_SECONDS}s "
+            f"+ escalation {OUTER_ESCALATION_GRACE_SECONDS}s "
+            f"+ initramfs {INITRAMFS_BUILD_ALLOWANCE_SECONDS}s)")
+    if inner_seconds < INNER_GUEST_FLOOR_SECONDS:
+        violations.append(
+            f"inner VERIFY_TIMEOUT={inner_seconds} must be >= {INNER_GUEST_FLOOR_SECONDS}s "
+            "for the guest static+formal+build stages")
+    for kind, floor in OUTER_FLOOR_SECONDS.items():
+        value = checks.get(kind, {}).get("timeout_seconds")
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            violations.append(f"checks.{kind}.timeout_seconds must be a number")
+        elif value < floor:
+            violations.append(f"checks.{kind}.timeout_seconds={value} must be >= {floor}s")
+    return violations
+
+
+def makefile_inner_timeout(root=ROOT):
+    """Inner guest wait as the Makefile actually hands it to the VM helper."""
+    result = subprocess.run(
+        ["make", "-n", "verify-vm", "VERIFY_VM_BOOT=kernel",
+         "VERIFY_VM_KERNEL=/boot/vmlinuz", f"VERIFY_VM_INITRAMFS=/boot/initramfs.img",
+         "VERIFY_VM_SERIAL_LOG=/tmp/loimi-budget-serial.log"],
+        cwd=root, env=isolated_env(), text=True, capture_output=True, check=False,
+    )
+    if result.returncode != 0:
+        raise AssertionError(result.stderr + result.stdout)
+    matches = re.findall(r'--timeout-seconds "?(\d+)"?', result.stdout)
+    if not matches:
+        raise AssertionError("verify-vm does not pass --timeout-seconds: " + result.stdout)
+    return int(matches[-1])
 
 
 def isolated_env(env=None):
@@ -259,6 +322,56 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertLess(result.stdout.index("check_policy.py"), result.stdout.index("verify.py plan"))
         self.assertLess(result.stdout.index("verify.py plan"), result.stdout.index("verify.py run"))
+
+    def test_vm_inner_guest_wait_covers_all_three_guest_stages(self):
+        inner = makefile_inner_timeout()
+        self.assertGreaterEqual(
+            inner, INNER_GUEST_FLOOR_SECONDS,
+            f"guest runs static+formal+build, so VERIFY_TIMEOUT={inner} "
+            f"cannot be below {INNER_GUEST_FLOOR_SECONDS}s")
+
+    def test_outer_production_budget_covers_inner_wait_and_cleanup(self):
+        document = json.loads((ROOT / "config" / "verification.json").read_text(encoding="utf-8"))
+        violations = budget_violations(document["checks"], makefile_inner_timeout())
+        self.assertEqual(violations, [], "; ".join(violations))
+
+    def test_outer_vm_budget_is_strictly_larger_than_inner_wait(self):
+        document = json.loads((ROOT / "config" / "verification.json").read_text(encoding="utf-8"))
+        inner = makefile_inner_timeout()
+        outer = document["checks"]["vm"]["timeout_seconds"]
+        self.assertGreater(outer, inner,
+                           f"outer vm timeout {outer}s must exceed the inner wait {inner}s")
+        self.assertGreaterEqual(outer - inner, CLEANUP_GRACE_SECONDS,
+                                "the outer limit must leave room for the 180s cleanup grace")
+
+    def test_budget_contract_rejects_regressions(self):
+        document = json.loads((ROOT / "config" / "verification.json").read_text(encoding="utf-8"))
+        inner = makefile_inner_timeout()
+
+        def mutated(kind, value):
+            clone = json.loads(json.dumps(document["checks"]))
+            clone[kind]["timeout_seconds"] = value
+            return clone
+
+        cases = {
+            "outer below inner plus cleanup": (mutated("vm", inner + 60), inner,
+                                               "checks.vm.timeout_seconds"),
+            "outer equal to inner": (mutated("vm", inner), inner, "checks.vm.timeout_seconds"),
+            "inner shortened": (document["checks"], 600, "inner VERIFY_TIMEOUT=600"),
+            "static budget weakened": (mutated("static", 120), inner, "checks.static.timeout_seconds"),
+            "formal budget weakened": (mutated("formal", 120), inner, "checks.formal.timeout_seconds"),
+            "build budget weakened": (mutated("build", 10), inner, "checks.build.timeout_seconds"),
+        }
+        for label, (checks, inner_seconds, expected) in cases.items():
+            with self.subTest(label):
+                violations = budget_violations(checks, inner_seconds)
+                self.assertTrue(any(expected in item for item in violations),
+                                f"{label}: expected {expected!r} in {violations}")
+
+    def test_help_documents_the_inner_wait_knob(self):
+        result = self.make("help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("VERIFY_TIMEOUT", result.stdout)
 
 
 if __name__ == "__main__":

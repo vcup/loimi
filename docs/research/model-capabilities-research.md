@@ -10,6 +10,8 @@
 
 **范围声明**：本文只写调研文档。不修改代码、配置、manifest，不签署任何批准。文中的"官方自报"一律指厂商自己发布的数字，**不因多家厂商都自报就变成可比**；第 8 节专门说明为什么不能跨模型直接横比。
 
+**当前政策说明（2026-12-10，task-131 起）**：本轮的发布必需复审已收敛为只有 `deepseek-official/deepseek-flash`，由同一 Flash 以三个独立上下文 + 异构 prompt 承担集成/证据、WebUI/无障碍、Rust/API/形式化视角。下文所有关于满分四模型分工的结论（尤其"结论摘要"第 9 条与 §8）是**调研当时的历史判断**，保留原文不改写；当前政策与历史判断的差异见 [model-routing](./model-routing.md) 与 [v0.2.0 复审记录 §11](./v0.2.0-review-record.md#11-v020-三视角审查锚点)。MiniMax-M4、Step-5 与 V4 Pro 的能力事实仍然有效，只是不再是发布必需模型。
+
 ---
 
 ## 结论摘要
@@ -26,7 +28,7 @@
 6. **四个模型的 1M 上下文都是官方自报能力，只有 DeepSeek 公布了 1M 场景的质量数字。** V4-Pro-Max 自报 MRCR 1M 83.5、CorpusQA 1M 62.0；V4-Flash-Max 78.7 / 60.5 [官方模型卡](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash)。MiniMax 与 Step 5 本轮**找不到**同类的 1M 长上下文质量分数 → `[NV]`。
 7. **第三方综合智力榜（Artificial Analysis，同一 Index v5.0.2）排序为 M4 47 > Step 5 40 > V4.1-Flash-1017 32 > V4-Pro-0813 23**，但**每任务成本与耗时同时是 M4 最高**（$1.74 / 19.6 分钟），V4.1-Flash 最低（$0.60 / 11.3 分钟）[第三方](https://artificialanalysis.ai/models/minimax-m4)、[第三方](https://artificialanalysis.ai/models/step-5)、[第三方](https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017)、[第三方](https://artificialanalysis.ai/models/deepseek-v4-pro)。"更聪明"与"更适合当复审"不是同一件事。
 8. **LMArena Agent 榜里 M4 的编码/工作子项靠前，但 bash 可靠性与工具效率子项落后。** M4：agent overall 1194.2（#17）、code 子项 1240.3（#12）、work 1205.7（#16），但 bash 可靠性 −0.0601（#60）、tool efficiency 1044.0（#60）；per-task p50 成本 $0.72、输出 80k tokens [第三方原始数据集](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset)（快照 2026-12-04）。对"审 shell/清理/失败路径"这类任务，这是**反向**信号。
-9. **本项目的默认必需复审集（Flash + MiniMax + Step-5）与第三方数据一致的部分是**：Flash 便宜且编码/agent 中游偏上，适合做高频集成与证据链主审；MiniMax 适合用户可见面与整合面；Step-5 适合复杂 Rust/API 与状态机。**不一致的部分**是：V4-Pro 在第三方数据上已明显落后于 V4.1-Flash，把它当"最强因果复核"缺乏外部支持，只应保留为本会话观察到的那条具体经验（多 VM 标记归属、receipt 身份、清理范围），而不是一般化的能力假设。
+9. **本项目的默认必需复审集（Flash + MiniMax + Step-5）与第三方数据一致的部分是**：Flash 便宜且编码/agent 中游偏上，适合做高频集成与证据链主审；MiniMax 适合用户可见面与整合面；Step-5 适合复杂 Rust/API 与状态机。**不一致的部分**是：V4-Pro 在第三方数据上已明显落后于 V4.1-Flash，把它当"最强因果复核"缺乏外部支持，只应保留为本会话观察到的那条具体经验（多 VM 标记归属、receipt 身份、清理范围），而不是一般化的能力假设。（此处"默认必需复审集"是本轮调研时的判断；该集合已于 2026-12-10 由 task-131 收敛为仅 Flash 三视角，历史判断保留不改写。）
 
 ---
 

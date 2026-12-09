@@ -33,6 +33,11 @@ def check_workspace_release(root, prefix, version, errors):
     cargo_version = manifest["package"]["version"]
     if cargo_version != version:
         errors.append(f"{prefix}Cargo.toml: workspace.package.version is {cargo_version}, expected {version}")
+    for name, dependency_version in local_path_dependency_versions(manifest).items():
+        if dependency_version != f"={version}":
+            errors.append(
+                f"{prefix}Cargo.toml: workspace.dependencies.{name}.version is "
+                f"{dependency_version}, expected ={version}")
     lock = tomllib.loads((base / "Cargo.lock").read_text(encoding="utf-8"))
     locked = {item["name"]: item.get("version") for item in lock.get("package", [])}
     for member in manifest.get("members", []):
@@ -74,6 +79,28 @@ def next_version(version, part):
     raise ValueError(f"unknown bump part: {part}")
 
 
+def local_path_dependency_versions(workspace):
+    return {
+        name: dependency["version"]
+        for name, dependency in workspace.get("dependencies", {}).items()
+        if isinstance(dependency, dict) and "path" in dependency and "version" in dependency
+    }
+
+
+def update_local_path_dependency_versions(section, names, version):
+    for name in names:
+        key = rf'(?:{re.escape(name)}|"{re.escape(name)}"|\'{re.escape(name)}\')'
+        pattern = re.compile(
+            rf'(?ms)^(?P<prefix>[ \t]*{key}[ \t]*=[ \t]*\{{.*?\bversion[ \t]*=[ \t]*)'
+            r'(?P<quote>["\'])[^"\']*(?P=quote)')
+        section, count = pattern.subn(
+            lambda match: f"{match.group('prefix')}{match.group('quote')}={version}{match.group('quote')}",
+            section, count=1)
+        if count != 1:
+            raise ValueError(f"failed to update workspace.dependencies.{name}.version")
+    return section
+
+
 def workspace_package_names(root, workspace):
     names = set()
     for member in workspace.get("members", []):
@@ -106,8 +133,22 @@ def cargo_updates(root, old_version, new_version, prefix=""):
     updated_manifest = (manifest[:section.start()]
                         + replace_toml_version(section.group(0), new_version)
                         + manifest[section.end():])
-    if tomllib.loads(updated_manifest)["workspace"]["package"]["version"] != new_version:
+    local_versions = local_path_dependency_versions(workspace)
+    if local_versions:
+        dependency_section = re.search(
+            r"(?ms)^\[workspace\.dependencies\][^\n]*\n.*?(?=^\[|\Z)", updated_manifest)
+        if dependency_section is None:
+            raise ValueError("Cargo.toml is missing [workspace.dependencies]")
+        updated_section = update_local_path_dependency_versions(
+            dependency_section.group(0), local_versions, new_version)
+        updated_manifest = (updated_manifest[:dependency_section.start()]
+                            + updated_section + updated_manifest[dependency_section.end():])
+    updated_workspace = tomllib.loads(updated_manifest)["workspace"]
+    if updated_workspace["package"]["version"] != new_version:
         raise ValueError("failed to update Cargo.toml workspace version")
+    if any(dependency_version != f"={new_version}"
+           for dependency_version in local_path_dependency_versions(updated_workspace).values()):
+        raise ValueError("failed to update Cargo.toml local path dependency versions")
 
     lock_path = base / "Cargo.lock"
     lock = lock_path.read_text(encoding="utf-8")

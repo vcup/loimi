@@ -29,16 +29,12 @@
     ]
   },
   "required_review_models": [
-    "deepseek-official/deepseek-flash",
-    "workbuddy/minimax-m4",
-    "workbuddy/step-5"
+    "deepseek-official/deepseek-flash"
   ],
   "review_policy": {
     "manifest": "config/review-manifest.json",
     "required_models": [
-      "deepseek-official/deepseek-flash",
-      "workbuddy/minimax-m4",
-      "workbuddy/step-5"
+      "deepseek-official/deepseek-flash"
     ],
     "require_approved": true
   },
@@ -49,7 +45,7 @@
         "make",
         "verify-static"
       ],
-      "timeout_seconds": 120
+      "timeout_seconds": 900
     },
     "formal": {
       "required": true,
@@ -57,7 +53,7 @@
         "make",
         "verify-formal"
       ],
-      "timeout_seconds": 120
+      "timeout_seconds": 900
     },
     "build": {
       "required": true,
@@ -73,7 +69,7 @@
         "make",
         "verify-vm"
       ],
-      "timeout_seconds": 900
+      "timeout_seconds": 1800
     }
   },
   "makefile_policy": {

@@ -10,6 +10,7 @@ use loimi_core::{
     DnsResolver, Error, InterfaceInventory, StatusService,
     config::Config,
     dns::validate_query,
+    network_config::{NetworkService, PlanRequest, PutConfigRequest},
     observation::{SOURCE_REVISION, captured_at},
 };
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,7 @@ pub struct AppState {
     token: Arc<String>,
     dns: Arc<DnsResolver>,
     status: Arc<StatusService>,
+    network: Arc<NetworkService>,
 }
 
 #[derive(Serialize)]
@@ -32,6 +34,8 @@ struct ErrorEnvelope {
     kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<Box<Value>>,
     captured_at: String,
     source_revision: String,
     error: String,
@@ -44,6 +48,7 @@ pub struct ApiError {
     message: String,
     kind: Option<String>,
     outcome: Option<String>,
+    details: Option<Box<Value>>,
 }
 
 impl ApiError {
@@ -54,6 +59,7 @@ impl ApiError {
             message: message.into(),
             kind: None,
             outcome: None,
+            details: None,
         }
     }
 
@@ -63,12 +69,38 @@ impl ApiError {
             "dns_query" | "request_json" | "http_route" | "http_method" => StatusCode::BAD_REQUEST,
             "dns_timeout" => StatusCode::GATEWAY_TIMEOUT,
             "dns_upstream" => StatusCode::BAD_GATEWAY,
+            "network_cas" => StatusCode::CONFLICT,
+            "network_apply" if error.kind() == Some("observe_unknown") => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+            "network_apply" if error.kind() == Some("precondition_failed") => StatusCode::GONE,
+            "network_apply" => StatusCode::CONFLICT,
+            "network_reconcile" => StatusCode::CONFLICT,
+            "network_plan" if error.kind() == Some("self_lock") => StatusCode::CONFLICT,
+            "network_plan" => StatusCode::GONE,
+            "network_precondition" => StatusCode::GONE,
+            "network_observe" => StatusCode::NOT_FOUND,
+            "operation_lookup" => StatusCode::NOT_FOUND,
+            "network_config" => StatusCode::BAD_REQUEST,
+            "network_link" | "network_address"
+                if matches!(error.kind(), Some("permission_denied")) =>
+            {
+                StatusCode::FORBIDDEN
+            }
+            "network_link" | "network_address"
+                if matches!(error.kind(), Some("invalid_request")) =>
+            {
+                StatusCode::BAD_REQUEST
+            }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let kind = error.kind().unwrap_or(error.stage()).to_owned();
         let mut result = Self::new(status, error.stage(), error.message());
         result.kind = Some(kind.clone());
-        if error.stage().starts_with("dns_") {
+        if error.stage().starts_with("dns_")
+            || error.stage().starts_with("network_")
+            || error.stage() == "operation_lookup"
+        {
             result.outcome = Some(kind);
         }
         result
@@ -85,6 +117,7 @@ impl IntoResponse for ApiError {
                 stage: self.stage,
                 kind: self.kind,
                 outcome: self.outcome,
+                details: self.details,
                 captured_at: captured_at(),
                 source_revision: SOURCE_REVISION.into(),
                 error: self.message,
@@ -124,14 +157,36 @@ struct ResolveRequest {
 }
 
 pub fn build_router(config: &Config) -> Result<Router, ApiError> {
+    let network = Arc::new(NetworkService::new(config).map_err(ApiError::from_error)?);
+    build_router_with_network(config, network)
+}
+
+/// Same public router with an injected network owner (used by product tests).
+pub fn build_router_with_network(
+    config: &Config,
+    network: Arc<NetworkService>,
+) -> Result<Router, ApiError> {
     let state = AppState {
         token: Arc::new(config.management.token.clone()),
         dns: Arc::new(DnsResolver::new(config).map_err(ApiError::from_error)?),
         status: Arc::new(StatusService::new(config).map_err(ApiError::from_error)?),
+        network,
     };
     let api = Router::new()
         .route("/api/v1/status", get(status))
         .route("/api/v1/network/interfaces", get(interfaces))
+        .route(
+            "/api/v1/network/interfaces/{id}/config",
+            get(interface_config).put(put_interface_config),
+        )
+        .route("/api/v1/network/interfaces/{id}/plan", post(plan_interface))
+        .route(
+            "/api/v1/network/interfaces/{id}/apply",
+            post(apply_interface),
+        )
+        .route("/api/v1/network/reconcile", post(reconcile))
+        .route("/api/v1/operations/{id}", get(operation))
+        .route("/api/v1/operations", get(operation_by_key))
         .route("/api/v1/dns/resolve", post(resolve))
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(64 * 1024))
@@ -293,6 +348,209 @@ async fn resolve(
             Err(ApiError::from_error(error))
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplyRequest {
+    plan_id: String,
+    expected_revision: Option<String>,
+    idempotency_key: String,
+    #[serde(default)]
+    confirm_irreversible: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReconcileRequest {
+    #[serde(default)]
+    confirm_irreversible: bool,
+}
+
+#[derive(Deserialize)]
+struct OperationQuery {
+    idempotency_key: String,
+}
+
+fn json_rejection(error: axum::extract::rejection::JsonRejection) -> ApiError {
+    if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        let mut error = ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "request_json",
+            "request body too large",
+        );
+        error.kind = Some("payload_too_large".into());
+        error
+    } else {
+        ApiError::new(StatusCode::BAD_REQUEST, "request_json", error.body_text())
+    }
+}
+
+/// A malformed or missing query string must use the same JSON envelope as every
+/// other rejection instead of Axum's plain-text `400`, so clients can classify
+/// it by `stage`/`kind` exactly like a request-body failure.
+fn query_rejection(error: axum::extract::rejection::QueryRejection) -> ApiError {
+    let mut result = ApiError::new(StatusCode::BAD_REQUEST, "request_query", error.body_text());
+    result.kind = Some("invalid_query".into());
+    result.outcome = Some("invalid_query".into());
+    result
+}
+
+fn network_error(error: Error) -> ApiError {
+    ApiError::from_error(error)
+}
+
+fn network_error_for(state: &AppState, id: &str, expected: Option<&str>, error: Error) -> ApiError {
+    let mut result = network_error(error);
+    if result.kind.as_deref() == Some("revision_conflict") {
+        let current_revision = state.network.config_revision().ok();
+        let current = state
+            .network
+            .get_config(id)
+            .ok()
+            .and_then(|view| serde_json::to_value(view).ok());
+        result.details = Some(Box::new(
+            json!({"expected_revision": expected, "current_revision": current_revision, "current": current}),
+        ));
+    } else if result.kind.as_deref() == Some("idempotency_conflict") {
+        result.details = Some(Box::new(json!({"idempotency_key": null})));
+    }
+    result
+}
+
+async fn interface_config(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let view = state.network.get_config(&id).map_err(network_error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|error| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "response_json",
+            error.to_string(),
+        )
+    })?))
+}
+
+async fn put_interface_config(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    body: Result<Json<PutConfigRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(request) = body.map_err(json_rejection)?;
+    let expected = request.expected_revision.clone();
+    let view = state
+        .network
+        .put_config(&id, &request)
+        .map_err(|error| network_error_for(&state, &id, Some(&expected), error))?;
+    Ok(Json(serde_json::to_value(view).map_err(|error| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "response_json",
+            error.to_string(),
+        )
+    })?))
+}
+
+async fn plan_interface(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    body: Result<Json<PlanRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(mut request) = body.map_err(json_rejection)?;
+    if request.interface_id != id {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "network_plan",
+            "interface_id does not match path",
+        ));
+    }
+    let expected = request.expected_revision.clone();
+    let plan = state
+        .network
+        .plan(&request)
+        .map_err(|error| network_error_for(&state, &id, Some(&expected), error))?;
+    request.expected_revision = plan.expected_revision.clone();
+    Ok(Json(serde_json::to_value(plan).map_err(|error| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "response_json",
+            error.to_string(),
+        )
+    })?))
+}
+
+async fn apply_interface(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    body: Result<Json<ApplyRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(request) = body.map_err(json_rejection)?;
+    let operation = state
+        .network
+        .apply_for_interface_confirmed(
+            &request.plan_id,
+            &id,
+            request.expected_revision.as_deref(),
+            &request.idempotency_key,
+            request.confirm_irreversible,
+        )
+        .map_err(|error| {
+            network_error_for(&state, &id, request.expected_revision.as_deref(), error)
+        })?;
+    Ok(Json(serde_json::to_value(operation).map_err(|error| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "response_json",
+            error.to_string(),
+        )
+    })?))
+}
+
+async fn operation(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let operation = state.network.operation(&id).map_err(network_error)?;
+    Ok(Json(serde_json::to_value(operation).map_err(|error| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "response_json",
+            error.to_string(),
+        )
+    })?))
+}
+
+async fn operation_by_key(
+    State(state): State<AppState>,
+    query: Result<axum::extract::Query<OperationQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let axum::extract::Query(query) = query.map_err(query_rejection)?;
+    let operation = state
+        .network
+        .operation_by_key(&query.idempotency_key)
+        .map_err(network_error)?;
+    Ok(Json(serde_json::to_value(operation).map_err(|error| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "response_json",
+            error.to_string(),
+        )
+    })?))
+}
+
+async fn reconcile(
+    State(state): State<AppState>,
+    body: Result<Json<ReconcileRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(request) = body.map_err(json_rejection)?;
+    let report = state
+        .network
+        .reconcile_confirmed(request.confirm_irreversible)
+        .map_err(network_error)?;
+    Ok(Json(
+        json!({"schema_version": 1, "captured_at": captured_at(), "source_revision": SOURCE_REVISION, "operations": report.operations, "failures": report.failures}),
+    ))
 }
 
 /// Serve until SIGINT/SIGTERM. The listener is already bound before this call.

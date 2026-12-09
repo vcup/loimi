@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a role-specific initramfs for the v0.1.0 multi-VM product scene.
+"""Build a role-specific initramfs for the v0.2.0 dual-NIC multi-VM product scene.
 
 Layers on harness/vm/build_initramfs.py (the generic rootfs) and adds:
   - a static /init compiled from harness/product/poweroff.c (role dispatch via
@@ -35,6 +35,54 @@ def load_vm_builder():
 
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def crate_sources():
+    """Every workspace crate input that ends up in the gateway binary.
+
+    `crates/*/src/**/*.rs` is collected recursively on purpose: a non-recursive
+    `glob("*.rs")` silently omitted nested modules such as
+    `crates/loimi-core/src/network_config/linux.rs`, so an edit to a nested
+    module could not surface as manifest source drift.
+    """
+    crates = ROOT / "crates"
+    return sorted([*crates.glob("*/Cargo.toml"), *crates.glob("*/src/**/*.rs")])
+
+
+def role_sources():
+    return sorted(path for path in (HARNESS / "roles").iterdir()
+                  if path.is_file() and path.suffix in (".py", ".sh"))
+
+
+def collect_sources(role):
+    """Return the build/run inputs whose changes must invalidate this image.
+
+    The evidence gate re-derives the compiled crate sources and the runtime
+    harness files independently (`tests/product_vm/product_vm_evidence_check.py`)
+    rather than importing this function, so the two sides can disagree.
+    """
+    if role not in ("gateway", "client", "upstream"):
+        raise ValueError(f"unknown role: {role}")
+    sources = [ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "Makefile",
+               ROOT / "mk/common.mk", ROOT / "mk/product-vm.mk",
+               ROOT / "harness/vm/build_initramfs.py", ROOT / "harness/vm/init.c",
+               ROOT / "harness/product/poweroff.c", ROOT / "harness/product/init.sh",
+               ROOT / "harness/product/constants.py",
+               # The orchestrator defines the domains, mcast planes, receipts and
+               # cleanup for this scene, so it is a runtime input of the run.
+               ROOT / "harness/product/orchestrator.py",
+               # This builder decides the role payload, env baking and the
+               # serial marker order recorded below; hash it so a later edit
+               # without a rebuild is caught as source drift.
+               Path(__file__).resolve(), *role_sources()]
+    if role == "gateway":
+        # Only the gateway initramfs embeds the loimi binary and its library
+        # closure, so only that manifest binds the Rust crate sources.
+        sources += crate_sources()
+    missing = [path for path in sources if not path.is_file()]
+    if missing:
+        raise SystemExit("manifest source missing: " + ", ".join(str(p) for p in missing))
+    return sorted(set(sources))
 
 
 def pack(rootfs, output):
@@ -91,8 +139,12 @@ def main(argv=None):
     output = (args.output or ROOT / f"artifacts/vm/product-{args.role}-{run_id}.img").resolve()
     work_root = output.parent / "product-initramfs-build"
     work = work_root / output.stem
+    # A stale scratch tree is a build hazard (half-populated rootfs), but a
+    # successful run leaves one behind. Re-running the same run-id must rebuild,
+    # so any existing scratch tree for this output stem is discarded first. The
+    # initramfs image and manifest are the evidence of record, not this dir.
     if work.exists():
-        raise SystemExit(f"work directory already exists: {work}")
+        shutil.rmtree(work)
     work.mkdir(parents=True)
 
     base = work / "base.img"
@@ -128,8 +180,21 @@ def main(argv=None):
         f'export LOIMI_HTTP_PORT="{scene.HTTP_PORT}"',
         f'export LOIMI_ZONE="{scene.UPSTREAM_ZONE}"',
         f'export LOIMI_ANSWER="{scene.DNS_ANSWER}"',
+        f'export LOIMI_GATEWAY_LAN="{scene.GATEWAY_LAN_IP}"',
+        f'export LOIMI_CLIENT_LAN="{scene.CLIENT_LAN_IP}"',
+        f'export LOIMI_LAN_PREFIXLEN="{scene.LAN_SUBNET.prefixlen}"',
+        f'export LOIMI_CONTROL_PORT="{scene.CONTROL_PORT}"',
     ]
     (rootfs / "roles" / "client_env.sh").write_text("\n".join(env_lines) + "\n", encoding="utf-8")
+
+    # Gateway environment: the supervisor needs the LAN address to inject drift;
+    # bake it from the same single source of truth.
+    gateway_env_lines = [
+        f'export LOIMI_GATEWAY_LAN="{scene.GATEWAY_LAN_IP}"',
+        f'export LOIMI_LAN_PREFIXLEN="{scene.LAN_SUBNET.prefixlen}"',
+        f'export LOIMI_CONTROL_PORT="{scene.CONTROL_PORT}"',
+    ]
+    (rootfs / "roles" / "gateway_env.sh").write_text("\n".join(gateway_env_lines) + "\n", encoding="utf-8")
 
     # Networking/observability extras shared by all roles.
     extras = [Path("/usr/bin/ip"), Path("/usr/bin/ping"), Path("/usr/bin/insmod"),
@@ -161,16 +226,7 @@ def main(argv=None):
     import constants  # noqa: E402
     constants.validate()
 
-    role_sources = [p for p in (HARNESS / "roles").iterdir() if p.is_file() and p.suffix in (".py", ".sh")]
-    sources = [ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "Makefile",
-               ROOT / "mk/common.mk", ROOT / "mk/product-vm.mk",
-               ROOT / "harness/vm/build_initramfs.py", ROOT / "harness/vm/init.c",
-               ROOT / "harness/product/poweroff.c", ROOT / "harness/product/init.sh",
-               ROOT / "harness/product/constants.py", *role_sources]
-    if args.role == "gateway":
-        sources += [ROOT / "crates/loimi/Cargo.toml", ROOT / "crates/loimi-core/Cargo.toml",
-                    *sorted((ROOT / "crates/loimi-core/src").glob("*.rs")),
-                    *sorted((ROOT / "crates/loimi/src").glob("*.rs"))]
+    sources = collect_sources(args.role)
     manifest = {
         "schema_version": 1,
         "role": args.role,
@@ -196,6 +252,10 @@ def main(argv=None):
             "upstream": constants.UPSTREAM_IP,
             "dns_answer": constants.DNS_ANSWER,
             "mcast_address": constants.MCAST_ADDRESS,
+            "lan_subnet": str(constants.LAN_SUBNET),
+            "lan_gateway": constants.GATEWAY_LAN_IP,
+            "lan_client": constants.CLIENT_LAN_IP,
+            "lan_mcast_address": constants.MCAST_LAN_ADDRESS,
         },
         "serial_markers": constants.MARKERS,
         "nic_module": None if packed_module is None else str(packed_module.relative_to(rootfs)),

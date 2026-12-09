@@ -3,6 +3,7 @@
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -44,6 +45,40 @@ class VersionCliTests(unittest.TestCase):
         (root / "probes" / "Cargo.lock").write_text(
             'version = 4\n\n[[package]]\nname = "demo-probe"\n'
             f'version = "{version}"\n', encoding="utf-8")
+
+    def add_workspace_dependencies(self, root, version):
+        manifest = root / "Cargo.toml"
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8")
+            + '\n[workspace.dependencies]\n'
+            + f'demo = {{ path = "crates/demo", version = "={version}" }}\n'
+            + 'external = "=7.8.9"\n', encoding="utf-8")
+
+    def test_bump_synchronizes_local_path_dependency_versions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.write_release(root)
+            self.add_workspace_dependencies(root, "1.2.3")
+            result = self.run_version(root, "bump", "minor")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            dependencies = tomllib.loads(
+                (root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["dependencies"]
+            self.assertEqual(dependencies["demo"]["version"], "=1.3.0")
+            self.assertEqual(dependencies["demo"]["path"], "crates/demo")
+            self.assertEqual(dependencies["external"], "=7.8.9")
+
+    def test_check_reports_local_path_dependency_version_drift(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.write_release(root)
+            self.add_workspace_dependencies(root, "1.2.3")
+            manifest = root / "Cargo.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+                'version = "=1.2.3"', 'version = "=1.2.2"'), encoding="utf-8")
+            result = self.run_version(root, "check")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Cargo.toml", result.stdout + result.stderr)
+            self.assertIn("demo", result.stdout + result.stderr)
 
     def test_check_and_bump_include_the_probe_workspace(self):
         with tempfile.TemporaryDirectory() as temporary:

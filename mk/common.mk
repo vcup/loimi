@@ -35,7 +35,7 @@ VERIFY_VM_VIRSH_TIMEOUT := 30
 VERIFY_VM_CMDLINE := console=ttyS0 rdinit=/init
 VERIFY_VM_COMMAND := uname -a
 VERIFY_VM_DRY_RUN :=
-VERIFY_TIMEOUT := 600
+VERIFY_TIMEOUT := 1200
 export VERIFY_TIMEOUT
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c

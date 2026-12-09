@@ -20,7 +20,7 @@ WEBUI_VENV ?= tests/webui/.venv
 WEBUI_VENV_PYTHON := $(WEBUI_VENV)/bin/python
 WEBUI_REQUIREMENTS := tests/webui/requirements.txt
 
-.PHONY: webui-build webui-test webui-browser-env webui-browser-test webui-verify webui-help
+.PHONY: webui-build webui-test webui-fmt webui-clippy webui-browser-env webui-browser-test webui-verify webui-help
 webui: webui-build
 
 webui-build:
@@ -32,6 +32,18 @@ webui-test:
 	python3 -m unittest discover -s tests/webui -v
 	$(WEBUI_RUSTFLAGS) $(WEBUI_CARGO) test --locked -p loimi-webui
 
+# Formatting is checked across the whole workspace, not just this crate: rustfmt
+# canonicalizes the wasm-only modules too, and a drift in any member fails here.
+webui-fmt:
+	$(WEBUI_RUSTFLAGS) $(WEBUI_CARGO) fmt --all -- --check
+
+# Two targets, because they compile different code: the workspace host build never
+# reaches `ui`/`write_ui` (they are wasm-only), and the wasm build never reaches the
+# host test harness. A warning in either one fails the gate.
+webui-clippy:
+	$(WEBUI_RUSTFLAGS) $(WEBUI_CARGO) clippy --locked --workspace --all-targets -- -D warnings
+	$(WEBUI_RUSTFLAGS) $(WEBUI_CARGO) clippy --locked -p loimi-webui --target $(WEBUI_TARGET) -- -D warnings
+
 webui-browser-env:
 	$(WEBUI_PYTHON) -m venv $(WEBUI_VENV)
 	$(WEBUI_VENV_PYTHON) -m pip install -r $(WEBUI_REQUIREMENTS)
@@ -41,15 +53,17 @@ webui-browser-env:
 webui-browser-test: webui-build
 	LOIMI_WEBUI_BROWSER_KIND=$(WEBUI_BROWSER) $(WEBUI_PYTHON) tests/webui/browser_test.py
 
-webui-verify: webui-test webui-browser-test
+webui-verify: webui-fmt webui-clippy webui-test webui-browser-test
 
 webui-help:
 	@printf '%s\n' \
 	  '  make webui-build         Generate tokens and build the Leptos CSR bundle' \
 	  '  make webui-test          Check token invariants, API models, and public build' \
+	  '  make webui-fmt           Check rustfmt across the workspace (cargo fmt --all --check)' \
+	  '  make webui-clippy        Lint the host workspace and the wasm target with -D warnings' \
 	  '  make webui-browser-env   (optional) Create $(WEBUI_VENV) and install $(WEBUI_REQUIREMENTS)' \
 	  '  make webui-browser-test  Build and exercise the UI with a real browser' \
-	  '  make webui-verify        Run webui-test and webui-browser-test' \
+	  '  make webui-verify        Run webui-fmt, webui-clippy, webui-test and webui-browser-test' \
 	  '' \
 	  'Browser gate prerequisites (make webui-browser-test / make webui-verify):' \
 	  '  Selenium 4      installed in the Python named by WEBUI_PYTHON (default: python3).' \

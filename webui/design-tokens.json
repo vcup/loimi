@@ -1,6 +1,6 @@
 {
   "$schema": "https://design-tokens.github.io/community-group/format/",
-  "$description": "Loimi v0.1.0 WebUI 设计令牌。取值唯一来源是 docs/ui/visual-spec.md；本文件是它的机器可读转写，两者不一致时以 visual-spec.md 为准。约定：语义颜色令牌的 $value 为深色值（visual-spec 以深色为主基线），浅色值在 $extensions['loimi.mode'].light；组件层只引用语义层，不写原始值；$extensions['loimi.evidence'] 取 adjudicated | derived-candidate | loimi-custom；$extensions['loimi.source'] 给出取值出处。",
+  "$description": "Loimi v0.1.0 WebUI 设计令牌。取值唯一来源是 docs/ui/visual-spec.md；本文件是它的机器可读转写，两者不一致时以 visual-spec.md 为准。约定：语义颜色令牌的 $value 为深色值（visual-spec 以深色为主基线），浅色值在 $extensions['loimi.mode'].light；组件层只引用语义层，不写原始值；$extensions['loimi.evidence'] 取 adjudicated | derived-candidate | loimi-custom；$extensions['loimi.source'] 给出取值出处。v0.2.0 写路径的令牌判定与增量见 meta.v020 与 loimi.v020（本轮三层令牌零新增，CSS 中性）。",
   "meta": {
     "version": "0.1.0",
     "status": "implemented-spec",
@@ -9,6 +9,14 @@
     "sourceOfTruth": "docs/ui/visual-spec.md",
     "framework": "docs/ui/design-framework.md",
     "dataContract": "docs/ui/data-contract.md",
+    "v020": {
+      "owner": "docs/product/v0.2.0-webui-design.md",
+      "status": "design-spec（未实现）",
+      "statusNote": "v0.2.0 写路径（接口配置抽屉、admin up/down、IPv4 add/replace、CAS 冲突、operation 呈现）的设计规格见 docs/product/v0.2.0-webui-design.md。本轮对三层令牌（primitive/semantic/component）零新增：写路径全部复用既有令牌。",
+      "tokenDecision": "不新增三层令牌。理由：webui/build_tokens.py 的 generate() 遍历 primitive/semantic/component，而 tests/webui/test_webui.py 断言 webui/design-tokens.css 与 generate(design-tokens.json) 逐字相等；design-tokens.css 是构建产物且不在 task-72 写范围。新增 component 槽位会改变生成的 CSS 并打破 make webui-test。待补槽位登记在 loimi.v020.pendingTokens，由允许同时重新生成 CSS 的任务落盘。",
+      "cssNeutral": true,
+      "cssNeutralCheck": "python3 webui/build_tokens.py --check 必须仍通过（本轮只改 meta 与 loimi.*，生成器不遍历这两处）。"
+    },
     "themes": ["dark", "light"],
     "nonDtcgTypes": {
       "$description": "本文件在 DTCG 类型之外使用 boolean 与 string 两类 $type，用于表达可判定的设计约束（是否允许、格式、计数）。生成器遇到这两类时应原样透传，不得当作颜色或尺寸解析。",
@@ -552,8 +560,35 @@
         "kpis": 3,
         "strongMarks": 3,
         "v010Actual": { "independentSubjects": 4, "primaryActions": 0, "visualFoci": 0, "kpis": 0 },
+        "v020Actual": { "independentSubjects": 2, "primaryActions": 1, "visualFoci": 1, "kpis": 0 },
         "note": "primary = 0 与视觉焦点 = 0 是 v0.1.0 无阶段转换的推论（S-4.4）。强标记计法 = 实心色点 + 空心环强档，弱标记不计。",
-        "source": "visual-spec.md §7 第 4 条 / design-framework.md S-4.4、S-9.1、R-36"
+        "v020Note": "v0.2.0 只在接口配置态引入一个阶段转换（apply），故该屏 primary = 1、accent-solid = 1；接口表/拓扑、总览、DNS 查询与 operation 详情仍为 primary = 0（operation 详情只读，恢复动作是新的 operation）。确认动作属证据收集，不占 primary 名额（R-19）。",
+        "source": "visual-spec.md §7 第 4 条 / design-framework.md S-4.4、S-9.1、R-36 / docs/product/v0.2.0-webui-design.md §2.2"
+      },
+      "write": {
+        "$description": "v0.2.0 写路径的可机检不变量。任一不满足即视为设计未落地。",
+        "planBeforeExecute": true,
+        "planHasNoSideEffects": true,
+        "failClosedOnMissingDeclaration": true,
+        "noBulkOrAllWrite": true,
+        "noAutoRetry": true,
+        "noAutoResendWithNewKey": true,
+        "noAutoRollbackClaim": true,
+        "conflictShowsBothRevisions": true,
+        "conflictForbidsForceOverwrite": true,
+        "unknownResolvedByIdempotencyKey": true,
+        "appliedOnlyAfterOwnerConfirm": true,
+        "resultIsVectorNotBoolean": true,
+        "needsRecoveryIsDistinctTerminal": true,
+        "recordExpiredAnd404Distinct": true,
+        "confirmDialogModal": true,
+        "dangerSolidUsed": false,
+        "dialogScrimUsed": false,
+        "writeEntryBelow1024": "disabled-with-named-reason",
+        "writeEntrySingleLocation": "interface-detail-drawer-config-mode",
+        "operationIsFirstClassObject": true,
+        "note": "danger 实底与对话框遮罩的取值未裁定（U-01 / U-02），v0.2.0 一律不使用：确认用 secondary + 显式确认，对话框用 aria-modal + 背景 inert + 焦点陷阱 + 1px line-strong 描边。",
+        "source": "docs/product/v0.2.0-webui-design.md §2.2、§4、§5、§8.3、§9 / design-framework.md S-3.1–S-3.13、S-4.4、P-4、P-5、P-6 / visual-spec.md §7 第 4 条、R-29"
       },
       "motion": {
         "maxDurationMs": 150,
@@ -611,6 +646,47 @@
         "accentSolidElements": 0,
         "note": "DNS 查询是证据收集（secondary），不是阶段转换；待裁定 U-02。",
         "source": "design-framework.md S-4.4"
+      }
+    },
+
+    "v020": {
+      "offlineLevel": {
+        "allViews": "L0",
+        "recompute": { "shellCacheable": true, "snapshotSerializable": false, "writeIntentQueueable": false },
+        "consequence": "不可达时不得显示业务数据；写意图不可排队（不得缓存未提交的表单意图、不得恢复连接后自动提交）。唯一例外 D-01：operation 详情保留记录身份与最后一次观察（标注未刷新），不显示任何当前阶段断言。",
+        "source": "design-framework.md S-15.1、S-15.5 / docs/product/v0.2.0-webui-design.md §1.3、§7.2"
+      },
+      "renderTargetSet": {
+        "value": "I-（CSR 子集）",
+        "note": "沿用 v0.1.0 已接受形态；写路径不引入 SSR 或浏览器侧本地数据源，因此不触发重新声明。",
+        "source": "design-framework.md S-15.1 / docs/product/v0.2.0-webui-design.md §1.3(b)"
+      },
+      "stateProjection": {
+        "uiDerivesL1": false,
+        "phaseIsL2": true,
+        "note": "operation 的 phase 与效果向量 status 是 L2 维度值，不得投影成 L1 判断词；不得由效果向量反推阶段；表外值渲染为“未知 + 具名：后端返回词表外的值 <原值>”。写路径不得用 L1 词描述“写完了没有”，只有后端 applied 由 owner 确认后才可显示“已生效”。",
+        "source": "design-framework.md S-1.18、S-5.1 / data-contract.md §R3.0 / docs/product/v0.2.0-webui-design.md §1.3(c)、§6.3"
+      },
+      "writes": {
+        "stageTransitions": 1,
+        "primaryButtons": 1,
+        "accentSolidElements": 1,
+        "scope": "仅接口详情抽屉的配置态；其余屏 primary = 0。",
+        "confirmIsEvidenceNotPrimary": true,
+        "note": "唯一阶段转换是 apply；确认动作属证据收集（R-19），不占 primary 名额。",
+        "source": "design-framework.md S-4.4、§7.4 R-19 / docs/product/v0.2.0-webui-design.md §2.2"
+      },
+      "pendingTokens": {
+        "$description": "v0.2.0 需要但本轮不落盘的令牌槽位。落盘时必须同时重新生成 webui/design-tokens.css（不在 task-72 写范围）。",
+        "component.dialog": ["bg", "border", "radius", "width", "z", "modal"],
+        "primitive.number.z.dialog": ["$value"],
+        "component.plan-panel": ["bg", "radius", "padding", "step.gap"],
+        "component.operation": ["step.gap", "vector.cell", "timeline.gap"],
+        "component.form": ["field.gap", "error-summary.gap"],
+        "component.button.danger": ["bg", "text", "border"],
+        "dialog.scrim": ["$value（取值与对比度判据未裁定）"],
+        "blockedBy": ["webui/design-tokens.css 不在 task-72 写范围", "danger 实底取值未裁定（U-01）", "遮罩取值未裁定（U-02）"],
+        "source": "docs/product/v0.2.0-webui-design.md §13.3"
       }
     }
   }

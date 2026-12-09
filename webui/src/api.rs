@@ -46,7 +46,7 @@ pub fn require_schema<T: Contract>(value: &T) -> Result<(), SchemaMismatch> {
 pub fn schema_failure(status: u16, mismatch: SchemaMismatch) -> ApiFailure {
     ApiFailure {
         status: Some(status),
-        envelope: Some(ErrorEnvelope {
+        envelope: Some(Box::new(ErrorEnvelope {
             schema_version: mismatch.found,
             captured_at: String::new(),
             source_revision: String::new(),
@@ -57,9 +57,25 @@ pub fn schema_failure(status: u16, mismatch: SchemaMismatch) -> ApiFailure {
             stage: "schema_version".into(),
             kind: Some("schema_mismatch".into()),
             outcome: None,
-        }),
+            details: None,
+        })),
         network: false,
     }
+}
+
+/// The structured part of a named failure. A revision conflict carries both
+/// revisions and the gateway's current configuration here; an envelope without
+/// `details` is still a named failure, just without those facts.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct ErrorDetails {
+    #[serde(default)]
+    pub expected_revision: Option<String>,
+    #[serde(default)]
+    pub current_revision: Option<String>,
+    #[serde(default)]
+    pub current: Option<crate::write::ConfigView>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -75,6 +91,8 @@ pub struct ErrorEnvelope {
     pub kind: Option<String>,
     #[serde(default)]
     pub outcome: Option<String>,
+    #[serde(default)]
+    pub details: Option<ErrorDetails>,
 }
 
 impl Contract for ErrorEnvelope {
@@ -86,7 +104,10 @@ impl Contract for ErrorEnvelope {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApiFailure {
     pub status: Option<u16>,
-    pub envelope: Option<ErrorEnvelope>,
+    /// Boxed: a failure is the rare path, and an envelope that carries the
+    /// gateway's current configuration must not weigh down every `Result` that
+    /// crosses the HTTP seam.
+    pub envelope: Option<Box<ErrorEnvelope>>,
     pub network: bool,
 }
 
@@ -172,6 +193,10 @@ pub struct Interface {
     pub mtu: u32,
     pub addresses: Option<Vec<Address>>,
     pub observed_at: String,
+    /// Conclusion-level projection of a running change. The UI renders it only
+    /// when the gateway reports it; it is never inferred from `last_operation`.
+    #[serde(default)]
+    pub active_operation: Option<crate::write::OperationSummary>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -226,7 +251,7 @@ struct ResolveRequest<'a> {
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn send(request: Request) -> Result<gloo_net::http::Response, ApiFailure> {
+pub(crate) async fn send(request: Request) -> Result<gloo_net::http::Response, ApiFailure> {
     let timed = select(
         Box::pin(request.send()),
         Box::pin(sleep(Duration::from_millis(REQUEST_TIMEOUT_MS))).boxed_local(),
@@ -246,7 +271,9 @@ async fn send(request: Request) -> Result<gloo_net::http::Response, ApiFailure> 
 use futures::future::Either;
 
 #[cfg(target_arch = "wasm32")]
-async fn json<T: for<'de> Deserialize<'de> + Contract>(request: Request) -> Result<T, ApiFailure> {
+pub(crate) async fn json<T: for<'de> Deserialize<'de> + Contract>(
+    request: Request,
+) -> Result<T, ApiFailure> {
     let response = send(request).await?;
     let status = response.status();
     if response.ok() {
@@ -265,7 +292,8 @@ async fn json<T: for<'de> Deserialize<'de> + Contract>(request: Request) -> Resu
         .json::<ErrorEnvelope>()
         .await
         .ok()
-        .filter(|envelope| require_schema(envelope).is_ok());
+        .filter(|envelope| require_schema(envelope).is_ok())
+        .map(Box::new);
     Err(ApiFailure {
         status: Some(status),
         envelope,
@@ -383,6 +411,7 @@ mod tests {
         assert_eq!(value.interfaces[0].state, None);
         assert_eq!(value.interfaces[0].carrier, None);
         assert_eq!(value.interfaces[0].addresses, Some(vec![]));
+        assert_eq!(value.interfaces[0].active_operation, None);
     }
 
     #[test]

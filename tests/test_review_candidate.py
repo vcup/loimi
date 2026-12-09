@@ -79,6 +79,53 @@ class ReviewCandidateTests(unittest.TestCase):
                 review_candidate.write_receipt(self.root)
         self.assertFalse(self.receipt.exists())
 
+    def test_receipt_cannot_carry_approvals_across_versions(self):
+        """A receipt for the current HEAD must not revive approvals from another release."""
+        head = b"a" * 40 + b"\n"
+        diff = b"candidate diff\n"
+        (self.root / "VERSION").write_text("0.2.0\n", encoding="utf-8")
+        config = self.root / "config"
+        config.mkdir(parents=True, exist_ok=True)
+        report = self.root / "review.md"
+        report.write_text("# review\n", encoding="utf-8")
+        manifest = config / "review-manifest.json"
+        manifest.write_text(json.dumps({
+            "schema_version": 1, "candidate_version": "0.1.0",
+            "candidate_receipt": "artifacts/review/candidate.json",
+            "reviews": [{"model": "workbuddy/step-5", "reviewer": "reviewer",
+                         "status": "approved", "blockers": 0, "report": "review.md#review"}],
+        }), encoding="utf-8")
+
+        def run(command, **kwargs):
+            if command[1] == "rev-parse":
+                return self.result(head)
+            if command[1] == "status":
+                return self.result(b"")
+            if command[1] == "check-ignore":
+                return subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")
+            return self.result(diff)
+
+        with mock.patch.object(review_candidate.subprocess, "run", side_effect=run):
+            receipt = review_candidate.write_receipt(self.root)
+        self.assertEqual(receipt["commit"], "a" * 40)
+        self.assertEqual(receipt["diff_sha256"], hashlib.sha256(diff).hexdigest())
+        self.assertNotIn("candidate_version", receipt)
+
+        def verify_run(command, **kwargs):
+            if command[1] == "show":
+                return self.result(diff)
+            return run(command, **kwargs)
+
+        document = {"review_policy": {"manifest": "config/review-manifest.json",
+                                      "required_models": [], "require_approved": True}}
+        with mock.patch.object(verify, "ROOT", self.root), \
+                mock.patch.object(verify.subprocess, "run", side_effect=verify_run):
+            summary = verify.evaluate_reviews(document)
+        self.assertEqual(summary["status"], "blocked")
+        self.assertEqual(summary["candidate_version"], "0.1.0")
+        self.assertEqual(summary["release_version"], "0.2.0")
+        self.assertIn("candidate_version", summary["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

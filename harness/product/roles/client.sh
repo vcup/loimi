@@ -1,16 +1,19 @@
 #!/bin/sh
-# client role: static addressing, then run the cross-VM evidence checks.
+# client role: dual-NIC static addressing, then run the cross-VM evidence checks.
+# eth0 = management plane (10.13.0.2/24); eth1 = LAN plane (10.14.0.2/24, static).
 set -eu
 
-echo "client: loading network driver and bringing up eth0"
+echo "client: loading network driver and bringing up eth0/eth1"
 modprobe /e1000.ko.zst || insmod /e1000.ko.zst || true
 count=0
-until ip link show eth0 >/dev/null 2>&1; do
-    count=$((count + 1)); [ "$count" -gt 150 ] && { echo "client: eth0 never appeared"; exit 1; }
+until ip link show eth0 >/dev/null 2>&1 && ip link show eth1 >/dev/null 2>&1; do
+    count=$((count + 1)); [ "$count" -gt 150 ] && { echo "client: eth0/eth1 never appeared"; exit 1; }
     sleep 0.2
 done
 ip addr add 10.13.0.2/24 dev eth0 2>/dev/null || true
 ip link set eth0 up
+ip addr add 10.14.0.2/24 dev eth1 2>/dev/null || true
+ip link set eth1 up
 ip link set lo up
 echo "LOIMI_PRODUCT_CLIENT_IFACE_UP=True"
 
@@ -44,6 +47,6 @@ until python3 /roles/wait_http.py 10.13.0.1:8443 /healthz; do
     sleep 0.2
 done
 
-echo "client: running management API / HTTP / DNS checks"
+echo "client: running management API / HTTP / DNS / dual-NIC write-config checks"
 . /roles/client_env.sh
 exec python3 /roles/client_checks.py

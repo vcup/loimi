@@ -34,6 +34,94 @@ def fail(message: str) -> None:
     sys.exit(1)
 
 
+def compiled_crate_sources():
+    """Independently derive every Rust input of the gateway binary.
+
+    This mirrors what `cargo build -p loimi` compiles: the workspace manifest and
+    lockfile, each member crate manifest, and *all* `src/*.rs` files including
+    nested modules. The glob is recursive so a nested module cannot be skipped
+    again; a non-recursive glob here would re-open the M-A hole from the other
+    side of the gate.
+    """
+    root = ROOT.resolve()
+    crates = root / "crates"
+    return {str(path.relative_to(root)) for path in
+            [root / "Cargo.toml", root / "Cargo.lock",
+             *crates.glob("*/Cargo.toml"), *crates.glob("*/src/**/*.rs")]
+            if path.is_file()}
+
+
+def required_scene_sources(role):
+    """Build/run inputs every role manifest must bind, derived without the builder.
+
+    The list is re-derived from the worktree instead of being imported from the
+    builder on purpose: sharing one implementation would make the gate agree
+    with the builder by construction and unable to catch an omission.
+    """
+    root = ROOT.resolve()
+    candidates = [
+        "Cargo.toml", "Cargo.lock", "Makefile", "mk/common.mk", "mk/product-vm.mk",
+        "harness/vm/build_initramfs.py", "harness/vm/init.c",
+        "harness/product/build_initramfs.py",
+        "harness/product/constants.py", "harness/product/init.sh",
+        "harness/product/poweroff.c",
+        # Runtime side of the scene: the orchestrator defines the domains, the
+        # mcast planes, the receipts and the cleanup under test.
+        "harness/product/orchestrator.py",
+    ]
+    roles = root / "harness/product/roles"
+    if roles.is_dir():
+        candidates += [str(path.relative_to(root)) for path in sorted(roles.iterdir())
+                       if path.is_file() and path.suffix in (".py", ".sh")]
+    required = {relative for relative in candidates if (root / relative).is_file()}
+    if role == "gateway":
+        required |= compiled_crate_sources()
+    return required
+
+
+def validate_manifest_sources() -> int:
+    """Recompute every manifest source hash against the current worktree."""
+    root = ROOT.resolve()
+    validated = 0
+    for role in constants.ROLES:
+        variable = f"PRODUCT_VM_INITRAMFS_{role.upper()}"
+        image = Path(os.environ[variable]).resolve()
+        manifest_path = Path(str(image) + ".manifest.json")
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            fail(f"cannot read {role} initramfs manifest: {error}")
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("sources"), dict):
+            fail(f"{role} initramfs manifest carries no sources map")
+        sources = manifest["sources"]
+        if not sources:
+            fail(f"{role} initramfs manifest sources map is empty")
+        for relative, expected in sorted(sources.items()):
+            if not isinstance(relative, str) or not isinstance(expected, str):
+                fail(f"{role} initramfs manifest has a malformed source entry")
+            try:
+                source = (root / relative).resolve()
+                source.relative_to(root)
+            except (OSError, ValueError):
+                fail(f"{role} initramfs manifest source escapes worktree: {relative}")
+            if Path(relative).is_absolute() or not source.is_file():
+                fail(f"{role} initramfs manifest source missing: {relative}")
+            actual = orchestrator.sha256(source)
+            if actual != expected:
+                fail(f"{role} initramfs source drift for {relative}: "
+                     f"manifest {expected}, current {actual}")
+            validated += 1
+        # A manifest can only be as strong as its source set: verify the
+        # compiled crate sources and the live scene inputs are all inside it.
+        # Missing entries are the failure mode a recursive collection fixes, so
+        # they must fail here rather than pass as "zero drift" over a subset.
+        covered = {str(Path(relative).as_posix()) for relative in sources}
+        missing = sorted(required_scene_sources(role) - covered)
+        if missing:
+            fail(f"{role} initramfs manifest sources are incomplete: {missing}")
+    return validated
+
+
 def expected_environment():
     missing = [key for key in ENVIRONMENT_KEYS if not os.environ.get(key)]
     if missing:
@@ -56,6 +144,7 @@ def expected_environment():
     binary = Path(os.environ["PRODUCT_VM_GATEWAY_BINARY"]).resolve()
     if str(binary) != bound["artifacts"]["gateway_binary"]["path"]:
         fail("PRODUCT_VM_GATEWAY_BINARY is not the canonical gateway binary")
+    validate_manifest_sources()
     return bound
 
 

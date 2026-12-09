@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
-"""Orchestrate the v0.1.0 gateway/client/upstream 3-VM product scene.
+"""Orchestrate the v0.2.0 dual-NIC gateway/client/upstream 3-VM product scene.
 
-Three owned, direct-boot libvirt domains share one mcast virtual network (a
-libvirt `<interface type='mcast'>` maps to QEMU's `-netdev socket,mcast=...`).
-Each domain runs a role-specific initramfs with static addressing:
+Three owned, direct-boot libvirt domains share two site-local multicast virtual
+networks (a libvirt `<interface type='mcast'>` maps to QEMU's
+`-netdev socket,mcast=...`):
 
-    gateway  10.13.0.1   runs `loimi serve` (management API + DNS resolver)
-    client   10.13.0.2   performs the cross-VM evidence checks
-    upstream 10.13.0.3   synthetic authoritative DNS + HTTP fixtures
+    gateway  10.13.0.1   eth0=mgmt, eth1=LAN (runtime API config) — runs `loimi serve`
+    client   10.13.0.2   eth0=mgmt, eth1=LAN 10.14.0.2 — performs cross-VM checks
+    upstream 10.13.0.3   eth0=mgmt only — synthetic authoritative DNS + HTTP fixtures
+
+The management plane (10.13.0.0/24) carries eth0 on all three guests and the
+fixtures; the LAN plane (10.14.0.0/24) carries eth1 on gateway and client. The
+gateway boots with eth1 up but addressless, and the client configures
+10.14.0.1/24 on it through the loimi management API, then verifies the LAN link,
+CAS conflicts, operation state, restart persistence recovery, and cleanup.
 
 Ownership and cleanup follow the same receipt discipline as tools/libvirt_vm.py:
 every domain is created only if its name is absent, a per-domain receipt is
 written before mutation, and `down` refuses to delete anything whose identity
 does not match the receipt. The orchestrator owns the three domains and the
-per-run mcast port allocation.
+per-run mcast port allocation (one port per L2 plane).
 """
 import argparse
 import hashlib
@@ -159,8 +165,26 @@ class Libvirt:
         return set(self.command("list", "--all", "--name").splitlines())
 
 
-def domain_xml(name, mcast_port, kernel, initramfs, serial_log, role):
-    """A single direct-boot domain on the shared mcast network."""
+def domain_xml(name, mcast_port, kernel, initramfs, serial_log, role, lan_mcast_port=None):
+    """One direct-boot domain.
+
+    Every role joins the management plane (eth0). LAN roles (gateway, client)
+    additionally join the LAN plane (eth1) on a second, distinct multicast
+    group/port. Interfaces are declared in order, so eth0 is always the
+    management NIC and eth1 the LAN NIC inside the guest.
+    """
+    interfaces = [
+        f"""    <interface type='mcast'>
+      <model type='e1000'/>
+      <source address='{escape(constants.MCAST_ADDRESS)}' port='{mcast_port}'/>
+    </interface>""",
+    ]
+    if role in constants.LAN_ROLES:
+        interfaces.append(f"""    <interface type='mcast'>
+      <model type='e1000'/>
+      <source address='{escape(constants.MCAST_LAN_ADDRESS)}' port='{lan_mcast_port}'/>
+    </interface>""")
+    devices = "\n".join(interfaces)
     return f"""<domain type='kvm'>
   <name>{escape(name)}</name>
   <memory unit='MiB'>512</memory>
@@ -173,10 +197,7 @@ def domain_xml(name, mcast_port, kernel, initramfs, serial_log, role):
   </os>
   <features><acpi/></features>
   <devices>
-    <interface type='mcast'>
-      <model type='e1000'/>
-      <source address='{escape(constants.MCAST_ADDRESS)}' port='{mcast_port}'/>
-    </interface>
+{devices}
     <serial type='file'>
       <source path='{escape(str(serial_log))}'/>
       <target type='isa-serial' port='0'/>
@@ -274,8 +295,11 @@ def up(arguments, libvirt, receipts):
         arguments.serial_dir.mkdir(parents=True, exist_ok=True)
     initramfs_by_role = {role: path.resolve() for role, path in zip(constants.ROLES, arguments.initramfs)}
 
-    # Allocate the mcast port once for the whole scene.
+    # Allocate the mcast ports once for the whole scene: one per L2 plane.
     mcast_port = arguments.mcast_port or free_mcast_port()
+    lan_mcast_port = arguments.lan_mcast_port or free_mcast_port()
+    if lan_mcast_port == mcast_port:
+        raise SceneError("management and LAN mcast ports must differ")
     written_receipts = []
     adopt_refused = False
 
@@ -290,7 +314,7 @@ def up(arguments, libvirt, receipts):
         if serial_log.exists():
             raise SceneError(f"serial log already exists: {serial_log}; refusing to overwrite")
         xml = domain_xml(name, mcast_port, arguments.kernel.resolve(),
-                         initramfs, serial_log, role)
+                         initramfs, serial_log, role, lan_mcast_port)
         receipt = {
             "schema_version": 1, "task": "loimi-product-scene", "name": name,
             "uri": arguments.uri, "role": role, "boot_mode": "direct",
@@ -298,6 +322,8 @@ def up(arguments, libvirt, receipts):
             "cmdline": f"console=ttyS0 rdinit=/init loimi.role={role}",
             "serial_log": str(serial_log), "mcast_port": mcast_port,
             "mcast_address": constants.MCAST_ADDRESS,
+            "lan_mcast_port": lan_mcast_port if role in constants.LAN_ROLES else None,
+            "lan_mcast_address": constants.MCAST_LAN_ADDRESS if role in constants.LAN_ROLES else None,
             "created_at": utc_now(), "domain_defined": False, "domain_started": False,
             "domain_uuid": None, "resources_created": False,
         }
@@ -422,6 +448,8 @@ def lifecycle(arguments):
                     "upstream": f"{arguments.prefix}-upstream",
                     "mcast_address": constants.MCAST_ADDRESS,
                     "mcast_port": receipts[f"{arguments.prefix}-gateway"]["mcast_port"],
+                    "lan_mcast_address": constants.MCAST_LAN_ADDRESS,
+                    "lan_mcast_port": receipts[f"{arguments.prefix}-gateway"]["lan_mcast_port"],
                     "serial_dir": str(arguments.serial_dir),
                     "environment": environment}
     except (SceneError, KeyboardInterrupt) as error:
@@ -435,9 +463,11 @@ def lifecycle(arguments):
                 evidence = {**evidence, "status": "blocked",
                             "reason": f"cleanup failed: {error}"}
             original_exit = original_exit or 1
-        # Persist the summary for the post-run evidence gate, regardless of pass/fail.
-        summary_path = arguments.state_dir / "lifecycle-summary.json"
-        summary_path.write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + "\n")
+        # Persist the summary for the post-run evidence gate, regardless of
+        # pass/fail. Dry-run plans nothing, so it writes no summary either.
+        if not arguments.dry_run:
+            summary_path = arguments.state_dir / "lifecycle-summary.json"
+            summary_path.write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + "\n")
     print(json.dumps(evidence, indent=2, ensure_ascii=False))
     return original_exit
 
@@ -455,6 +485,7 @@ def build_parser():
         p.add_argument("--initramfs", nargs=3, type=Path, required=True,
                        metavar=("GATEWAY", "CLIENT", "UPSTREAM"))
         p.add_argument("--mcast-port", type=int, default=None)
+        p.add_argument("--lan-mcast-port", type=int, default=None)
         p.add_argument("--timeout-seconds", type=int, default=300)
         p.add_argument("--virsh-timeout", type=float, default=30)
         p.add_argument("--dry-run", action="store_true")

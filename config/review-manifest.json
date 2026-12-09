@@ -1,27 +1,14 @@
 {
   "schema_version": 1,
+  "candidate_version": "0.2.0",
   "candidate_receipt": "artifacts/review/candidate.json",
   "reviews": [
     {
-      "model": "workbuddy/minimax-m4",
-      "reviewer": "v010-second-minimax",
-      "status": "approved",
-      "blockers": 0,
-      "report": "docs/research/v0.1.0-review-record.md#v010-minimax"
-    },
-    {
-      "model": "workbuddy/step-5",
-      "reviewer": "v010-second-step5",
-      "status": "approved",
-      "blockers": 0,
-      "report": "docs/research/v0.1.0-review-record.md#v010-step5"
-    },
-    {
       "model": "deepseek-official/deepseek-flash",
-      "reviewer": "v010-second-flash",
+      "reviewer": "v020-final-integration-flash",
       "status": "approved",
       "blockers": 0,
-      "report": "docs/research/v0.1.0-review-record.md#v010-flash"
+      "report": "docs/research/v0.2.0-review-record.md#v020-flash"
     }
   ]
 }

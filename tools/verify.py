@@ -25,6 +25,10 @@ KINDS = ("static", "formal", "build", "vm")
 SCHEMA_VERSION = 1
 PRODUCTION_REVIEW_MANIFEST = "config/review-manifest.json"
 PRODUCTION_CANDIDATE_RECEIPT = "artifacts/review/candidate.json"
+PRODUCTION_VERSION_FILE = "VERSION"
+CANDIDATE_VERSION_PATTERN = re.compile(
+    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:[-+][0-9A-Za-z.-]+)?$")
+VERSION_LABEL_PREFIX = "v"
 CANDIDATE_DIFF_EXCLUDES = (
     PRODUCTION_REVIEW_MANIFEST,
     "docs/product/v0.1.0-release-record.md",
@@ -460,6 +464,37 @@ def _anchor_exists(text, anchor):
     return False
 
 
+def _version_core(candidate_version):
+    """Numeric core of a semver candidate version, e.g. 0.2.0-rc.1 -> 0.2.0."""
+    return candidate_version.split("-", 1)[0].split("+", 1)[0]
+
+
+def _version_anchor_label(candidate_version):
+    """Short anchor label that names the approved release, e.g. 0.2.0 -> v020-."""
+    return VERSION_LABEL_PREFIX + _version_core(candidate_version).replace(".", "") + "-"
+
+
+def _review_binding_error(report_value, candidate_version):
+    """Bind a production review report path and its anchor to the approved version.
+
+    Without this binding a manifest could bump candidate_version and keep pointing at
+    approvals that were written for an older release.
+    """
+    path_value, _, anchor = report_value.partition("#")
+    token = re.compile(rf"(?<![0-9A-Za-z.])v{re.escape(candidate_version)}(?![0-9A-Za-z.])")
+    if not token.search(path_value):
+        return (f"review report path must name the approved version "
+                f"v{candidate_version}: {path_value}")
+    label = _version_anchor_label(candidate_version)
+    if not anchor:
+        return (f"review report must carry a {label} anchor for v{candidate_version}: "
+                f"{path_value}")
+    if not anchor.startswith(label):
+        return (f"review report anchor must start with {label} for v{candidate_version}: "
+                f"{anchor}")
+    return None
+
+
 def _review_candidate_error(candidate):
     """Bind a production review manifest to the exact committed diff under review."""
     result = {"commit": candidate.get("commit"), "diff_sha256": candidate.get("diff_sha256"),
@@ -498,12 +533,28 @@ def _review_candidate_error(candidate):
     return None, result
 
 
+def _candidate_version_error(candidate_version, release_version):
+    """Reject approvals that were granted for a different release version."""
+    if not isinstance(release_version, str) or not CANDIDATE_VERSION_PATTERN.fullmatch(release_version):
+        return f"release {PRODUCTION_VERSION_FILE} is not a valid semver version: {release_version!r}"
+    if candidate_version is None:
+        return "production review manifest requires candidate_version"
+    if not isinstance(candidate_version, str) or not CANDIDATE_VERSION_PATTERN.fullmatch(candidate_version):
+        return "production review manifest candidate_version must be a semver string"
+    if candidate_version != release_version:
+        return ("production review manifest candidate_version is stale: reviews approve "
+                f"{candidate_version} but {PRODUCTION_VERSION_FILE} is {release_version}")
+    return None
+
+
 def evaluate_reviews(document):
     policy = document.get("review_policy")
     required = policy.get("required_models", []) if policy else []
     summary = {"status": "blocked", "manifest": policy.get("manifest") if policy else None,
                "required_models": required, "reviews": [], "candidate": None,
-               "candidate_validation": None, "reason": None}
+               "candidate_version": None, "release_version": None,
+               "candidate_validation": None, "reason": None,
+               "version_anchor_label": None}
     if not policy:
         summary["reason"] = "review_policy is missing"
         return summary
@@ -519,7 +570,20 @@ def evaluate_reviews(document):
     if not isinstance(review_document, dict) or review_document.get("schema_version") != 1 or not isinstance(review_document.get("reviews"), list):
         summary["reason"] = "review manifest schema_version/reviews is invalid"
         return summary
-    if manifest.resolve() == (ROOT / PRODUCTION_REVIEW_MANIFEST).resolve():
+    production_manifest = manifest.resolve() == (ROOT / PRODUCTION_REVIEW_MANIFEST).resolve()
+    if production_manifest:
+        version_path = ROOT / PRODUCTION_VERSION_FILE
+        try:
+            release_version = version_path.read_text(encoding="utf-8").strip()
+        except OSError as error:
+            summary["reason"] = f"release {PRODUCTION_VERSION_FILE} is unavailable: {error}"
+            return summary
+        summary["candidate_version"] = review_document.get("candidate_version")
+        summary["release_version"] = release_version
+        version_error = _candidate_version_error(summary["candidate_version"], release_version)
+        if version_error:
+            summary["reason"] = version_error
+            return summary
         receipt_value = review_document.get("candidate_receipt")
         summary["candidate_receipt"] = receipt_value
         if receipt_value != PRODUCTION_CANDIDATE_RECEIPT:
@@ -542,6 +606,7 @@ def evaluate_reviews(document):
         if error:
             summary["reason"] = error
             return summary
+        summary["version_anchor_label"] = _version_anchor_label(summary["candidate_version"])
     reviews = review_document["reviews"]
     summary["reviews"] = reviews
     seen = set()
@@ -572,6 +637,11 @@ def evaluate_reviews(document):
         if not isinstance(report_value, str) or not report_value:
             summary["reason"] = f"invalid report path: {model}"
             return summary
+        if production_manifest:
+            binding_error = _review_binding_error(report_value, summary["candidate_version"])
+            if binding_error:
+                summary["reason"] = f"{binding_error} ({model})"
+                return summary
         report = Path(report_value.split("#", 1)[0])
         if not report.is_absolute():
             report = ROOT / report

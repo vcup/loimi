@@ -23,4 +23,95 @@ pub enum Command {
     Serve,
     /// Read the management API status over HTTP.
     Status,
+    /// Read or save one interface's desired configuration.
+    InterfaceConfig {
+        id: String,
+        #[command(subcommand)]
+        action: InterfaceConfigAction,
+    },
+    /// Build a side-effect-free interface change plan.
+    Plan(PlanArgs),
+    /// Apply a previously built plan exactly once per idempotency key.
+    Apply(ApplyArgs),
+    /// Query an operation by id or idempotency key.
+    OperationStatus {
+        #[arg(long, conflicts_with = "idempotency_key")]
+        id: Option<String>,
+        #[arg(long, conflicts_with = "id")]
+        idempotency_key: Option<String>,
+    },
+    /// Explicitly converge persisted desired state after restart or drift.
+    Reconcile(ReconcileArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ReconcileArgs {
+    /// Confirm the reconcile plan's irreversible points before applying it.
+    #[arg(long)]
+    pub confirm_irreversible: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum InterfaceConfigAction {
+    Get,
+    Set(SetConfigArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SetConfigArgs {
+    #[arg(long)]
+    pub expected_revision: String,
+    #[arg(long, action = clap::ArgAction::Set)]
+    pub admin_up: bool,
+    /// IPv4 address/prefix, for example 10.14.0.1/24.
+    #[arg(long)]
+    pub ipv4: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct PlanArgs {
+    pub id: String,
+    #[arg(value_enum)]
+    pub action: PlanAction,
+    #[arg(long)]
+    pub expected_revision: String,
+    #[arg(long)]
+    pub admin_up: Option<bool>,
+    #[arg(long)]
+    pub ipv4: Option<String>,
+    #[arg(long)]
+    pub replace_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum PlanAction {
+    AdminUp,
+    AdminDown,
+    Ipv4Add,
+    Ipv4Replace,
+}
+
+impl PlanAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AdminUp => "admin_up",
+            Self::AdminDown => "admin_down",
+            Self::Ipv4Add => "ipv4_add",
+            Self::Ipv4Replace => "ipv4_replace",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct ApplyArgs {
+    pub id: String,
+    #[arg(long)]
+    pub plan_id: String,
+    #[arg(long)]
+    pub idempotency_key: String,
+    #[arg(long)]
+    pub expected_revision: Option<String>,
+    /// Confirm the plan's irreversible points before applying it.
+    #[arg(long)]
+    pub confirm_irreversible: bool,
 }

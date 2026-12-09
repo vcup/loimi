@@ -1,32 +1,55 @@
 use crate::api::*;
 use crate::api::Component as ApiComponent;
+use crate::write::Operation;
+use crate::write_ui::{ConfigDrawer, ConfirmDialog, DialogSpec, OperationView};
 
 use leptos::*;
 use leptos::ev::KeyboardEvent;
+use crate::write::tab_stop;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Theme { System, Light, Dark }
+pub(crate) enum Theme { System, Light, Dark }
 
 #[derive(Clone)]
-enum Evidence { Component(ApiComponent), Interface(Interface), None }
+pub(crate) enum Evidence { Component(ApiComponent), None }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-enum Load<T> { #[default] Idle, Loading, Ready(T), Failed(ApiFailure) }
+pub(crate) enum Load<T> { #[default] Idle, Loading, Ready(T), Failed(ApiFailure) }
 
 #[derive(Clone, Copy)]
-struct AppContext {
-    token: RwSignal<Option<String>>,
-    route: RwSignal<String>,
-    query: RwSignal<String>,
-    reload: RwSignal<u32>,
-    status: RwSignal<Load<Status>>,
-    interfaces: RwSignal<Load<Interfaces>>,
-    evidence: RwSignal<Evidence>,
-    theme: RwSignal<Theme>,
-    credential_error: RwSignal<Option<String>>,
-    shell_error: RwSignal<Option<String>>,
+pub(crate) struct AppContext {
+    pub(crate) token: RwSignal<Option<String>>,
+    pub(crate) route: RwSignal<String>,
+    pub(crate) query: RwSignal<String>,
+    pub(crate) reload: RwSignal<u32>,
+    pub(crate) status: RwSignal<Load<Status>>,
+    pub(crate) interfaces: RwSignal<Load<Interfaces>>,
+    pub(crate) evidence: RwSignal<Evidence>,
+    pub(crate) theme: RwSignal<Theme>,
+    pub(crate) credential_error: RwSignal<Option<String>>,
+    pub(crate) shell_error: RwSignal<Option<String>>,
+    /// The operation shown at /operations/<op_id>; route changes clear it.
+    pub(crate) operation: RwSignal<Load<Operation>>,
+    /// CSS px width of the viewport; below 1024 the write entry is not rendered.
+    pub(crate) viewport: RwSignal<u32>,
+    /// The modal confirmation, when a medium/high-risk action is being confirmed.
+    pub(crate) dialog: RwSignal<Option<DialogSpec>>,
+    /// False once the gateway has proved it has no idempotency-key re-query.
+    pub(crate) key_requery: RwSignal<bool>,
+    /// The idempotency key of a submit whose outcome this session cannot account
+    /// for. While it is set, no write surface may plan or submit: a new plan
+    /// would mint a second key. Only a re-query by this key clears it.
+    pub(crate) unresolved_key: RwSignal<Option<String>>,
+    /// What the last shell-level re-query by the unresolved key reported. It is
+    /// never an outcome: only the operation record resolves the key.
+    pub(crate) requery_note: RwSignal<Option<String>>,
+    /// The last measured answer to "can this page persist the unresolved-key
+    /// lock?" Every write surface reads this signal, so one measurement keeps
+    /// the form and the shell notice from disagreeing, and a re-measure after a
+    /// failed write is seen everywhere at once.
+    pub(crate) storage_health: RwSignal<crate::write::StorageHealth>,
 }
 
 #[rustfmt::skip]
@@ -41,15 +64,48 @@ pub fn mount() {
         reload: RwSignal::new(0), status: RwSignal::new(Load::Idle), interfaces: RwSignal::new(Load::Idle),
         evidence: RwSignal::new(Evidence::None), theme: RwSignal::new(read_theme()),
         credential_error: RwSignal::new(None), shell_error: RwSignal::new(None),
+        operation: RwSignal::new(Load::Idle), viewport: RwSignal::new(current_viewport()),
+        dialog: RwSignal::new(None), key_requery: RwSignal::new(true),
+        unresolved_key: RwSignal::new(read_unresolved_key()),
+        requery_note: RwSignal::new(None),
+        storage_health: RwSignal::new(storage_probe()),
     };
     provide_context(app);
     on_popstate(app);
+    // A lock that exists only in memory dies with the document, and this page can
+    // no longer do anything about that: the store refuses the write. So it does
+    // the one thing left — it asks before the document is replaced. The guard is
+    // registered only while that hazard is real and dropped as soon as the key is
+    // accounted for, so it never becomes a routine obstacle to leaving the page,
+    // and it is kept in a slot so a repeated measurement cannot stack handlers.
+    let unload_guard = StoredValue::new(None::<Closure<dyn Fn(web_sys::Event) -> JsValue>>);
     create_effect(move |_| {
+        let hazard = app.storage_health.get().refresh_hazard();
+        unload_guard.update_value(|slot| {
+            *slot = hazard.map(|hazard| {
+                let handler = Closure::<dyn Fn(web_sys::Event) -> JsValue>::new(move |_| JsValue::from_str(hazard));
+                window().set_onbeforeunload(Some(handler.as_ref().unchecked_ref::<js_sys::Function>()));
+                handler
+            });
+            window().set_onbeforeunload(
+                slot.as_ref().map(|handler| handler.as_ref().unchecked_ref::<js_sys::Function>()),
+            );
+        });
+    });
+    let viewport = app.viewport;
+    let resize = Closure::<dyn Fn(web_sys::Event)>::new(move |_| viewport.set(current_viewport()));
+    let _ = window().add_event_listener_with_callback("resize", resize.as_ref().unchecked_ref());
+    resize.forget();
+    create_effect(move |previous: Option<String>| {
         let authenticated = app.token.get().is_some();
         let route = app.route.get();
         let _ = app.reload.get();
-        if !authenticated { app.status.set(Load::Idle); app.interfaces.set(Load::Idle); return; }
-        spawn_local(async move { load_current(app, &route).await; });
+        // A different route must never show the previous route's operation.
+        if previous.as_deref() != Some(route.as_str()) { app.operation.set(Load::Idle); }
+        if !authenticated { app.status.set(Load::Idle); app.interfaces.set(Load::Idle); return route; }
+        let target = route.clone();
+        spawn_local(async move { load_current(app, &target).await; });
+        route
     });
     mount_to_body(|| view! { <App/> });
 }
@@ -68,26 +124,169 @@ fn on_popstate(app: AppContext) {
     handler.forget();
 }
 
-fn window() -> web_sys::Window { web_sys::window().expect("browser window") }
-fn storage() -> Option<web_sys::Storage> { window().session_storage().ok().flatten() }
+pub(crate) fn window() -> web_sys::Window { web_sys::window().expect("browser window") }
+pub(crate) fn storage() -> Option<web_sys::Storage> { window().session_storage().ok().flatten() }
+
+/// Measure whether sessionStorage can hold the unresolved-key lock, now.
+///
+/// The probe writes a value of exactly the length and shape a minted idempotency
+/// key has, then reads it back and removes it. Asking with a shorter placeholder
+/// would answer a different question: a store with a few bytes left accepts `1`
+/// and then refuses the lock that an unaccounted submit needs, so the page would
+/// report Ready and lose the lock exactly when it must not. When the key-length
+/// write is rejected, a one-byte write tells "no room for a key" (`Partial`)
+/// from "no writes at all" (`Unwritable`), because the two need different
+/// answers from the operator. That fallback writes the same slot the attempt
+/// did, so only the value's length differs between the two writes.
+pub(crate) fn storage_probe() -> crate::write::StorageHealth {
+    use crate::write::{StorageHealth, STORAGE_PROBE_SLOT, storage_probe_value};
+    let Some(storage) = storage() else { return StorageHealth::Unavailable; };
+    let value = storage_probe_value();
+    if storage.set_item(STORAGE_PROBE_SLOT, &value).is_err() {
+        let short_fits = storage.set_item(STORAGE_PROBE_SLOT, "1").is_ok();
+        let _ = storage.remove_item(STORAGE_PROBE_SLOT);
+        return if short_fits { StorageHealth::Partial } else { StorageHealth::Unwritable };
+    }
+    // Read it back before removing it: a store that silently drops the value is
+    // not one the lock can rely on.
+    let round_trip = storage.get_item(STORAGE_PROBE_SLOT).ok().flatten().as_deref() == Some(value.as_str());
+    let removed = storage.remove_item(STORAGE_PROBE_SLOT).is_ok();
+    if !round_trip || !removed {
+        return StorageHealth::Unwritable;
+    }
+    StorageHealth::Ready
+}
+
+/// The store's state as this page must act on it.
+///
+/// The probe alone is not enough: this page may be holding a lock that never
+/// reached the store. A lock in memory that the store does not hold is the
+/// `LockUnpersisted` state whatever the probe says — re-measuring must confirm
+/// that hazard, never talk the page out of it — because a refresh would drop the
+/// lock and let the form back in while the submit it guards is still unknown.
+pub(crate) fn storage_health_now(app: AppContext) -> crate::write::StorageHealth {
+    use crate::write::StorageHealth;
+    if let Some(key) = app.unresolved_key.get_untracked()
+        && read_unresolved_key().as_deref() != Some(key.as_str())
+    {
+        return StorageHealth::LockUnpersisted;
+    }
+    storage_probe()
+}
+
+/// Re-measure the store and publish the answer, so every surface that depends on
+/// it — the write area, the shell notice — re-renders from one measurement. The
+/// signal is only written when the answer changed: this runs from render
+/// closures, and rewriting an unchanged value would re-run the very render that
+/// measured it.
+pub(crate) fn refresh_storage_health(app: AppContext) -> crate::write::StorageHealth {
+    let health = storage_health_now(app);
+    if app.storage_health.get_untracked() != health {
+        app.storage_health.set(health);
+    }
+    health
+}
+
 fn read_token() -> Option<String> { storage()?.get_item("loimi.credential").ok().flatten().filter(|s| !s.is_empty()) }
 fn write_token(token: &str) { if let Some(storage) = storage() { let _ = storage.set_item("loimi.credential", token); } }
 fn clear_token() { if let Some(storage) = storage() { let _ = storage.remove_item("loimi.credential"); } }
+
+/// Where the unresolved-key lock is read from and written to. The slot name and
+/// the `STORAGE_PROBE_SLOT` length it is held to live in `write`, next to the
+/// probe that depends on both.
+const UNRESOLVED_KEY_SLOT: &str = crate::write::UNRESOLVED_KEY_SLOT;
+pub(crate) fn read_unresolved_key() -> Option<String> {
+    let stored = storage()?.get_item(UNRESOLVED_KEY_SLOT).ok().flatten()?;
+    // Only a key this client could have minted is restored; anything else is
+    // dropped rather than turned into a lock or a re-query target.
+    if crate::write::is_restorable_idempotency_key(&stored) {
+        Some(stored)
+    } else {
+        if let Some(storage) = storage() {
+            let _ = storage.remove_item(UNRESOLVED_KEY_SLOT);
+        }
+        None
+    }
+}
+
+/// Set or clear the persisted lock, and hold the page to what actually happened.
+///
+/// A health probe is necessary but not sufficient: the store can lose its last
+/// free bytes between the probe and this write. So the write's own result decides
+/// the state. The lock itself is applied either way — an unaccounted submit must
+/// stop the form even when it cannot be persisted — and a failed write is named
+/// as `LockUnpersisted` instead of being swallowed, because from that moment a
+/// refresh would release the lock while the outcome is still unknown.
+pub(crate) fn set_unresolved_key(app: AppContext, key: Option<String>) {
+    use crate::write::StorageHealth;
+    let key = key.filter(|key| crate::write::is_restorable_idempotency_key(key));
+    let mut lock_unpersisted = false;
+    match (key.as_deref(), storage()) {
+        (Some(key), Some(storage)) => {
+            // The write that matters decides the state, not an earlier probe: the
+            // store can lose its last free bytes in between.
+            lock_unpersisted = storage.set_item(UNRESOLVED_KEY_SLOT, key).is_err();
+        }
+        (Some(_), None) => lock_unpersisted = true,
+        (_, Some(storage)) => {
+            // Resolving is not a write: the store only has to drop the slot. A
+            // refusal is reported, because a stale slot would come back after a
+            // refresh as a lock nobody can account for.
+            if storage.remove_item(UNRESOLVED_KEY_SLOT).is_err() {
+                app.shell_error.set(Some(
+                    "未能清除已解决的幂等 key：刷新后该锁可能重新出现。请关闭该标签页后再继续。".into(),
+                ));
+            }
+        }
+        (_, None) => {}
+    }
+    // Publish the lock first: the measurement below reads it back from the store
+    // to decide whether this page is holding a lock it could not persist.
+    app.unresolved_key.set(key);
+    let health = if lock_unpersisted { StorageHealth::LockUnpersisted } else { storage_health_now(app) };
+    if app.storage_health.get_untracked() != health {
+        app.storage_health.set(health);
+    }
+}
 fn read_theme() -> Theme {
     let value = window().local_storage().ok().flatten().and_then(|s| s.get_item("loimi.theme").ok().flatten());
     match value.as_deref() { Some("light") => Theme::Light, Some("dark") => Theme::Dark, _ => Theme::System }
 }
-fn navigate(app: AppContext, path: &str) {
+pub(crate) fn current_viewport() -> u32 {
+    window().inner_width().ok().and_then(|width| width.as_f64()).map(|width| width as u32).unwrap_or(1440)
+}
+
+pub(crate) fn navigate(app: AppContext, path: &str) {
     app.route.set(path.into()); app.evidence.set(Evidence::None); app.query.set(String::new());
     if path == "/" { let _ = window().history().ok().map(|h| h.replace_state_with_url(&JsValue::NULL, "", Some("/overview"))); }
     else { let _ = window().history().ok().map(|h| h.push_state_with_url(&JsValue::NULL, "", Some(path))); }
     app.reload.update(|n| *n += 1);
 }
-fn update_query(app: AppContext, view: &str, selected: Option<&str>) {
-    let query = match (view, selected) { ("table", None) => "?view=table".into(), (_, Some(id)) => format!("?view={view}&if={id}"), _ => format!("?view={view}") };
+pub(crate) fn update_query_panel(app: AppContext, view: &str, selected: Option<&str>, panel: Option<&str>) {
+    let mut query = match (view, selected) { ("table", None) => "?view=table".to_string(), (_, Some(id)) => format!("?view={view}&if={id}"), _ => format!("?view={view}") };
+    // The drawer mode is part of the address: it survives reload and back.
+    if let (Some(_), Some(panel)) = (selected, panel) { query.push_str(&format!("&panel={panel}")); }
     let url = format!("/network/interfaces{query}");
     let _ = window().history().ok().map(|h| h.replace_state_with_url(&JsValue::NULL, "", Some(&url)));
     app.query.set(query);
+}
+pub(crate) fn update_query(app: AppContext, view: &str, selected: Option<&str>) { update_query_panel(app, view, selected, None) }
+
+/// Close whichever drawer is open and drop its selection from the address.
+pub(crate) fn close_drawer(app: AppContext) {
+    let view = query().get("view").cloned().unwrap_or_else(|| "table".into());
+    update_query_panel(app, &view, None, None);
+    app.evidence.set(Evidence::None);
+}
+
+/// Go to an interface, in the detail or the config mode of its drawer.
+pub(crate) fn open_interface(app: AppContext, id: &str, panel: &str) {
+    let query = format!("?view=table&if={id}&panel={panel}");
+    app.route.set("/network/interfaces".into());
+    app.evidence.set(Evidence::None);
+    app.query.set(query.clone());
+    let _ = window().history().ok().map(|h| h.push_state_with_url(&JsValue::NULL, "", Some(&format!("/network/interfaces{query}"))));
+    app.reload.update(|n| *n += 1);
 }
 
 async fn load_current(app: AppContext, route: &str) {
@@ -109,11 +308,20 @@ async fn load_current(app: AppContext, route: &str) {
                 Err(error) => { app.interfaces.set(Load::Failed(error.clone())); handle_failure(app, error); }
             }
         }
+        route if route.starts_with("/operations/") => {
+            app.operation.set(Load::Loading);
+            let id = route.trim_start_matches("/operations/").to_owned();
+            match crate::write::operation(&token, &id).await {
+                Ok(value) if has_observation(&value.captured_at, &value.source_revision, &value) => app.operation.set(Load::Ready(value)),
+                Ok(_) => app.operation.set(Load::Failed(missing_observation())),
+                Err(error) => { app.operation.set(Load::Failed(error.clone())); handle_failure(app, error); }
+            }
+        }
         _ => {}
     }
 }
 
-fn handle_failure(app: AppContext, error: ApiFailure) {
+pub(crate) fn handle_failure(app: AppContext, error: ApiFailure) {
     if error.denied() {
         clear_token(); app.token.set(None); app.status.set(Load::Idle); app.interfaces.set(Load::Idle);
         app.credential_error.set(Some(if error.status == Some(403) { "已认证但无权限（403）。v0.1.0 无权限申请路径。" } else { "令牌被拒绝（401）。令牌无效或已轮换。" }.into()));
@@ -138,6 +346,34 @@ fn App() -> impl IntoView {
             <SideNav app/>
             <main id="main" tabindex="-1">
                 {move || if let Some(error) = app.shell_error.get() { view! { <Notice tone="danger" title="操作未完成">{error.clone()}</Notice> }.into_view() } else { view! {}.into_view() }}
+                // A submit nobody has accounted for outlives the page that sent it:
+                // after a refresh this is where the lock and the only exit are found,
+                // whatever route is open.
+                {move || {
+                    if app.token.get().is_none() { return view! {}.into_view(); }
+                    let Some(key) = app.unresolved_key.get() else { return view! {}.into_view(); };
+                    let click_key = key.clone();
+                    view! {
+                        <div id="unresolved-key-notice" class="notice warn" role="status">
+                            <div>
+                                <strong>"上一次提交的结果仍未确认"</strong>
+                                <div>
+                                    <p>"幂等 key（非秘密）：" <span class="mono">{key}</span></p>
+                                    <p>"写入口已锁定：不得换 key 再提交，也不得重新生成计划。唯一出口是按原幂等 key 重查。"</p>
+                                    // The lock is in memory, not in the store: a
+                                    // refresh would drop it and come back Ready
+                                    // with the outcome still unaccounted for.
+                                    {move || app.storage_health.get().refresh_hazard().map(|hazard| view! {
+                                        <p id="unresolved-key-unpersisted" class="field-error" role="alert">{hazard}</p>
+                                    })}
+                                    <button class="button secondary" type="button" id="shell-requery-by-key"
+                                            on:click=move |_| crate::write_ui::requery_unresolved_key(app, click_key.clone())>"按原幂等 key 重查"</button>
+                                    {move || app.requery_note.get().map(|note| view! { <p class="field-error">{note}</p> })}
+                                </div>
+                            </div>
+                        </div>
+                    }.into_view()
+                }}
                 {move || match app.token.get() {
                     None => view! { <CredentialGate app/> }.into_view(),
                     Some(_) => view! { <Authenticated app/> }.into_view(),
@@ -146,11 +382,17 @@ fn App() -> impl IntoView {
         </div>
         <footer>"Loimi " {env!("CARGO_PKG_VERSION")} " · " {move || build_footer(app.status.get())}</footer>
         <Drawer app/>
+        {ConfirmDialog(app)}
     }
 }
 
 fn page_title(route: &str) -> &'static str {
-    match route { "/network/interfaces" => "接口与链路 / Interfaces", "/dns/resolve" => "查询 / DNS resolve", _ => "总览 / Overview" }
+    match route {
+        "/network/interfaces" => "接口与链路 / Interfaces",
+        "/dns/resolve" => "查询 / DNS resolve",
+        route if route.starts_with("/operations/") => "operation 详情 / Operation detail",
+        _ => "总览 / Overview",
+    }
 }
 
 fn build_footer(status: Load<Status>) -> String {
@@ -166,6 +408,7 @@ fn Authenticated(app: AppContext) -> impl IntoView {
             "/overview" | "/" => view! { <Overview app reload=reload.clone()/> }.into_view(),
             "/network/interfaces" => view! { <NetworkView app reload=reload.clone()/> }.into_view(),
             "/dns/resolve" => view! { <DnsView/> }.into_view(),
+            route if route.starts_with("/operations/") => OperationView(app, route.trim_start_matches("/operations/").to_owned()).into_view(),
             _ => view! { <NotFound/> }.into_view(),
         }}
     }
@@ -208,7 +451,7 @@ fn ThemeControl(app: AppContext) -> impl IntoView {
 fn radio_tab(checked: bool) -> &'static str { if checked { "0" } else { "-1" } }
 // ARIA flags must render "true"/"false"; a bare bool would be emitted as a
 // boolean attribute whose value is the attribute name itself.
-fn aria_flag(value: bool) -> &'static str { if value { "true" } else { "false" } }
+pub(crate) fn aria_flag(value: bool) -> &'static str { if value { "true" } else { "false" } }
 fn theme_id(theme: Theme) -> &'static str { match theme { Theme::System => "theme-system", Theme::Light => "theme-light", Theme::Dark => "theme-dark" } }
 fn apply_theme(theme: Theme) {
     let dark = match theme { Theme::Dark => true, Theme::Light => false, Theme::System => !window().match_media("(prefers-color-scheme: light)").ok().flatten().is_some_and(|m| m.matches()) };
@@ -216,7 +459,7 @@ fn apply_theme(theme: Theme) {
     let _ = root.set_attribute("data-theme", match theme { Theme::System => "system", Theme::Light => "light", Theme::Dark => "dark" });
     let _ = root.set_attribute("style", if dark { "color-scheme: dark" } else { "color-scheme: light" });
 }
-fn document() -> web_sys::Document { window().document().unwrap() }
+pub(crate) fn document() -> web_sys::Document { window().document().unwrap() }
 
 #[component]
 #[rustfmt::skip]
@@ -288,6 +531,10 @@ fn logout(app: AppContext) {
         app.shell_error.set(Some("凭据清除失败；不能声明已退出。请关闭页面后重试。".into())); return;
     }
     app.token.set(None); app.status.set(Load::Idle); app.interfaces.set(Load::Idle); app.evidence.set(Evidence::None);
+    // The unresolved idempotency key deliberately survives a logout: it is not a
+    // credential and not business data, it is the only handle on a submit nobody
+    // has accounted for. Signing in again must not become a way to mint a second
+    // key for it — the re-query by that key stays the only exit.
     // The gate renders on whatever route is open, so the URL is kept: signing in
     // again returns to the same view instead of a route the app does not implement.
     app.shell_error.set(None); app.credential_error.set(None);
@@ -424,11 +671,9 @@ fn NetworkView(app: AppContext, reload: Arc<dyn Fn()>) -> impl IntoView {
     });
     let select = move |id: String| {
         selected.set(Some(id.clone())); update_query(app, if view_mode.get() == "topology" { "topology" } else { "table" }, Some(&id));
-        if let Load::Ready(value) = app.interfaces.get()
-            && let Some(interface) = value.interfaces.into_iter().find(|i| i.id == id) { app.evidence.set(Evidence::Interface(interface)); }
     };
     view! {
-        <PageHeader title="接口与链路 / Interfaces" description="v0.1.0 仅交付接口与链路；无区域、桥接配置与 WiFi 管理。表格与拓扑共享同一响应，切换不重新取数。"/>
+        <PageHeader title="接口与链路 / Interfaces" description="v0.2.0 新增接口配置抽屉（写入口的唯一位置）；无区域、桥接配置与 WiFi 管理。表格与拓扑共享同一响应，切换不重新取数。"/>
         {move || match app.interfaces.get() {
             Load::Loading => view! { <Placeholder text="正在取接口清单…"/> }.into_view(),
             Load::Failed(error) => view! { <FailureView error reload=reload.clone()/> }.into_view(),
@@ -436,23 +681,34 @@ fn NetworkView(app: AppContext, reload: Arc<dyn Fn()>) -> impl IntoView {
                 let meta = value.captured_at.clone(); let revision = value.source_revision.clone(); let refresh = reload.clone(); let total = value.interfaces.len();
                 view! { <div>
                     <div class="toolbar"><PageMeta captured_at=meta revision=revision/><button class="button secondary" on:click=move |_| refresh()>"重新查询"</button></div>
-                    <div class="tabbar" role="tablist" aria-label="接口呈现方式">
-                        <button id="table-tab" role="tab" aria-selected=move || aria_flag(view_mode.get() == "table") aria-controls="interface-panel" tabindex=move || if view_mode.get() == "table" { "0" } else { "-1" }
-                            on:click=move |_| { view_mode.set("table"); update_query(app, "table", selected.get().as_deref()); }
-                            on:keydown=move |e| tab_key(e, view_mode, selected, app, "topology")>"表格"</button>
-                        <button id="topology-tab" role="tab" aria-selected=move || aria_flag(view_mode.get() == "topology") aria-controls="interface-panel" tabindex=move || if view_mode.get() == "topology" { "0" } else { "-1" }
-                            on:click=move |_| { view_mode.set("topology"); update_query(app, "topology", selected.get().as_deref()); }
-                            on:keydown=move |e| tab_key(e, view_mode, selected, app, "table")>"拓扑"</button>
+                    // Both tabs answer every arrow key, Home and End. Moving the
+                    // focus also selects the tab, so the tabpanel follows the tab
+                    // the user is on; the selected tab is the only tab stop.
+                    <div class="tabbar" role="tablist" aria-label="接口呈现方式"
+                         on:keydown=move |e| {
+                             let index = if view_mode.get() == "table" { 0 } else { 1 };
+                             if let Some(mode) = tablist_target_key(&e, &VIEW_ORDER, index) {
+                                 view_mode.set(mode);
+                                 update_query(app, mode, selected.get().as_deref());
+                                 focus_tab(if mode == "table" { "table-tab" } else { "topology-tab" });
+                             }
+                         }>
+                        <button id="table-tab" role="tab" aria-selected=move || aria_flag(view_mode.get() == "table") aria-controls="interface-panel"
+                                tabindex=move || tab_stop(0, if view_mode.get() == "table" { 0 } else { 1 })
+                            on:click=move |_| { view_mode.set("table"); update_query(app, "table", selected.get().as_deref()); }>"表格"</button>
+                        <button id="topology-tab" role="tab" aria-selected=move || aria_flag(view_mode.get() == "topology") aria-controls="interface-panel"
+                                tabindex=move || tab_stop(1, if view_mode.get() == "table" { 0 } else { 1 })
+                            on:click=move |_| { view_mode.set("topology"); update_query(app, "topology", selected.get().as_deref()); }>"拓扑"</button>
                     </div>
                     <div id="interface-panel" role="tabpanel" aria-labelledby=move || if view_mode.get() == "table" { "table-tab" } else { "topology-tab" }>
                     {{
                         let value = value.clone();
                         if view_mode.get() == "table" {
-                        view! { <InterfaceTable value=value.clone() selected query_text select/> }.into_view()
+                        view! { <InterfaceTable app value=value.clone() selected query_text select/> }.into_view()
                     } else if value.interfaces.is_empty() {
                         view! { <div class="empty"><p>"本机没有可列出的接口；拓扑不绘制虚构节点。"</p></div> }.into_view()
                     } else if value.interfaces.len() > 64 {
-                        view! { <Notice tone="warn" title="拓扑已退化为表格">"共 " {total} " 个接口，超过 64；请使用表格。"</Notice><InterfaceTable value=value.clone() selected query_text select/> }.into_view()
+                        view! { <Notice tone="warn" title="拓扑已退化为表格">"共 " {total} " 个接口，超过 64；请使用表格。"</Notice><InterfaceTable app value=value.clone() selected query_text select/> }.into_view()
                     } else { view! { <Topology value=value.clone() selected select/> }.into_view() }}}
                     </div>
                 </div> }.into_view()
@@ -462,18 +718,30 @@ fn NetworkView(app: AppContext, reload: Arc<dyn Fn()>) -> impl IntoView {
     }
 }
 
-fn tab_key(event: KeyboardEvent, mode: RwSignal<&'static str>, selected: RwSignal<Option<String>>, app: AppContext, next: &'static str) {
-    let change = (next == "topology" && event.key() == "ArrowRight") || (next == "table" && event.key() == "ArrowLeft");
-    if change {
-        event.prevent_default(); mode.set(next); update_query(app, next, selected.get().as_deref()); focus_tab(if next == "table" { "table-tab" } else { "topology-tab" });
-    }
+/// A tablist is symmetric: every tab answers all four arrow keys, plus Home and
+/// End, and the ring wraps. `order` is the visible tab order and `index` the tab
+/// that received the key, so no tab can be a dead end and the selected tab stays
+/// the tablist's only tab stop.
+pub(crate) fn tablist_target_key(
+    event: &KeyboardEvent,
+    order: &[&'static str],
+    index: usize,
+) -> Option<&'static str> {
+    let target = crate::write::tablist_target(index, order.len(), event.key().as_str())?;
+    event.prevent_default();
+    Some(order[target])
 }
 
-fn focus_tab(id: &str) { if let Some(element) = document().get_element_by_id(id) { let _ = element.unchecked_ref::<web_sys::HtmlElement>().focus(); } }
+/// The tablist order of the interface view: index 0 is the table, 1 the topology.
+pub(crate) const VIEW_ORDER: [&str; 2] = ["table", "topology"];
+/// The tablist order of the interface drawer: index 0 is the detail panel.
+pub(crate) const DRAWER_ORDER: [&str; 2] = ["detail", "config"];
+
+pub(crate) fn focus_tab(id: &str) { if let Some(element) = document().get_element_by_id(id) { let _ = element.unchecked_ref::<web_sys::HtmlElement>().focus(); } }
 
 #[component]
 #[rustfmt::skip]
-fn InterfaceTable(value: Interfaces, selected: RwSignal<Option<String>>, query_text: RwSignal<String>, select: impl Fn(String) + Clone + 'static) -> impl IntoView {
+fn InterfaceTable(app: AppContext, value: Interfaces, selected: RwSignal<Option<String>>, query_text: RwSignal<String>, select: impl Fn(String) + Clone + 'static) -> impl IntoView {
     let sort = RwSignal::new(("name".to_string(), false));
     let empty = value.interfaces.is_empty();
     let visible_rows = RwSignal::new(Vec::<Interface>::new());
@@ -512,9 +780,17 @@ fn InterfaceTable(value: Interfaces, selected: RwSignal<Option<String>>, query_t
                 </tr></thead><tbody>
                 {shown.into_iter().map(|interface| {
                     let id = interface.id.clone(); let name = interface.name.clone(); let kind = interface.kind.clone(); let link = interface.link_state.clone();
+                    let active = interface.active_operation.clone();
                     let addresses = interface.addresses.clone().unwrap_or_default(); let mtu = interface.mtu; let mac = interface.mac.clone().unwrap_or_else(|| "—".into()); let observed = interface.observed_at.clone(); let chosen = id.clone(); let click_id = id.clone(); let select_row = select.clone();
                     view! { <tr class:selected=move || selected.get().as_deref() == Some(chosen.as_str())>
-                        <td class="sticky"><button class="link mono" on:click=move |_| select_row(click_id.clone()) aria-label=format!("查看接口 {name} 详情")>{id.clone()}</button><div>{name}</div></td>
+                        <td class="sticky"><button class="link mono" on:click=move |_| select_row(click_id.clone()) aria-label=format!("查看接口 {name} 详情")>{id.clone()}</button><div>{name}</div>
+                            {active.map(|operation| {
+                                // A conclusion and one exit, straight from the gateway's field.
+                                let operation_id = operation.id.clone();
+                                let href = format!("/operations/{operation_id}");
+                                let click_href = href.clone();
+                                view! { <div class="meta">"有进行中的变更 " <a class="mono" href=href on:click=move |e| { e.prevent_default(); navigate(app, &click_href); }>{operation_id}</a> "（观察于 " <Timestamp value=operation.observed_at/> "）"</div> }
+                            })}</td>
                         <td class="mono">{kind}</td><td><LinkMarker value=link.clone()/> <span class="mono">{link}</span></td>
                         <td>{if addresses.is_empty() { Some(view! { <span class="secondary">"无地址记录"</span> }.into_view()) } else { None }}<ul class="addresses">{addresses.into_iter().map(|a| view! { <li class="mono">{a.family} " " {a.address} "/" {a.prefixlen}</li> }).collect::<Vec<_>>()}</ul></td>
                         <td class="number mono">{mtu}</td><td class="mono">{mac}</td><td><Timestamp value=observed/></td>
@@ -713,42 +989,106 @@ fn DnsFailure(failure: ApiFailure) -> impl IntoView {
 #[component]
 #[rustfmt::skip]
 fn Drawer(app: AppContext) -> impl IntoView {
+    // The drawer is a function of the address: `?if=` selects the interface and
+    // `panel=config` its mode, so a deep link and Back open the same state.
+    // `app.query` is the reactive mirror of the address; reading it here is what
+    // makes the drawer re-render when a row is selected or Back is pressed.
+    let interface_id = move || { let _ = app.query.get(); if app.route.get() == "/network/interfaces" { query().get("if").cloned() } else { None } };
+    let panel = move || { let _ = app.query.get(); query().get("panel").cloned().unwrap_or_else(|| "detail".into()) };
+    view! {
+        {move || if let Evidence::Component(c) = app.evidence.get() {
+            view! { <ComponentDrawer app component=c/> }.into_view()
+        } else if let Some(id) = interface_id() {
+            if panel() == "config" { ConfigDrawer(app, id).into_view() } else { view! { <InterfaceDrawer app id=id/> }.into_view() }
+        } else { view! {}.into_view() }}
+    }
+}
+
+#[component]
+#[rustfmt::skip]
+fn ComponentDrawer(app: AppContext, component: ApiComponent) -> impl IntoView {
     let heading = NodeRef::<html::H2>::new();
     let previous_focus = RwSignal::new(None::<web_sys::Element>);
     create_effect(move |_| {
-        if !matches!(app.evidence.get(), Evidence::None) {
-            previous_focus.set(document().active_element());
-            if let Some(node) = heading.get() { let _ = node.focus(); }
-        }
+        previous_focus.set(document().active_element());
+        if let Some(node) = heading.get() { let _ = node.focus(); }
     });
-    let close = move || { app.evidence.set(Evidence::None); if let Some(element) = previous_focus.with(|value| value.clone()) { let _ = element.unchecked_ref::<web_sys::HtmlElement>().focus(); } };
+    let close = move || { app.evidence.set(Evidence::None); if let Some(element) = previous_focus.get_untracked() { let _ = element.unchecked_ref::<web_sys::HtmlElement>().focus(); } };
     let key = move |e: KeyboardEvent| { if e.key() == "Escape" { close(); } };
     view! {
-        {move || if let Evidence::Component(c) = app.evidence.get() {
-            view! { <aside class="drawer" role="dialog" aria-modal="false" aria-labelledby="drawer-title" on:keydown=key>
-                <button class="button ghost close" aria-label="关闭详情" on:click=move |_| close()>"关闭"</button>
-                <h2 id="drawer-title" tabindex="-1" node_ref=heading>{c.name.clone()}</h2>
-                <dl class="evidence-list">
-                    <EvidenceField label="id" value=c.id.clone()/><EvidenceField label="name" value=c.name.clone()/><EvidenceField label="state" value=c.state.clone()/><EvidenceField label="reason" value=c.reason.clone()/><EvidenceField label="observed_at" value=c.observed_at.clone()/>
-                </dl>
-                <p class="meta">"来源：GET /api/v1/status 的 components[] 字段。归因与 scope 未提供。"</p>
-            </aside> }.into_view()
-        } else { view! {}.into_view() }}
-        {move || if let Evidence::Interface(i) = app.evidence.get() {
-            let missing = i.addresses.as_ref().is_none_or(Vec::is_empty);
-            view! { <aside class="drawer" role="dialog" aria-modal="false" aria-labelledby="drawer-title" on:keydown=key>
-                <button class="button ghost close" aria-label="关闭详情" on:click=move |_| close()>"关闭"</button>
-                <h2 id="drawer-title" tabindex="-1" node_ref=heading>{i.name.clone()}</h2>
-                <dl class="evidence-list">
-                <EvidenceField label="id" value=i.id.clone()/><EvidenceField label="kind" value=i.kind.clone()/><EvidenceField label="link_state (L2)" value=i.link_state.clone()/>
-                <EvidenceField label="state (L1)" value=i.state.clone().unwrap_or_else(|| "—（后端未提供判断词）".into())/>
-                <EvidenceField label="mac" value=i.mac.clone().unwrap_or_else(|| "—".into())/><EvidenceField label="mtu" value=i.mtu.to_string()/><EvidenceField label="carrier" value=i.carrier.map(|b| b.to_string()).unwrap_or_else(|| "—".into())/><EvidenceField label="observed_at" value=i.observed_at.clone()/>
-                </dl>
-                <h3>"地址与 scope"</h3>{if missing { Some(view! { <p>"无地址记录（取到了空）。"</p> }.into_view()) } else { None }}
-                <ul>{i.addresses.unwrap_or_default().into_iter().map(|a| view! { <li class="mono">{a.family} " " {a.address} "/" {a.prefixlen} " scope=" {a.scope.unwrap_or_else(|| "—".into())}</li> }).collect::<Vec<_>>()}</ul>
-                <p class="meta">"来源：GET /api/v1/network/interfaces 的 interfaces[] 字段；revision 见页头。接口不进入总览待处置队列。"</p>
-            </aside> }.into_view()
-        } else { view! {}.into_view() }}
+        <aside class="drawer" role="dialog" aria-modal="false" aria-labelledby="drawer-title" on:keydown=key>
+            <button class="button ghost close" aria-label="关闭详情" on:click=move |_| close()>"关闭"</button>
+            <h2 id="drawer-title" tabindex="-1" node_ref=heading>{component.name.clone()}</h2>
+            <dl class="evidence-list">
+                <EvidenceField label="id" value=component.id.clone()/><EvidenceField label="name" value=component.name.clone()/><EvidenceField label="state" value=component.state.clone()/><EvidenceField label="reason" value=component.reason.clone()/><EvidenceField label="observed_at" value=component.observed_at.clone()/>
+            </dl>
+            <p class="meta">"来源：GET /api/v1/status 的 components[] 字段。归因与 scope 未提供。"</p>
+        </aside>
+    }
+}
+
+#[component]
+#[rustfmt::skip]
+fn InterfaceDrawer(app: AppContext, id: String) -> impl IntoView {
+    let heading = NodeRef::<html::H2>::new();
+    let previous_focus = RwSignal::new(None::<web_sys::Element>);
+    create_effect(move |_| {
+        previous_focus.set(document().active_element());
+        if let Some(node) = heading.get() { let _ = node.focus(); }
+    });
+    let close = move || { close_drawer(app); if let Some(element) = previous_focus.get_untracked() { let _ = element.unchecked_ref::<web_sys::HtmlElement>().focus(); } };
+    let key = move |e: KeyboardEvent| { if e.key() == "Escape" { close(); } };
+    let to_config = id.clone();
+    view! {
+        <aside class="drawer" role="dialog" aria-modal="false" aria-labelledby="drawer-title" on:keydown=key>
+            <button class="button ghost close" aria-label="关闭详情" on:click=move |_| close()>"关闭"</button>
+            {move || match app.interfaces.get() {
+                Load::Ready(value) => match value.interfaces.iter().find(|item| item.id == id).cloned() {
+                    Some(i) => {
+                        let missing = i.addresses.as_ref().is_none_or(Vec::is_empty);
+                        let config_id = to_config.clone();
+                        let open_config_id = config_id.clone();
+                        let key_config_id = config_id.clone();
+                        view! {
+                            <h2 id="drawer-title" tabindex="-1" node_ref=heading>{i.name.clone()}</h2>
+                            // Both tabs of this tablist answer every arrow key, Home and
+                            // End. The detail tab is the selected one here, so it is the
+                            // tablist's only tab stop; choosing the config tab re-routes
+                            // `panel=config` and focus follows to the same tab.
+                            <div class="tabbar" role="tablist" aria-label="抽屉模式"
+                                 on:keydown=move |e: KeyboardEvent| {
+                                     match tablist_target_key(&e, &DRAWER_ORDER, 0) {
+                                         Some("config") => {
+                                             update_query_panel(app, "table", Some(&key_config_id), Some("config"));
+                                             gloo_timers::callback::Timeout::new(0, move || focus_tab("drawer-config-tab")).forget();
+                                         }
+                                         Some(_) => focus_tab("drawer-detail-tab"),
+                                         None => {}
+                                     }
+                                 }>
+                                <button id="drawer-detail-tab" role="tab" aria-selected="true" tabindex="0" aria-controls="drawer-detail-panel">"详情"</button>
+                                <button id="drawer-config-tab" role="tab" aria-selected="false" tabindex="-1"
+                                    on:click=move |_| update_query_panel(app, "table", Some(&config_id), Some("config"))>"配置"</button>
+                            </div>
+                            <div id="drawer-detail-panel" role="tabpanel" aria-labelledby="drawer-detail-tab">
+                                <dl class="evidence-list">
+                                <EvidenceField label="id" value=i.id.clone()/><EvidenceField label="kind" value=i.kind.clone()/><EvidenceField label="link_state (L2)" value=i.link_state.clone()/>
+                                <EvidenceField label="state (L1)" value=i.state.clone().unwrap_or_else(|| "—（后端未提供判断词）".into())/>
+                                <EvidenceField label="mac" value=i.mac.clone().unwrap_or_else(|| "—".into())/><EvidenceField label="mtu" value=i.mtu.to_string()/><EvidenceField label="carrier" value=i.carrier.map(|b| b.to_string()).unwrap_or_else(|| "—".into())/><EvidenceField label="observed_at" value=i.observed_at.clone()/>
+                                </dl>
+                                <h3>"地址与 scope"</h3>{if missing { Some(view! { <p>"无地址记录（取到了空）。"</p> }.into_view()) } else { None }}
+                                <ul>{i.addresses.unwrap_or_default().into_iter().map(|a| view! { <li class="mono">{a.family} " " {a.address} "/" {a.prefixlen} " scope=" {a.scope.unwrap_or_else(|| "—".into())}</li> }).collect::<Vec<_>>()}</ul>
+                                <p class="meta">"来源：GET /api/v1/network/interfaces 的 interfaces[] 字段；revision 见页头。接口不进入总览待处置队列。"</p>
+                                <button class="button secondary" type="button" id="open-config" on:click=move |_| update_query_panel(app, "table", Some(&open_config_id), Some("config"))>"配置接口…"</button>
+                            </div>
+                        }.into_view()
+                    }
+                    None => view! { <h2 id="drawer-title" tabindex="-1" node_ref=heading>{id.clone()}</h2><p>"接口清单中没有该接口。"</p> }.into_view(),
+                },
+                Load::Loading | Load::Idle => view! { <h2 id="drawer-title" tabindex="-1" node_ref=heading>{id.clone()}</h2><Placeholder text="正在取接口清单…"/> }.into_view(),
+                Load::Failed(_) => view! { <h2 id="drawer-title" tabindex="-1" node_ref=heading>{id.clone()}</h2><p>"接口清单不可用；无法显示详情。"</p> }.into_view(),
+            }}
+        </aside>
     }
 }
 
@@ -773,13 +1113,13 @@ fn Placeholder(#[prop(into)] text: String) -> impl IntoView {
 #[component]
 #[rustfmt::skip]
 fn NotFound() -> impl IntoView {
-    view! { <><PageHeader title="视图未实现" description="该视图在 v0.1.0 未实现。可用入口：总览、接口与链路、查询。"/><nav aria-label="可用入口"><a href="/overview">"总览"</a> <a href="/network/interfaces">"接口与链路"</a> <a href="/dns/resolve">"查询"</a></nav></> }
+    view! { <><PageHeader title="视图未实现" description="该视图在 v0.2.0 未实现。可用入口：总览、接口与链路、查询、operation 详情（/operations/<op_id>）。"/><nav aria-label="可用入口"><a href="/overview">"总览"</a> <a href="/network/interfaces">"接口与链路"</a> <a href="/dns/resolve">"查询"</a></nav></> }
 }
 
-fn query() -> std::collections::HashMap<String, String> {
+pub(crate) fn query() -> std::collections::HashMap<String, String> {
     window().location().search().ok().and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok()).map(|params| {
         let mut result = std::collections::HashMap::new();
-        for key in ["view", "if", "name", "type"] { if let Some(value) = params.get(key) { result.insert(key.into(), value); } }
+        for key in ["view", "if", "panel", "name", "type"] { if let Some(value) = params.get(key) { result.insert(key.into(), value); } }
         result
     }).unwrap_or_default()
 }

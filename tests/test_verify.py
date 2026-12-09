@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,34 @@ FIXTURE_SOURCES = {
     name: hashlib.sha256((ROOT / "harness" / "vm" / name).read_bytes()).hexdigest()
     for name in ("init.c", "build_initramfs.py")
 }
+PRODUCTION_VERSION = "0.2.0"
+# Production requires a single review route: one Flash reviewer carrying several
+# independent, heterogeneously prompted perspectives. Other routes stay known but
+# optional, so the gate must not silently depend on them.
+FLASH = "deepseek-official/deepseek-flash"
+FLASH_ROUTE = [FLASH]
+OPTIONAL_REVIEW_MODELS = ["workbuddy/minimax-m4", "workbuddy/step-5",
+                          "deepseek-official/deepseek-v4-pro"]
+
+
+def make_inner_guest_wait():
+    """Inner guest wait as ``make verify-vm`` actually passes it to the helper.
+
+    Read through the Makefile graph rather than mk/common.mk so a forgotten
+    ``$(VERIFY_TIMEOUT)`` in mk/vm.mk cannot pass the budget contract.
+    """
+    result = subprocess.run(
+        ["make", "-n", "verify-vm", "VERIFY_VM_BOOT=kernel", "VERIFY_VM_KERNEL=/boot/vmlinuz",
+         "VERIFY_VM_INITRAMFS=/boot/initramfs.img",
+         f"VERIFY_VM_SERIAL_LOG={ROOT / 'artifacts' / 'budget-serial.log'}"],
+        cwd=ROOT, text=True, capture_output=True, check=False,
+    )
+    if result.returncode != 0:
+        raise AssertionError(result.stderr + result.stdout)
+    matches = re.findall(r'--timeout-seconds "?(\d+)"?', result.stdout)
+    if not matches:
+        raise AssertionError("verify-vm does not pass --timeout-seconds: " + result.stdout)
+    return int(matches[-1])
 
 
 def formal_summary():
@@ -119,14 +148,20 @@ raise SystemExit(127)
             ],
         }), encoding="utf-8")
 
+    def required_review(self, reviews):
+        """The single entry the configured required route depends on."""
+        return next(review for review in reviews if review["model"] in FLASH_ROUTE)
+
     def write_config(self, commands=None, required=True, required_review_models=None,
                      independent_review=None):
         self.write_manifest()
+        # Known routes stay broad so optional dispatch is exercised; the required
+        # subset mirrors production, where only Flash is mandatory.
         known_review_models = [
             "workbuddy/minimax-m4", "workbuddy/step-5",
             "deepseek-official/deepseek-flash", "deepseek-official/deepseek-v4-pro",
         ]
-        required_review_models = required_review_models or known_review_models
+        required_review_models = required_review_models or list(FLASH_ROUTE)
         checks = {}
         for kind in ("static", "formal", "build", "vm"):
             default = [sys.executable, "-c", f"import json; print(json.dumps({vm_summary()!r}))"] if kind == "vm" else (
@@ -178,34 +213,101 @@ raise SystemExit(127)
         self.assertTrue(all(item["required"] for item in plan["checks"]))
         self.assertEqual(plan["schema_version"], 1)
 
-    def test_production_config_requires_flash_minimax_and_step5(self):
+    def test_production_config_requires_flash_only(self):
+        """One Flash route must carry every review perspective; others stay optional."""
         result = self.cli("plan", "--config", str(ROOT / "config" / "verification.json"))
         self.assertEqual(result.returncode, 0, result.stderr)
         document = json.loads((ROOT / "config" / "verification.json").read_text(encoding="utf-8"))
-        self.assertEqual(document["required_review_models"], [
-            "deepseek-official/deepseek-flash",
-            "workbuddy/minimax-m4",
-            "workbuddy/step-5",
-        ])
+        self.assertEqual(document["required_review_models"], FLASH_ROUTE)
         self.assertEqual(document["review_policy"]["required_models"],
                          document["required_review_models"])
         known = {
             f"{route['provider']}/{route['model']}"
             for route in document["models"]["independent_review"]
         }
-        self.assertEqual(known, {
-            "deepseek-official/deepseek-flash",
-            "deepseek-official/deepseek-v4-pro",
-            "workbuddy/minimax-m4",
-            "workbuddy/step-5",
-        })
+        self.assertEqual(known, {FLASH, *OPTIONAL_REVIEW_MODELS})
+
+    def test_optional_review_models_do_not_gate_production_policy(self):
+        """A rejected/absent optional route must neither block nor weaken the Flash gate."""
+        report = self.directory / "optional.md"
+        report.write_text("# optional route\n", encoding="utf-8")
+        reviews = [{"model": FLASH, "reviewer": "flash-reviewer", "status": "approved",
+                    "blockers": 0, "report": str(report)}]
+        reviews += [{"model": model, "reviewer": "optional-reviewer", "status": "rejected",
+                     "blockers": 3, "report": str(report)}
+                    for model in OPTIONAL_REVIEW_MODELS]
+        self.write_manifest(reviews)
+        document = json.loads((ROOT / "config" / "verification.json").read_text(encoding="utf-8"))
+        document["review_policy"]["manifest"] = str(self.manifest)
+        summary = verify.evaluate_reviews(document)
+        self.assertEqual(summary["status"], "passed", summary["reason"])
+        self.assertEqual(summary["required_models"], FLASH_ROUTE)
+
+    def test_flash_only_policy_still_blocks_when_flash_is_not_approved(self):
+        for mutation in ("rejected", "missing", "blockers", "duplicate"):
+            with self.subTest(mutation=mutation):
+                report = self.directory / "flash.md"
+                report.write_text("# flash route\n", encoding="utf-8")
+                review = {"model": FLASH, "reviewer": "flash-reviewer",
+                          "status": "approved", "blockers": 0, "report": str(report)}
+                reviews = [review]
+                if mutation == "rejected":
+                    reviews[0]["status"] = "rejected"
+                elif mutation == "missing":
+                    reviews = []
+                elif mutation == "blockers":
+                    reviews[0]["blockers"] = 1
+                else:
+                    reviews.append(dict(review))
+                self.write_manifest(reviews)
+                document = json.loads((ROOT / "config" / "verification.json")
+                                      .read_text(encoding="utf-8"))
+                document["review_policy"]["manifest"] = str(self.manifest)
+                summary = verify.evaluate_reviews(document)
+                self.assertEqual(summary["status"], "blocked")
+                self.assertEqual(summary["required_models"], FLASH_ROUTE)
+
+    def test_production_budget_keeps_outer_vm_limit_above_inner_guest_wait(self):
+        """N-1: an outer limit at or below the inner wait hides a slow guest as a kill."""
+        document = json.loads((ROOT / "config" / "verification.json").read_text(encoding="utf-8"))
+        inner = make_inner_guest_wait()
+        outer = document["checks"]["vm"]["timeout_seconds"]
+        # tools/libvirt_vm.py keeps 180s for collect/down after the guest wait;
+        # tools/verify.py keeps 180s of SIGTERM grace before SIGKILL escalation.
+        self.assertGreaterEqual(outer, inner + 180 + 180,
+                                f"outer vm timeout {outer}s must cover inner {inner}s + cleanup graces")
+        for kind in ("static", "formal"):
+            self.assertGreaterEqual(document["checks"][kind]["timeout_seconds"], 900,
+                                    f"checks.{kind} budget must not be weakened below 900s")
+        plan = json.loads(self.cli("plan", "--config", str(ROOT / "config" / "verification.json")).stdout)
+        planned = {item["kind"]: item["timeout_seconds"] for item in plan["checks"]}
+        self.assertEqual(planned["vm"], outer)
+
+    def test_production_review_manifest_declares_candidate_version(self):
+        manifest = json.loads((ROOT / "config" / "review-manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("candidate_version", manifest)
+        self.assertRegex(manifest["candidate_version"], r"^\d+\.\d+\.\d+$")
+        self.assertEqual(manifest["candidate_receipt"], "artifacts/review/candidate.json")
+
+    def test_live_production_manifest_binding_tracks_release_version(self):
+        """The live manifest may pass only when its approvals name the shipping version."""
+        manifest = json.loads((ROOT / "config" / "review-manifest.json").read_text(encoding="utf-8"))
+        version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        summary = verify.evaluate_reviews({"review_policy": {
+            "manifest": "config/review-manifest.json", "required_models": [],
+            "require_approved": True}})
+        self.assertEqual(summary["candidate_version"], manifest["candidate_version"])
+        self.assertEqual(summary["release_version"], version)
+        if manifest["candidate_version"] != version:
+            self.assertEqual(summary["status"], "blocked")
+            self.assertIn("candidate_version", summary["reason"])
+            self.assertIsNone(summary["candidate"])
+        else:
+            self.assertNotIn("candidate_version", summary["reason"] or "")
 
     def test_required_review_models_accept_known_nonempty_subset(self):
-        required = [
-            "deepseek-official/deepseek-flash",
-            "workbuddy/minimax-m4",
-            "workbuddy/step-5",
-        ]
+        """Any known non-empty subset stays legal; production just picks Flash alone."""
+        required = [FLASH, "workbuddy/step-5"]
         self.write_config(required_review_models=required)
         reviews = json.loads(self.manifest.read_text(encoding="utf-8"))["reviews"]
         for review in reviews:
@@ -327,12 +429,13 @@ raise SystemExit(127)
             with self.subTest(mutation=mutation):
                 self.write_config()
                 reviews = json.loads(self.manifest.read_text(encoding="utf-8"))["reviews"]
+                target = self.required_review(reviews)
                 if mutation == "rejected":
-                    reviews[0]["status"] = "rejected"
+                    target["status"] = "rejected"
                 elif mutation == "missing":
-                    reviews.pop()
+                    reviews.pop(reviews.index(target))
                 else:
-                    reviews[0]["blockers"] = 1
+                    target["blockers"] = 1
                 self.write_manifest(reviews)
                 result = self.cli("run", "--config", str(self.config), "--evidence-dir", str(self.evidence))
                 self.assertNotEqual(result.returncode, 0)
@@ -693,19 +796,37 @@ raise SystemExit(127)
         evidence = json.loads((self.evidence / "evidence.json").read_text(encoding="utf-8"))
         self.assertTrue(evidence["counterexamples"])
 
-    def production_review(self, commit, diff):
+    def version_label(self, candidate_version):
+        """Anchor prefix that names the approved release, e.g. 0.2.0 -> v020-."""
+        core = candidate_version if isinstance(candidate_version, str) else "0.0.0"
+        core = core.split("-", 1)[0].split("+", 1)[0]
+        return "v" + core.replace(".", "") + "-"
+
+    def production_review(self, commit, diff, candidate_version=PRODUCTION_VERSION,
+                          report=None, anchor=None, report_body=None):
         """Evaluate the fixed manifest path in an isolated production-shaped root."""
         root = self.directory / "production"
         config = root / "config"
         config.mkdir(parents=True, exist_ok=True)
-        report = root / "review.md"
-        report.write_text("# review\n", encoding="utf-8")
+        (root / "VERSION").write_text(PRODUCTION_VERSION + "\n", encoding="utf-8")
+        label = self.version_label(candidate_version or "0.0.0")
+        report_path = report or f"docs/research/v{candidate_version}-review-record.md"
+        report_anchor = anchor if anchor is not None else f"{label}step5"
+        report_target = root / report_path
+        report_target.parent.mkdir(parents=True, exist_ok=True)
+        body = report_body if report_body is not None else (
+            f"## {label}step5\n\napproved by step-5\n")
+        report_target.write_text(body, encoding="utf-8")
         manifest = config / "review-manifest.json"
         manifest.write_text(json.dumps({
             "schema_version": 1,
+            "candidate_version": candidate_version,
             "candidate_receipt": "artifacts/review/candidate.json",
-            "reviews": [{"model": "workbuddy/step-5", "reviewer": "reviewer",
-                         "status": "approved", "blockers": 0, "report": "review.md#review"}],
+            "reviews": [{
+                "model": "workbuddy/step-5", "reviewer": "reviewer",
+                "status": "approved", "blockers": 0,
+                "report": f"{report_path}#{report_anchor}" if report_anchor else report_path,
+            }],
         }), encoding="utf-8")
         receipt = root / "artifacts" / "review" / "candidate.json"
         receipt.parent.mkdir(parents=True, exist_ok=True)
@@ -720,8 +841,12 @@ raise SystemExit(127)
     def git_result(self, stdout):
         return subprocess.CompletedProcess([], 0, stdout=stdout, stderr=b"")
 
-    def evaluate_candidate(self, commit, diff, head=None, dirty=b"", actual_diff=b"candidate diff\n"):
-        root, document = self.production_review(commit, diff)
+    def evaluate_candidate(self, commit, diff, head=None, dirty=b"", actual_diff=b"candidate diff\n",
+                           candidate_version=PRODUCTION_VERSION, report=None, anchor=None,
+                           report_body=None):
+        root, document = self.production_review(commit, diff, candidate_version,
+                                                report=report, anchor=anchor,
+                                                report_body=report_body)
         responses = {
             ("rev-parse", "HEAD"): self.git_result((head or commit).encode("ascii")),
             ("status", "--porcelain", "--untracked-files=all"): self.git_result(dirty),
@@ -740,6 +865,8 @@ raise SystemExit(127)
         diff = b"candidate diff\n"
         summary = self.evaluate_candidate(commit, hashlib.sha256(diff).hexdigest(), actual_diff=diff)
         self.assertEqual(summary["status"], "passed", summary["reason"])
+        self.assertEqual(summary["candidate_version"], PRODUCTION_VERSION)
+        self.assertEqual(summary["release_version"], PRODUCTION_VERSION)
         self.assertEqual(summary["candidate_validation"]["actual_diff_sha256"], hashlib.sha256(diff).hexdigest())
         self.assertFalse(summary["candidate_validation"]["dirty"])
         diff_command = next(command for command in self.git_commands if command[1] == "show")
@@ -767,6 +894,161 @@ raise SystemExit(127)
         summary = self.evaluate_candidate("a" * 40, "0" * 64, actual_diff=b"different diff\n")
         self.assertEqual(summary["status"], "blocked")
         self.assertIn("diff SHA-256", summary["reason"])
+
+    def test_stale_candidate_version_blocks_before_candidate_identity(self):
+        """Approvals for an older release must not sign the current candidate."""
+        for version in ("0.1.0", "0.3.0", "1.0.0"):
+            with self.subTest(candidate_version=version):
+                commit = "a" * 40
+                diff = b"candidate diff\n"
+                summary = self.evaluate_candidate(commit, hashlib.sha256(diff).hexdigest(),
+                                                  actual_diff=diff, candidate_version=version)
+                self.assertEqual(summary["status"], "blocked")
+                self.assertIn("candidate_version", summary["reason"])
+                self.assertIn(version, summary["reason"])
+                self.assertIn(PRODUCTION_VERSION, summary["reason"])
+                self.assertIsNone(summary["candidate"])
+                self.assertIsNone(summary["candidate_validation"])
+
+    def test_review_report_path_and_anchor_must_name_candidate_version(self):
+        """The approved version must appear in both the report path and the anchor."""
+        commit = "a" * 40
+        diff = b"candidate diff\n"
+        digest = hashlib.sha256(diff).hexdigest()
+
+        valid = self.evaluate_candidate(commit, digest, actual_diff=diff)
+        self.assertEqual(valid["status"], "passed", valid["reason"])
+        self.assertEqual(valid["version_anchor_label"], "v020-")
+
+        mutations = {
+            "old-report-path": {"report": "docs/research/v0.1.0-review-record.md",
+                                "anchor": "v020-step5"},
+            "old-anchor": {"report": None, "anchor": "v010-step5"},
+            "missing-anchor": {"report": None, "anchor": ""},
+            "bare-anchor": {"report": None, "anchor": "step5"},
+            "other-version-anchor": {"report": None, "anchor": "v030-step5"},
+        }
+        for name, override in mutations.items():
+            with self.subTest(mutation=name):
+                anchor = override["anchor"]
+                body = "# review\n\n## step5\n\napproved\n"
+                if anchor:
+                    body = f"# review\n\n## {anchor}\n\napproved\n"
+                summary = self.evaluate_candidate(
+                    commit, digest, actual_diff=diff, report=override["report"],
+                    anchor=anchor, report_body=body)
+                self.assertEqual(summary["status"], "blocked", name)
+                if name == "old-report-path":
+                    self.assertIn("report path", summary["reason"])
+                    self.assertIn("v0.2.0", summary["reason"])
+                elif name == "old-anchor":
+                    self.assertIn("anchor must start with v020-", summary["reason"])
+                    self.assertIn("v0.2.0", summary["reason"])
+                elif name == "missing-anchor":
+                    self.assertIn("anchor", summary["reason"])
+                else:
+                    self.assertIn("anchor", summary["reason"])
+
+    def test_bumping_candidate_version_alone_cannot_reuse_older_approvals(self):
+        """Reproduces M-C: a manifest editing only candidate_version must stay blocked."""
+        commit = "a" * 40
+        diff = b"candidate diff\n"
+        root, document = self.production_review(
+            commit, hashlib.sha256(diff).hexdigest(), candidate_version="0.1.0",
+            report="docs/research/v0.1.0-review-record.md", anchor="v010-step5",
+            report_body="# review\n\n## v010-step5\n\napproved for 0.1.0\n")
+        path = root / "config" / "review-manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["reviews"][0]["report"],
+                         "docs/research/v0.1.0-review-record.md#v010-step5")
+        manifest["candidate_version"] = PRODUCTION_VERSION
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        responses = {
+            ("rev-parse", "HEAD"): self.git_result(commit.encode("ascii")),
+            ("status", "--porcelain", "--untracked-files=all"): self.git_result(b""),
+        }
+
+        def run(command, **kwargs):
+            if command[1] == "show":
+                return self.git_result(diff)
+            return responses[tuple(command[1:])]
+
+        with mock.patch.object(verify, "ROOT", root), \
+                mock.patch.object(verify.subprocess, "run", side_effect=run):
+            summary = verify.evaluate_reviews(document)
+        self.assertEqual(summary["status"], "blocked")
+        self.assertEqual(summary["candidate_version"], PRODUCTION_VERSION)
+        self.assertEqual(summary["release_version"], PRODUCTION_VERSION)
+        self.assertIn("report path", summary["reason"])
+        self.assertIn("v0.2.0", summary["reason"])
+
+    def test_version_anchor_label_is_derived_from_candidate_version(self):
+        for version, label in (("0.2.0", "v020-"), ("0.1.0", "v010-"),
+                               ("1.10.3", "v1103-"), ("0.2.0-rc.1", "v020-")):
+            with self.subTest(version=version, label=label):
+                self.assertEqual(verify._version_anchor_label(version), label)
+
+    def test_version_binding_rejects_lookalike_version_tokens_in_report_path(self):
+        """A longer/looser token such as v0.2.01 must not satisfy the v0.2.0 binding."""
+        commit = "a" * 40
+        diff = b"candidate diff\n"
+        for report in ("docs/research/v0.2.01-review-record.md",
+                       "docs/research/v00.2.0-review-record.md",
+                       "docs/research/review-record-v0.2.0x.md"):
+            with self.subTest(report=report):
+                summary = self.evaluate_candidate(
+                    commit, hashlib.sha256(diff).hexdigest(), actual_diff=diff,
+                    report=report, anchor="v020-step5",
+                    report_body="# review\n\n## v020-step5\n\napproved\n")
+                self.assertEqual(summary["status"], "blocked")
+                self.assertIn("report path", summary["reason"])
+
+    def test_version_bound_anchor_must_still_exist_in_the_report(self):
+        """A v020- prefixed anchor is necessary but not sufficient; it must resolve."""
+        commit = "a" * 40
+        diff = b"candidate diff\n"
+        summary = self.evaluate_candidate(
+            commit, hashlib.sha256(diff).hexdigest(), actual_diff=diff,
+            anchor="v020-absent", report_body="# review\n\n## v020-step5\n\napproved\n")
+        self.assertEqual(summary["status"], "blocked")
+        self.assertIn("anchor is missing", summary["reason"])
+
+    def test_missing_or_malformed_candidate_version_fails_closed(self):
+        for candidate_version in (None, "", "0.2", "0.2.0.1", "v0.2.0", 2, True, ["0.2.0"]):
+            with self.subTest(candidate_version=candidate_version):
+                commit = "a" * 40
+                diff = b"candidate diff\n"
+                summary = self.evaluate_candidate(commit, hashlib.sha256(diff).hexdigest(),
+                                                  actual_diff=diff, candidate_version=candidate_version)
+                self.assertEqual(summary["status"], "blocked")
+                self.assertIn("candidate_version", summary["reason"])
+
+    def test_older_approved_manifest_cannot_pass_newer_release(self):
+        """A v0.1.0 approved manifest stays blocked while VERSION is v0.2.0."""
+        root, document = self.production_review("a" * 40, "0" * 64, candidate_version="0.1.0")
+        self.assertEqual((root / "VERSION").read_text(encoding="utf-8").strip(), PRODUCTION_VERSION)
+        with mock.patch.object(verify, "ROOT", root):
+            summary = verify.evaluate_reviews(document)
+        self.assertEqual(summary["status"], "blocked")
+        self.assertEqual(summary["candidate_version"], "0.1.0")
+        self.assertEqual(summary["release_version"], PRODUCTION_VERSION)
+        self.assertIn("stale", summary["reason"])
+
+    def test_unreadable_version_file_blocks_review(self):
+        root, document = self.production_review("a" * 40, "0" * 64)
+        (root / "VERSION").unlink()
+        with mock.patch.object(verify, "ROOT", root):
+            summary = verify.evaluate_reviews(document)
+        self.assertEqual(summary["status"], "blocked")
+        self.assertIn("VERSION", summary["reason"])
+
+    def test_malformed_release_version_blocks_review(self):
+        root, document = self.production_review("a" * 40, "0" * 64)
+        (root / "VERSION").write_text("not-a-version\n", encoding="utf-8")
+        with mock.patch.object(verify, "ROOT", root):
+            summary = verify.evaluate_reviews(document)
+        self.assertEqual(summary["status"], "blocked")
+        self.assertIn("semver", summary["reason"])
 
     def test_production_review_candidate_rejects_malformed_receipt(self):
         for receipt in ({}, {"commit": "HEAD", "diff_sha256": "0" * 64},
@@ -810,6 +1092,8 @@ raise SystemExit(127)
             })
         self.assertEqual(summary["status"], "passed", summary["reason"])
         self.assertIsNone(summary["candidate"])
+        self.assertIsNone(summary["candidate_version"])
+        self.assertIsNone(summary["release_version"])
 
     def test_invalid_required_review_subsets_are_rejected_by_plan(self):
         flash = "deepseek-official/deepseek-flash"

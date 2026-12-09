@@ -60,8 +60,33 @@ class PublicBuildTest(unittest.TestCase):
         result = subprocess.run(["make", "webui-help"], cwd=ROOT, text=True,
                                 capture_output=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        for target in ("webui-build", "webui-test", "webui-browser-test"):
+        for target in ("webui-build", "webui-test", "webui-fmt", "webui-clippy",
+                       "webui-browser-test"):
             self.assertIn(target, result.stdout)
+
+    def test_clippy_gate_covers_the_host_workspace_and_the_wasm_target(self):
+        """The host and wasm builds compile disjoint code; one gate must run both."""
+        recipe = subprocess.run(["make", "-n", "webui-clippy"], cwd=ROOT, text=True,
+                                capture_output=True, check=False)
+        self.assertEqual(recipe.returncode, 0, recipe.stderr)
+        self.assertIn("clippy --locked --workspace --all-targets -- -D warnings", recipe.stdout)
+        self.assertIn("clippy --locked -p loimi-webui --target wasm32-unknown-unknown -- -D warnings",
+                      recipe.stdout)
+
+    def test_fmt_gate_checks_the_whole_workspace(self):
+        recipe = subprocess.run(["make", "-n", "webui-fmt"], cwd=ROOT, text=True,
+                                capture_output=True, check=False)
+        self.assertEqual(recipe.returncode, 0, recipe.stderr)
+        self.assertIn("fmt --all -- --check", recipe.stdout)
+
+    def test_webui_verify_runs_fmt_clippy_and_both_test_layers(self):
+        recipe = subprocess.run(["make", "-n", "webui-verify"], cwd=ROOT, text=True,
+                                capture_output=True, check=False)
+        self.assertEqual(recipe.returncode, 0, recipe.stderr)
+        self.assertIn("fmt --all -- --check", recipe.stdout)
+        self.assertIn("clippy --locked -p loimi-webui --target wasm32-unknown-unknown", recipe.stdout)
+        self.assertIn("unittest discover -s tests/webui", recipe.stdout)
+        self.assertIn("tests/webui/browser_test.py", recipe.stdout)
 
     def test_make_build_invokes_trunk_and_tokens(self):
         result = subprocess.run(["make", "-n", "webui-build"], cwd=ROOT, text=True,
@@ -86,6 +111,44 @@ class SingleMainTest(unittest.TestCase):
         html = INDEX.read_text()
         self.assertNotIn("<main", html)
         self.assertIn("<body", html)
+
+
+class StorageSlotTest(unittest.TestCase):
+    """The probe slot's length is load-bearing, so fixture and source must agree.
+
+    `sessionStorage` charges an entry its name and its value. The health probe asks
+    "can you take a value this long?" by writing to its own slot, and the page reads
+    the answer as an answer about the lock. That inference holds only while the two
+    slot names are the same length; a shorter probe name is cheaper than the write
+    it stands for, so a store with exactly that much room left answers Ready and
+    then refuses the lock an unaccounted submit needs. The browser fixture models a
+    store that charges names, so these constants decide whether the gate can see the
+    difference at all — hence one test that pins both sides to each other.
+    """
+
+    SOURCE = ROOT / "webui/src/write.rs"
+    # Mirrors browser_test.py, which cannot import this module's Rust constants.
+    FIXTURE_PROBE_SLOT = "loimi.storage-canary"
+    FIXTURE_LOCK_SLOT = "loimi.unresolved_key"
+
+    def source_constant(self, name):
+        match = re.search(rf'pub const {name}: &str = "([^"]+)";', self.SOURCE.read_text())
+        self.assertIsNotNone(match, f"{name} must be a plain string constant in webui/src/write.rs")
+        return match.group(1)
+
+    def test_probe_and_lock_slots_cost_the_same(self):
+        probe = self.source_constant("STORAGE_PROBE_SLOT")
+        lock = self.source_constant("UNRESOLVED_KEY_SLOT")
+        self.assertEqual(len(probe), len(lock), "a cheaper probe slot measures the wrong store")
+        self.assertEqual(len(probe), 20)
+        self.assertNotEqual(probe, lock, "the probe must not write, or clean up, the lock's slot")
+        self.assertEqual(lock, "loimi.unresolved_key", "the stored lock's name is a restore contract")
+
+    def test_browser_fixture_binds_the_same_slots(self):
+        # A fixture that named a different slot would model a store the page never
+        # uses, and its `partial` mode would pass whether or not the page is right.
+        self.assertEqual(self.FIXTURE_PROBE_SLOT, self.source_constant("STORAGE_PROBE_SLOT"))
+        self.assertEqual(self.FIXTURE_LOCK_SLOT, self.source_constant("UNRESOLVED_KEY_SLOT"))
 
 
 class ReportContractTest(unittest.TestCase):

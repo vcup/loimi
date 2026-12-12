@@ -1,19 +1,42 @@
 #!/usr/bin/env python3
-"""Orchestrate the v0.2.0 dual-NIC gateway/client/upstream 3-VM product scene.
+"""Orchestrate the v0.3.0 DHCP/DNS/LAN gateway/client/upstream 3-VM scene.
 
 Three owned, direct-boot libvirt domains share two site-local multicast virtual
 networks (a libvirt `<interface type='mcast'>` maps to QEMU's
 `-netdev socket,mcast=...`):
 
-    gateway  10.13.0.1   eth0=mgmt, eth1=LAN (runtime API config) — runs `loimi serve`
-    client   10.13.0.2   eth0=mgmt, eth1=LAN 10.14.0.2 — performs cross-VM checks
+    gateway  10.13.0.1   eth0=mgmt (static), eth1=LAN 10.14.0.1/24 — `loimi serve`
+    client   10.13.0.2   eth0=mgmt (static), eth1=LAN *addressless* -> DHCP lease
     upstream 10.13.0.3   eth0=mgmt only — synthetic authoritative DNS + HTTP fixtures
 
 The management plane (10.13.0.0/24) carries eth0 on all three guests and the
-fixtures; the LAN plane (10.14.0.0/24) carries eth1 on gateway and client. The
-gateway boots with eth1 up but addressless, and the client configures
-10.14.0.1/24 on it through the loimi management API, then verifies the LAN link,
-CAS conflicts, operation state, restart persistence recovery, and cleanup.
+fixtures; the LAN plane (10.14.0.0/24) carries eth1 on gateway and client.
+
+The management plane is static on purpose: it is the out-of-band control and
+evidence channel. The LAN plane is what the scene is about:
+
+  * the client's eth1 boots with no address and obtains one (plus its default
+    router and its DNS server) from the gateway's DHCPv4 responder, started by
+    `POST /api/v1/lan/start`;
+  * every LAN DNS query goes to the gateway's transparent forwarder, which
+    forwards to the upstream fixture on the management plane;
+  * every LAN HTTP request is routed through the gateway to the upstream
+    fixture, which reports the peer address it observed. **That observation is
+    the profile's proof** (`constants.PROFILES`): under the default `none`
+    profile the peer is still the client's lease — the gateway forwarded and
+    rewrote nothing — while under the `netfilter` escape hatch it is the
+    gateway's own management address. The upstream therefore installs a return
+    route for the LAN prefix only under `none`, because that is the profile in
+    which the fixture has to answer an address it cannot reach directly;
+  * the lease survives a loimi *process* restart (the durable lease book is the
+    proof), and `POST /api/v1/lan/stop` makes both LAN paths fail while the
+    management plane stays reachable.
+
+The orchestrator owns the three domains, the two per-plane mcast port
+allocations, the receipts and the cleanup. It never configures addresses inside
+the guests: each role script owns that, so the evidence stays role-attributed.
+The NAT profile is chosen by `PRODUCT_NAT_BACKEND` and read through
+`constants`, so the orchestrator never re-derives it.
 
 Ownership and cleanup follow the same receipt discipline as tools/libvirt_vm.py:
 every domain is created only if its name is absent, a per-domain receipt is
@@ -26,6 +49,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -101,12 +125,62 @@ def environment_binding(arguments):
                 raise SceneError(f"manifest image binding mismatch for {role}: {manifest_path}")
             if role == "gateway":
                 gateway = manifest.get("gateway", {})
-                gateway_binding = artifact_binding(ROOT / "target/release/loimi")
+                gateway_binding = artifact_binding(ROOT / constants.GATEWAY_BINARY)
                 if (gateway.get("binary_sha256") != gateway_binding["sha256"] or
                         gateway.get("binary_bytes") != gateway_binding["bytes"]):
                     raise SceneError(f"manifest gateway binary mismatch: {manifest_path}")
+                # The image must have been built for the profile this run is
+                # configured with. Both mismatches are refused *before* the
+                # scene starts, because each would otherwise surface as a
+                # confusing downstream failure:
+                #
+                # * a `netfilter` config baked into a `none` binary refuses
+                #   `lan start` with `nat_backend_not_compiled`;
+                # * a `none` config baked into an escape-hatch binary forwards
+                #   without rewriting while the image still claims the escape
+                #   hatch is available.
+                if gateway.get("nat_backend") != constants.NAT_BACKEND:
+                    raise SceneError(
+                        "manifest gateway nat_backend "
+                        f"{gateway.get('nat_backend')!r} != {constants.NAT_BACKEND!r}: "
+                        f"rebuild with make product-build PRODUCT_NAT_BACKEND="
+                        f"{constants.NAT_BACKEND}")
+                if list(gateway.get("nat_features") or []) != list(constants.NAT_FEATURES):
+                    raise SceneError(
+                        "manifest gateway nat_features "
+                        f"{gateway.get('nat_features')!r} != {list(constants.NAT_FEATURES)!r}: "
+                        "the baked config and the built feature set must agree")
+                if gateway.get("masquerade") is not constants.MASQUERADE:
+                    raise SceneError(
+                        f"manifest gateway masquerade {gateway.get('masquerade')!r} "
+                        f"!= {constants.MASQUERADE!r}")
+                modules = gateway.get("netfilter_modules")
+                if not isinstance(modules, list) or set(modules) != set(
+                        constants.NETFILTER_MODULES):
+                    raise SceneError(
+                        "manifest netfilter module set does not match the profile's "
+                        f"required closure: {modules} != {list(constants.NETFILTER_MODULES)}")
+                if constants.REQUIRES_NFT:
+                    # The LAN slice shells out to `nft` and cannot own its table
+                    # without the netfilter modules. Binding both makes "the image
+                    # that ran the LAN slice" an auditable claim rather than a
+                    # rebuild-dependent assumption. The default profile needs
+                    # neither, and must not be asked to prove it has them.
+                    nft = Path(shutil.which("nft") or "/usr/bin/nft")
+                    if not nft.is_file():
+                        raise SceneError("nft is unavailable; the LAN slice cannot start",
+                                         "unavailable")
+                    nft_binding = artifact_binding(nft)
+                    nft_binding["path"] = str(nft)
+                    image["nft"] = nft_binding
+                    if gateway.get("nft_sha256") != nft_binding["sha256"]:
+                        raise SceneError(f"manifest nft binding mismatch: {manifest_path}")
+                elif gateway.get("nft_sha256") is not None:
+                    raise SceneError(
+                        "manifest binds an nft digest for the forwarding profile: "
+                        f"{gateway.get('nft_sha256')!r}; this build has no nftables path")
             initramfs[role] = image
-        gateway_binary = ROOT / "target/release/loimi"
+        gateway_binary = ROOT / constants.GATEWAY_BINARY
         return {
             "run_id": os.environ.get("VERIFY_RUN_ID") or os.environ.get("PRODUCT_VM_RUN_ID") or "unbound",
             "source_revision": source_revision(),
@@ -118,6 +192,46 @@ def environment_binding(arguments):
                 "kernel": artifact_binding(arguments.kernel),
                 "initramfs": initramfs,
                 "gateway_binary": artifact_binding(gateway_binary),
+            },
+            # The LAN slice's plan, as the gateway is configured with it. Bound
+            # here so a changed pool/lease timing cannot silently reuse an
+            # evidence run that was collected against a different plan.
+            "lan_plan": {
+                "interface": "eth1",
+                "gateway": constants.GATEWAY_LAN_IP,
+                "lan_cidr": str(constants.LAN_SUBNET),
+                "pool_start": constants.LAN_POOL_START,
+                "pool_end": constants.LAN_POOL_END,
+                "lease_seconds": constants.LAN_LEASE_SECONDS,
+                "offer_seconds": constants.LAN_OFFER_SECONDS,
+                "dns_listen": f"{constants.GATEWAY_LAN_IP}:53",
+                "dns_upstreams": [f"{constants.UPSTREAM_IP}:{constants.DNS_PORT}"],
+                "masquerade": constants.MASQUERADE,
+                # Which backend the scene's gateway config named, which
+                # backends its binary contains, and what the upstream fixture
+                # must observe. The evidence therefore says *which* datapath
+                # produced the peers, so a forwarding run cannot be read as an
+                # escape-hatch masquerade result (or the reverse).
+                "nat_backend": constants.NAT_BACKEND,
+                "compiled_backends": list(constants.COMPILED_BACKENDS),
+                "expected_lan_peer": constants.EXPECTED_LAN_PEER,
+                "upstream_return_route": (None if constants.UPSTREAM_RETURN_ROUTE is None
+                                          else list(constants.UPSTREAM_RETURN_ROUTE)),
+                "client_dhcp_mac": constants.CLIENT_DHCP_MAC,
+                # The reverse-path policy the baked config states, the ingress it
+                # is written on, and the spoof/control identities the probe uses.
+                # Binding them here is what keeps "this run proved source
+                # validation" from being a claim a later reader has to take on
+                # trust: the addresses a forger used are part of the run's
+                # environment, so a different probe cannot be substituted after
+                # the fact.
+                "source_validation": constants.SOURCE_VALIDATION_POLICY,
+                "wan_interfaces": [constants.WAN_INGRESS],
+                "source_validation_forged": constants.SOURCE_VALIDATION_FORGED_SOURCE,
+                "source_validation_control": constants.SOURCE_VALIDATION_CONTROL_SOURCE,
+                "source_validation_target": constants.CLIENT_LAN_IP,
+                "source_validation_port": constants.SOURCE_VALIDATION_PORT,
+                "upstream_forge_route": list(constants.UPSTREAM_FORGE_ROUTE),
             },
         }
     except (OSError, ValueError, KeyError, IndexError) as error:
@@ -276,9 +390,9 @@ def run_checks(arguments, libvirt, serial_dir):
         "client": serial_dir / f"{prefix}-client-serial.log",
     }
     role_markers = {
-        "gateway": constants.GATEWAY_MARKERS,
-        "upstream": constants.UPSTREAM_MARKERS,
-        "client": constants.CLIENT_MARKERS,
+        "gateway": constants.markers_for("gateway"),
+        "upstream": constants.markers_for("upstream"),
+        "client": constants.markers_for("client"),
     }
     for role in constants.ROLES:
         remaining = max(1, int(deadline - time.monotonic()))
@@ -379,6 +493,68 @@ def up(arguments, libvirt, receipts):
                          indent=2))
 
 
+def receipt_cleanup_plan(receipt, name, uri):
+    """Decide how `down` may act on one receipt, or refuse with a named reason.
+
+    Returns `(destroy, undefine)`: `destroy` only when the receipt claims the
+    domain was started, `undefine` when it claims the domain was defined.
+
+    A receipt whose `resources_created` is false is a *partial creation*: `up`
+    writes the receipt before it mutates anything, then flips
+    `domain_defined`/`domain_started`/`resources_created` as each step
+    succeeds. A run that died between `define` and `start` therefore leaves an
+    own, identity-matching receipt that legitimately describes a defined (but
+    never started, never fully created) domain. Refusing to clean that up is
+    not safety — it strands a domain this harness created and can only be
+    removed by hand.
+
+    What must stay strict is everything that identifies the domain and what may
+    be destroyed:
+      * `task`/`name`/`uri` must match this scene, so a foreign receipt is never
+        touched;
+      * `domain_uuid` must be present and valid, and is re-checked against the
+        live domain before any mutation;
+      * `domain_defined` must be true for `undefine` to be allowed;
+      * `destroy` additionally requires `domain_started` (or a live "running"
+        state, checked by the caller), because destroying a domain the receipt
+        does not claim we started would be a destructive guess.
+    """
+    if not isinstance(receipt, dict):
+        raise SceneError(f"receipt is not an object for {name}; refusing deletion")
+    identity = {"task": "loimi-product-scene", "name": name, "uri": uri}
+    mismatched = [key for key, value in identity.items()
+                  if receipt.get(key) != value]
+    if mismatched:
+        raise SceneError(
+            f"receipt identity mismatch for {name} ({', '.join(mismatched)}); "
+            "refusing deletion")
+    flags = {key: receipt.get(key) for key in
+             ("domain_defined", "domain_started", "resources_created")}
+    if not all(isinstance(value, bool) for value in flags.values()):
+        raise SceneError(
+            f"receipt lifecycle flags malformed for {name}: {flags}; "
+            "refusing deletion")
+    if not flags["domain_defined"]:
+        if flags["domain_started"] or flags["resources_created"]:
+            raise SceneError(
+                f"receipt claims resources without domain_defined for {name}: "
+                f"{flags}; refusing deletion")
+        # Nothing was defined, so there is nothing libvirt-side to remove; the
+        # receipt itself is stale and may be dropped by the caller.
+        return False, False
+    if flags["resources_created"] != flags["domain_started"]:
+        # `up` sets both in the same step (`start` succeeded); a receipt that
+        # has one without the other cannot be trusted to describe a real state.
+        raise SceneError(
+            f"receipt lifecycle flags are contradictory for {name}: {flags}; "
+            "refusing deletion")
+    try:
+        uuid.UUID(receipt.get("domain_uuid", ""))
+    except (ValueError, TypeError, AttributeError):
+        raise SceneError(f"receipt UUID missing or invalid for {name}; refusing deletion")
+    return flags["domain_started"], True
+
+
 def down(arguments, libvirt, receipts):
     """Destroy and undefine the three owned domains, then remove receipts."""
     deleted = []
@@ -388,20 +564,13 @@ def down(arguments, libvirt, receipts):
         if not receipt_path.exists():
             continue
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-        if not isinstance(receipt, dict):
-            raise SceneError(f"receipt is not an object for {name}; refusing deletion")
-        expected_identity = {
-            "task": "loimi-product-scene", "name": name, "uri": arguments.uri,
-            "domain_defined": True, "resources_created": True,
-        }
-        if any(receipt.get(key) != value for key, value in expected_identity.items()):
-            raise SceneError(f"receipt identity mismatch for {name}; refusing deletion")
-        try:
-            recorded_uuid = uuid.UUID(receipt.get("domain_uuid", ""))
-        except (ValueError, TypeError, AttributeError):
-            raise SceneError(f"receipt UUID missing or invalid for {name}; refusing deletion")
+        destroy, undefine = receipt_cleanup_plan(receipt, name, arguments.uri)
+        recorded_uuid = (uuid.UUID(receipt["domain_uuid"])
+                         if undefine else None)
         if arguments.dry_run:
-            print(json.dumps({"status": "planned", "name": name, "action": "down"}))
+            print(json.dumps({"status": "planned", "name": name, "action": "down",
+                              "destroy": destroy, "undefine": undefine,
+                              "resources_created": receipt.get("resources_created")}))
             continue
         if name in libvirt.domains():
             info = libvirt.command("dominfo", name)
@@ -412,9 +581,18 @@ def down(arguments, libvirt, receipts):
                 live_uuid = None
             if live_uuid != recorded_uuid:
                 raise SceneError(f"domain UUID mismatch for {name}; refusing deletion")
-            if re.search(r"^State:\s*running", info, re.MULTILINE | re.IGNORECASE):
+            running = bool(re.search(r"^State:\s*running", info,
+                                     re.MULTILINE | re.IGNORECASE))
+            if running and not destroy:
+                # The receipt does not claim we started it, so destroying it
+                # would be a guess about somebody else's boot. Refuse instead.
+                raise SceneError(
+                    f"domain {name} is running but its receipt does not claim "
+                    "domain_started; refusing deletion")
+            if running:
                 libvirt.command("destroy", name)
-            libvirt.command("undefine", name)
+            if undefine:
+                libvirt.command("undefine", name)
             deleted.append(name)
         receipt_path.unlink()
     print(json.dumps({"status": "passed", "deleted": deleted}))
@@ -439,10 +617,27 @@ def lifecycle(arguments):
         # scene's authoritative cross-VM reporter and exits last.
         found = run_checks(arguments, libvirt, arguments.serial_dir)
         # Verify every marker value is True.
-        failures = [m for m, v in found.items() if m in constants.MARKERS and v != "True"]
+        active_markers = constants.active_markers()
+        failures = [m for m, v in found.items() if m in active_markers and v != "True"]
         if failures:
             raise SceneError(f"scene checks failed: {failures}")
         evidence = {"status": "passed", "markers": found,
+                    "profile": {
+                        "backend": constants.NAT_BACKEND,
+                        "masquerade": constants.MASQUERADE,
+                        "compiled_backends": list(constants.COMPILED_BACKENDS),
+                        "expected_lan_peer": constants.EXPECTED_LAN_PEER,
+                        "upstream_return_route": (
+                            None if constants.UPSTREAM_RETURN_ROUTE is None
+                            else list(constants.UPSTREAM_RETURN_ROUTE)),
+                        # The reverse-path policy the run's gateway was configured
+                        # with. Part of the profile record because it is a *claim
+                        # this run makes*, not a build detail: a summary that
+                        # omitted it could be re-read as evidence for a slice that
+                        # never asked for the check at all.
+                        "source_validation": constants.SOURCE_VALIDATION_POLICY,
+                        "wan_interfaces": [constants.WAN_INGRESS],
+                    },
                     "gateway": f"{arguments.prefix}-gateway",
                     "client": f"{arguments.prefix}-client",
                     "upstream": f"{arguments.prefix}-upstream",

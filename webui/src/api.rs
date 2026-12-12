@@ -76,6 +76,17 @@ pub struct ErrorDetails {
     pub current: Option<crate::write::ConfigView>,
     #[serde(default)]
     pub idempotency_key: Option<String>,
+    /// The one action the gateway leaves an operator for an unresolved
+    /// lifecycle call (`restart_process`), carried verbatim.
+    ///
+    /// It is read, not acted on: this page has no way to restart the gateway,
+    /// so the field is evidence for what the screen says. A client that
+    /// substituted its own word here would be naming an exit the gateway never
+    /// offered.
+    #[serde(default)]
+    pub operator_action: Option<String>,
+    #[serde(default)]
+    pub operator_action_note: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

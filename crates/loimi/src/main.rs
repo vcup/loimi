@@ -1,7 +1,7 @@
 use clap::Parser;
 use loimi::{
     api,
-    cli::{Cli, Command, InterfaceConfigAction, PlanAction},
+    cli::{Cli, Command, InterfaceConfigAction, LanAction, PlanAction},
     client,
 };
 use loimi_core::{Error, config::Config, network_config::Ipv4Address};
@@ -42,13 +42,101 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(error) => {
-            let envelope = serde_json::json!({"schema_version": 1, "status": "failed", "stage": error.stage(), "kind": error.kind(), "error": error.message()});
+            // A lifecycle call that timed out is not a failure: `nft`, `bind` and
+            // the lease file are past the point of no return and the gateway may
+            // still be settling the slice. Reporting `failed` would make a script
+            // retry a mutation that may already have applied, so it is reported
+            // as `unresolved` with the only authority that can settle it.
+            let (status, exit) = unresolved_lifecycle(&error)
+                .map(|exit| ("unresolved", Some(exit)))
+                .unwrap_or(("failed", None));
+            let mut envelope = failure_envelope(&error, status);
+            if let Some(exit) = exit
+                && let Some(object) = envelope.as_object_mut()
+            {
+                object.insert("status_path".into(), serde_json::json!(exit.status_path));
+                object.insert("retry".into(), serde_json::json!("query_status_first"));
+                // The CLI names the same one action the envelope does, and says
+                // which word it is: an operator reading a nonzero exit needs to
+                // know that nothing here will settle the call on its own, and
+                // that the fix is process-scoped — a restart, not a retry of the
+                // verb it just sent.
+                object.insert(
+                    "operator_action".into(),
+                    serde_json::json!(loimi::lan_api::LAN_OPERATOR_ACTION),
+                );
+                object.insert("operator_action_note".into(), serde_json::json!(exit.note));
+            }
             eprintln!(
                 "{}",
                 serde_json::to_string(&envelope).expect("JSON error serialization")
             );
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The CLI's failure envelope, with the one action a classified refusal leaves.
+///
+/// The `operator_action`/`operator_action_note` pair is the same field the HTTP
+/// envelope uses, taken from `loimi_core::lan::refusal::RECORD_REFUSALS` so the CLI
+/// cannot print a different word than the gateway sent. Without it a script reading
+/// the nonzero exit sees a kind and no next step, while the identical refusal over
+/// HTTP carries one.
+///
+/// The two *unresolved* lifecycle kinds add their own action below (the process
+/// restart), and a refusal is never that: a restart leaves the stale record exactly
+/// where it is, so the next `start` meets the same file.
+fn failure_envelope(error: &Error, status: &str) -> Value {
+    let mut envelope = json!({
+        "schema_version": 1,
+        "status": status,
+        "stage": error.stage(),
+        "kind": error.kind(),
+        "error": error.message(),
+    });
+    if let Some(facts) = error.kind().and_then(loimi_core::lan::refusal_facts)
+        && let Some(object) = envelope.as_object_mut()
+    {
+        object.insert("operator_action".into(), json!(facts.operator_action));
+        object.insert(
+            "operator_action_note".into(),
+            json!(facts.operator_action_note),
+        );
+    }
+    envelope
+}
+
+/// What the CLI prints for a lifecycle call whose outcome this process cannot
+/// state: the status read to consult, and the one operator action left.
+struct UnresolvedLifecycle {
+    status_path: &'static str,
+    note: &'static str,
+}
+
+/// The exit a caller must take instead of retrying, when `error` is a lifecycle
+/// call whose outcome this process cannot know.
+///
+/// Only `lan_outcome_unknown` and `lifecycle_busy` qualify: an ordinary refusal
+/// (`already_started`, `lan_disabled`) *is* a known outcome and must stay
+/// `failed`.
+///
+/// Both unresolved kinds also carry the process-scoped operator action. The CLI
+/// names it next to the status path because the two are one exit, not two: the
+/// read is how the operator learns what happened, and the restart is what ends a
+/// worker that cannot be cancelled. Printing only the read would leave an
+/// operator refreshing a status that keeps reporting the same unanswered call.
+fn unresolved_lifecycle(error: &Error) -> Option<UnresolvedLifecycle> {
+    match error.kind() {
+        Some("outcome_unknown") => Some(UnresolvedLifecycle {
+            status_path: loimi::lan_api::LAN_STATUS_PATH,
+            note: loimi::lan_api::LAN_OPERATOR_ACTION_NOTE,
+        }),
+        Some("lifecycle_busy") => Some(UnresolvedLifecycle {
+            status_path: loimi::lan_api::LAN_STATUS_PATH,
+            note: loimi::lan_api::LAN_OPERATOR_ACTION_NOTE_BUSY,
+        }),
+        _ => None,
     }
 }
 
@@ -241,6 +329,17 @@ fn execute_command(
             "/api/v1/network/reconcile",
             Some(json!({"confirm_irreversible": args.confirm_irreversible})),
         ),
+        Command::Lan { action } => match action {
+            LanAction::Status => client::request(address, token, "GET", "/api/v1/lan/status", None),
+            LanAction::Config => client::request(address, token, "GET", "/api/v1/lan/config", None),
+            LanAction::Leases => client::request(address, token, "GET", "/api/v1/lan/leases", None),
+            LanAction::Start => {
+                client::request(address, token, "POST", "/api/v1/lan/start", Some(json!({})))
+            }
+            LanAction::Stop => {
+                client::request(address, token, "POST", "/api/v1/lan/stop", Some(json!({})))
+            }
+        },
         Command::Serve => unreachable!("handled before command execution"),
     }
 }
@@ -249,6 +348,211 @@ fn execute_command(
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    /// A second gateway is a known refusal, so the CLI keeps it `failed` with
+    /// its name. Only the two unresolved kinds get a `status_path` hint and the
+    /// `restart_process` operator action: giving them to
+    /// `lan_already_running` would imply the outcome is in doubt, when it is
+    /// settled — the request was refused and owns nothing.
+    #[test]
+    fn a_second_gateway_is_reported_as_a_named_failure_not_an_unknown_outcome() {
+        let refused = Error::new("lan_start", "one gateway serves one lease file")
+            .with_kind("lan_already_running");
+        assert!(unresolved_lifecycle(&refused).is_none());
+        // The unresolved kinds keep their exit, so the arm did not swallow them,
+        // and each carries the note for *its own* cause: an unanswered call names
+        // the uncancellable worker, a held gate names the condition that turns it
+        // into the same wedge.
+        for (kind, note) in [
+            ("outcome_unknown", loimi::lan_api::LAN_OPERATOR_ACTION_NOTE),
+            (
+                "lifecycle_busy",
+                loimi::lan_api::LAN_OPERATOR_ACTION_NOTE_BUSY,
+            ),
+        ] {
+            let error = Error::new("lan_outcome_unknown", "not answered").with_kind(kind);
+            let exit = unresolved_lifecycle(&error).unwrap_or_else(|| panic!("{kind}"));
+            assert_eq!(exit.status_path, loimi::lan_api::LAN_STATUS_PATH, "{kind}");
+            assert_eq!(exit.note, note, "{kind}");
+        }
+    }
+
+    /// A classified record refusal reaches the CLI with its action, and the two
+    /// unresolved kinds keep the *other* action.
+    ///
+    /// The two families must not be confused: a record refusal's repair is a named
+    /// action on a named file, while an unresolved lifecycle call's only exit is a
+    /// process restart. Before this, the record refusals arrived as `request_failed`
+    /// with no action at all -- the HTTP envelope had been fixed to classify them and
+    /// the CLI silently dropped it, one layer down.
+    #[test]
+    fn a_classified_record_refusal_names_its_action_and_never_the_restart() {
+        for facts in loimi_core::lan::RECORD_REFUSALS {
+            let error =
+                Error::new("lan_start", "a record this build cannot place").with_kind(facts.kind);
+            let envelope = failure_envelope(&error, "failed");
+            assert_eq!(envelope["status"], "failed", "{}", facts.kind);
+            assert_eq!(envelope["kind"], facts.kind, "{}", facts.kind);
+            assert_eq!(
+                envelope["operator_action"], facts.operator_action,
+                "{}",
+                facts.kind
+            );
+            assert_eq!(
+                envelope["operator_action_note"], facts.operator_action_note,
+                "{}",
+                facts.kind
+            );
+            assert_ne!(
+                envelope["operator_action"],
+                loimi::lan_api::LAN_OPERATOR_ACTION,
+                "{}: a restart leaves the stale record where it is",
+                facts.kind
+            );
+            // A refusal is a known outcome: no retry hint, and no `unresolved`.
+            assert!(envelope.get("status_path").is_none(), "{}", facts.kind);
+            assert!(unresolved_lifecycle(&error).is_none(), "{}", facts.kind);
+        }
+        // ... and the unresolved kinds still carry the restart, unchanged.
+        let unknown =
+            Error::new("lan_outcome_unknown", "not answered").with_kind("outcome_unknown");
+        assert_eq!(
+            unresolved_lifecycle(&unknown).map(|exit| exit.note),
+            Some(loimi::lan_api::LAN_OPERATOR_ACTION_NOTE)
+        );
+        // The unclassified record failures keep their existing shape: kind, no action.
+        for kind in [
+            "forwarding_state",
+            "forwarding_foreign",
+            "source_validation_state",
+        ] {
+            let envelope = failure_envelope(
+                &Error::new("lan_forwarding", "unreadable").with_kind(kind),
+                "failed",
+            );
+            assert!(envelope.get("operator_action").is_none(), "{kind}");
+        }
+    }
+
+    /// The one action the CLI prints for an unresolved lifecycle call is the
+    /// process restart, and it never reads as a lifecycle verb.
+    ///
+    /// The word is the gateway's own constant rather than a literal here, so the
+    /// envelope, the CLI and the WebUI cannot drift into naming different exits;
+    /// and a note that mentioned `start`/`stop` as the answer would hand the
+    /// operator exactly the retry the state forbids.
+    #[test]
+    fn the_only_operator_action_for_an_unresolved_lifecycle_call_is_a_process_restart() {
+        assert_eq!(loimi::lan_api::LAN_OPERATOR_ACTION, "restart_process");
+        for kind in ["outcome_unknown", "lifecycle_busy"] {
+            let error = Error::new("lan_outcome_unknown", "not answered").with_kind(kind);
+            let exit = unresolved_lifecycle(&error).unwrap_or_else(|| panic!("{kind}"));
+            assert!(exit.note.contains("restart_process"), "{kind}");
+            assert!(exit.note.contains("cannot"), "{kind}");
+            assert!(
+                !exit.note.contains("retry the") && !exit.note.contains("try again"),
+                "{kind}: the note must not offer a retry: {}",
+                exit.note
+            );
+        }
+    }
+
+    #[test]
+    fn cli_parses_every_lan_subcommand() {
+        for (args, expected) in [
+            (vec!["lan", "status"], "status"),
+            (vec!["lan", "config"], "config"),
+            (vec!["lan", "leases"], "leases"),
+            (vec!["lan", "start"], "start"),
+            (vec!["lan", "stop"], "stop"),
+        ] {
+            let cli = Cli::try_parse_from(
+                std::iter::once("loimi")
+                    .chain(args.iter().copied())
+                    .chain(std::iter::once("--config"))
+                    .chain(std::iter::once("loimi.toml")),
+            )
+            .unwrap_or_else(|error| panic!("{args:?}: {error}"));
+            match cli.command {
+                Command::Lan { action } => {
+                    let actual = match action {
+                        LanAction::Status => "status",
+                        LanAction::Config => "config",
+                        LanAction::Leases => "leases",
+                        LanAction::Start => "start",
+                        LanAction::Stop => "stop",
+                    };
+                    assert_eq!(actual, expected);
+                }
+                other => panic!("{args:?} parsed as {other:?}"),
+            }
+        }
+        // `lan` without an action is a usage error, not a defaulted verb.
+        assert!(Cli::try_parse_from(["loimi", "lan"]).is_err());
+    }
+
+    #[test]
+    fn every_lan_command_maps_to_its_management_endpoint() {
+        for (action, method, path, body) in [
+            (LanAction::Status, "GET", "/api/v1/lan/status", None),
+            (LanAction::Config, "GET", "/api/v1/lan/config", None),
+            (LanAction::Leases, "GET", "/api/v1/lan/leases", None),
+            (
+                LanAction::Start,
+                "POST",
+                "/api/v1/lan/start",
+                Some(json!({})),
+            ),
+            (LanAction::Stop, "POST", "/api/v1/lan/stop", Some(json!({}))),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let responder = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let size = stream.read(&mut buffer).unwrap();
+                    assert!(size > 0);
+                    request.extend_from_slice(&buffer[..size]);
+                }
+                // The client writes headers then the body as a second write, so
+                // the request is only complete once Content-Length is satisfied.
+                let declared = String::from_utf8_lossy(&request)
+                    .lines()
+                    .find_map(|line| {
+                        line.strip_prefix("Content-Length: ")
+                            .and_then(|value| value.parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                let head = request
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                    .expect("headers parsed above")
+                    + 4;
+                while request.len() < head + declared {
+                    let size = stream.read(&mut buffer).unwrap();
+                    assert!(size > 0, "client closed before writing the body");
+                    request.extend_from_slice(&buffer[..size]);
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                )
+                .unwrap();
+                String::from_utf8(request).unwrap()
+            });
+            let _ = execute_command(address, "token", Command::Lan { action });
+            let request = responder.join().unwrap();
+            assert!(request.starts_with(&format!("{method} {path} HTTP/1.1\r\n")));
+            if let Some(body) = body {
+                assert!(
+                    request.ends_with(&serde_json::to_string(&body).unwrap()),
+                    "{request}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn cli_percent_encodes_interface_and_operation_path_ids() {

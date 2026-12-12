@@ -5,6 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# No default feature: a default build contains no NAT implementation at all, so
+# it runs on a machine with neither `nft` nor a netfilter module. The LAN slice
+# still forwards (`net.ipv4.ip_forward`) and serves DHCP/DNS; it rewrites no
+# address. `--features nat-netfilter` adds the nftables escape hatch, which is a
+# test reference and an explicit operator choice — never a default.
+default = []
+nat-netfilter = []
+
 [dependencies]
 libc.workspace = true
 serde.workspace = true
@@ -14,6 +23,13 @@ time.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 toml.workspace = true
+
+# The live probe drives the nftables escape hatch against a real kernel (real
+# `nft`, real `/proc` sysctl, real sockets), so it belongs to that build. A
+# default binary has no `nft` code path to probe.
+[[example]]
+name = "lan_live_probe"
+required-features = ["nat-netfilter"]
 
 [dev-dependencies]
 tempfile.workspace = true

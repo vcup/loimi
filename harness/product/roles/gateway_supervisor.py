@@ -11,8 +11,13 @@ Protocol (plain text, one command per line, newline-terminated):
     ping     -> "pong\\n"
     restart  -> SIGTERM loimi, wait, respawn `loimi serve --config /roles/loimi.toml`,
                 wait until local /healthz answers, then "restarted\\n"
-    drift    -> `ip addr del 10.14.0.1/24 dev eth1` (remove the LAN address from
-                the kernel, simulating external drift) then "drifted\\n"
+    drift    -> `ip addr del 10.14.0.1/24 dev eth1` then "drifted\\n". NOTE: the
+                v0.3.0 scene no longer uses this verb. In v0.2.0 it drove the
+                reconcile path because the client configured eth1 through the
+                API; in v0.3.0 the address is a boot-time prerequisite of the
+                LAN slice and removing it would test address provisioning, not
+                DHCP/DNS/NAT. It is kept so the control protocol is unchanged
+                and a future scene can still inject drift.
     quit     -> "bye\\n" then exit the supervisor (kills loimi first)
 
 Listens on 0.0.0.0:CONTROL_PORT (dev-only fixture port; no auth, clearly

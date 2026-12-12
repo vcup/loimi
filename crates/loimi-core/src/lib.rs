@@ -1,6 +1,7 @@
 pub mod config;
 pub mod dns;
 pub mod error;
+pub mod lan;
 pub mod network;
 pub mod network_config;
 pub mod observation;

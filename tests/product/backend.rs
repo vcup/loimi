@@ -1370,3 +1370,1822 @@ fn server_lifecycle_lock_is_never_held_after_drop_and_does_not_poison() {
         .join()
         .expect("poisoned lifecycle mutex must still be acquirable");
 }
+
+// ---------------------------------------------------------------------------
+// LAN management surface (v0.3.0)
+//
+// A configured LAN slice owns a real nftables table, `net.ipv4.ip_forward`, the
+// privileged ports 67/53 and the LAN gateway address. The lifecycle test
+// therefore re-executes itself inside a throwaway user+network namespace
+// (`unshare -rn`) and asserts there; a host without that capability reports
+// `LAN_NAMESPACE_SKIP` instead of a silent pass. The wrapper establishes the
+// interface/address precondition (`ip link set lo up`, gateway address) — the
+// same operator-shaped work v0.2.0 exposes through the network API — so the test
+// exercises the LAN slice rather than address plumbing.
+// ---------------------------------------------------------------------------
+
+const LAN_GATEWAY: &str = "10.77.0.1";
+const LAN_UPSTREAM: &str = "10.77.0.53";
+const LAN_NAMESPACE_ENV: &str = "LOIMI_LAN_PRODUCT_NAMESPACE";
+const LAN_LEASE_PORT: u16 = 67;
+
+fn lan_namespace_available() -> bool {
+    Command::new("unshare")
+        .args(["-rn", "--", "true"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Re-executes `test` inside a network namespace and asserts its result.
+///
+/// A netns has its own loopback and its own address table, so a server started
+/// inside one is unreachable from a process outside it: the assertions must run
+/// in the same namespace as the sockets, not just the server.
+fn run_lan_test_in_namespace(test: &str) {
+    assert!(
+        std::env::var_os(LAN_NAMESPACE_ENV).is_none(),
+        "run_lan_test_in_namespace is only for the outer wrapper"
+    );
+    if !lan_namespace_available() {
+        eprintln!("LAN_NAMESPACE_SKIP: unshare -rn is unavailable; {test} was not executed");
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let script = format!(
+        "ip link set lo up && ip addr add {LAN_GATEWAY}/24 dev lo && exec {} --exact {} --nocapture --test-threads=1",
+        exe.display(),
+        test
+    );
+    let output = Command::new("unshare")
+        .args(["-rn", "--", "sh", "-c"])
+        .arg(script)
+        .env(LAN_NAMESPACE_ENV, "1")
+        .output()
+        .expect("re-exec inside the LAN namespace");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        panic!(
+            "the LAN lifecycle test failed inside the network namespace (status {:?})\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
+            output.status.code()
+        );
+    }
+    assert!(
+        !stdout.contains("LAN_NAMESPACE_SKIP"),
+        "the namespaced run skipped instead of executing: {stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("test result: ok. 1 passed"),
+        "the namespaced run did not execute exactly one test: {stdout}{stderr}"
+    );
+}
+
+/// `[lan]` section for the LAN product tests.
+///
+/// `masquerade` and the backend are parameters because the two are decided by the
+/// **build**, not by the test's convenience: a default binary (no
+/// `nat-netfilter`) contains no NAT implementation, so a slice that asks for
+/// masquerade is refused by name. The tests therefore assert the exact contract
+/// their binary can honour instead of assuming the escape hatch is present.
+fn lan_config_text(
+    dir: &std::path::Path,
+    address: &str,
+    enabled: bool,
+    masquerade: bool,
+) -> String {
+    let mut text = format!(
+        r#"version = 1
+[management]
+listen = "{address}"
+token = "{TOKEN}"
+allow_remote = true
+[dns]
+upstreams = ["{LAN_UPSTREAM}:53"]
+timeout_ms = 500
+[network]
+state_path = {:?}
+"#,
+        dir.join("network-state.toml")
+    );
+    if enabled {
+        // The escape-hatch build also names the backend. Omitting it would leave
+        // the default (`none`) next to `masquerade = true`, which is precisely the
+        // contradiction the configuration stage refuses — a fixture defect that
+        // would look like a product failure.
+        let backend = if masquerade {
+            "nat_backend = \"netfilter\"\n"
+        } else {
+            ""
+        };
+        text.push_str(&format!(
+            r#"[lan]
+enabled = true
+interface = "lo"
+address = "{LAN_GATEWAY}/24"
+pool_start = "10.77.0.100"
+pool_end = "10.77.0.120"
+lease_path = {:?}
+forwarding_state_path = {:?}
+lease_seconds = 600
+offer_seconds = 60
+dns_listen = "{LAN_GATEWAY}:53"
+dns_upstreams = ["{LAN_UPSTREAM}:53"]
+masquerade = {masquerade}
+{backend}"#,
+            dir.join("leases.toml"),
+            dir.join("forwarding.toml")
+        ));
+    }
+    text
+}
+
+struct LanServer {
+    child: std::process::Child,
+    address: String,
+    dir: tempfile::TempDir,
+    config: std::path::PathBuf,
+    lease_path: std::path::PathBuf,
+    _lifecycle: MutexGuard<'static, ()>,
+}
+
+impl Drop for LanServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Spawns a management server in the caller's network namespace. The enabled
+/// test calls this from inside the namespace the wrapper created; the disabled
+/// tests call it on the host, where no privileged bind or nft mutation happens.
+fn spawn_lan_server(enabled: bool) -> LanServer {
+    spawn_lan_server_with(enabled, masquerade_default())
+}
+
+/// Whether this build can honour `masquerade = true`.
+///
+/// The default binary cannot: it has no NAT backend, and a slice that asks for one
+/// is refused with `nat_unavailable`. The escape-hatch build can. Asserting both
+/// worlds in one binary is impossible, so the fixture asks for what its binary
+/// supports and the tests assert the corresponding contract.
+fn masquerade_default() -> bool {
+    cfg!(feature = "nat-netfilter")
+}
+
+fn spawn_lan_server_with(enabled: bool, masquerade: bool) -> LanServer {
+    let lifecycle = lock_server_lifecycle();
+    let address = free_address();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("loimi.toml");
+    let lease_path = dir.path().join("leases.toml");
+    std::fs::write(
+        &config,
+        lan_config_text(dir.path(), &address, enabled, masquerade),
+    )
+    .unwrap();
+    let log = std::fs::File::create(dir.path().join("serve.log")).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_loimi"))
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .env("RUST_LOG", "info")
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    LanServer {
+        child,
+        address,
+        dir,
+        config,
+        lease_path,
+        _lifecycle: lifecycle,
+    }
+}
+
+/// Readiness probe that reports the server's own log instead of a bare timeout.
+fn wait_lan_ready(server: &mut LanServer) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if server.child.try_wait().unwrap().is_some() {
+            panic!(
+                "LAN serve exited before readiness:\n{}",
+                std::fs::read_to_string(server.dir.path().join("serve.log")).unwrap_or_default()
+            );
+        }
+        if let Ok((status, _)) =
+            std::panic::catch_unwind(|| http(&server.address, "GET", "/healthz", None, None))
+            && status == 200
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    panic!(
+        "LAN server readiness timed out:\n{}",
+        std::fs::read_to_string(server.dir.path().join("serve.log")).unwrap_or_default()
+    );
+}
+
+/// Like [`http`] but reports an unreachable or silent server instead of
+/// panicking, so a missing response can be named by the caller.
+fn http_bounded(
+    address: &str,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> Result<(u16, Value), String> {
+    let mut stream =
+        TcpStream::connect(address).map_err(|error| format!("connect failed: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .map_err(|error| format!("timeout setup failed: {error}"))?;
+    let body = body.unwrap_or("");
+    let authorization = token
+        .map(|value| format!("Authorization: Bearer {value}\r\n"))
+        .unwrap_or_default();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .map_err(|error| format!("write failed: {error}"))?;
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .map_err(|error| format!("no response within the 30s read timeout: {error}"))?;
+    let (headers, payload) = response
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "malformed HTTP response".to_owned())?;
+    let status = headers
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .ok_or_else(|| "missing status line".to_owned())?
+        .parse::<u16>()
+        .map_err(|error| format!("unparsable status: {error}"))?;
+    Ok((
+        status,
+        serde_json::from_str(payload).unwrap_or_else(|_| json!({"raw": payload})),
+    ))
+}
+
+fn lan_cli(config: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
+        .args(args)
+        .arg("--config")
+        .arg(config)
+        .output()
+        .unwrap();
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+fn lan_component(status: &Value) -> Option<&Value> {
+    status["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "lan")
+}
+
+/// Which honest word a configured, never-started LAN slice reports on this host.
+///
+/// A configured slice that has never started owns no lease book, holds no phase
+/// and has mutated nothing, so its word is decided entirely by the NAT ownership
+/// read. Where `nft` can read the table it is `已停用` with core's initial
+/// `lan_disabled`; where it cannot — unprivileged host, container without
+/// `CAP_NET_ADMIN` — the same slice is `需恢复` with `nat_residual:
+/// nat_unreadable: …`, because "cannot read the table" is not "owns no table"
+/// (the fix this file's tests are downstream of).
+///
+/// Both are core's own answer. A test that hard-coded `已停用` here asserted the
+/// machine's privileges instead of the management contract, and went red the
+/// moment the unreadable case stopped lying. The precondition is therefore
+/// *checked* — an invented word, an owned table or an open book is still a
+/// failure — and the two honest worlds are told apart explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LanPrecondition {
+    /// Nothing is owned and the slice can see that: `已停用`.
+    Stopped,
+    /// The resource could not be read: ownership is unknown, so the slice is
+    /// `需恢复`. Only reachable in a build with the netfilter escape hatch, where
+    /// the NAT observation is an `nft` listing.
+    NatUnreadable,
+}
+
+fn lan_precondition(value: &Value) -> LanPrecondition {
+    match value["state"].as_str().unwrap_or_default() {
+        "已停用" => {
+            // The slice-level word is core's initial reason in both builds: a
+            // never-started slice has no phase transition to report. What differs
+            // is the NAT observation underneath it, which is asserted separately
+            // so the two facts cannot be confused for one.
+            assert_eq!(
+                value["reason"], "lan_disabled",
+                "a never-started slice keeps core's initial reason: {value}"
+            );
+            let nat = &value["nat"];
+            assert_eq!(
+                nat["backend"],
+                if cfg!(feature = "nat-netfilter") {
+                    "netfilter"
+                } else {
+                    "none"
+                },
+                "the observation names the backend that produced it: {value}"
+            );
+            assert_eq!(
+                nat["owned"], false,
+                "a never-started slice owns nothing: {value}"
+            );
+            if cfg!(feature = "nat-netfilter") {
+                assert_eq!(
+                    nat["nft_available"], true,
+                    "the escape hatch can read the table on this host, or the word would be 需恢复: {value}"
+                );
+            } else {
+                // A never-started `nat-none` slice owns no exclusive object, so
+                // its observation is about the shared sysctl only: it says whether
+                // forwarding is on, never that this gateway owns it.
+                // A never-started slice either reports the sysctl it observed or
+                // names the capability gap a masquerade plan meets here; both are
+                // about the default backend, and neither may claim ownership.
+                let reason = nat["reason"].as_str().unwrap_or_default();
+                assert!(
+                    reason.starts_with("nat_forwarding_") || reason.starts_with("nat_unavailable:"),
+                    "a default build's observation is about forwarding or its absence: {value}"
+                );
+                assert_eq!(
+                    nat["nft_available"], false,
+                    "a default build never runs nft: {value}"
+                );
+            }
+            assert_eq!(
+                value["book_opened"], false,
+                "a stopped slice that never started owns no book: {value}"
+            );
+            LanPrecondition::Stopped
+        }
+        "需恢复" => {
+            // Only the escape hatch can produce this word here: `nat-none` reads a
+            // local sysctl, and an unreadable one is `需恢复` with
+            // `forwarding_unreadable`, not an `nft` refusal. Asserting the nft
+            // shape in a default build would be asserting a code path the binary
+            // does not contain.
+            let reason = value["reason"].as_str().unwrap_or_default();
+            if cfg!(feature = "nat-netfilter") {
+                assert!(
+                    reason.starts_with("nat_residual: nat_unreadable:"),
+                    "an unreadable table is the only reason a never-started slice may be `需恢复`; \
+                     a start that settled badly would name its own stage: {value}"
+                );
+            } else {
+                assert!(
+                    reason.starts_with("nat_residual: forwarding_unreadable:"),
+                    "a default build's only never-started `需恢复` is an unreadable sysctl: {value}"
+                );
+            }
+            let nat = &value["nat"];
+            assert_eq!(
+                nat["backend"],
+                if cfg!(feature = "nat-netfilter") {
+                    "netfilter"
+                } else {
+                    "none"
+                },
+                "the observation names the backend that produced it: {value}"
+            );
+            if cfg!(feature = "nat-netfilter") {
+                assert_eq!(
+                    nat["nft_available"], true,
+                    "the read was refused, not missing a binary: {value}"
+                );
+                assert!(
+                    nat["reason"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .starts_with("nat_unreadable:"),
+                    "the NAT observation must name the failed read: {value}"
+                );
+            } else {
+                assert_eq!(
+                    nat["nft_available"], false,
+                    "a default build never runs nft, so it may not claim it did: {value}"
+                );
+                assert!(
+                    nat["reason"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .starts_with("forwarding_unreadable:"),
+                    "the default backend's observation names the sysctl read: {value}"
+                );
+            }
+            assert_eq!(
+                nat["state"], "需恢复",
+                "the observation and the slice word must agree: {value}"
+            );
+            assert_eq!(
+                nat["owned"], false,
+                "an unreadable table is not evidence of ownership, and the projection must not \
+                 invent any: {value}"
+            );
+            assert_eq!(
+                value["book_opened"], false,
+                "a slice that never started owns no book, whatever the word: {value}"
+            );
+            LanPrecondition::NatUnreadable
+        }
+        other => panic!("a configured never-started slice reported {other:?}: {value}"),
+    }
+}
+
+/// Whether `value["reason"]` names `prefix`, directly or as core's `last=` suffix.
+///
+/// When a NAT observation decides the word, core keeps the reason this process
+/// recorded as `nat_residual: <observation>; last=<stored reason>`, so a refusal
+/// or a lock defect survives on a host that cannot read the table. Matching only
+/// the bare prefix would make the assertion depend on the host's privileges — and
+/// matching the whole reason as a substring would let `nat_unreadable: …` pass for
+/// `nat_residual: …`, which is a different fact.
+fn reason_names(value: &Value, prefix: &str) -> bool {
+    let Some(reason) = value["reason"].as_str() else {
+        return false;
+    };
+    reason.starts_with(prefix)
+        || reason
+            .split_once("; last=")
+            .map(|(_, stored)| stored.starts_with(prefix))
+            .unwrap_or(false)
+}
+
+/// Asserts a refused call left the slice owning nothing.
+///
+/// The two honest words are `已停用` (the table was read and is absent) and
+/// `需恢复` via `nat_unreadable` (the table could not be read on this host). A
+/// refused `start` never opened the book, so neither word may come with
+/// `book_opened: true`.
+fn assert_lan_owns_nothing(value: &Value, context: &str) {
+    let state = value["state"].as_str().unwrap_or_default();
+    assert!(
+        state == "已停用" || state == "需恢复",
+        "{context}: a refusal that touched nothing reports `已停用`, or `需恢复` when the table \
+         cannot be read, not {state:?}: {value}"
+    );
+    if state == "需恢复" {
+        assert!(
+            value["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("nat_residual: nat_unreadable:"),
+            "{context}: `需恢复` here must be the unreadable table, not a failure of this call, \
+             which is reported in the envelope: {value}"
+        );
+    }
+    assert_eq!(value["book_opened"], false, "{context}: {value}");
+}
+
+#[test]
+fn lan_disabled_surface_is_read_only_and_named() {
+    let mut server = spawn_lan_server(false);
+    wait_lan_ready(&mut server);
+
+    // Status is always readable: a disabled slice reports `已停用` with a named
+    // reason instead of vanishing from the surface.
+    let (status, body) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/status",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(body["schema_version"], 1);
+    assert_eq!(body["state"], "已停用");
+    assert_eq!(body["reason"], "lan_disabled");
+    assert!(body["captured_at"].is_string());
+    assert_eq!(
+        body["source_revision"],
+        format!("loimi-{}", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(body["plan"], Value::Null);
+    assert_eq!(body["leases"]["capacity"], 0);
+    assert_eq!(body["dhcp"]["discover"], 0);
+
+    let (status, config) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/config",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(config["schema_version"], 1);
+    assert_eq!(config["enabled"], false);
+    assert_eq!(config["plan"], Value::Null);
+    assert!(config["captured_at"].is_string());
+
+    let (status, leases) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/leases",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(leases["schema_version"], 1);
+    assert_eq!(leases["leases"], json!([]));
+    assert_eq!(leases["summary"]["capacity"], 0);
+    assert_eq!(leases["opened"], false);
+    assert!(!server.lease_path.exists());
+
+    // A disabled slice must never look runnable: start fails closed and leaves
+    // the state `已停用`.
+    let (status, error) = http(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{}"),
+    );
+    assert_eq!(status, 400, "{error}");
+    // A disabled slice refused the call outright: it is a known failure, so the
+    // envelope must not hide it behind `unresolved`.
+    assert_eq!(error["status"], "failed");
+    assert_eq!(error["stage"], "lan_start");
+    assert_eq!(error["kind"], "lan_disabled");
+    let (_, after) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/status",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(after["state"], "已停用");
+
+    let (status, stopped) = http(
+        &server.address,
+        "POST",
+        "/api/v1/lan/stop",
+        Some(TOKEN),
+        Some("{}"),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(stopped["state"], "已停用");
+
+    // An unconfigured slice stays out of `/api/v1/status` components: it must
+    // not be counted as a healthy service the operator never enabled.
+    let (_, overall) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+    assert!(lan_component(&overall).is_none());
+
+    let (code, stdout, stderr) = lan_cli(&server.config, &["lan", "status"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let cli: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(cli["state"], "已停用");
+    let (code, stdout, stderr) = lan_cli(&server.config, &["lan", "config"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let cli: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(cli["enabled"], false);
+    let (code, _, stderr) = lan_cli(&server.config, &["lan", "leases"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let (code, stdout, stderr) = lan_cli(&server.config, &["lan", "start"]);
+    assert_eq!(code, Some(1), "a disabled start must exit nonzero");
+    assert!(stdout.is_empty(), "{stdout}");
+    let envelope: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(envelope["status"], "failed");
+    assert_eq!(envelope["stage"], "lan_start");
+    assert_eq!(envelope["kind"], "lan_disabled");
+    assert!(envelope["error"].is_string());
+}
+
+#[test]
+fn lan_is_authenticated_only_and_refuses_options_it_does_not_implement() {
+    let mut server = spawn_lan_server(false);
+    wait_lan_ready(&mut server);
+    for path in [
+        "/api/v1/lan/status",
+        "/api/v1/lan/config",
+        "/api/v1/lan/leases",
+    ] {
+        let (status, error) = http(&server.address, "GET", path, None, None);
+        assert_eq!(status, 401, "{path}");
+        assert_eq!(error["stage"], "authentication");
+        assert!(error["captured_at"].is_string());
+    }
+    let (status, _) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/status",
+        Some("wrong-token"),
+        None,
+    );
+    assert_eq!(status, 401);
+    for path in ["/api/v1/lan/start", "/api/v1/lan/stop"] {
+        let (status, error) = http(&server.address, "POST", path, None, Some("{}"));
+        assert_eq!(status, 401, "{path}");
+        assert_eq!(error["stage"], "authentication");
+    }
+
+    // Malformed JSON keeps the unified envelope instead of Axum's plain text.
+    let (status, error) = http(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{"),
+    );
+    assert_eq!(status, 400);
+    assert_eq!(error["schema_version"], 1);
+    assert_eq!(error["stage"], "request_json");
+
+    // Neither lifecycle verb implements any option yet; an unknown field is
+    // refused so a caller cannot believe an ignored knob took effect.
+    for path in ["/api/v1/lan/start", "/api/v1/lan/stop"] {
+        let (status, error) = http(
+            &server.address,
+            "POST",
+            path,
+            Some(TOKEN),
+            Some(r#"{"force":true}"#),
+        );
+        assert_eq!(status, 400, "{path}");
+        assert_eq!(error["schema_version"], 1);
+        assert_eq!(error["stage"], "request_json");
+        assert_eq!(error["kind"], "unknown_field");
+    }
+
+    // The lease surface is read-only; a POST is a method error with a kind.
+    let (status, error) = http(
+        &server.address,
+        "POST",
+        "/api/v1/lan/leases",
+        Some(TOKEN),
+        Some("{}"),
+    );
+    assert_eq!(status, 405);
+    assert_eq!(error["kind"], "method_not_allowed");
+    let (status, error) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 405);
+    assert_eq!(error["kind"], "method_not_allowed");
+}
+
+#[test]
+fn lan_lifecycle_config_and_leases_round_trip_in_a_network_namespace() {
+    if std::env::var_os(LAN_NAMESPACE_ENV).is_some() {
+        lan_lifecycle_in_namespace();
+        return;
+    }
+    run_lan_test_in_namespace("lan_lifecycle_config_and_leases_round_trip_in_a_network_namespace");
+}
+
+fn lan_lifecycle_in_namespace() {
+    let mut server = spawn_lan_server(true);
+    wait_lan_ready(&mut server);
+
+    // The plan projection is read-only: reading it must not create the lease
+    // file and must not touch nftables.
+    let (status, config) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/config",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 200, "{config}");
+    assert_eq!(config["enabled"], true);
+    let plan = &config["plan"];
+    assert_eq!(plan["interface"], "lo");
+    assert_eq!(plan["gateway"], LAN_GATEWAY);
+    assert_eq!(plan["prefixlen"], 24);
+    assert_eq!(plan["lan_cidr"], "10.77.0.0/24");
+    assert_eq!(plan["pool_start"], "10.77.0.100");
+    assert_eq!(plan["pool_end"], "10.77.0.120");
+    assert_eq!(plan["pool_capacity"], 21);
+    assert_eq!(plan["lease_seconds"], 600);
+    assert_eq!(plan["offer_seconds"], 60);
+    assert_eq!(plan["dns_listen"], format!("{LAN_GATEWAY}:53"));
+    assert_eq!(plan["dns_upstreams"], json!([format!("{LAN_UPSTREAM}:53")]));
+    assert_eq!(plan["masquerade"], masquerade_default());
+    // The plan reports the configured backend, and the fixture configures the
+    // escape hatch exactly when this build contains it.
+    assert_eq!(
+        plan["nat_backend"],
+        if masquerade_default() {
+            "netfilter"
+        } else {
+            "none"
+        }
+    );
+    assert!(!server.lease_path.exists());
+
+    // A configured slice appears in `/api/v1/status` with a closed L1 word.
+    let (_, overall) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+    let component = lan_component(&overall).expect("a configured LAN slice is listed");
+    assert_eq!(component["state"], "已停用");
+    assert_eq!(component["reason"], "lan_disabled");
+    assert!(component["observed_at"].is_string());
+
+    let (_, before) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/status",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(before["state"], "已停用");
+    assert_eq!(before["plan"]["gateway"], LAN_GATEWAY);
+    assert_eq!(before["nat"]["owned"], false);
+    // The backend is a build fact reported on every NAT observation, so a reader
+    // never has to infer it from an empty table name.
+    assert_eq!(
+        before["nat"]["backend"],
+        if cfg!(feature = "nat-netfilter") {
+            "netfilter"
+        } else {
+            "none"
+        },
+        "{before}"
+    );
+
+    // Start: leases opened, NAT owned, then sockets bound.
+    let (status, started) = http(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{}"),
+    );
+    assert_eq!(status, 200, "{started}");
+    assert_eq!(started["state"], "运行中");
+    assert_eq!(started["reason"], "lan_running");
+    assert_eq!(started["nat"]["state"], "运行中");
+    assert_eq!(started["nat"]["forwarding"], "1");
+    if cfg!(feature = "nat-netfilter") {
+        // Escape hatch: an owned table, a masquerade rule for this subnet.
+        assert_eq!(started["nat"]["owned"], true);
+        assert!(
+            started["nat"]["rule"]
+                .as_str()
+                .unwrap()
+                .contains("10.77.0.0/24")
+        );
+    } else {
+        // Default build: forwarding only. No table exists, so nothing may claim
+        // ownership of one, and the backend name is `none`.
+        assert_eq!(started["nat"]["owned"], false);
+        assert_eq!(started["nat"]["backend"], "none");
+        assert_eq!(started["nat"]["table"], "");
+        assert!(started["nat"]["rule"].is_null());
+        assert_eq!(started["nat"]["nft_available"], false);
+        assert_eq!(started["nat"]["reason"], "nat_forwarding_owned");
+    }
+    assert!(started["captured_at"].is_string());
+    assert_eq!(
+        started["source_revision"],
+        format!("loimi-{}", env!("CARGO_PKG_VERSION"))
+    );
+
+    let (_, overall) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+    let component = lan_component(&overall).unwrap();
+    assert_eq!(component["state"], "运行中");
+    assert_eq!(component["reason"], "lan_running");
+
+    // A second start is refused and does not apply NAT twice.
+    let (status, error) = http(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{}"),
+    );
+    assert_eq!(status, 409, "{error}");
+    assert_eq!(error["stage"], "lan_start");
+    assert_eq!(error["kind"], "already_started");
+    // A known refusal is `failed`, not `unresolved`: the gateway knows it did
+    // not start a second time, so there is nothing to verify before retrying
+    // (there is nothing to retry at all — the slice is already running).
+    assert_eq!(error["status"], "failed", "{error}");
+
+    // A real DHCP DISCOVER then REQUEST through the API-owned sockets makes a
+    // lease observable, so `leases` is not an empty-shaped lie.
+    let client = UdpSocket::bind("0.0.0.0:0").unwrap();
+    client
+        .send_to(
+            &lan_dhcp_frame(1, [0x02, 0, 0, 0, 0, 0x01], 0x1234_5678, None),
+            (std::net::Ipv4Addr::LOCALHOST, LAN_LEASE_PORT),
+        )
+        .expect("discover sent");
+    let offered = wait_for_lease(&server.address, |summary| summary["offered"] == 1);
+    let offered_address = offered["address"].as_str().unwrap().to_owned();
+    client
+        .send_to(
+            &lan_dhcp_frame(
+                3,
+                [0x02, 0, 0, 0, 0, 0x01],
+                0x1234_5678,
+                Some(lan_parse_address(&offered_address)),
+            ),
+            (std::net::Ipv4Addr::LOCALHOST, LAN_LEASE_PORT),
+        )
+        .expect("request sent");
+    let bound = wait_for_lease(&server.address, |summary| summary["bound"] == 1);
+    assert_eq!(bound["address"], offered_address);
+
+    let (status, leases) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/leases",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 200, "{leases}");
+    assert_eq!(leases["schema_version"], 1);
+    assert_eq!(
+        leases["source_revision"],
+        format!("loimi-{}", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(leases["summary"]["bound"], 1);
+    assert_eq!(leases["summary"]["capacity"], 21);
+    assert_eq!(leases["summary"]["free"], 20);
+    // The book is open, so the counts are observations, not placeholders.
+    assert_eq!(leases["opened"], true);
+    let bindings = leases["leases"].as_array().unwrap();
+    assert_eq!(bindings.len(), 1);
+    let binding = &bindings[0];
+    assert_eq!(binding["address"], offered_address);
+    assert_eq!(binding["state"], "bound");
+    assert_eq!(binding["client"], "hw:02:00:00:00:00:01");
+    assert!(binding["seconds_remaining"].as_u64().is_some());
+    assert!(binding["expires_at"].as_u64().is_some());
+    // Lease privacy: the surface carries lease facts only. There is no raw MAC
+    // field (a hardware address must not read as an authorization token — this
+    // slice has no per-MAC authorization) and no write affordance.
+    assert!(binding.get("mac").is_none(), "{binding}");
+    assert!(leases.get("mac").is_none());
+
+    // Reading leases never rewrites the lease file.
+    let before_read = std::fs::read(&server.lease_path).unwrap();
+    let (_, _) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/leases",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(std::fs::read(&server.lease_path).unwrap(), before_read);
+
+    // CLI reads the same three views and exits zero.
+    let (code, stdout, stderr) = lan_cli(&server.config, &["lan", "status"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let cli: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(cli["state"], "运行中");
+    assert_eq!(cli["plan"]["gateway"], LAN_GATEWAY);
+    let (code, stdout, stderr) = lan_cli(&server.config, &["lan", "leases"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let cli: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(cli["summary"]["bound"], 1);
+    let (code, stdout, stderr) = lan_cli(&server.config, &["lan", "config"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let cli: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(cli["plan"]["pool_capacity"], 21);
+
+    // Stop unbinds first, then releases NAT; state returns to `已停用`.
+    let (status, stopped) = http(
+        &server.address,
+        "POST",
+        "/api/v1/lan/stop",
+        Some(TOKEN),
+        Some("{}"),
+    );
+    assert_eq!(status, 200, "{stopped}");
+    assert_eq!(stopped["state"], "已停用");
+    assert_eq!(stopped["reason"], "lan_stopped");
+    assert_eq!(stopped["nat"]["owned"], false);
+    // A repeated stop is idempotent and answers `已停用` instead of hanging.
+    let (status, again) = http_bounded(
+        &server.address,
+        "POST",
+        "/api/v1/lan/stop",
+        Some(TOKEN),
+        Some("{}"),
+    )
+    .unwrap_or_else(|reason| panic!("the repeated `lan stop` never answered: {reason}"));
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["state"], "已停用");
+
+    // Restarting after a stop must work, and a second start must be refused with
+    // the same distinction the HTTP statuses carry.
+    let (code, stdout, stderr) = lan_cli(&server.config, &["lan", "start"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let cli: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(cli["state"], "运行中");
+    let (code, stdout, stderr) = lan_cli(&server.config, &["lan", "start"]);
+    assert_eq!(code, Some(1), "a second start must exit nonzero");
+    let envelope: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(envelope["kind"], "already_started");
+    assert!(stdout.is_empty(), "{stdout}");
+
+    // A CLI stop from `运行中` returns to `已停用`, and the read surfaces agree.
+    let (code, stdout, stderr) = lan_cli(&server.config, &["lan", "stop"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let cli: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(cli["state"], "已停用");
+    let (_, after) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/status",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(after["state"], "已停用");
+    assert_eq!(after["nat"]["owned"], false);
+    let (_, overall) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+    assert_eq!(lan_component(&overall).unwrap()["state"], "已停用");
+}
+
+/// Regression for the idempotent `lan stop` path.
+///
+/// `LanService::stop` once returned `self.status()` from inside the guard that
+/// holds the phase mutex; `status()` locks that mutex again, and
+/// `std::sync::Mutex` is not reentrant, so a stop on an already-stopped slice
+/// never returned and left the slice permanently wedged. The management surface
+/// bounds every seam call (named `lan_timeout` 503) rather than hanging a
+/// request, but the real contract is that the second stop answers `已停用` and
+/// the slice stays usable — which is what this test asserts end to end through
+/// HTTP.
+#[test]
+fn a_repeated_lan_stop_is_idempotent_and_never_hangs() {
+    if std::env::var_os(LAN_NAMESPACE_ENV).is_some() {
+        repeated_stop_in_namespace();
+        return;
+    }
+    run_lan_test_in_namespace("a_repeated_lan_stop_is_idempotent_and_never_hangs");
+}
+
+fn repeated_stop_in_namespace() {
+    let mut server = spawn_lan_server(true);
+    wait_lan_ready(&mut server);
+    let (status, started) = http(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{}"),
+    );
+    assert_eq!(status, 200, "{started}");
+    let (status, stopped) = http(
+        &server.address,
+        "POST",
+        "/api/v1/lan/stop",
+        Some(TOKEN),
+        Some("{}"),
+    );
+    assert_eq!(status, 200, "{stopped}");
+    assert_eq!(stopped["state"], "已停用");
+
+    let (status, and_again) = http_bounded(
+        &server.address,
+        "POST",
+        "/api/v1/lan/stop",
+        Some(TOKEN),
+        Some("{}"),
+    )
+    .unwrap_or_else(|reason| panic!("the repeated `lan stop` never answered: {reason}"));
+    assert_eq!(
+        status, 200,
+        "a repeated stop is documented as idempotent and must answer 200 `已停用`, not {status}: {and_again}"
+    );
+    assert_eq!(and_again["state"], "已停用");
+    // The slice must still be usable afterwards, not wedged behind a deadlock.
+    let (status, restarted) = http_bounded(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{}"),
+    )
+    .unwrap_or_else(|reason| panic!("`lan start` after a repeated stop never answered: {reason}"));
+    assert_eq!(
+        status, 200,
+        "the slice must remain usable after a repeated stop: {restarted}"
+    );
+    assert_eq!(restarted["state"], "运行中");
+}
+
+fn lan_parse_address(text: &str) -> [u8; 4] {
+    let parts: Vec<u8> = text.split('.').map(|part| part.parse().unwrap()).collect();
+    [parts[0], parts[1], parts[2], parts[3]]
+}
+
+/// Polls the read-only lease surface until `predicate` holds. DHCP handling runs
+/// on a socket thread, so the surface is eventually consistent.
+fn wait_for_lease(address: &str, predicate: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut last = Value::Null;
+    while Instant::now() < deadline {
+        let (status, leases) = http(address, "GET", "/api/v1/lan/leases", Some(TOKEN), None);
+        assert_eq!(status, 200, "{leases}");
+        if predicate(&leases["summary"]) {
+            return leases["leases"]
+                .as_array()
+                .and_then(|items| items.first())
+                .cloned()
+                .unwrap_or(Value::Null);
+        }
+        last = leases;
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    panic!("no matching lease within 5s: {last}");
+}
+
+/// A minimal BOOTP/DHCPv4 frame: 240 byte header, magic cookie, message type and
+/// an optional requested-address option.
+fn lan_dhcp_frame(message_type: u8, mac: [u8; 6], xid: u32, requested: Option<[u8; 4]>) -> Vec<u8> {
+    let mut frame = vec![0u8; 240];
+    frame[0] = 1; // BOOTREQUEST
+    frame[1] = 1; // Ethernet
+    frame[2] = 6; // hardware address length
+    frame[4..8].copy_from_slice(&xid.to_be_bytes());
+    frame[28..34].copy_from_slice(&mac);
+    frame[236..240].copy_from_slice(&[0x63, 0x82, 0x53, 0x63]);
+    frame.extend_from_slice(&[53, 1, message_type]);
+    if let Some(address) = requested {
+        frame.extend_from_slice(&[50, 4]);
+        frame.extend_from_slice(&address);
+    }
+    frame.push(255);
+    frame
+}
+
+// ---------------------------------------------------------------------------
+// LAN lifecycle: an unanswered start/stop is an unknown outcome, not a failure
+// ---------------------------------------------------------------------------
+//
+// `start` mutates nftables, `ip_forward`, sockets and the lease file through
+// seams a request timeout cannot cancel: once `tokio::time::timeout` fires, the
+// blocking task keeps running and may still settle the slice. The API must say
+// so — `503 lan_outcome_unknown` naming `/api/v1/lan/status` — because an
+// operator who reads "failed" retries a `start` that may already have applied NAT
+// and bound the DHCP socket, and a retry is what turns one unanswered start into
+// two servers fighting for the same port.
+//
+// The wedge is real, not injected: the lease path is a FIFO with no writer, so
+// `LeaseBook::load` blocks in `open(2)` exactly as a hung NFS mount or a stuck
+// volume would. That point is before NAT ownership, so no privileged kernel state
+// is touched and the test needs no `nft`, no root and no network namespace.
+#[test]
+fn a_wedged_lan_start_reports_an_unknown_outcome_and_never_asks_for_a_retry() {
+    let mut server = spawn_wedged_lan_server();
+    wait_lan_ready(&mut server);
+
+    // 1. The slice is configured but has not started: the placeholder contract.
+    let (status, before) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/status",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 200, "{before}");
+    assert_eq!(before["book_opened"], false);
+    let precondition = lan_precondition(&before);
+    assert!(
+        !before["nat"]["owned"].as_bool().unwrap_or(true),
+        "a never-started slice must not already own the NAT table: {before}"
+    );
+    // The placeholder contract and the recovery word are different facts, and
+    // this test's later assertions depend on the surface not confusing them: a
+    // slice whose table cannot be read still carries the reason this process
+    // recorded (`last=lan_disabled`), it does not launder it away.
+    match precondition {
+        LanPrecondition::Stopped => assert_eq!(before["reason"], "lan_disabled", "{before}"),
+        LanPrecondition::NatUnreadable => assert!(
+            reason_names(&before, "lan_disabled"),
+            "the unreadable table must not erase the reason this slice recorded: {before}"
+        ),
+    }
+    let (status, leases) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/leases",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 200, "{leases}");
+    assert_eq!(leases["opened"], false);
+    // Capacity is a configuration fact, so a closed book still reports the pool.
+    assert_eq!(leases["summary"]["capacity"], 11);
+
+    // 2. `start` reaches the wedged lease book and never answers. `http_bounded`
+    //    allows 30s against the surface's 10s bound, so the response is the
+    //    surface's own deadline and not the client's read timeout.
+    let (status, unknown) = http_bounded(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{}"),
+    )
+    .unwrap_or_else(|reason| panic!("a wedged start must still answer: {reason}"));
+    assert_eq!(status, 503, "{unknown}");
+    assert_eq!(unknown["schema_version"], 1);
+    assert_eq!(
+        unknown["status"], "unresolved",
+        "an unanswered mutation is `unresolved`, never `failed`: {unknown}"
+    );
+    assert_eq!(
+        unknown["stage"], "lan_outcome_unknown",
+        "a mutation past its deadline is not `lan_timeout` (that word is a read) and not `lan_start` (that word is a failure): {unknown}"
+    );
+    assert_eq!(unknown["kind"], "outcome_unknown");
+    assert_eq!(
+        unknown["outcome"], "unknown",
+        "the envelope must not claim either success or failure: {unknown}"
+    );
+    assert_eq!(
+        unknown["details"]["status_path"], "/api/v1/lan/status",
+        "the operator must be told what to read instead of retrying: {unknown}"
+    );
+    assert_eq!(unknown["details"]["retry"], "query_status_first");
+    // The envelope also names the one action a wedged worker leaves, and says
+    // what makes it the only one: the blocking work cannot be cancelled, so a
+    // client that keeps waiting or retrying has no exit. Without this field a
+    // script would have to invent an action — and the inventable one is the
+    // retry this whole state exists to forbid.
+    assert_eq!(
+        unknown["details"]["operator_action"], "restart_process",
+        "the operator must be told the one action left: {unknown}"
+    );
+    let note = unknown["details"]["operator_action_note"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        note.contains("restart_process"),
+        "the note must name the action it explains: {unknown}"
+    );
+    assert!(
+        note.contains("cannot cancel"),
+        "the note must state the boundary, not just the advice: {unknown}"
+    );
+    assert!(
+        !note.contains("retry the"),
+        "the note must not offer a retry: {unknown}"
+    );
+    assert!(
+        unknown["error"]
+            .as_str()
+            .unwrap()
+            .contains("/api/v1/lan/status"),
+        "{unknown}"
+    );
+    assert!(unknown["captured_at"].is_string());
+    assert_eq!(
+        unknown["source_revision"],
+        format!("loimi-{}", env!("CARGO_PKG_VERSION"))
+    );
+
+    // 3. The status read is the authority and still answers while a lifecycle
+    //    call is wedged: the gate covers mutations only. A read that also blocked
+    //    would leave the operator no way to learn anything.
+    let (status, during) = http_bounded(
+        &server.address,
+        "GET",
+        "/api/v1/lan/status",
+        Some(TOKEN),
+        None,
+    )
+    .unwrap_or_else(|reason| panic!("status must answer while start is wedged: {reason}"));
+    assert_eq!(status, 200, "{during}");
+    assert_eq!(
+        during["state"], "需恢复",
+        "a start that has not settled owns nothing, so it is not `运行中`: {during}"
+    );
+    assert_eq!(during["reason"], "lan_starting", "{during}");
+    assert!(
+        during.get("book_opened").is_some(),
+        "the status must carry `book_opened` so the counts can be read as placeholders: {during}"
+    );
+    assert_eq!(during["book_opened"], false);
+    let (status, leases) = http_bounded(
+        &server.address,
+        "GET",
+        "/api/v1/lan/leases",
+        Some(TOKEN),
+        None,
+    )
+    .unwrap_or_else(|reason| panic!("leases must answer while start is wedged: {reason}"));
+    assert_eq!(status, 200, "{leases}");
+    assert_eq!(
+        leases["opened"], false,
+        "a start stuck before the book was published does not own one: {leases}"
+    );
+    assert_eq!(leases["summary"]["capacity"], 11);
+    assert_eq!(leases["summary"]["bound"], 0);
+
+    // 4. A retry is refused instead of queued behind the unanswered call: a
+    //    queued retry would eventually report the *first* call's outcome as its
+    //    own, hiding that the first call was still running.
+    let (status, busy) = http_bounded(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{}"),
+    )
+    .unwrap_or_else(|reason| panic!("a refused retry must answer at once: {reason}"));
+    assert_eq!(status, 409, "{busy}");
+    assert_eq!(busy["status"], "unresolved", "{busy}");
+    assert_eq!(busy["stage"], "lan_outcome_unknown");
+    assert_eq!(busy["kind"], "lifecycle_busy");
+    assert_eq!(busy["outcome"], "unknown");
+    assert_eq!(busy["details"]["status_path"], "/api/v1/lan/status");
+    // The busy refusal names the same action, with the note that says what turns
+    // it into the restart case: the refusal alone only proves an earlier call owns
+    // the gate, and one that is merely slow releases it on its own.
+    assert_eq!(busy["details"]["operator_action"], "restart_process");
+    assert!(
+        busy["details"]["operator_action_note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("wedged"),
+        "the busy note must state the condition, not claim the wedge: {busy}"
+    );
+    assert_ne!(
+        unknown["details"]["operator_action_note"], busy["details"]["operator_action_note"],
+        "the two unresolved states need their own notes: {unknown} / {busy}"
+    );
+    assert!(busy["error"].as_str().unwrap().contains("start"), "{busy}");
+
+    // A different lifecycle verb is refused by the same gate: `stop` while a
+    // `start` is unresolved would race the resource it is trying to release.
+    let (status, busy) = http_bounded(
+        &server.address,
+        "POST",
+        "/api/v1/lan/stop",
+        Some(TOKEN),
+        Some("{}"),
+    )
+    .unwrap_or_else(|reason| panic!("a refused stop must answer at once: {reason}"));
+    assert_eq!(status, 409, "{busy}");
+    assert_eq!(busy["kind"], "lifecycle_busy");
+
+    // 5. The CLI is the same contract for a human: nonzero exit, `unresolved`
+    //    status, the status path named, and no stdout pretending to be a result.
+    let (code, stdout, stderr) = lan_cli(&server.config, &["lan", "start"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "an unknown outcome must not exit zero: {stderr}"
+    );
+    assert!(
+        stdout.is_empty(),
+        "an unresolved start has no status payload to print: {stdout}"
+    );
+    let envelope: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(
+        envelope["status"], "unresolved",
+        "a timed-out lifecycle call is `unresolved`, not `failed`: {envelope}"
+    );
+    assert_eq!(envelope["stage"], "lan_outcome_unknown");
+    assert_eq!(envelope["status_path"], "/api/v1/lan/status");
+    assert_eq!(envelope["retry"], "query_status_first");
+    // The CLI prints the same one action, spelled with the gateway's constant, so
+    // a human reading a nonzero exit learns that the fix is process-scoped.
+    assert_eq!(envelope["operator_action"], "restart_process");
+    // The note is the gateway's own text for *whichever* unresolved state this
+    // invocation met: by the time the CLI runs, the first call is still wedged, so
+    // it meets `lifecycle_busy` — and that state's note is conditional rather than
+    // claiming the wedge. Asserting the exact sentence keeps the CLI from
+    // paraphrasing a boundary only the gateway can state.
+    let note = envelope["operator_action_note"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        note == loimi::lan_api::LAN_OPERATOR_ACTION_NOTE
+            || note == loimi::lan_api::LAN_OPERATOR_ACTION_NOTE_BUSY,
+        "the CLI must carry the gateway's note verbatim: {envelope}"
+    );
+    assert!(
+        note.contains("restart_process"),
+        "the CLI must carry the boundary, not only the word: {envelope}"
+    );
+    let (code, stdout, stderr) = lan_cli(&server.config, &["lan", "status"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the CLI must still be able to read the authority: {stderr}"
+    );
+    let cli: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(cli["state"], "需恢复");
+    assert_eq!(cli["book_opened"], false);
+
+    drop(server);
+}
+
+/// A configured LAN slice whose lease file is a FIFO with no writer.
+///
+/// `spawn_lan_server` writes the config; this variant makes the lease *path* a
+/// named pipe so the very first block in `LeaseBook::load` parks in `open(2)`.
+/// Nothing privileged happens before that point, so the test runs unprivileged
+/// on the host.
+fn spawn_wedged_lan_server() -> LanServer {
+    let lifecycle = lock_server_lifecycle();
+    let address = free_address();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("loimi.toml");
+    let lease_path = dir.path().join("wedged-leases.toml");
+    let fifo = Command::new("mkfifo")
+        .arg(&lease_path)
+        .status()
+        .expect("mkfifo must be available to model a wedged lease file");
+    assert!(
+        fifo.success(),
+        "mkfifo {} failed: {fifo:?}",
+        lease_path.display()
+    );
+    std::fs::write(
+        &config,
+        wedged_lan_config(dir.path(), &address, &lease_path),
+    )
+    .unwrap();
+    let log = std::fs::File::create(dir.path().join("serve.log")).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_loimi"))
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .env("RUST_LOG", "info")
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    LanServer {
+        child,
+        address,
+        dir,
+        config,
+        lease_path,
+        _lifecycle: lifecycle,
+    }
+}
+
+/// The same shape as [`lan_config_text`], with the lease path pointed at a FIFO.
+fn wedged_lan_config(dir: &std::path::Path, address: &str, lease_path: &std::path::Path) -> String {
+    format!(
+        r#"version = 1
+[management]
+listen = "{address}"
+token = "{TOKEN}"
+allow_remote = true
+[dns]
+upstreams = ["{LAN_UPSTREAM}:53"]
+timeout_ms = 500
+[network]
+state_path = {:?}
+[lan]
+enabled = true
+interface = "lo"
+address = "{LAN_GATEWAY}/24"
+pool_start = "10.77.0.100"
+pool_end = "10.77.0.110"
+lease_path = {:?}
+forwarding_state_path = {:?}
+lease_seconds = 600
+offer_seconds = 60
+dns_listen = "{LAN_GATEWAY}:53"
+dns_upstreams = ["{LAN_UPSTREAM}:53"]
+masquerade = {masquerade}
+{backend}"#,
+        dir.join("network-state.toml"),
+        lease_path,
+        dir.join("forwarding.toml"),
+        masquerade = masquerade_default(),
+        backend = if masquerade_default() {
+            "nat_backend = \"netfilter\"\n"
+        } else {
+            ""
+        }
+    )
+}
+
+// ---------------------------------------------------------------------------
+// LAN cross-process lock: a second gateway is a conflict, not a server error
+// ---------------------------------------------------------------------------
+//
+// `loimi-core` now holds an advisory `flock(2)` on `<lease_path>.lock`, so a
+// second gateway over the same slice is refused with `lan_already_running`
+// before it touches the lease book, nftables or a port. That refusal is a fact
+// about *the request* — it was never started — while the gateway answering it is
+// perfectly healthy. The management surface must therefore answer `409`, the
+// same conflict class as the in-process `already_started`, and must keep the
+// name so a script can tell "another gateway serves this slice" from
+// "this gateway is broken" (`500`) or "the lock file is unusable" (`lan_lock`).
+//
+// The holder here is `flock(1)` in its own process, which is exactly the kernel
+// state a second `loimi` would create: an external open file description on the
+// lock file. Nothing privileged is reachable, because the refusal happens before
+// the first `nft` call or bind.
+#[test]
+fn a_second_gateway_over_one_lease_file_is_a_named_conflict_not_a_server_error() {
+    let mut server = spawn_lan_server(true);
+    wait_lan_ready(&mut server);
+
+    // Precondition: this gateway is healthy and not running yet. A `409` later
+    // must come from the lock, not from a phase this process already holds.
+    //
+    // The word is core's, and core decides it from the NAT ownership read: where
+    // `nft` cannot read the table this healthy, never-started gateway is already
+    // `需恢复` (`nat_residual: nat_unreadable: …`), and asserting `已停用` here
+    // would test the host's privileges instead of the lock contract.
+    let (status, before) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/status",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 200, "{before}");
+    let precondition = lan_precondition(&before);
+    // Either way this slice provably owns nothing yet, which is the fact the
+    // `409` assertions below depend on.
+    assert_lan_owns_nothing(&before, "the lock-conflict precondition");
+    if precondition == LanPrecondition::Stopped {
+        assert_eq!(before["reason"], "lan_disabled", "{before}");
+    }
+
+    // Another process takes the lease lock first.
+    let lock_path = lock_file_path(&server.lease_path);
+    let holder = spawn_lock_holder(&lock_path);
+
+    // 1. `start` is refused with the named conflict, not with a 5xx.
+    let (status, refused) = http_bounded(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{}"),
+    )
+    .unwrap_or_else(|reason| panic!("a refused start must answer: {reason}"));
+    assert_eq!(
+        status, 409,
+        "another gateway serving this slice is a conflict, not a broken gateway: {refused}"
+    );
+    assert_eq!(refused["schema_version"], 1);
+    assert_eq!(refused["stage"], "lan_start");
+    assert_eq!(
+        refused["kind"], "lan_already_running",
+        "the kind must survive so a script can distinguish it from `lan_lock` and `already_started`: {refused}"
+    );
+    assert_eq!(
+        refused["status"], "failed",
+        "the refusal is a known outcome: this gateway did not start, and there is nothing to verify first"
+    );
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("one gateway serves one lease file"),
+        "the message must say what the operator has to change: {refused}"
+    );
+
+    // 2. The refusal owns nothing: the book is closed and no lease file was
+    //    created by this attempt.
+    //
+    //    The *word* is core's, and it may be `需恢复` for a reason that has
+    //    nothing to do with this refusal: on a host where `nft` cannot read the
+    //    table every configured slice is `需恢复` (`nat_residual: nat_unreadable:
+    //    …`). Core keeps the refusal in the reason's `last=` suffix, so the
+    //    assertion below follows it there instead of demanding that this
+    //    gateway's own recorded reason be the prefix. What must hold either way
+    //    is that the refusal opened no book and created no file.
+    let (status, after) = http_bounded(
+        &server.address,
+        "GET",
+        "/api/v1/lan/status",
+        Some(TOKEN),
+        None,
+    )
+    .unwrap_or_else(|reason| panic!("status must answer after a refusal: {reason}"));
+    assert_eq!(status, 200, "{after}");
+    assert_lan_owns_nothing(&after, "a refused start");
+    assert!(
+        reason_names(&after, "lan_already_running:"),
+        "the reason must name the refusal so the operator sees why: {after}"
+    );
+    let (status, leases) = http_bounded(
+        &server.address,
+        "GET",
+        "/api/v1/lan/leases",
+        Some(TOKEN),
+        None,
+    )
+    .unwrap_or_else(|reason| panic!("leases must answer after a refusal: {reason}"));
+    assert_eq!(status, 200, "{leases}");
+    assert_eq!(leases["opened"], false, "{leases}");
+    assert_eq!(leases["leases"], json!([]), "{leases}");
+    assert!(
+        !server.lease_path.exists(),
+        "a refused start must not create the lease file"
+    );
+
+    // 3. The CLI keeps the name and exits nonzero: a script retrying on
+    //    `request_failed` would retry a conflict that nothing will resolve.
+    let (code, stdout, stderr) = lan_cli(&server.config, &["lan", "start"]);
+    assert_eq!(code, Some(1), "a refused start must exit nonzero: {stderr}");
+    assert!(
+        stdout.is_empty(),
+        "a refusal has no status payload to print: {stdout}"
+    );
+    let envelope: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(
+        envelope["status"], "failed",
+        "a refusal is `failed`, not `unresolved`: nothing may still take effect: {envelope}"
+    );
+    assert_eq!(envelope["stage"], "lan_start");
+    assert_eq!(
+        envelope["kind"], "lan_already_running",
+        "the CLI must not flatten the conflict into `request_failed`: {envelope}"
+    );
+    assert!(
+        envelope.get("status_path").is_none(),
+        "a known refusal must not be given a retry hint: {envelope}"
+    );
+    // Nor an operator action: a `409` here is settled — another gateway owns the
+    // slice — and telling its operator to restart *this* process would end a
+    // healthy gateway without releasing anything the peer holds.
+    assert!(
+        envelope.get("operator_action").is_none(),
+        "a known refusal must not be told to restart the process: {envelope}"
+    );
+
+    // 4. Releasing the lock clears the refusal: the `409` was about the lock and
+    //    not a sticky failure, so the same request now gets past it.
+    //
+    //    This runs on the host, where there is no root and no usable `nft`, so
+    //    the request is expected to fail *later*, in the NAT seam. That is the
+    //    point: the assertion is that the failure is no longer
+    //    `lan_already_running`, which proves the lock — not the phase, not a
+    //    cached error — was what refused step 1. A green run inside
+    //    `unshare -rn` would instead reach `200 运行中`; both outcomes are
+    //    accepted, and the privileged end-to-end lifecycle is already covered by
+    //    `lan_lifecycle_config_and_leases_round_trip_in_a_network_namespace`.
+    drop(holder);
+    wait_until_unlocked(&lock_path);
+    let (status, after_release) = http_bounded(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{}"),
+    )
+    .unwrap_or_else(|reason| panic!("a start after release must answer: {reason}"));
+    assert_ne!(
+        after_release["kind"], "lan_already_running",
+        "the refusal must be gone once the lock is free: {after_release}"
+    );
+    assert_ne!(
+        status, 409,
+        "a start that is no longer refused must not answer a conflict: {after_release}"
+    );
+    if status == 200 {
+        assert_eq!(after_release["state"], "运行中", "{after_release}");
+        assert_eq!(after_release["book_opened"], true);
+        let (status, stopped) = http_bounded(
+            &server.address,
+            "POST",
+            "/api/v1/lan/stop",
+            Some(TOKEN),
+            Some("{}"),
+        )
+        .unwrap_or_else(|reason| panic!("stop must answer: {reason}"));
+        assert_eq!(status, 200, "{stopped}");
+        assert_eq!(stopped["state"], "已停用");
+    } else {
+        // Unprivileged host: the NAT seam is the next thing that can fail, and
+        // failing there is honest.
+        assert_eq!(
+            after_release["stage"], "lan_start",
+            "only the lifecycle stage may report this failure: {after_release}"
+        );
+        assert_eq!(
+            after_release["status"], "failed",
+            "a NAT failure is a known failure, not an unknown outcome: {after_release}"
+        );
+    }
+}
+
+/// An unusable lock file is its own named failure, not a peer and not a 4xx.
+///
+/// `LanService::start` reaches three different refusals before it owns anything,
+/// and the operator action differs for each: `already_started`/`already_starting`
+/// (this process is busy), `lan_already_running` (another process serves this
+/// lease file) and `lease_lock` (the lock file cannot be created or opened — a
+/// defect of *this* machine's configuration). The last one is a server-side
+/// failure (`500`), but it must keep its name on the wire and in the CLI: a CLI
+/// that flattened it into `request_failed` would leave the operator with no way
+/// to tell "fix the path or its permissions" from "stop the other gateway".
+///
+/// The condition is modelled without privileges: the lock path is a directory,
+/// so `open(2)` fails with `EISDIR` exactly where a permission or path error
+/// would.
+#[test]
+fn an_unusable_lock_file_is_a_named_server_failure_not_a_peer_conflict() {
+    let mut server = spawn_lan_server(true);
+    wait_lan_ready(&mut server);
+
+    let (status, before) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/status",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 200, "{before}");
+    // The precondition is "healthy and owning nothing", not "reports one
+    // particular word": where `nft` cannot read the table this slice is already
+    // `需恢复` before the test does anything, and that says nothing about the
+    // lock file the test is about to break.
+    lan_precondition(&before);
+    assert_lan_owns_nothing(&before, "the unusable-lock precondition");
+
+    // Make the lock file unopenable, then ask for a start.
+    let lock_path = lock_file_path(&server.lease_path);
+    std::fs::create_dir_all(&lock_path).unwrap();
+
+    let (status, error) = http_bounded(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{}"),
+    )
+    .unwrap_or_else(|reason| panic!("an unusable lock file must still answer: {reason}"));
+    assert_eq!(
+        status, 500,
+        "an unusable lock file is this machine's defect, not a refusal of the request: {error}"
+    );
+    assert_eq!(error["schema_version"], 1);
+    assert_eq!(error["stage"], "lan_start");
+    assert_eq!(
+        error["kind"], "lease_lock",
+        "the name must survive so it is not read as `lan_already_running`: {error}"
+    );
+    assert_eq!(
+        error["status"], "failed",
+        "nothing is in flight, so the outcome is known: {error}"
+    );
+    assert!(
+        error
+            .get("details")
+            .is_none_or(|details| details.get("status_path").is_none()),
+        "a known failure must not be given an unknown-outcome retry hint: {error}"
+    );
+
+    // The slice owns nothing: book still closed, and the reason names the lock
+    // file rather than a peer gateway.
+    //
+    // The reason is what this assertion is about, and an unreadable NAT table
+    // does not discard it: core reports `nat_residual: nat_unreadable: …;
+    // last=lease_lock: …`. Following the `last=` suffix keeps the contract —
+    // the lock-file defect is still named — without demanding that the word be
+    // `已停用`, which on this host it cannot be.
+    let (status, after) = http_bounded(
+        &server.address,
+        "GET",
+        "/api/v1/lan/status",
+        Some(TOKEN),
+        None,
+    )
+    .unwrap_or_else(|reason| panic!("status must answer after the failure: {reason}"));
+    assert_eq!(status, 200, "{after}");
+    assert_lan_owns_nothing(&after, "an unusable lock file");
+    assert!(
+        reason_names(&after, "lease_lock:"),
+        "the reason must name the lock file, not a peer: {after}"
+    );
+
+    // The CLI keeps the name. Before this contract was pinned, `client_kind` had
+    // no `lease_lock` row and the failure arrived as `request_failed`.
+    let (code, stdout, stderr) = lan_cli(&server.config, &["lan", "start"]);
+    assert_eq!(code, Some(1), "a failed start must exit nonzero: {stderr}");
+    assert!(
+        stdout.is_empty(),
+        "a failure has no status payload to print: {stdout}"
+    );
+    let envelope: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(envelope["status"], "failed", "{envelope}");
+    assert_eq!(envelope["stage"], "lan_start", "{envelope}");
+    assert_eq!(
+        envelope["kind"], "lease_lock",
+        "the CLI must not flatten it into `request_failed`: {envelope}"
+    );
+    assert!(
+        envelope.get("status_path").is_none(),
+        "a known failure must not be given a retry hint: {envelope}"
+    );
+    // A lock file that cannot be created is this machine's defect, fixed by
+    // correcting the path — not by restarting the gateway: the very next start
+    // would fail the same way. So no operator action is attached.
+    assert!(
+        envelope.get("operator_action").is_none(),
+        "a lock-file defect must not be answered with a process restart: {envelope}"
+    );
+}
+
+/// `<lease_path>.lock`, the file core's `LeaseLock` takes.
+///
+/// Built here rather than imported: the product test drives the *wire*
+/// contract, so it must agree with core's naming by observation, not by sharing
+/// the expression that produces it.
+fn lock_file_path(lease_path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = lease_path.as_os_str().to_owned();
+    name.push(".lock");
+    std::path::PathBuf::from(name)
+}
+
+/// An external process holding the lease lock, like a second gateway would.
+struct LockHolder {
+    child: std::process::Child,
+}
+
+impl Drop for LockHolder {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Takes the lock from another process and does not let go until dropped.
+///
+/// The holder must hold the descriptor **in its own process**. `flock -x FILE
+/// CMD` does not: it forks, so the lock outlives killing the `flock` pid and the
+/// release assertion below would fail on a stale grandchild. A `python3` one-shot
+/// keeps the lock in the process that is killed, which is the kernel state a
+/// second gateway actually creates.
+fn spawn_lock_holder(lock_path: &std::path::Path) -> LockHolder {
+    std::fs::File::create(lock_path).unwrap();
+    let script = format!(
+        "import fcntl, time\n\
+         f = open({path:?}, 'a+')\n\
+         fcntl.flock(f.fileno(), fcntl.LOCK_EX)\n\
+         time.sleep(600)\n",
+        path = lock_path.display().to_string()
+    );
+    let child = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("python3 is required to model a second gateway holding the lease lock");
+    // Wait for the holder to really hold it: probing must fail, or the next
+    // assertion would race the `flock` call instead of testing the refusal.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lock_is_free(lock_path) {
+        assert!(
+            Instant::now() < deadline,
+            "the external holder never took the lock"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    LockHolder { child }
+}
+
+/// Whether the lock is currently acquirable from this process.
+fn lock_is_free(lock_path: &std::path::Path) -> bool {
+    Command::new("flock")
+        .arg("-x")
+        .arg("-n")
+        .arg(lock_path)
+        .arg("true")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Waits for the lock to become acquirable, so the restart assertion is about
+/// the release and not about scheduling.
+fn wait_until_unlocked(lock_path: &std::path::Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !lock_is_free(lock_path) {
+        assert!(
+            Instant::now() < deadline,
+            "the lease lock was never released after the holder exited"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}

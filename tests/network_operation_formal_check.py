@@ -1,20 +1,194 @@
 """Public CLI and contract-model checks for v0.2.0 network operations."""
 
+import contextlib
+import hashlib
+import io
 import json
+import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 FORMAL = ROOT / "tools" / "network_operation_formal.py"
+EVIDENCE_DIR = ROOT / "artifacts" / "verification"
 sys.path.insert(0, str(ROOT / "tools"))
 import network_operation_formal as model  # noqa: E402
 
 
+def source_sha256():
+    """sha256 of the model tool this suite is running against."""
+    return hashlib.sha256(FORMAL.read_bytes()).hexdigest()
+
+
+def gate_artifact(run_id=None, directory=None):
+    """The network artifact `make verify-formal` wrote for *this* run, if any.
+
+    `mk/formal.mk` writes `<VERIFY_RUN_ID>-network-formal.json`; the suite re-reads
+    it instead of re-walking the 21.45M-pair matrix through a subprocess (216.1s
+    before this existed -- the test review's W2-b, whose finding was that the
+    network model had no `--output` at all). The lookup is exact: no run id, no
+    artifact. A fixed path would let a previous run's file stand in for this run's
+    answer.
+    """
+    if run_id is None:
+        run_id = os.environ.get("VERIFY_RUN_ID")
+    if not run_id:
+        return None
+    directory = EVIDENCE_DIR if directory is None else Path(directory)
+    candidate = Path(directory) / f"{run_id}-network-formal.json"
+    return candidate if candidate.is_file() else None
+
+
+def model_artifact(path=None):
+    """The CLI's own whole-matrix JSON, when its `producer` names this source.
+
+    The reuse is bound, not trusted: the artifact carries the sha256 of the model
+    source that produced it, so an artifact from any other source is refused here
+    and the suite computes the answer itself instead. That fallback keeps a bare
+    `python3 -m unittest ... -p network_operation_formal_check.py` honest when the
+    suite runs without the gate.
+    """
+    path = Path(path) if path is not None else gate_artifact()
+    if path is None:
+        return None
+    try:
+        document = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    producer = document.get("producer") if isinstance(document, dict) else None
+    if not isinstance(producer, dict):
+        return None
+    if producer.get("source_sha256") != source_sha256():
+        return None
+    return document
+
+
+_MODEL = {}
+
+
+def whole_model():
+    """The whole-matrix report once per process: the gate artifact, else computed."""
+    if "report" not in _MODEL:
+        artifact = model_artifact()
+        if artifact is not None:
+            _MODEL["report"] = artifact
+            _MODEL["origin"] = "artifact"
+        else:
+            _MODEL["report"] = model.check_model()
+            _MODEL["origin"] = "computed"
+    return _MODEL["report"]
+
+
+def model_origin():
+    """How `whole_model()` got its answer: "artifact" (gate) or "computed"."""
+    whole_model()
+    return _MODEL["origin"]
+
+
 def event(kind, **fields):
     return {"kind": kind, **fields}
+
+
+class GateArtifactTests(unittest.TestCase):
+    """The `--output` contract of the network model (W2-b)."""
+
+    def test_the_emitter_writes_the_bytes_it_prints_and_stamps_its_source(self):
+        # The emitter is the `--output` seam, so it is exercised directly rather than
+        # through a subprocess: `main()` on the full matrix costs a fresh 215s model
+        # walk, and re-paying that to check the `_emit` contract is exactly the waste
+        # this task removes. The subprocess layer is covered separately by
+        # `test_the_output_flag_reaches_the_emitter`.
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "network-formal.json"
+            document = {"schema_version": model.SCHEMA_VERSION, "status": "passed",
+                        "coverage": {"state_event_pairs": 1}}
+            with contextlib.redirect_stdout(io.StringIO()) as captured:
+                code = model._emit(document, path)
+            self.assertEqual(code, 0)
+            written = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(written["status"], "passed")
+            self.assertEqual(written["producer"]["source_sha256"], source_sha256())
+            self.assertEqual(written["producer"]["source"],
+                             "tools/network_operation_formal.py")
+            self.assertEqual(written["producer"]["schema_version"],
+                             model.SCHEMA_VERSION)
+            # The mirrored bytes are the emitter's own serialisation, not a re-encode.
+            self.assertEqual(path.read_text(encoding="utf-8").rstrip("\n"),
+                             captured.getvalue().rstrip("\n"))
+            self.assertIsNotNone(model_artifact(path=path))
+            # A foreign digest is refused rather than silently trusted: the suite
+            # then computes the answer itself instead of accepting another source's.
+            written["producer"]["source_sha256"] = "0" * 64
+            path.write_text(json.dumps(written), encoding="utf-8")
+            self.assertIsNone(model_artifact(path=path))
+            # A failing report is mirrored too, so a reader can see *why* it failed
+            # instead of being left with the previous run's file.
+            failing = dict(document, status="failed")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(model._emit(failing, path), 1)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["status"],
+                             "failed")
+
+    def test_the_audit_contract_is_pinned_without_re_walking_the_space(self):
+        # `make formal-audit` is where the whole 26-mutant full-seam walk runs
+        # (~200s); re-paying it inside this suite would put the audit's cost straight
+        # back into the `formal` budget, which is exactly what separates the two.
+        # So the *contract* is pinned here -- the report's shape, its digest binding,
+        # and its fail-closed decision rule -- and the walk itself happens in the
+        # target. The fail-closed rule is read off the report the audit returns for
+        # an empty registry, which is the only cheap instance.
+        empty = model.audit_mutants(mutants=())
+        self.assertEqual(empty["status"], "passed")
+        self.assertEqual(empty["mutants"], 0)
+        self.assertEqual(empty["killed"], 0)
+        self.assertEqual(empty["audit"], [])
+        self.assertEqual(empty["schema_version"], model.SCHEMA_VERSION)
+        self.assertIn("full-seam", empty["method"])
+        self.assertEqual(len(empty["mutant_verdict_sha256"]), 64)
+        # The digest is over (mutant, status, mismatches), so it is the artifact's
+        # binding: the registry cannot move under a stored audit without the digest
+        # moving with it. Asserted by construction here -- same input, same digest;
+        # a changed input, a different one.
+        self.assertEqual(model.audit_mutants(mutants=())["mutant_verdict_sha256"],
+                         empty["mutant_verdict_sha256"])
+        self.assertNotEqual(empty["mutant_verdict_sha256"], "0" * 64)
+
+
+    def test_the_run_id_lookup_is_exact(self):
+        # The lookup is what makes the reuse run-scoped rather than "any file lying
+        # in the evidence directory". Driven with both halves injected so the test
+        # needs neither the environment nor a real gate run.
+        with tempfile.TemporaryDirectory() as temporary:
+            self.assertIsNone(gate_artifact(run_id="r1", directory=Path(temporary)))
+            written = Path(temporary) / "r1-network-formal.json"
+            written.write_text("{}", encoding="utf-8")
+            self.assertEqual(gate_artifact(run_id="r1", directory=Path(temporary)),
+                             written)
+            self.assertIsNone(gate_artifact(run_id="r2", directory=Path(temporary)))
+            self.assertIsNone(gate_artifact(directory=Path(temporary)),
+                              "no VERIFY_RUN_ID means no artifact, not 'any artifact'")
+
+    def test_the_make_recipe_passes_both_run_scoped_artifacts(self):
+        # W2-b was "the network model had no `--output` at all", so the recipe is
+        # the assertion: both models must be asked to write, both paths must carry
+        # the run id, and the suites must be the ones that then read them.
+        makefile = (ROOT / "mk" / "formal.mk").read_text(encoding="utf-8")
+        self.assertIn("tools/network_operation_formal.py --output", makefile)
+        self.assertIn("tools/lan_operation_formal.py --output", makefile)
+        self.assertIn("$(VERIFY_RUN_ID)-network-formal.json", makefile)
+        self.assertIn("$(VERIFY_RUN_ID)-lan-formal.json", makefile)
+        # The artifact must be written before its suite runs, or the suite would find
+        # nothing and silently fall back to computing (which is how W2-a hid).
+        self.assertLess(makefile.index("--output \"$(FORMAL_NETWORK_ARTIFACT)\"") if
+                        "--output \"$(FORMAL_NETWORK_ARTIFACT)\"" in makefile else
+                        makefile.index("FORMAL_NETWORK_ARTIFACT"),
+                        makefile.index("network_operation_formal_check.py"))
+        self.assertLess(makefile.index("FORMAL_LAN_ARTIFACT"),
+                        makefile.index("lan_operation_formal_check.py"))
 
 
 class NetworkOperationModelTests(unittest.TestCase):
@@ -335,10 +509,30 @@ class NetworkOperationModelTests(unittest.TestCase):
                 self.assertTrue(all("trace" in item for item in report["counterexamples"]
                                     if item["invariant"] != "differential_disabled"))
 
-    def test_disabled_differential_fails_closed(self):
+    def test_disabled_differential_fails_closed_on_a_bounded_sample(self):
+        # The refusal is *measured*: a bounded deterministic sample is walked with the
+        # flag raised from inside the loop, and the report says it did not walk a
+        # matrix. The pre-fix shape walked all 21,453,300 pairs to flip one flag
+        # (79.1-82.4s in this suite), which bought nothing the 64-pair sample does
+        # not: the answer is "refused", and no pair count can change it.
         report = model.check_model(differential=False)
         self.assertEqual(report["status"], "failed")
-        self.assertIn("differential_disabled", [item["invariant"] for item in report["counterexamples"]])
+        self.assertIn(model.DISABLED_DIFFERENTIAL,
+                      [item["invariant"] for item in report["counterexamples"]])
+        coverage = report["coverage"]
+        self.assertEqual(coverage["state_event_pairs"], model.DISABLED_SAMPLE_PAIRS)
+        self.assertEqual(coverage["matrix"]["sampled_pairs"],
+                         model.DISABLED_SAMPLE_PAIRS)
+        self.assertFalse(coverage["matrix"]["walked"])
+        self.assertIn("bounded sample", coverage["matrix"]["reason"])
+        self.assertGreater(coverage["declared_state_event_pairs"],
+                           coverage["state_event_pairs"])
+        # The explicit opt-in still walks everything, so the in-loop enforcement keeps
+        # a full-matrix witness for whoever wants to pay for it.
+        full = model.check_model(differential=False, run_matrix=True)
+        self.assertTrue(full["coverage"]["matrix"]["walked"])
+        self.assertEqual(full["coverage"]["state_event_pairs"],
+                         full["coverage"]["declared_state_event_pairs"])
 
     def test_make_formal_runs_both_independent_models(self):
         makefile = (ROOT / "mk" / "formal.mk").read_text(encoding="utf-8")
@@ -348,11 +542,20 @@ class NetworkOperationModelTests(unittest.TestCase):
         self.assertNotIn("test_*.py", makefile)
 
     def test_cli_exhausts_state_event_matrix_without_counterexamples(self):
-        result = subprocess.run(
-            [sys.executable, str(FORMAL)], cwd=ROOT, text=True, capture_output=True, check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        report = json.loads(result.stdout)
+        # Under `make verify-formal` the answer must come from the gate artifact:
+        # a "computed" origin there means the `--output` wiring broke (or the file is
+        # from another source) and the suite silently paid ~216s to re-derive an
+        # answer the gate already had. Accepting both origins is exactly how the
+        # missing wiring (W2-b) stayed invisible. Run by hand, computing is the only
+        # honest answer.
+        report = whole_model()
+        if os.environ.get("VERIFY_RUN_ID"):
+            self.assertEqual(
+                model_origin(), "artifact",
+                "make verify-formal must write and reuse the network artifact; "
+                f"origin={model_origin()}")
+        else:
+            self.assertEqual(model_origin(), "computed")
         self.assertEqual(report["status"], "passed")
         self.assertEqual(report["counterexamples"], [])
         self.assertGreaterEqual(report["coverage"]["state_event_pairs"], 1000)

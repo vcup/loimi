@@ -17,13 +17,20 @@ SHA256 = re.compile(r"^[0-9a-f]{64}$")
 BROWSERS = ("firefox", "chrome")
 REQUIRED = ("run_id", "started_at", "finished_at", "browser", "selenium_version",
             "dist", "checks", "screenshots")
+# `trunk` drops a zero-byte lock into the output directory while it builds. It is
+# the bundler's own bookkeeping, not a byte the browser fetched, so binding it
+# would let a lock left behind by a crashed build invalidate a report over an
+# unchanged bundle. Named one by one rather than excluded by a dotfile prefix:
+# anything else in `dist/`, hidden or not, is a shipped byte and must bind.
+BUILD_LOCKS = (".trunk-lock",)
 
 
 def dist_binding(dist: Path) -> dict:
-    """Content-address every shipped file; dotfiles such as .trunk-lock are not shipped."""
+    """Content-address every shipped file, minus the bundler's own build locks."""
     files = {}
     for path in sorted(candidate for candidate in dist.rglob("*")
-                       if candidate.is_file() and not candidate.name.startswith(".")):
+                       if candidate.is_file()
+                       and candidate.relative_to(dist).as_posix() not in BUILD_LOCKS):
         files[path.relative_to(dist).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     overall = hashlib.sha256(
         "\n".join(f"{name}:{digest}" for name, digest in sorted(files.items())).encode()

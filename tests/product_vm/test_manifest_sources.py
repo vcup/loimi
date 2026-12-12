@@ -11,10 +11,11 @@ import hashlib
 import importlib.util
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -262,15 +263,37 @@ class ManifestSourceTests(unittest.TestCase):
         self.write("client")
         self.validate()
 
-    def test_expected_environment_checks_sources_after_artifact_binding(self):
-        binary = self.root / "target/release/loimi"
-        binary.parent.mkdir(parents=True)
+    def bound_environment(self):
+        """A binding whose profile matches the interpreting process.
+
+        The gate refuses a binding whose NAT profile differs from its own before
+        it looks at sources, so a fixture that hardcoded one profile (the escape
+        hatch's `nft` digest, say) would fail the default profile for the wrong
+        reason and hide what this test is actually checking.
+        """
+        binary = self.root / evidence_check.constants.GATEWAY_BINARY
+        binary.parent.mkdir(parents=True, exist_ok=True)
         binary.write_bytes(b"gateway")
-        bound = {
+        gateway_image = {} if not evidence_check.constants.REQUIRES_NFT else {
+            "nft": {"sha256": "deadbeef"}}
+        return {
             "run_id": "run-1",
             "source_revision": {"commit": "abc"},
-            "artifacts": {"gateway_binary": {"path": str(binary)}},
+            "lan_plan": {
+                "nat_backend": evidence_check.constants.NAT_BACKEND,
+                "masquerade": evidence_check.constants.MASQUERADE,
+            },
+            "artifacts": {
+                "gateway_binary": {"path": str(binary)},
+                # The escape hatch's image must bind `nft` (the LAN slice cannot
+                # own its table without it); the default profile must bind none.
+                "initramfs": {"gateway": dict(gateway_image)},
+            },
         }
+
+    def test_expected_environment_checks_sources_after_artifact_binding(self):
+        bound = self.bound_environment()
+        binary = Path(bound["artifacts"]["gateway_binary"]["path"])
         self.env.update(
             PRODUCT_VM_PREFIX="loimi-product",
             PRODUCT_VM_KERNEL=str(self.root / "kernel"),
@@ -310,6 +333,81 @@ class MakeWiringTests(unittest.TestCase):
         self.assertIn("product-vm-test:\n\t@$(PYTHON) -m unittest discover",
                       self.makefile)
 
+    def test_default_nat_profile_is_none_and_selects_no_feature(self):
+        """The released profile must be the default of the make entry.
+
+        `PRODUCT_NAT_BACKEND ?= none` plus an empty `PRODUCT_FEATURES` is what
+        makes `make product-vm-verify` prove the shipped configuration; a default
+        that quietly required `--features nat-netfilter` would prove the escape
+        hatch under the default's name.
+        """
+        self.assertIn("PRODUCT_NAT_BACKEND ?= none", self.makefile)
+        none_branch = self.makefile.split("ifeq ($(PRODUCT_NAT_BACKEND),none)", 1)[1]
+        self.assertIn("PRODUCT_FEATURES ?=", none_branch.split("else", 1)[0])
+        # The empty assignment must not carry the feature.
+        self.assertNotIn("nat-netfilter", none_branch.split("else", 1)[0])
+
+    def test_netfilter_profile_selects_the_escape_hatch_feature(self):
+        self.assertIn("else ifeq ($(PRODUCT_NAT_BACKEND),netfilter)", self.makefile)
+        branch = self.makefile.split("else ifeq ($(PRODUCT_NAT_BACKEND),netfilter)", 1)[1]
+        self.assertIn("PRODUCT_FEATURES ?= --features nat-netfilter",
+                      branch.split("else", 1)[0])
+
+    def test_unknown_nat_profile_is_refused_at_make_time(self):
+        self.assertIn("$(error PRODUCT_NAT_BACKEND must be none or netfilter", self.makefile)
+        result = subprocess.run(
+            ["make", "-n", "product-build", "PRODUCT_NAT_BACKEND=ebpf"],
+            cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("PRODUCT_NAT_BACKEND must be none or netfilter", result.stderr)
+
+    def test_profile_reaches_the_build_images_and_run_by_export(self):
+        # One exported variable keeps the build, the images, the orchestrator and
+        # the evidence gate on the same profile; a per-target variable would let
+        # them disagree silently.
+        self.assertIn("export PRODUCT_NAT_BACKEND", self.makefile)
+        self.assertIn("$(PRODUCT_FEATURES)", self.makefile)
+
+    def test_run_paths_do_not_collide_between_profiles(self):
+        """Two profiles must not share a state dir, a serial dir or an image name.
+
+        A `netfilter` run and a `none` run at the same run-id would otherwise
+        overwrite each other's evidence, and the gate would read a summary
+        recorded for the other profile.
+        """
+        for variable in ("PRODUCT_VM_GATEWAY_INITRAMFS", "PRODUCT_VM_CLIENT_INITRAMFS",
+                         "PRODUCT_VM_UPSTREAM_INITRAMFS", "PRODUCT_VM_STATE_DIR",
+                         "PRODUCT_VM_SERIAL_DIR"):
+            line = next(line for line in self.makefile.splitlines()
+                        if line.startswith(f"{variable} ?="))
+            self.assertIn("$(PRODUCT_NAT_BACKEND)", line, line)
+
+    def test_the_gateway_binary_is_profile_scoped(self):
+        """Both profiles build the same package, so the binary needs its own path.
+
+        Measured: the default-profile evidence of `v030-release11` was invalidated
+        when the escape hatch was rebuilt, because cargo writes both builds to
+        `target/release/loimi` and the gate then bound the *other* profile's
+        binary. A per-profile copy makes each run's binary an artifact of record.
+        """
+        self.assertIn("PRODUCT_VM_GATEWAY_BINARY ?= target/product-vm/$(PRODUCT_NAT_BACKEND)/loimi",
+                      self.makefile)
+        # `product-build` must publish the fresh build to that path, or the
+        # builder would embed a stale binary after every rebuild.
+        build = self.makefile.split("product-build:\n", 1)[1].split("product-vm-initramfs:", 1)[0]
+        self.assertIn("cp target/release/loimi", build)
+        self.assertIn("$(PRODUCT_VM_GATEWAY_BINARY)", build)
+
+    def test_builder_and_orchestrator_bind_the_profile_binary(self):
+        for relative in ("harness/product/build_initramfs.py",
+                         "harness/product/orchestrator.py"):
+            with self.subTest(file=relative):
+                source = (ROOT / relative).read_text(encoding="utf-8")
+                self.assertIn("GATEWAY_BINARY", source)
+                # The mutable cargo output must not be bound directly: it is
+                # shared by both profiles.
+                self.assertNotIn('ROOT / "target/release/loimi"', source)
+
     def test_spine_checker_is_not_discovered_as_a_unit_test(self):
         # A `test_*.py` name would make product-vm-test shell out to the gate and
         # blur "unit tests passed" with "manifests bind the right sources".
@@ -327,8 +425,6 @@ class ManifestGateEntrypointTests(unittest.TestCase):
         self.checker = ROOT / "tests/product_vm/manifest_source_check.py"
 
     def run_checker(self, **paths):
-        import subprocess
-        import sys
         argv = [sys.executable, str(self.checker)]
         for role in ("gateway", "client", "upstream"):
             argv += [f"--{role}", str(paths[role])]

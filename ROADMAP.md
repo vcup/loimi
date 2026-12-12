@@ -1,16 +1,16 @@
 # Loimi：从设计图景到完整交付
 
-状态：路线提案，**R1 设计收束与 R2 技术探针并行推进，R2 尚未完成；v0.2.0 已交付网络写入生产切片，但未完成 R3**。按[已确认要求](./docs/requirements.md)，设计确认后进入技术探针与正式实施；首批探针与生产切片用于提前解除关键技术不确定性，不代表 R1 收束或完整产品已经完成。阶段状态以证据更新，不以文档篇幅、任务数量或预计日期推算进度。v0.2.0 的准确范围见[发布记录](./docs/product/v0.2.0-release-record.md)。
+状态：路线提案，**R1 设计收束与 R2 技术探针并行推进，R2 尚未完成；v0.3.0 已交付首个 LAN 服务与控制切片（DHCPv4 / 透明 DNS 转发 / IPv4 forwarding，默认无 NAT；出网不在本版主张内），但未完成 R3**。按[已确认要求](./docs/requirements.md)，设计确认后进入技术探针与正式实施；首批探针与生产切片用于提前解除关键技术不确定性，不代表 R1 收束或完整产品已经完成。阶段状态以证据更新，不以文档篇幅、任务数量或预计日期推算进度。v0.3.0 的准确范围见[发布记录](./docs/product/v0.3.0-release-record.md)。
 
 ## 1. 目前处于什么阶段
 
-**已经形成高细度的架构与行为合同，部分模型进入详细设计；整体设计收束尚未完成，完整产品功能仍未实现。** 工程/验证基座、三条 R2 primitive 探针、v0.1.0 只读生产切片与 v0.2.0 网络写入切片已产出真实证据；当前一边补齐覆盖与设计基线，一边按阶段实现并验证具名能力，不把局部探针或单一切片外推为产品完成。
+**已经形成高细度的架构与行为合同，部分模型进入详细设计；整体设计收束尚未完成，完整产品功能仍未实现。** 工程/验证基座、三条 R2 primitive 探针、v0.1.0 只读生产切片、v0.2.0 网络写入切片与 v0.3.0 LAN 服务与控制切片已产出真实证据。局部证据不等于产品完成，见下文 R3。
 
 | 维度 | 当前已有证据 | 尚缺什么，意味着什么 |
 | --- | --- | --- |
-| 产品范围 | 完整Landscape网关与dae代理、作为已确认覆盖目标的dnsmasq相关网络功能（DHCP启动/PXE/iPXE/TFTP/relay/ProxyDHCP、DNS角色）、全Rust、应用插件化、上游优先及新增 MCP/Agent 智能协作等要求已记录。**v0.2.0 已交付网络写入切片**：在 v0.1.0 配置、接口观察、DNS、状态 API 与 `serve`/`status` CLI 之上，新增接口 desired CAS、`plan`/`apply`、operation 账本、readback、补偿与 `reconcile`；Leptos CSR WebUI 新增配置抽屉和 operation 详情，双 NIC 三 VM 场景验证 LAN 配置、CAS 拒绝与进程重启恢复；范围与证据见[发布记录](./docs/product/v0.2.0-release-record.md)，不表示完整参考功能已实现。dnsmasq 侧已从“部分静态核查”推进到**完整 leaf 总账（DHCP 族 76 选项/14 族、DNS 与全局/平台族 119 选项，合计 195 个具名长选项无遗漏无重复）+ 隔离 harness 合成报文实测 + 三类静态阅读发现不了的运行期缺陷**（TFTP 同进程内容串号与跨客户端泄漏、`--tftp-single-port` 成功率约 50%、未授权 AXFR 落回转发而泄漏给上游），并完成 Landscape×dae×dnsmasq 三方对账；**dnsmasq 替代功能本身仍未实现，Loimi 当前只有 v0.2.0 的具名网络写入切片** | “全部功能”尚未穷举到配置字段、管理操作、协议分支及组合；不能按当前62个能力标题宣布覆盖完毕。实测只覆盖合成报文与合成拓扑：真实固件、真实 relay 硬件、真实 NAT、发行版编译配置仍为 U，不能由“已实测”外推为“参考行为已被替代” |
+| 产品范围 | 完整Landscape网关与dae代理、作为已确认覆盖目标的dnsmasq相关网络功能（DHCP启动/PXE/iPXE/TFTP/relay/ProxyDHCP、DNS角色）、全Rust、应用插件化、上游优先及新增 MCP/Agent 智能协作等要求已记录。**v0.3.0 已交付首个 LAN 服务与控制切片（默认无 NAT）**：在 v0.2.0 网络写入之上，新增 `loimi-core::lan` 的 DHCPv4 最小客户端接入、UDP+TCP 透明 DNS 转发、IPv4 forwarding 与持久基线、`NatBackend` 后端 seam（默认 `nat-none`，`nat-netfilter` 只是**对照实现 + 受控实验**）、只读 LAN 管理 API/CLI 与 Leptos `/lan` 视图，并以双 profile 三 VM 真实 KVM 场景证明“无地址客户端取址→经租约 resolver 解析→经网关转发（对照档改写源地址）→进程重启恢复→stop 后失效”。**主张边界按两句并列读：** ① 交付取址/解析/转发，且默认档 `nat-none`+`masquerade=false` 开箱可 `start`；② **不交付“出网”**——网关不产生 WAN 口、不向上游通告 LAN 前缀，默认档回程由**部署方**铺好（场景由 `upstream.sh` 装静态回程路由，不是产品行为），LAN 侧网关地址也由场景脚本静态安装、不归切片所有，因此**不主张“基本网络可用性”**。**默认路径仍缺源地址校验（标准审计 v2 的 P0-A，当时未实现、**已由 task-220 以条件性 `rp_filter` 实现**）**，对照面的 P0-3 两项缺口逐条登记。范围与证据见[发布记录](./docs/product/v0.3.0-release-record.md)。**仍未实现：透明代理（L-TPROXY-01）、出口选择、PPPoE/WAN 接入（L-WAN-01/02）、DHCPv6/RA、PXE/iPXE/TFTP、relay/ProxyDHCP、权威区/DNSSEC/EDNS/缓存**，因此不表示 dnsmasq 替代完成或完整参考功能已实现。dnsmasq 侧已从“部分静态核查”推进到**完整 leaf 总账（DHCP 族 76 选项/14 族、DNS 与全局/平台族 119 选项，合计 195 个具名长选项无遗漏无重复）+ 隔离 harness 合成报文实测 + 三类静态阅读发现不了的运行期缺陷**（TFTP 同进程内容串号与跨客户端泄漏、`--tftp-single-port` 成功率约 50%、未授权 AXFR 落回转发而泄漏给上游），并完成 Landscape×dae×dnsmasq 三方对账；**dnsmasq 替代功能本身仍未实现** | “全部功能”尚未穷举到配置字段、管理操作、协议分支及组合；不能按当前62个能力标题宣布覆盖完毕。实测只覆盖合成报文与合成拓扑：真实固件、真实 relay 硬件、真实二层交换、真实 NAT 规模、发行版编译配置仍为 U，不能由“已实测”外推为“参考行为已被替代” |
 | 模型与责任 | 十二份内部设计及词汇，区分网络、DNS、出口、承载/协议、TLS、HTTP、应用、扩展、智能协作与支撑职责 | 局部合同深度不均；完整用例的装配、配置来源、持久化、管理体验及失效传播需合起来复核 |
-| 行为合同 | 正常路径、状态、恢复、身份/版本作用域；十二份模型设计各自的“向量/预期可观察结果”小节已累计局部验收向量。v0.2.0 已为配置、接口观察、DNS、状态 API、CLI 错误及网络写入的 CAS/operation/readback 建立实现和测试 | 完整模型向量仍是待执行合同；生产切片只有具名路径的单元/合同/真实 VM 证据，没有完整 adapter 差分或生产验收。代表场景不代替所有 leaf；向量条数随展开持续变化，需按日期重数，不引用旧数字 |
+| 行为合同 | 正常路径、状态、恢复、身份/版本作用域；十二份模型设计各自的“向量/预期可观察结果”小节已累计局部验收向量。v0.2.0 已为配置、接口观察、DNS、状态 API、CLI 错误及网络写入的 CAS/operation/readback 建立实现和测试；v0.3.0 为 `[lan]` 配置、租约状态机、DHCP wire 与**请求三分**（RFC 2131 §4.3.2 / Table 4，含 option 61 身份与 INIT-REBOOT 静默）、DNS 转发校验（含 `FORMERR`/`NOTIMP`/OPT 回显/TCP 流水线）、`NatBackend` 后端 seam（默认 `nat-none`，netfilter 为对照实现 + 受控实验）与 start/stop 顺序建立实现、合同测试（默认构建 **143** 项 / `nat-netfilter` 构建 **250** 项）与**六半**形式化模型（159 项契约测试、88 个 mutant、11,127,346 状态×事件对、133 条打印不变式；第五半 `config_gate` 是 B6 的绝对租约路径门禁、B7 又给它加了 plan 命名空间维度，第六半 `forwarding_owner` 是命名空间转发记录自身的认领/写入/释放协议，B9 新增 `superseded` 旧记录形态），源地址校验（审计 P0-A）另以 `source_validation`/`wan_interface` 与每命名空间一份反向路径记录落进 `[lan]` 配置与状态面 | 完整模型向量仍是待执行合同；生产切片只有具名路径的单元/合同/真实 VM 证据，没有完整 adapter 差分或生产验收。代表场景不代替所有 leaf；向量条数随展开持续变化，需按日期重数，不引用旧数字 |
 | 事实与理由 | 固定源码、一手规范、F/D/U区分及交叉复核。dnsmasq 侧新增 S/W 分层：两份 leaf 总账给出每项的可追溯源码行号与「取用判据」五值（照搬语义／规范修正／显式兼容选项／新增语义／明确不支持），三方对账给出 12 行对账矩阵、冲突三档（源码证实 6／仅假说 4／需现场证据 5）、归属判定 12 项与差异登记 16 项，四份实验记录给出构建哈希、用例名与重跑次数 | 部分规范、resolved依赖和历史理由未核实；ipv4only案例已说明源码与其测试可能共享盲点。dnsmasq 的 W 只锚定单一构建（`dhcpv4pxe=123ea6d6…c60cca`）与单一内核，换编译器或 CFLAGS 即改变哈希；`full` 构建依赖宿主库、哈希可复现性弱，其 DNSSEC/conntrack 面**未在其上跑过用例**。发行版是否编译 DNSSEC/nftset/dbus/conntrack 仍未知，源码存在不等于部署可用 |
 | 技术可行性 | Rust数据面、Around及协议组合的候选方案、探针和失败路线 | Rust产物/内核、ABI与卸载、协议依赖、Rust UI方案及构件许可尚未全部实证 |
 | 交付与运行 | 已定义迁移、恢复、性能和诊断的原则 | 支持矩阵、量化预算、完整安装升级方案和实际部署复现仍待建立 |
@@ -31,11 +31,11 @@
 
 工程版本以 [`VERSION`](./VERSION) 为单一事实源，按 [Semantic Versioning](https://semver.org/lang/zh-CN/) 管理；变更加 [`CHANGELOG.md`](./CHANGELOG.md) 按 Keep a Changelog 记录。`tools/version.py check` 必须同时核对 VERSION、生产与 probes Cargo workspace 及其成员/lock 版本、CHANGELOG 当前发布标题，任一漂移都阻止发布。`bump` 默认同步更新 VERSION、CHANGELOG、Cargo workspace 成员与 lock 版本元数据，并在写入前校验旧版本、写入后确认新版本一致；`--no-cargo` 才仅更新 VERSION 与 CHANGELOG，但该结果不通过发布版本检查。
 
-**`v0.x` 是工程迭代线，不是完整产品承诺线。** 0.1.0 标识首个只读生产切片；0.2.0 在同一基线上增加接口 desired CAS、plan/apply、operation 账本、readback/补偿/reconcile、Leptos 写界面与双 NIC 三 VM 场景，同时保留工程/验证基座与三条 R2 primitive 探针。当前配置 `version=1`、API/观测 `schema_version=1` 与健康检查 `version`/`source_revision` 是这一快照的公开合同。后续 0.x 版本可以按实际工程交付调整 API、配置、数据格式与内部工具，但每次仍须准确记录变化和证据边界。探针通过、构建成功、单一切片或局部演示都不能被解释为 v1.0.0 的产品完整性。
+**`v0.x` 是工程迭代线，不是完整产品承诺线。** 0.1.0 标识首个只读生产切片；0.2.0 增加接口 desired CAS、plan/apply、operation 账本、readback/补偿/reconcile、Leptos 写界面与双 NIC 三 VM 场景；**0.3.0 增加首个 LAN 服务与控制切片（默认无 NAT）**（DHCPv4 最小客户端接入、透明 DNS 转发、IPv4 forwarding 与持久基线、`NatBackend` seam 下默认 `nat-none` 与可编入的 nftables 对照后端、只读 LAN 管理面与双 profile 三 VM 场景；**出网不在本版主张内**），同时保留工程/验证基座、三条 R2 primitive 探针与 v0.2.0 写路径。当前配置 `version=1`、API/观测 `schema_version=1` 与健康检查 `version`/`source_revision` 是这一快照的公开合同。后续 0.x 版本可以按实际工程交付调整 API、配置、数据格式与内部工具，但每次仍须准确记录变化和证据边界。探针通过、构建成功、单一切片或局部演示都不能被解释为 v1.0.0 的产品完整性；**DHCP/DNS/NAT 的最小闭环尤其不能被外推为 dnsmasq 替代、WAN 接入或透明代理已交付**。
 
 **`v1.0.0` 是完整设计兑现版本。** 只有 R1–R6 全部退出条件及第 6 节八项最终判据同时满足，所有固定参考功能、可选/默认关闭分支、新增协议与应用承诺、管理/迁移/恢复能力都有适用真实验证，并完成发布材料与独立审查后，才能创建 `v1.0.0` annotated tag。不得用范围豁免、未实现项改名 `unsupported`、降低验证门槛或只选取代表性场景来满足主版本条件。
 
-正式发布顺序固定为：**当次必需模型对同一候选全部 `approved` 且零 blocker → 提交 approved manifest → `make review-candidate` → `make verify` → `make verify-all` → `make version-check` → 证据索引齐全后从该干净提交创建 `vX.Y.Z` annotated tag**。v0.2.0 必需模型只有 `deepseek-official/deepseek-flash`，由同一 Flash 以三个独立上下文 + 异构 prompt 承担集成/证据、WebUI/无障碍与 Rust/API/形式化视角（锚点 `v020-flash`、`v020-webui`、`v020-rust`），manifest 唯一的 Flash 记录汇总三视角结论；MiniMax-M4、Step-5 与 V4 Pro 不是必需模型，仅在显式修订配置后按风险增派；`make verify-all` 包含 `verify`、`version-check`、`probe-verify`、`product-test`、`webui-verify`、`product-vm-verify`、`map-probe-verify` 与 `timer-probe-verify` 八个前置。tag 说明绑定变更日志、证据索引、产物来源/摘要和已知限制；dirty 工作树、缺证据或未关闭的必修项都阻止打 tag。v1.0.0 之后，破坏已公开合同的变化升主版本，向后兼容的新能力升次版本，向后兼容的修复升修订号。
+发布前须由 `deepseek-official/deepseek-flash` 在三个独立上下文分别复审集成与证据、WebUI 与无障碍、Rust/API 与形式化。三方对同一候选全部批准且无 blocker，方可提交批准清单，依次运行 `make review-candidate`、`make verify`、`make verify-all`、`make version-check`。在干净提交上重跑双档 KVM 和浏览器验证、绑定产物哈希后，才可创建 `vX.Y.Z` annotated tag。见[复审记录](docs/research/v0.3.0-review-record.md)。
 
 ## 3. 阶段总览与依赖
 
@@ -112,7 +112,9 @@ flowchart TD
 
 **前置。** 相关R2技术gate通过，resource/network/DNS/egress的interface已有可测试adapter。
 
-**当前边界。** v0.2.0 已用双 NIC 三 VM 合成拓扑贯通“网关运行 loimi → 管理 API 配置无地址 LAN 接口 → LAN 连通 → CAS 冲突拒绝 → operation → 进程重启后 reconcile 恢复 → 证据与清理”的写入切片；该场景使用静态地址和两个共享 mcast L2，不覆盖 DHCP、完整资源 observe/prepare 生命周期、透明代理、出口选择、冷启动持久化、并发多写者或完整网络底座，因此 R3 仍未完成。
+**当前边界。** v0.2.0 用双 NIC 三 VM 合成拓扑贯通“网关运行 loimi → 管理 API 配置无地址 LAN 接口 → LAN 连通 → CAS 冲突拒绝 → operation → 进程重启后 reconcile 恢复 → 证据与清理”的写入切片；v0.3.0 进一步在该拓扑上贯通“无地址 client → 网关 DHCPv4 发放租约 → 经租约 resolver 透明转发解析 → 经**可选** `nat-netfilter` masquerade（默认档只转发）访问上游 → 进程重启后租约恢复 → `POST /lan/stop` 后同一路径失效”。B9 修改了 9 个 gateway 源文件，`v030-release16` 仅作历史记录。`v030-release18`（默认）和 `v030-release18-escape`（对照）各通过 23/23 个标记与 98 项源码校验，虚拟机和收据均清理完毕。上游分别看到 `10.14.0.100`（保留租约地址）与 `10.13.0.1`（改写为网关地址）。指定 WAN 入口时，两档均为 strict，异常源 0/6 到达、控制包 2/2 到达、LAN HTTP 200。两档只绑定 `1bd4c0a` 上的未提交工作树，不能签署发布提交。
+
+表级 CIDR owner comment（B4）使同一接口上另一子网的切片看到 `nat_foreign_table` 而非可接管，B5（task-198）又把**租约路径摘要**并进表级 owner comment（`loimi-lan:<lan_cidr>:<16 位十六进制>`），于是**同一 CIDR、不同 `lease_path`** 的第二个切片也不再被误判为“己方”；但**表名与端口仍未参数化**，两个不同池的切片依然只能互相拒绝而不能共存；B4 的跨 CIDR 与 B5 的跨租约拒绝路径都只有合同测试（`tests/lan.rs` 8 项新增）与 formal 不变式覆盖，场景里从未同时跑两个切片。但两者仍都使用共享 mcast L2 与合成 fixture，**且 v0.3.0 的 LAN 地址 `10.14.0.1/24` 本身是启动期静态前置，不由 LAN 切片安装**。R3 明确**尚未覆盖**：**透明代理与双栈 TCP/UDP 交接及回程（L-TPROXY-01）、出口选择与节点/订阅/健康（D-NODE/D-TRANS/D-SUB/D-GROUP）、WAN 接入（含 PPPoE 与 pppd、L-WAN-01/02）、完整资源 observe/prepare 生命周期、DNS 视图策略/缓存/权威（L-DNS-01–06）、冷启动持久化（当前仅 loimi 进程级重启，租约账本在 tmpfs）、并发多写者与多客户端压力、真实二层交换域、`LanService` 的 `serve` 启动/退出接线与 systemd 单元**，因此 R3 仍未完成。
 
 交付资源observe/prepare/reconcile和身份/归属恢复；链路、地址与基础路由；双栈TCP/UDP透明交接、直接/代理路径和回程；独立DNS解析、视图策略/缓存/贡献及网络投影；节点、组、健康、订阅与出口选择。管理配置、认证、状态查询、预算和必要诊断同时贯通，不用固定写死配置代替产品流程。
 
@@ -207,4 +209,4 @@ Agent Team共享任务记录owner、写入范围、依赖、输入合同和完�
 7. 全产品在已定条件下达到功能、资源和效率预算，发布材料与已知限制准确，独立审查没有遗留的必修项。
 8. A-ASSIST-01 的 MCP 互操作、委托/授权、敏感内容、三条核心路径、机会地图承诺与 AS-01–AS-21 均在支持环境取得证据；效率有固定基线对照，作者不自签验证，低风险 envelope 未覆盖生产高危动作，人工接管与 unknown 恢复闭合。
 
-当前已形成路线图与设计研究，交付工程/验证基座、三条 R2 真实 KVM primitive 技术探针，以及 v0.2.0 后端/CLI、Leptos 写界面与双 NIC 三 VM 网络写入切片；R1 尚待按上面的交付物收束，R2–R6 均未通过。下一步继续完成 R1 收束、推进 R2 剩余探针，并按 R3 条件扩展生产切片；v0.2.0 的 Flash 三视角独立复审仍为 pending，不能把 primitive 探针通过、合成三 VM 场景或首个应用演示当作设计图景、R2 全量 gate 或完整产品已完成的证据。
+R3 尚未完成。B9：`start` 和 `stop` 对五类记录冲突统一返回 409、具名原因和对应的 `operator_action`。升级时检查旧共享路径和仅含 inode 的旧路径，遇到旧记录先拒绝并提示核对原基线，不静默接管或覆盖。LAN 六部分模型共 11,127,346 个状态×事件对，133 条打印不变式全真，88 个 mutant 全部检出，159 项契约测试通过。场景显式设置 `lan.forwarding_state_path`，没有验证默认派生路径、旧记录迁移、跨命名空间或跨化身拒绝及跨启动恢复。详见[发布记录](docs/product/v0.3.0-release-record.md)。

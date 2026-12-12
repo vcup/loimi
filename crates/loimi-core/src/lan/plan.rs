@@ -1,0 +1,593 @@
+//! Pure LAN configuration plan.
+//!
+//! `LanPlan::from_config` performs no kernel or filesystem work: it derives the
+//! subnet, pool, listen addresses and lease timing from a validated [`Config`].
+//! Validation lives in `config::LanConfig::validate` so every failure is named
+//! at the configuration stage (`config_lan`) instead of surfacing later as a
+//! partially-started service.
+
+use crate::{
+    Error,
+    config::Config,
+    lan::{
+        backend::NatBackendKind,
+        netns::{NetnsIdentity, NetnsProbe, ProcNetns},
+        source_validation::{AUTO, SourceValidationPolicy, UNCONFIGURED},
+    },
+};
+use serde::Serialize;
+use std::{
+    fmt,
+    net::{Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub const DEFAULT_LEASE_SECONDS: u64 = 3_600;
+pub const DEFAULT_OFFER_SECONDS: u64 = 120;
+pub const DEFAULT_QUARANTINE_SECONDS: u64 = 300;
+pub const DEFAULT_DNS_TIMEOUT_MS: u64 = 2_000;
+pub const MIN_LEASE_SECONDS: u64 = 60;
+pub const MAX_LEASE_SECONDS: u64 = 7 * 24 * 3_600;
+pub const MIN_OFFER_SECONDS: u64 = 30;
+pub const MAX_OFFER_SECONDS: u64 = 3_600;
+
+/// DHCP server port, fixed by the protocol.
+pub const DHCP_SERVER_PORT: u16 = 67;
+/// DNS port, fixed by the protocol.
+pub const DNS_PORT: u16 = 53;
+
+fn network_mask(prefixlen: u8) -> u32 {
+    if prefixlen == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefixlen)
+    }
+}
+
+fn mask_for(prefixlen: u8) -> Ipv4Addr {
+    Ipv4Addr::from(network_mask(prefixlen))
+}
+
+/// Network and broadcast address for `address/prefixlen`.
+pub fn subnet(address: Ipv4Addr, prefixlen: u8) -> (Ipv4Addr, Ipv4Addr) {
+    let mask = network_mask(prefixlen);
+    let network = u32::from(address) & mask;
+    let broadcast = network | !mask;
+    (Ipv4Addr::from(network), Ipv4Addr::from(broadcast))
+}
+
+fn lan_error(message: impl Into<String>) -> Error {
+    Error::new("config_lan", message).with_kind("invalid_lan_config")
+}
+
+/// Inclusive pool of leaseable addresses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressPool {
+    start: Ipv4Addr,
+    end: Ipv4Addr,
+    network: Ipv4Addr,
+    broadcast: Ipv4Addr,
+    prefixlen: u8,
+}
+
+impl AddressPool {
+    pub fn new(
+        start: Ipv4Addr,
+        end: Ipv4Addr,
+        network: Ipv4Addr,
+        broadcast: Ipv4Addr,
+        prefixlen: u8,
+    ) -> Result<Self, Error> {
+        if start > end {
+            return Err(lan_error(
+                "lan.pool_start must not be greater than lan.pool_end",
+            ));
+        }
+        let (expected_network, expected_broadcast) = subnet(network, prefixlen);
+        if expected_network != network || expected_broadcast != broadcast {
+            return Err(lan_error("lan pool subnet is inconsistent"));
+        }
+        for (label, address) in [("pool_start", start), ("pool_end", end)] {
+            if address < network || address > broadcast {
+                return Err(lan_error(format!(
+                    "lan.{label} {address} is outside lan.address subnet"
+                )));
+            }
+            if address == network || address == broadcast {
+                return Err(lan_error(format!(
+                    "lan.{label} {address} is the network or broadcast address"
+                )));
+            }
+        }
+        Ok(Self {
+            start,
+            end,
+            network,
+            broadcast,
+            prefixlen,
+        })
+    }
+
+    pub fn start(&self) -> Ipv4Addr {
+        self.start
+    }
+    pub fn end(&self) -> Ipv4Addr {
+        self.end
+    }
+    pub fn network(&self) -> Ipv4Addr {
+        self.network
+    }
+    pub fn broadcast(&self) -> Ipv4Addr {
+        self.broadcast
+    }
+    pub fn prefixlen(&self) -> u8 {
+        self.prefixlen
+    }
+    pub fn mask(&self) -> Ipv4Addr {
+        mask_for(self.prefixlen)
+    }
+
+    /// Number of addresses the pool can hand out.
+    pub fn capacity(&self) -> usize {
+        (u32::from(self.end) - u32::from(self.start) + 1) as usize
+    }
+
+    /// True when `address` is inside the pool and is not the network or
+    /// broadcast address.
+    pub fn leaseable(&self, address: Ipv4Addr) -> bool {
+        address >= self.start
+            && address <= self.end
+            && address != self.network
+            && address != self.broadcast
+    }
+
+    pub fn iter(&self) -> AddressPoolIter {
+        AddressPoolIter {
+            next: Some(self.start),
+            end: self.end,
+        }
+    }
+}
+
+impl fmt::Display for AddressPool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}-{}", self.start, self.end)
+    }
+}
+
+pub struct AddressPoolIter {
+    next: Option<Ipv4Addr>,
+    end: Ipv4Addr,
+}
+
+impl Iterator for AddressPoolIter {
+    type Item = Ipv4Addr;
+
+    fn next(&mut self) -> Option<Ipv4Addr> {
+        let current = self.next?;
+        let value = u32::from(current);
+        let now = if current >= self.end {
+            None
+        } else {
+            Some(Ipv4Addr::from(value + 1))
+        };
+        self.next = now;
+        Some(current)
+    }
+}
+
+/// Everything the LAN services need from configuration, with no side effects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanPlan {
+    interface: String,
+    gateway: Ipv4Addr,
+    prefixlen: u8,
+    pool: AddressPool,
+    lease_seconds: u64,
+    offer_seconds: u64,
+    quarantine_seconds: u64,
+    lease_path: PathBuf,
+    /// The network namespace this plan acts in. Resolved once, here, because the
+    /// record paths are derived from it and a later read could disagree across a
+    /// `setns(2)` — see [`crate::lan::netns`] for why the plan is where this read
+    /// belongs and what it costs.
+    netns: NetnsIdentity,
+    forwarding_state_path: PathBuf,
+    dns_listen: SocketAddr,
+    dns_upstreams: Vec<SocketAddr>,
+    dns_timeout_ms: u64,
+    masquerade: bool,
+    nat_backend: NatBackendKind,
+    /// The policy word **as configured** (`auto`, `rp_filter` or `off`). Kept apart
+    /// from the resolved value because a reader must be able to tell "asked for
+    /// auto, resolved to strict" from "asked for strict".
+    configured_source_validation: SourceValidationPolicy,
+    /// The policy this plan will **attempt**, i.e. `configured` with `auto`
+    /// resolved against the usable ingress. Never `Auto`: a plan always knows what
+    /// it is going to do.
+    source_validation: SourceValidationPolicy,
+    wan_interfaces: Vec<String>,
+}
+
+/// Serializable projection of [`LanPlan`] for status and evidence surfaces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LanPlanView {
+    pub interface: String,
+    pub gateway: String,
+    pub prefixlen: u8,
+    pub lan_cidr: String,
+    pub pool_start: String,
+    pub pool_end: String,
+    pub pool_capacity: usize,
+    pub lease_seconds: u64,
+    pub offer_seconds: u64,
+    pub dns_listen: String,
+    pub dns_upstreams: Vec<String>,
+    pub masquerade: bool,
+    /// The configured rewrites-addresses backend: `none` (default) or
+    /// `netfilter` (escape hatch). Whether this build *contains* it is
+    /// reported separately by `available_backends` on the NAT observation.
+    pub nat_backend: &'static str,
+    pub lease_path: String,
+    /// Where this network namespace keeps the forwarding ownership record. Not a
+    /// per-slice path: see [`crate::lan::forwarding`] for why the record is global
+    /// and the lease path is only the *identity* written into it.
+    pub forwarding_state_path: String,
+    /// The source-validation policy **as configured**: `auto` (default — validate
+    /// whenever an ingress is named), `rp_filter`, or `off` (the P0-A gap, stated
+    /// rather than hidden).
+    pub source_validation: &'static str,
+    /// What `source_validation` **resolves to** for this plan: `rp_filter` or
+    /// `off`. This is the field a reader must branch on to know what the gateway
+    /// will attempt; `source_validation` alone does not answer it, because `auto`
+    /// answers differently depending on whether an ingress is named.
+    pub source_validation_resolved: &'static str,
+    /// The configured ingress interfaces the policy applies to. Empty with a
+    /// resolved policy of `rp_filter` is the named gap
+    /// [`crate::lan::source_validation::UNCONFIGURED`], never a silent no-op.
+    pub wan_interfaces: Vec<String>,
+}
+
+impl LanPlan {
+    /// `Ok(None)` when the LAN slice is disabled; errors are named `config_lan`.
+    ///
+    /// Reads this process's network namespace through `/proc`, because the default
+    /// record paths are per namespace and a plan that did not know its namespace
+    /// could not name them. That read is the one filesystem effect of an otherwise
+    /// pure contract, and it fails closed with [`crate::lan::netns::UNREADABLE`]:
+    /// there is no path-derived fallback, because a fallback is the shared record
+    /// B7 reported. See [`Self::from_config_in`] for the seam.
+    pub fn from_config(config: &Config) -> Result<Option<Self>, Error> {
+        Self::from_config_in(config, &ProcNetns::system())
+    }
+
+    /// The same, with the namespace read through `probe`.
+    ///
+    /// A *disabled* slice never reads the namespace: it owns no record, so a host
+    /// without `/proc` can still parse and validate a configuration whose LAN
+    /// section is off. That ordering is what keeps the namespace read a fact about
+    /// the slice rather than about the parser.
+    pub fn from_config_in(config: &Config, probe: &dyn NetnsProbe) -> Result<Option<Self>, Error> {
+        config.lan.validate()?;
+        if !config.lan.enabled {
+            return Ok(None);
+        }
+        let lan = &config.lan;
+        let address = lan
+            .address
+            .as_deref()
+            .ok_or_else(|| lan_error("lan.address is required when lan.enabled = true"))?;
+        let (raw_address, raw_prefix) = address
+            .split_once('/')
+            .ok_or_else(|| lan_error("lan.address must include /prefix"))?;
+        let gateway: Ipv4Addr = raw_address
+            .parse()
+            .map_err(|_| lan_error("lan.address is not a valid IPv4 address"))?;
+        let prefixlen: u8 = raw_prefix
+            .parse()
+            .map_err(|_| lan_error("lan.address prefix length is invalid"))?;
+        let (network, broadcast) = subnet(gateway, prefixlen);
+        let pool = AddressPool::new(
+            parse_required(lan.pool_start.as_deref(), "lan.pool_start")?,
+            parse_required(lan.pool_end.as_deref(), "lan.pool_end")?,
+            network,
+            broadcast,
+            prefixlen,
+        )?;
+        let dns_listen = lan
+            .dns_listen
+            .unwrap_or_else(|| SocketAddr::from((gateway, DNS_PORT)));
+        if dns_listen.port() == 0 || dns_listen.ip() != std::net::IpAddr::V4(gateway) {
+            return Err(lan_error(
+                "lan.dns_listen must name the LAN gateway address and a non-zero port",
+            ));
+        }
+        let dns_upstreams = if lan.dns_upstreams.is_empty() {
+            config.dns.upstreams.clone()
+        } else {
+            lan.dns_upstreams.clone()
+        };
+        let netns = probe.identity()?;
+        Ok(Some(Self {
+            interface: lan
+                .interface
+                .clone()
+                .ok_or_else(|| lan_error("lan.interface is required when lan.enabled = true"))?,
+            gateway,
+            prefixlen,
+            pool,
+            lease_seconds: lan.lease_seconds.unwrap_or(DEFAULT_LEASE_SECONDS),
+            offer_seconds: lan.offer_seconds.unwrap_or(DEFAULT_OFFER_SECONDS),
+            quarantine_seconds: lan.quarantine_seconds.unwrap_or(DEFAULT_QUARANTINE_SECONDS),
+            lease_path: lan.lease_path.clone(),
+            // The default is **this namespace's** record. A configured path is the
+            // operator's deliberate choice and is kept verbatim; the record still
+            // carries the namespace, so a path two namespaces can reach is a named
+            // refusal rather than a silent adoption (see `forwarding.rs`).
+            forwarding_state_path: lan
+                .forwarding_state_path
+                .clone()
+                .unwrap_or_else(|| netns.forwarding_state_path()),
+            netns,
+            dns_listen,
+            dns_upstreams,
+            dns_timeout_ms: lan.dns_timeout_ms.unwrap_or(DEFAULT_DNS_TIMEOUT_MS),
+            // The default follows the default backend: `none` rewrites nothing, so
+            // a slice that states neither field forwards without NAT and can start
+            // out of the box. Defaulting the *request* to `true` while defaulting
+            // the *capability* to `none` produced a shipped configuration that
+            // every `start` refused with `nat_unavailable` — a default that cannot
+            // run is not a default. Rewriting is now an explicit `masquerade =
+            // true` plus a backend that can honour it (`LanConfig::validate`
+            // refuses the pair `netfilter` + not-true).
+            masquerade: lan.masquerade.unwrap_or(false),
+            // Validated by `LanConfig::validate`; the parse here cannot fail for
+            // a config that reached this point, and an error is still named.
+            nat_backend: NatBackendKind::parse(lan.nat_backend.as_deref().unwrap_or("none"))?,
+            configured_source_validation: SourceValidationPolicy::parse(
+                lan.source_validation.as_deref().unwrap_or(AUTO),
+            )?,
+            // Resolved here, not in `apply`, so the plan is the one place that
+            // answers "what will this slice attempt" and a status can report both
+            // words from one immutable fact.
+            source_validation: SourceValidationPolicy::parse(
+                lan.source_validation.as_deref().unwrap_or(AUTO),
+            )?
+            .resolve(usable_ingress(&lan.wan_interface, lan.interface.as_deref())),
+            wan_interfaces: lan.wan_interface.clone().unwrap_or_default(),
+        }))
+    }
+
+    pub fn interface(&self) -> &str {
+        &self.interface
+    }
+    pub fn gateway(&self) -> Ipv4Addr {
+        self.gateway
+    }
+    pub fn prefixlen(&self) -> u8 {
+        self.prefixlen
+    }
+    pub fn pool(&self) -> &AddressPool {
+        &self.pool
+    }
+    pub fn lease_seconds(&self) -> u64 {
+        self.lease_seconds
+    }
+    pub fn offer_seconds(&self) -> u64 {
+        self.offer_seconds
+    }
+    pub fn quarantine_seconds(&self) -> u64 {
+        self.quarantine_seconds
+    }
+    pub fn lease_path(&self) -> &Path {
+        &self.lease_path
+    }
+    /// The namespace's forwarding ownership record (one per network namespace).
+    pub fn forwarding_state_path(&self) -> &Path {
+        &self.forwarding_state_path
+    }
+
+    /// The network namespace this plan acts in.
+    ///
+    /// Carried by the plan rather than read at each use so that every record this
+    /// plan's components touch names one namespace: a `setns(2)` between `apply` and
+    /// `release` cannot make them disagree.
+    pub fn netns(&self) -> &NetnsIdentity {
+        &self.netns
+    }
+    pub fn dns_listen(&self) -> SocketAddr {
+        self.dns_listen
+    }
+    pub fn dns_upstreams(&self) -> &[SocketAddr] {
+        &self.dns_upstreams
+    }
+    pub fn dns_timeout(&self) -> Duration {
+        Duration::from_millis(self.dns_timeout_ms)
+    }
+    pub fn masquerade(&self) -> bool {
+        self.masquerade
+    }
+    /// The backend this plan asks for. Never a fallback: the value is exactly
+    /// what the operator configured (or the documented default).
+    pub fn nat_backend(&self) -> NatBackendKind {
+        self.nat_backend
+    }
+    /// The source-validation policy this plan will **attempt** (`auto` already
+    /// resolved). This is the value every backend acts on.
+    pub fn source_validation(&self) -> SourceValidationPolicy {
+        self.source_validation
+    }
+
+    /// The policy word **as configured**, including `auto`. Reported beside the
+    /// resolved value so "auto resolved to strict" is distinguishable from
+    /// "strict was written".
+    pub fn configured_source_validation(&self) -> SourceValidationPolicy {
+        self.configured_source_validation
+    }
+    /// The configured ingress interfaces for source validation.
+    pub fn wan_interfaces(&self) -> &[String] {
+        &self.wan_interfaces
+    }
+    /// Where this namespace keeps the source-validation ownership record.
+    ///
+    /// One record per namespace, beside the forwarding record and for the same
+    /// reason: `rp_filter` is per-interface but the interfaces belong to one
+    /// namespace, and two slices in it both forward (see
+    /// [`crate::lan::source_validation`]).
+    ///
+    /// Two shapes, and the difference matters:
+    ///
+    /// * **default** — the forwarding record's directory is
+    ///   [`crate::lan::netns::RECORD_DIRECTORY`], so the reverse-path record is that
+    ///   directory's [`crate::lan::netns::SOURCE_VALIDATION_PREFIX`] name for this
+    ///   namespace's inode. Both records are per namespace, so both names carry the
+    ///   namespace.
+    /// * **configured** — `lan.forwarding_state_path` is the operator's choice, and
+    ///   the reverse-path record sits beside it as `source-validation.toml`. That
+    ///   name carries no inode because the operator named the path; the record's own
+    ///   `netns_id` field is what makes two namespaces on one such path a refusal
+    ///   rather than a shared pre-state.
+    pub fn source_validation_state_path(&self) -> PathBuf {
+        let parent = self
+            .forwarding_state_path
+            .parent()
+            .filter(|item| !item.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new(crate::lan::netns::RECORD_DIRECTORY))
+            .to_path_buf();
+        if parent == Path::new(crate::lan::netns::RECORD_DIRECTORY) {
+            return self.netns.source_validation_state_path();
+        }
+        parent.join("source-validation.toml")
+    }
+    /// True when the plan will attempt the reverse-path check but names no
+    /// interface it can write: the named gap, never a silent pass.
+    ///
+    /// Only a **resolved** `rp_filter` can be in this state: `auto` resolves to
+    /// `off` when nothing is usable, so a bare section is a decision rather than a
+    /// half-configured one.
+    pub fn source_validation_unconfigured(&self) -> bool {
+        self.source_validation.applies()
+            && usable_ingress(&Some(self.wan_interfaces.clone()), Some(&self.interface)) == 0
+    }
+    pub fn source_validation_gap_reason(&self) -> Option<String> {
+        self.source_validation_unconfigured().then(|| {
+            format!(
+                "{UNCONFIGURED}: lan.source_validation resolves to \"{}\" but lan.wan_interface \
+                 names no interface this gateway can make strict (LAN ingress {:?} and loopback \
+                 are never written), so the reverse-path check (P0-A) is not in place",
+                self.source_validation.as_str(),
+                self.interface
+            )
+        })
+    }
+    pub fn dhcp_bind(&self) -> SocketAddr {
+        SocketAddr::from(([0, 0, 0, 0], DHCP_SERVER_PORT))
+    }
+    pub fn lan_cidr(&self) -> String {
+        format!("{}/{}", self.pool.network(), self.prefixlen)
+    }
+    pub fn view(&self) -> LanPlanView {
+        LanPlanView {
+            interface: self.interface.clone(),
+            gateway: self.gateway.to_string(),
+            prefixlen: self.prefixlen,
+            lan_cidr: self.lan_cidr(),
+            pool_start: self.pool.start().to_string(),
+            pool_end: self.pool.end().to_string(),
+            pool_capacity: self.pool.capacity(),
+            lease_seconds: self.lease_seconds,
+            offer_seconds: self.offer_seconds,
+            dns_listen: self.dns_listen.to_string(),
+            dns_upstreams: self.dns_upstreams.iter().map(ToString::to_string).collect(),
+            masquerade: self.masquerade,
+            nat_backend: self.nat_backend.as_str(),
+            lease_path: self.lease_path.display().to_string(),
+            forwarding_state_path: self.forwarding_state_path.display().to_string(),
+            source_validation: self.configured_source_validation.as_str(),
+            source_validation_resolved: self.source_validation.as_str(),
+            wan_interfaces: self.wan_interfaces.clone(),
+        }
+    }
+}
+
+/// How many of `named` this gateway could actually make strict.
+///
+/// The same three exclusions the writer applies, kept in one function so the
+/// resolution of `auto` and the writer can never disagree: an empty name, `lo`
+/// (forwarded traffic never arrives through it), and the LAN ingress itself (a
+/// routed LAN client's reverse path legitimately leaves elsewhere, so strict
+/// there drops traffic that must be forwarded).
+fn usable_ingress(named: &Option<Vec<String>>, lan: Option<&str>) -> usize {
+    named
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter(|name| !name.is_empty())
+        .filter(|name| name.as_str() != crate::lan::source_validation::LOOPBACK)
+        .filter(|name| Some(name.as_str()) != lan)
+        .count()
+}
+
+fn parse_required(value: Option<&str>, field: &str) -> Result<Ipv4Addr, Error> {
+    let text =
+        value.ok_or_else(|| lan_error(format!("{field} is required when lan.enabled = true")))?;
+    text.parse()
+        .map_err(|_| lan_error(format!("{field} is not a valid IPv4 address")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan() -> LanPlan {
+        let config = Config::parse(
+            r#"
+version = 1
+[management]
+listen = "127.0.0.1:8080"
+token = "0123456789abcdef0123456789abcdef"
+[dns]
+upstreams = ["192.0.2.53:53"]
+[lan]
+enabled = true
+interface = "eth1"
+address = "10.14.0.1/24"
+pool_start = "10.14.0.100"
+pool_end = "10.14.0.110"
+lease_path = "/run/loimi/leases.toml"
+"#,
+        )
+        .unwrap();
+        LanPlan::from_config(&config).unwrap().unwrap()
+    }
+
+    #[test]
+    fn pool_iteration_covers_every_address_once() {
+        let pool = plan();
+        let addresses: Vec<_> = pool.pool().iter().collect();
+        assert_eq!(addresses.len(), pool.pool().capacity());
+        assert_eq!(addresses.first(), Some(&Ipv4Addr::new(10, 14, 0, 100)));
+        assert_eq!(addresses.last(), Some(&Ipv4Addr::new(10, 14, 0, 110)));
+    }
+
+    #[test]
+    fn dns_listen_defaults_to_the_gateway_address() {
+        let plan = plan();
+        assert_eq!(plan.dns_listen(), SocketAddr::from((plan.gateway(), 53)));
+        assert_eq!(plan.dns_upstreams(), &["192.0.2.53:53".parse().unwrap()]);
+        assert_eq!(plan.lan_cidr(), "10.14.0.0/24");
+    }
+
+    #[test]
+    fn subnet_helpers_round_trip() {
+        assert_eq!(
+            subnet(Ipv4Addr::new(10, 14, 0, 1), 24),
+            (Ipv4Addr::new(10, 14, 0, 0), Ipv4Addr::new(10, 14, 0, 255))
+        );
+        assert_eq!(
+            subnet(Ipv4Addr::new(192, 168, 3, 9), 0),
+            (Ipv4Addr::new(0, 0, 0, 0), Ipv4Addr::new(255, 255, 255, 255))
+        );
+    }
+}

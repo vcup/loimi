@@ -9,10 +9,22 @@ get_config models the read view without turning reads into write actions.
 """
 
 import argparse
+import hashlib
 import itertools
 import json
 import sys
 from dataclasses import dataclass, replace
+from pathlib import Path
+
+
+SCHEMA_VERSION = 1
+# A disabled differential is refused with a bounded, measured sample: the walk
+# visits this many (state, event) pairs in declared order, raises the flag from
+# inside the loop, and reports `matrix.walked=False` with the bound. The pre-fix
+# shape walked all 21,453,300 pairs (79.1-82.4s in the suite) only to flip one
+# flag, which is the cost `--output` and this bound exist to remove.
+DISABLED_DIFFERENTIAL = "differential_disabled"
+DISABLED_SAMPLE_PAIRS = 64
 
 
 PHASES = ("idle", "planned", "accepted", "persisted", "applying", "applied",
@@ -1010,7 +1022,8 @@ def event_exercises_mutant(mutant, item):
     return False
 
 
-def check_model(differential=True, mutants=(), event_filter=None):
+def check_model(differential=True, mutants=(), event_filter=None,
+                run_matrix=False):
     events, states = _model_space()
     if event_filter is not None:
         events = [item for item in events if event_filter(item)]
@@ -1021,12 +1034,17 @@ def check_model(differential=True, mutants=(), event_filter=None):
     mismatches = 0
     phase_counts = {phase: 0 for phase in PHASES}
     event_counts = {}
+    sample_limit = None
     if not differential:
-        counterexamples.append({"invariant": "differential_disabled", "reason": "mandatory"})
-        violated.add("differential_disabled")
+        counterexamples.append({"invariant": DISABLED_DIFFERENTIAL, "reason": "mandatory"})
+        violated.add(DISABLED_DIFFERENTIAL)
+        if not run_matrix:
+            sample_limit = DISABLED_SAMPLE_PAIRS
     for state, trace in states.items():
         phase_counts[state.phase] += 1
         for item in events:
+            if sample_limit is not None and transitions >= sample_limit:
+                break
             transitions += 1
             event_counts[item["kind"]] = event_counts.get(item["kind"], 0) + 1
             expected = _oracle(state, item)
@@ -1056,7 +1074,14 @@ def check_model(differential=True, mutants=(), event_filter=None):
             "reachable_phases": [phase for phase, count in phase_counts.items() if count],
             "state_counts": phase_counts, "max_depth": 10,
             "state_event_pairs": transitions, "event_checks": event_counts,
+            "declared_state_event_pairs": len(states) * len(events),
             "counterexamples_retained": len(counterexamples),
+            "matrix": ({"walked": True, "reason": "every reachable pair visited"}
+                       if sample_limit is None else
+                       {"walked": False,
+                        "reason": ("differential disabled: refused after a bounded "
+                                   f"sample of {DISABLED_SAMPLE_PAIRS} pairs"),
+                        "sampled_pairs": transitions}),
             "lock_windows": {"schedules": lock_windows["schedules"],
                              "max_accepted_operators": lock_windows["max_commits"]},
             "differential": {"enabled": differential, "pairs": transitions,
@@ -1098,14 +1123,90 @@ def check_model(differential=True, mutants=(), event_filter=None):
     }
 
 
+def audit_mutants(mutants=None):
+    """Walk every declared mutant's full trigger seam and report the kill status.
+
+    The gate kills each mutant on its own filtered seam (`--mutant`), which is
+    existential: the first divergence is the whole verdict. This walks the same seam
+    with no early stop and reports, per mutant, how many mismatching pairs the full
+    seam contains -- the evidence `make formal-audit` adds for the network model so
+    "every mutant is killed" is not only a first-witness claim.
+    """
+    audit = []
+    for mutant in (MUTANTS if mutants is None else tuple(mutants)):
+        report = check_model(mutants=(mutant,),
+                             event_filter=lambda item, mutant=mutant:
+                                 event_exercises_mutant(mutant, item))
+        audit.append({"mutant": mutant,
+                      "status": report["status"],
+                      "pairs": report["coverage"]["state_event_pairs"],
+                      "mismatches": report["coverage"]["differential"]["mismatches"],
+                      "first_counterexample": report["counterexamples"][0]
+                      if report["counterexamples"] else None})
+    return {"schema_version": SCHEMA_VERSION,
+            "status": "passed" if all(item["status"] == "failed" and item["mismatches"]
+                                      for item in audit) else "failed",
+            "method": "full-seam mutant audit (no early stop)",
+            "scope": "every declared mutant of the network operation model",
+            "mutants": len(audit),
+            "killed": sum(1 for item in audit if item["status"] == "failed"),
+            "mutant_verdict_sha256": hashlib.sha256(
+                json.dumps([(item["mutant"], item["status"], item["mismatches"])
+                            for item in audit], sort_keys=True,
+                           ensure_ascii=False).encode("utf-8")).hexdigest(),
+            "audit": audit}
+
+
+def _producer():
+    """Provenance of this report: exactly which model source produced it.
+
+    The `verify-formal` recipe writes the report to `--output` and the suite re-reads
+    it instead of walking the 21.45M-pair matrix a second time (216.1s in the suite
+    before this existed). That reuse is only sound while the artifact provably came
+    from the source under test, so the source digest travels with the report and a
+    reader -- or the suite -- refuses a stale or foreign file rather than silently
+    accepting another build's answer. This is the same contract the LAN model uses
+    (`tools/lan_operation_formal.py::_producer`).
+    """
+    return {"source": "tools/network_operation_formal.py",
+            "source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "python": sys.version.split()[0],
+            "schema_version": SCHEMA_VERSION}
+
+
+def _emit(document, output=None):
+    """Print the report, and mirror the exact same bytes to `--output`.
+
+    Printing first keeps the make log unchanged; the file is written through a
+    temporary name so a failed run cannot leave a half-written artifact that a later
+    reader would accept.
+    """
+    document = {**document, "producer": _producer()}
+    text = json.dumps(document, indent=2, ensure_ascii=False)
+    print(text)
+    if output is not None:
+        path = Path(output)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + ".tmp")
+        temporary.write_text(text + "\n", encoding="utf-8")
+        temporary.replace(path)
+    return 0 if document["status"] == "passed" else 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disable-differential", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--mutant", action="append", choices=MUTANTS, default=[], help=argparse.SUPPRESS)
+    parser.add_argument("--output", type=Path, default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--walk-disabled-matrix", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--audit-mutants", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    report = check_model(differential=not args.disable_differential, mutants=args.mutant)
-    print(json.dumps(report, indent=2, ensure_ascii=False))
-    return 0 if report["status"] == "passed" else 1
+    if args.audit_mutants:
+        return _emit(audit_mutants(), args.output)
+    report = check_model(differential=not args.disable_differential,
+                         mutants=args.mutant,
+                         run_matrix=args.walk_disabled_matrix)
+    return _emit(report, args.output)
 
 
 if __name__ == "__main__":

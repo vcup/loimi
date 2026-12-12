@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Fail-closed evidence gate for the real v0.1.0 multi-VM product scene.
+"""Fail-closed evidence gate for the v0.3.0 multi-VM DHCP/DNS/LAN scene.
 
-The gate reparses every raw serial log, requires the exact marker contract, and
-rebinds the lifecycle summary to the artifacts, source revision, run id and
-hypervisor versions in the invoking environment.
+The gate reparses every raw serial log, requires the exact marker contract for
+the run's NAT profile, and rebinds the lifecycle summary to the artifacts, source
+revision, run id, hypervisor versions and profile in the invoking environment.
 """
 import json
 import os
@@ -17,10 +17,15 @@ sys.path.insert(0, str(ROOT / "harness/product"))
 import constants  # noqa: E402
 import orchestrator  # noqa: E402
 
-ROLE_MARKERS = {
-    "gateway": constants.GATEWAY_MARKERS,
-    "upstream": constants.UPSTREAM_MARKERS,
-    "client": constants.CLIENT_MARKERS,
+ROLE_MARKERS = {role: constants.markers_for(role) for role in constants.ROLES}
+ACTIVE_MARKERS = constants.active_markers()
+# The HTTP marker whose claim depends on the profile: `LAN_NAT_HTTP` proves
+# masquerade by comparing two *different* observed peers, `LAN_FORWARD_HTTP`
+# proves forwarding by the unchanged source. Exactly one is in the contract of a
+# run, and which one is bound to the profile in the environment.
+PROFILE_HTTP_MARKERS = {
+    "netfilter": "LOIMI_PRODUCT_LAN_NAT_HTTP",
+    "none": "LOIMI_PRODUCT_LAN_FORWARD_HTTP",
 }
 ENVIRONMENT_KEYS = (
     "PRODUCT_VM_PREFIX", "PRODUCT_VM_KERNEL", "PRODUCT_VM_INITRAMFS_GATEWAY",
@@ -140,12 +145,117 @@ def expected_environment():
     if bound["source_revision"]["commit"] != os.environ["PRODUCT_VM_SOURCE_REVISION"]:
         fail("source revision does not match PRODUCT_VM_SOURCE_REVISION")
     # The explicit binary override must agree with the binary baked into the
-    # gateway initramfs manifest; environment_binding uses the canonical path.
+    # gateway initramfs manifest; environment_binding binds the profile-scoped
+    # path (`constants.GATEWAY_BINARY`). Both profiles build the same cargo
+    # package, so `target/release/loimi` is overwritten by a rebuild of the other
+    # profile — comparing against that path would validate the *wrong* binary.
     binary = Path(os.environ["PRODUCT_VM_GATEWAY_BINARY"]).resolve()
     if str(binary) != bound["artifacts"]["gateway_binary"]["path"]:
-        fail("PRODUCT_VM_GATEWAY_BINARY is not the canonical gateway binary")
+        fail("PRODUCT_VM_GATEWAY_BINARY is not the profile's canonical gateway binary")
+    expected_binary = (ROOT / constants.GATEWAY_BINARY).resolve()
+    if binary != expected_binary:
+        fail(f"PRODUCT_VM_GATEWAY_BINARY {binary} is not this profile's "
+             f"binary {expected_binary}")
+    # The gateway image must prove it was built for the run's NAT profile. The
+    # default `none` profile needs no `nft` and bakes no netfilter module, so
+    # requiring an nft digest there would reject a correct default run; the
+    # escape hatch needs both, because the LAN slice cannot own its nftables
+    # table without them. Demanding the profile's own shape (and refusing the
+    # other profile's shape) is what keeps one run's summary from being read as
+    # the other's evidence.
+    gateway_image = bound["artifacts"]["initramfs"]["gateway"]
+    profile = bound["lan_plan"]
+    if profile["nat_backend"] != constants.NAT_BACKEND:
+        fail("bound LAN plan names a different NAT backend than this gate's profile")
+    if profile["masquerade"] is not constants.MASQUERADE:
+        fail("bound LAN plan masquerade flag disagrees with this gate's profile")
+    if constants.REQUIRES_NFT:
+        nft_image = gateway_image.get("nft") or {}
+        if not nft_image.get("sha256"):
+            fail("the gateway manifest binds no nft digest for the escape-hatch profile")
+    elif gateway_image.get("nft"):
+        fail("the gateway manifest binds an nft digest for the forwarding profile")
     validate_manifest_sources()
     return bound
+
+
+# The source-validation observation printed by `client_checks.py` on every run,
+# passing or failing. It is not a `LOIMI_PRODUCT_*` marker (those are booleans and
+# the orchestrator's contract), so the gate has to re-read it directly — which is
+# the point: a boolean `LAN_SOURCE_VALIDATION=True` says the claim held, while
+# this line says *what the kernel and the wire actually showed*. Requiring the
+# fields makes a passing run that recorded nothing impossible to present as
+# evidence of the reverse-path check.
+SOURCE_VALIDATION_OBSERVATION = "LOIMI_SOURCE_VALIDATION_OBSERVATION="
+# Every field the client's observation must carry. A line missing one cannot be
+# checked against the profile, so it is not evidence of the reverse-path check.
+SOURCE_VALIDATION_REQUIRED_FIELDS = (
+    "policy", "resolved", "strict", "interfaces", "reason", "ingress",
+    "forged_sources", "forged_sent", "forged_arrived", "control_source",
+    "control_sent", "control_arrived", "lan_http_status", "lan_peer", "ok",
+)
+
+
+def validate_source_validation_observation(text):
+    """Require exactly one, complete, and self-consistent observation line.
+
+    The client prints this as one JSON object on every run, passing or failing —
+    it is not a `LOIMI_PRODUCT_*` marker (those are the orchestrator's boolean
+    contract), so the gate re-reads it and re-derives the verdict itself. Four
+    failure modes are refused, each of which would otherwise survive as "the
+    marker said True":
+
+    * **absent** — a client image predating the probe cannot have produced the
+      marker through this code path;
+    * **malformed** — an unparseable line is not evidence of anything;
+    * **incomplete** — a missing field cannot be compared with the profile, so
+      "the claim held" would rest on the producer's own sentence;
+    * **self-contradicting** — the recorded fields are checked directly: strict
+      must be true, the reason must be the strict word, the configured policy and
+      ingress must be this run's, no forgery may have arrived, at least one
+      control must have, and the legitimate LAN path must have been up (HTTP 200)
+      during the same window. A gateway that dropped *everything* would satisfy
+      "no forgery arrived" — the control and the HTTP status are what exclude it.
+    """
+    lines = [line.strip() for line in text.splitlines()
+             if line.strip().startswith(SOURCE_VALIDATION_OBSERVATION)]
+    if len(lines) != 1:
+        fail("client serial must contain exactly one source-validation "
+             f"observation, found {len(lines)}")
+    payload = lines[0][len(SOURCE_VALIDATION_OBSERVATION):]
+    try:
+        observation = json.loads(payload)
+    except ValueError as error:
+        fail(f"source-validation observation is not JSON: {error}")
+    if not isinstance(observation, dict):
+        fail("source-validation observation is not a JSON object")
+    missing = [name for name in SOURCE_VALIDATION_REQUIRED_FIELDS
+               if name not in observation]
+    if missing:
+        fail(f"source-validation observation is missing fields: {missing}")
+    if observation["policy"] != constants.SOURCE_VALIDATION_POLICY:
+        fail("source-validation observation reports a different configured policy")
+    if observation["resolved"] != "rp_filter":
+        fail("source-validation observation does not resolve to rp_filter")
+    if observation["strict"] is not True:
+        fail("source-validation observation reports strict=false: the check is "
+             "configured but not in place")
+    if not str(observation["reason"]).startswith(
+            constants.SOURCE_VALIDATION_STRICT_REASON):
+        fail(f"source-validation reason {observation['reason']!r} is not the "
+             "strict word")
+    if constants.WAN_INGRESS not in (observation["interfaces"] or []):
+        fail("source-validation observation does not name the WAN ingress as strict")
+    if observation["forged_arrived"]:
+        fail("source-validation observation records a delivered forgery")
+    if observation["forged_sent"] != (constants.SOURCE_VALIDATION_FORGED_COUNT * 2):
+        fail("source-validation observation does not account for every forgery sent")
+    if len(observation["control_arrived"] or []) != constants.SOURCE_VALIDATION_CONTROL_COUNT:
+        fail("source-validation observation does not record every control datagram")
+    if observation["lan_http_status"] != 200:
+        fail("the legitimate LAN path was not working during the injection window")
+    if observation["ok"] is not True:
+        fail("source-validation observation is marked not ok")
 
 
 def main() -> int:
@@ -164,10 +274,36 @@ def main() -> int:
     if summary.get("status") != "passed":
         fail(f"scene status is {summary.get('status')!r}, not 'passed'")
     markers = summary.get("markers")
-    if not isinstance(markers, dict) or set(markers) != set(constants.MARKERS):
-        fail("summary marker keys must equal constants.MARKERS exactly")
+    # The contract is profile-specific: `LAN_NAT_HTTP` and `LAN_FORWARD_HTTP`
+    # are different claims, and only one of them belongs to a run. Comparing the
+    # summary to the profile's *active* marker set (rather than the union) is what
+    # makes a forwarding serial unusable as masquerade evidence and vice versa.
+    if not isinstance(markers, dict) or set(markers) != set(ACTIVE_MARKERS):
+        fail(f"summary marker keys must equal this profile's active markers exactly "
+             f"({constants.NAT_BACKEND})")
     if any(value != "True" for value in markers.values()):
         fail("summary contains a marker value other than 'True'")
+    # The summary's own profile record must exist and agree. A summary that
+    # omitted it could be re-read under the other profile's environment.
+    recorded_profile = summary.get("profile")
+    if not isinstance(recorded_profile, dict):
+        fail("summary carries no NAT profile record")
+    expected_profile = {
+        "backend": constants.NAT_BACKEND,
+        "masquerade": constants.MASQUERADE,
+        "compiled_backends": list(constants.COMPILED_BACKENDS),
+        "expected_lan_peer": constants.EXPECTED_LAN_PEER,
+        "upstream_return_route": (None if constants.UPSTREAM_RETURN_ROUTE is None
+                                  else list(constants.UPSTREAM_RETURN_ROUTE)),
+        # The reverse-path policy is a claim of the run, so the summary has to
+        # carry it and the gate has to compare it. A summary without it could be
+        # re-read as evidence for a gateway that never asked for the check.
+        "source_validation": constants.SOURCE_VALIDATION_POLICY,
+        "wan_interfaces": [constants.WAN_INGRESS],
+    }
+    if recorded_profile != expected_profile:
+        fail(f"summary profile {recorded_profile!r} does not match the invoking "
+             f"environment's {expected_profile!r}")
 
     prefix = os.environ.get("PRODUCT_VM_PREFIX")
     if not prefix:
@@ -193,6 +329,21 @@ def main() -> int:
             fail("client serial must contain exactly one LOIMI_VM_RESULT=0")
         if role != "client" and results:
             fail(f"{role} serial unexpectedly contains LOIMI_VM_RESULT")
+        # The DHCP lease claim only means something if the LAN interface booted
+        # addressless. The client script asserts that premise before it obtains
+        # anything and attests it on its own serial; requiring the attestation
+        # here keeps an older client image (the v0.2.0 static-LAN one, which
+        # would pass every LAN check without a DHCP exchange) from being
+        # presented as v0.3.0 DHCP evidence.
+        attestations = re.findall(r"^LOIMI_CLIENT_LAN_ADDRESSLESS=(\S+)$", text,
+                                  re.MULTILINE)
+        if role == "client" and attestations != ["True"]:
+            fail("client serial must contain exactly one "
+                 "LOIMI_CLIENT_LAN_ADDRESSLESS=True")
+        if role != "client" and attestations:
+            fail(f"{role} serial unexpectedly attests the client LAN premise")
+        if role == "client":
+            validate_source_validation_observation(text)
     if reparsed != markers:
         fail("summary markers do not match raw serial logs")
 

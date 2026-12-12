@@ -273,12 +273,22 @@ raise SystemExit(127)
         inner = make_inner_guest_wait()
         outer = document["checks"]["vm"]["timeout_seconds"]
         # tools/libvirt_vm.py keeps 180s for collect/down after the guest wait;
-        # tools/verify.py keeps 180s of SIGTERM grace before SIGKILL escalation.
-        self.assertGreaterEqual(outer, inner + 180 + 180,
+        # tools/verify.py keeps 180s of SIGTERM grace before SIGKILL escalation;
+        # the initramfs build that precedes the guest run needs its own margin.
+        # The inner wait must also cover the whole guest chain, which since v0.3.0
+        # runs two formal models (network-operation and LAN) before the oracle.
+        self.assertGreaterEqual(outer, inner + 180 + 180 + 60,
                                 f"outer vm timeout {outer}s must cover inner {inner}s + cleanup graces")
-        for kind in ("static", "formal"):
-            self.assertGreaterEqual(document["checks"][kind]["timeout_seconds"], 900,
-                                    f"checks.{kind} budget must not be weakened below 900s")
+        self.assertGreaterEqual(inner, 2400,
+                                f"guest runs static+formal+build, so VERIFY_TIMEOUT={inner} "
+                                "must not be weakened below 2400s")
+        floors = {"static": 900, "formal": 1800}
+        for kind, floor in floors.items():
+            self.assertGreaterEqual(document["checks"][kind]["timeout_seconds"], floor,
+                                    f"checks.{kind} budget must not be weakened below {floor}s")
+        self.assertGreaterEqual(document["checks"]["formal"]["timeout_seconds"],
+                                document["checks"]["static"]["timeout_seconds"],
+                                "the v0.3.0 formal chain must not be budgeted below static")
         plan = json.loads(self.cli("plan", "--config", str(ROOT / "config" / "verification.json")).stdout)
         planned = {item["kind"]: item["timeout_seconds"] for item in plan["checks"]}
         self.assertEqual(planned["vm"], outer)

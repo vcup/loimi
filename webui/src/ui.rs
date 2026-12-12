@@ -1,22 +1,35 @@
-use crate::api::*;
 use crate::api::Component as ApiComponent;
+use crate::api::*;
 use crate::write::Operation;
 use crate::write_ui::{ConfigDrawer, ConfirmDialog, DialogSpec, OperationView};
 
-use leptos::*;
-use leptos::ev::KeyboardEvent;
 use crate::write::tab_stop;
+use leptos::ev::KeyboardEvent;
+use leptos::*;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Theme { System, Light, Dark }
+pub(crate) enum Theme {
+    System,
+    Light,
+    Dark,
+}
 
 #[derive(Clone)]
-pub(crate) enum Evidence { Component(ApiComponent), None }
+pub(crate) enum Evidence {
+    Component(ApiComponent),
+    None,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) enum Load<T> { #[default] Idle, Loading, Ready(T), Failed(ApiFailure) }
+pub(crate) enum Load<T> {
+    #[default]
+    Idle,
+    Loading,
+    Ready(T),
+    Failed(ApiFailure),
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct AppContext {
@@ -50,6 +63,47 @@ pub(crate) struct AppContext {
     /// the form and the shell notice from disagreeing, and a re-measure after a
     /// failed write is seen everywhere at once.
     pub(crate) storage_health: RwSignal<crate::write::StorageHealth>,
+    /// `GET /api/v1/lan/status`: the LAN lifecycle observation.
+    pub(crate) lan: RwSignal<Load<crate::lan::LanStatus>>,
+    /// `GET /api/v1/lan/leases`: read-only lease evidence, fetched beside it.
+    pub(crate) lan_leases: RwSignal<Load<crate::lan::LanLeases>>,
+    /// What the last LAN lifecycle attempt reported. It lives in the shell, not
+    /// in the LAN view: a lifecycle response replaces the whole observation, and a
+    /// component-local note would be wiped by exactly the re-render that has to
+    /// show it.
+    pub(crate) lan_action: RwSignal<Option<String>>,
+    /// `GET /api/v1/lan/config`: the read-only plan projection. Its `enabled` is
+    /// the authoritative answer to "is this slice configured"; the lifecycle word
+    /// alone cannot answer it, because a configured-but-stopped slice reports
+    /// `已停用` + `lan_disabled`.
+    pub(crate) lan_config: RwSignal<Load<crate::lan::LanConfig>>,
+    /// A lifecycle call whose outcome the gateway could not state
+    /// (`503 lan_outcome_unknown`, or `409 lifecycle_busy`).
+    ///
+    /// It lives in the shell for the same reason [`AppContext::lan_action`] does:
+    /// it must outlive the re-renders it causes. While it is set, every lifecycle
+    /// control on the LAN view is refused and the only exit is a status read —
+    /// a retry here would be a second decision for one unanswered call.
+    pub(crate) lan_unknown: RwSignal<Option<crate::lan::UnknownOutcome>>,
+    /// Whether the store currently holds the lock this page is showing.
+    ///
+    /// A lock that is only in this page's memory dies with the document and comes
+    /// back unlocked while the call it guards is still unanswered, so this flag is
+    /// the difference between "a refresh is safe" and "a refresh would release the
+    /// verbs". It is set from the result of the write itself, never from a probe:
+    /// the store can lose its last free bytes between measuring and writing.
+    pub(crate) lan_unknown_persisted: RwSignal<bool>,
+    /// The named reason the store's LAN record could not be restored, once per
+    /// page load. It is a separate signal rather than part of the LAN view's
+    /// action note: entering the LAN route clears that note (a route entry is not
+    /// an answer), and a dropped record would then go unmentioned on exactly the
+    /// screen that has to explain why the verbs are still shut.
+    pub(crate) lan_lock_note: RwSignal<Option<String>>,
+    /// A lifecycle verb is out, and its answer is only coming back to this
+    /// document. The shell owns it (not the LAN view) so a refresh from any route,
+    /// and a view re-render, cannot lose the one fact that makes the refresh
+    /// dangerous.
+    pub(crate) lan_in_flight: RwSignal<bool>,
 }
 
 #[rustfmt::skip]
@@ -58,6 +112,13 @@ pub fn mount() {
     let route = window().location().pathname().unwrap_or_else(|_| "/".into());
     if route == "/" { let _ = window().history().ok().map(|h| h.replace_state_with_url(&JsValue::NULL, "", Some("/overview"))); }
     let token = RwSignal::new(read_token());
+    // The lock is restored from the store, not from this page's memory: a refresh
+    // must come back locked, and the record is the only thing that outlives the
+    // document. One read (`read_lan_unknown`) carries the shape and schema rules,
+    // so every entry into the app meets the same ones — and it reports a refused
+    // record separately, because a lock this tab cannot use is not the same fact as
+    // no lock at all.
+    let restored_lan = read_lan_unknown();
     let app = AppContext {
         token, route: RwSignal::new(if route == "/" { "/overview".into() } else { route }),
         query: RwSignal::new(window().location().search().unwrap_or_default()),
@@ -69,18 +130,35 @@ pub fn mount() {
         unresolved_key: RwSignal::new(read_unresolved_key()),
         requery_note: RwSignal::new(None),
         storage_health: RwSignal::new(storage_probe()),
+        lan: RwSignal::new(Load::Idle),
+        lan_leases: RwSignal::new(Load::Idle),
+        lan_config: RwSignal::new(Load::Idle),
+        lan_unknown: RwSignal::new(restored_lan.unknown.clone()),
+        lan_unknown_persisted: RwSignal::new(restored_lan.unknown.is_some()),
+        lan_lock_note: RwSignal::new(restored_lan.refused.map(str::to_string)),
+        lan_in_flight: RwSignal::new(false),
+        lan_action: RwSignal::new(None),
     };
     provide_context(app);
     on_popstate(app);
-    // A lock that exists only in memory dies with the document, and this page can
-    // no longer do anything about that: the store refuses the write. So it does
-    // the one thing left — it asks before the document is replaced. The guard is
-    // registered only while that hazard is real and dropped as soon as the key is
-    // accounted for, so it never becomes a routine obstacle to leaving the page,
-    // and it is kept in a slot so a repeated measurement cannot stack handlers.
+    // Two hazards share one guard slot, because a document has one `onbeforeunload`.
+    // They are both "this lock dies with the document": the write path's
+    // unpersisted idempotency key, and the LAN unknown-outcome lock. The guard is
+    // registered only while one of them is real and dropped the moment neither is,
+    // so it never becomes a routine obstacle to leaving the page, and the slot
+    // keeps a repeated measurement from stacking handlers.
     let unload_guard = StoredValue::new(None::<Closure<dyn Fn(web_sys::Event) -> JsValue>>);
     create_effect(move |_| {
-        let hazard = app.storage_health.get().refresh_hazard();
+        // One precedence rule for all three, so the guard never names the milder
+        // fact while a worse one is true: an in-flight call outranks an
+        // unpersisted LAN lock, which outranks the write path's key hazard.
+        let hazard = crate::lan::unload_hazard(
+            app.storage_health.get().refresh_hazard(),
+            app.lan_unknown.get().and_then(|unknown| {
+                crate::lan::lan_lock_hazard(&unknown, app.lan_unknown_persisted.get())
+            }),
+            crate::lan::lan_call_hazard(app.lan_in_flight.get()),
+        );
         unload_guard.update_value(|slot| {
             *slot = hazard.map(|hazard| {
                 let handler = Closure::<dyn Fn(web_sys::Event) -> JsValue>::new(move |_| JsValue::from_str(hazard));
@@ -102,7 +180,10 @@ pub fn mount() {
         let _ = app.reload.get();
         // A different route must never show the previous route's operation.
         if previous.as_deref() != Some(route.as_str()) { app.operation.set(Load::Idle); }
-        if !authenticated { app.status.set(Load::Idle); app.interfaces.set(Load::Idle); return route; }
+        // Signing out is not an answer to an unanswered lifecycle call: the lock
+        // and its record survive, so signing in again cannot become a way to get
+        // the verbs back. Only a moved status observation clears it.
+        if !authenticated { app.status.set(Load::Idle); app.interfaces.set(Load::Idle); app.lan.set(Load::Idle); app.lan_leases.set(Load::Idle); app.lan_config.set(Load::Idle); app.lan_action.set(None); return route; }
         let target = route.clone();
         spawn_local(async move { load_current(app, &target).await; });
         route
@@ -114,9 +195,17 @@ pub fn mount() {
 /// without this the URL changes underneath a view that never re-renders.
 fn on_popstate(app: AppContext) {
     let handler = Closure::<dyn Fn(web_sys::Event)>::new(move |_| {
-        let path = window().location().pathname().unwrap_or_else(|_| "/".into());
-        app.route.set(if path == "/" { "/overview".into() } else { path });
-        app.query.set(window().location().search().unwrap_or_default());
+        let path = window()
+            .location()
+            .pathname()
+            .unwrap_or_else(|_| "/".into());
+        app.route.set(if path == "/" {
+            "/overview".into()
+        } else {
+            path
+        });
+        app.query
+            .set(window().location().search().unwrap_or_default());
         app.evidence.set(Evidence::None);
         app.reload.update(|n| *n += 1);
     });
@@ -124,8 +213,12 @@ fn on_popstate(app: AppContext) {
     handler.forget();
 }
 
-pub(crate) fn window() -> web_sys::Window { web_sys::window().expect("browser window") }
-pub(crate) fn storage() -> Option<web_sys::Storage> { window().session_storage().ok().flatten() }
+pub(crate) fn window() -> web_sys::Window {
+    web_sys::window().expect("browser window")
+}
+pub(crate) fn storage() -> Option<web_sys::Storage> {
+    window().session_storage().ok().flatten()
+}
 
 /// Measure whether sessionStorage can hold the unresolved-key lock, now.
 ///
@@ -139,17 +232,28 @@ pub(crate) fn storage() -> Option<web_sys::Storage> { window().session_storage()
 /// answers from the operator. That fallback writes the same slot the attempt
 /// did, so only the value's length differs between the two writes.
 pub(crate) fn storage_probe() -> crate::write::StorageHealth {
-    use crate::write::{StorageHealth, STORAGE_PROBE_SLOT, storage_probe_value};
-    let Some(storage) = storage() else { return StorageHealth::Unavailable; };
+    use crate::write::{STORAGE_PROBE_SLOT, StorageHealth, storage_probe_value};
+    let Some(storage) = storage() else {
+        return StorageHealth::Unavailable;
+    };
     let value = storage_probe_value();
     if storage.set_item(STORAGE_PROBE_SLOT, &value).is_err() {
         let short_fits = storage.set_item(STORAGE_PROBE_SLOT, "1").is_ok();
         let _ = storage.remove_item(STORAGE_PROBE_SLOT);
-        return if short_fits { StorageHealth::Partial } else { StorageHealth::Unwritable };
+        return if short_fits {
+            StorageHealth::Partial
+        } else {
+            StorageHealth::Unwritable
+        };
     }
     // Read it back before removing it: a store that silently drops the value is
     // not one the lock can rely on.
-    let round_trip = storage.get_item(STORAGE_PROBE_SLOT).ok().flatten().as_deref() == Some(value.as_str());
+    let round_trip = storage
+        .get_item(STORAGE_PROBE_SLOT)
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(value.as_str());
     let removed = storage.remove_item(STORAGE_PROBE_SLOT).is_ok();
     if !round_trip || !removed {
         return StorageHealth::Unwritable;
@@ -187,9 +291,23 @@ pub(crate) fn refresh_storage_health(app: AppContext) -> crate::write::StorageHe
     health
 }
 
-fn read_token() -> Option<String> { storage()?.get_item("loimi.credential").ok().flatten().filter(|s| !s.is_empty()) }
-fn write_token(token: &str) { if let Some(storage) = storage() { let _ = storage.set_item("loimi.credential", token); } }
-fn clear_token() { if let Some(storage) = storage() { let _ = storage.remove_item("loimi.credential"); } }
+fn read_token() -> Option<String> {
+    storage()?
+        .get_item("loimi.credential")
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty())
+}
+fn write_token(token: &str) {
+    if let Some(storage) = storage() {
+        let _ = storage.set_item("loimi.credential", token);
+    }
+}
+fn clear_token() {
+    if let Some(storage) = storage() {
+        let _ = storage.remove_item("loimi.credential");
+    }
+}
 
 /// Where the unresolved-key lock is read from and written to. The slot name and
 /// the `STORAGE_PROBE_SLOT` length it is held to live in `write`, next to the
@@ -234,7 +352,8 @@ pub(crate) fn set_unresolved_key(app: AppContext, key: Option<String>) {
             // refresh as a lock nobody can account for.
             if storage.remove_item(UNRESOLVED_KEY_SLOT).is_err() {
                 app.shell_error.set(Some(
-                    "未能清除已解决的幂等 key：刷新后该锁可能重新出现。请关闭该标签页后再继续。".into(),
+                    "未能清除已解决的幂等 key：刷新后该锁可能重新出现。请关闭该标签页后再继续。"
+                        .into(),
                 ));
             }
         }
@@ -243,38 +362,180 @@ pub(crate) fn set_unresolved_key(app: AppContext, key: Option<String>) {
     // Publish the lock first: the measurement below reads it back from the store
     // to decide whether this page is holding a lock it could not persist.
     app.unresolved_key.set(key);
-    let health = if lock_unpersisted { StorageHealth::LockUnpersisted } else { storage_health_now(app) };
+    let health = if lock_unpersisted {
+        StorageHealth::LockUnpersisted
+    } else {
+        storage_health_now(app)
+    };
     if app.storage_health.get_untracked() != health {
         app.storage_health.set(health);
     }
 }
+/// The lock as the store holds it, plus what the page must say about a record it
+/// could not use.
+struct StoredLanLock {
+    unknown: Option<crate::lan::UnknownOutcome>,
+    /// The named reason a present-but-unusable record must be reported. `None` when
+    /// the store held nothing, held a record this page restored, or held a record
+    /// this page removed without argument.
+    refused: Option<&'static str>,
+}
+
+/// Read the LAN unknown-outcome lock from sessionStorage.
+///
+/// This is the function that decides whether a refresh comes back locked. A record
+/// is restored only when it is one this client could have written: the schema, the
+/// `(stage, kind)` pair and the baseline are all checked by
+/// `lan::decode_unknown_record`, and anything else is removed *and named*, because
+/// a stale unusable record would otherwise sit there into the next load while the
+/// screen said nothing.
+///
+/// The removal's own result is reported, not assumed: a record the store will not
+/// let this page delete comes back on the next refresh, so "已丢弃" would be a false
+/// claim about the store. That is the difference between the two sentences, and it
+/// is why this returns a reason rather than a boolean.
+fn read_lan_unknown() -> StoredLanLock {
+    let Some(storage) = storage() else {
+        return StoredLanLock {
+            unknown: None,
+            refused: None,
+        };
+    };
+    let Some(stored) = storage.get_item(LAN_UNKNOWN_SLOT).ok().flatten() else {
+        return StoredLanLock {
+            unknown: None,
+            refused: None,
+        };
+    };
+    if let Some(unknown) = crate::lan::decode_unknown_record(&stored) {
+        return StoredLanLock {
+            unknown: Some(unknown),
+            refused: None,
+        };
+    }
+    let removed = storage.remove_item(LAN_UNKNOWN_SLOT).is_ok()
+        && storage.get_item(LAN_UNKNOWN_SLOT).ok().flatten().is_none();
+    StoredLanLock {
+        unknown: None,
+        refused: Some(if removed {
+            crate::lan::LAN_LOCK_RECORD_REFUSED
+        } else {
+            crate::lan::LAN_LOCK_RECORD_STUCK
+        }),
+    }
+}
+
+const LAN_UNKNOWN_SLOT: &str = crate::lan::LAN_UNKNOWN_SLOT;
+
+/// Publish the LAN lock, and hold the page to whether the store really has it.
+///
+/// The write's own result decides `lan_unknown_persisted`, never the probe: the
+/// store can lose its last free bytes between measuring and writing, and a lock
+/// the store did not take is exactly the one a refresh would release. The lock is
+/// applied either way — an unanswered lifecycle call must keep every verb shut even
+/// when the lock cannot outlive the document — and the hazard is named instead of
+/// being swallowed.
+///
+/// Clearing is a removal, and a failed removal is reported: a lock the store keeps
+/// would come back after a refresh as a lock nobody can account for, which is the
+/// same trap the unresolved idempotency key avoids.
+pub(crate) fn set_lan_unknown(app: AppContext, unknown: Option<crate::lan::UnknownOutcome>) {
+    let encoded = unknown.as_ref().and_then(crate::lan::encode_unknown_record);
+    let persisted = match (&encoded, storage()) {
+        (Some(record), Some(storage)) => storage.set_item(LAN_UNKNOWN_SLOT, record).is_ok(),
+        (None, Some(storage)) if unknown.is_some() => {
+            // No record can be written for this lock — it has no baseline to
+            // compare a read against — so the store must not keep an older one that
+            // would restore as a different lock.
+            let _ = storage.remove_item(LAN_UNKNOWN_SLOT);
+            false
+        }
+        (None, Some(storage)) => {
+            if storage.remove_item(LAN_UNKNOWN_SLOT).is_err() {
+                app.shell_error.set(Some(
+                    "未能清除已解除的 LAN 未知态锁：刷新后该锁可能重新出现。请关闭该标签页后再继续。".into(),
+                ));
+            }
+            false
+        }
+        (_, None) => false,
+    };
+    // Publish before the persisted flag: the hazard notice reads both, and a page
+    // that showed the lock without its hazard would claim the refresh is safe.
+    app.lan_unknown.set(unknown);
+    app.lan_unknown_persisted.set(persisted);
+}
+
 fn read_theme() -> Theme {
-    let value = window().local_storage().ok().flatten().and_then(|s| s.get_item("loimi.theme").ok().flatten());
-    match value.as_deref() { Some("light") => Theme::Light, Some("dark") => Theme::Dark, _ => Theme::System }
+    let value = window()
+        .local_storage()
+        .ok()
+        .flatten()
+        .and_then(|s| s.get_item("loimi.theme").ok().flatten());
+    match value.as_deref() {
+        Some("light") => Theme::Light,
+        Some("dark") => Theme::Dark,
+        _ => Theme::System,
+    }
 }
 pub(crate) fn current_viewport() -> u32 {
-    window().inner_width().ok().and_then(|width| width.as_f64()).map(|width| width as u32).unwrap_or(1440)
+    window()
+        .inner_width()
+        .ok()
+        .and_then(|width| width.as_f64())
+        .map(|width| width as u32)
+        .unwrap_or(1440)
 }
 
 pub(crate) fn navigate(app: AppContext, path: &str) {
-    app.route.set(path.into()); app.evidence.set(Evidence::None); app.query.set(String::new());
-    if path == "/" { let _ = window().history().ok().map(|h| h.replace_state_with_url(&JsValue::NULL, "", Some("/overview"))); }
-    else { let _ = window().history().ok().map(|h| h.push_state_with_url(&JsValue::NULL, "", Some(path))); }
+    app.route.set(path.into());
+    app.evidence.set(Evidence::None);
+    app.query.set(String::new());
+    if path == "/" {
+        let _ = window()
+            .history()
+            .ok()
+            .map(|h| h.replace_state_with_url(&JsValue::NULL, "", Some("/overview")));
+    } else {
+        let _ = window()
+            .history()
+            .ok()
+            .map(|h| h.push_state_with_url(&JsValue::NULL, "", Some(path)));
+    }
     app.reload.update(|n| *n += 1);
 }
-pub(crate) fn update_query_panel(app: AppContext, view: &str, selected: Option<&str>, panel: Option<&str>) {
-    let mut query = match (view, selected) { ("table", None) => "?view=table".to_string(), (_, Some(id)) => format!("?view={view}&if={id}"), _ => format!("?view={view}") };
+pub(crate) fn update_query_panel(
+    app: AppContext,
+    view: &str,
+    selected: Option<&str>,
+    panel: Option<&str>,
+) {
+    let mut query = match (view, selected) {
+        ("table", None) => "?view=table".to_string(),
+        (_, Some(id)) => format!("?view={view}&if={id}"),
+        _ => format!("?view={view}"),
+    };
     // The drawer mode is part of the address: it survives reload and back.
-    if let (Some(_), Some(panel)) = (selected, panel) { query.push_str(&format!("&panel={panel}")); }
+    if let (Some(_), Some(panel)) = (selected, panel) {
+        query.push_str(&format!("&panel={panel}"));
+    }
     let url = format!("/network/interfaces{query}");
-    let _ = window().history().ok().map(|h| h.replace_state_with_url(&JsValue::NULL, "", Some(&url)));
+    let _ = window()
+        .history()
+        .ok()
+        .map(|h| h.replace_state_with_url(&JsValue::NULL, "", Some(&url)));
     app.query.set(query);
 }
-pub(crate) fn update_query(app: AppContext, view: &str, selected: Option<&str>) { update_query_panel(app, view, selected, None) }
+pub(crate) fn update_query(app: AppContext, view: &str, selected: Option<&str>) {
+    update_query_panel(app, view, selected, None)
+}
 
 /// Close whichever drawer is open and drop its selection from the address.
 pub(crate) fn close_drawer(app: AppContext) {
-    let view = query().get("view").cloned().unwrap_or_else(|| "table".into());
+    let view = query()
+        .get("view")
+        .cloned()
+        .unwrap_or_else(|| "table".into());
     update_query_panel(app, &view, None, None);
     app.evidence.set(Evidence::None);
 }
@@ -285,36 +546,134 @@ pub(crate) fn open_interface(app: AppContext, id: &str, panel: &str) {
     app.route.set("/network/interfaces".into());
     app.evidence.set(Evidence::None);
     app.query.set(query.clone());
-    let _ = window().history().ok().map(|h| h.push_state_with_url(&JsValue::NULL, "", Some(&format!("/network/interfaces{query}"))));
+    let _ = window().history().ok().map(|h| {
+        h.push_state_with_url(
+            &JsValue::NULL,
+            "",
+            Some(&format!("/network/interfaces{query}")),
+        )
+    });
     app.reload.update(|n| *n += 1);
 }
 
 async fn load_current(app: AppContext, route: &str) {
-    let Some(token) = app.token.get() else { return; };
+    let Some(token) = app.token.get() else {
+        return;
+    };
     match route {
         "/overview" | "/" => {
             app.status.set(Load::Loading);
             match crate::api::status(&token).await {
-                Ok(value) if has_observation(&value.captured_at, &value.source_revision, &value) => app.status.set(Load::Ready(value)),
+                Ok(value)
+                    if has_observation(&value.captured_at, &value.source_revision, &value) =>
+                {
+                    app.status.set(Load::Ready(value))
+                }
                 Ok(_) => app.status.set(Load::Failed(missing_observation())),
-                Err(error) => { app.status.set(Load::Failed(error.clone())); handle_failure(app, error); }
+                Err(error) => {
+                    app.status.set(Load::Failed(error.clone()));
+                    handle_failure(app, error);
+                }
             }
         }
         "/network/interfaces" => {
             app.interfaces.set(Load::Loading);
             match crate::api::interfaces(&token).await {
-                Ok(value) if has_observation(&value.captured_at, &value.source_revision, &value) => app.interfaces.set(Load::Ready(value)),
+                Ok(value)
+                    if has_observation(&value.captured_at, &value.source_revision, &value) =>
+                {
+                    app.interfaces.set(Load::Ready(value))
+                }
                 Ok(_) => app.interfaces.set(Load::Failed(missing_observation())),
-                Err(error) => { app.interfaces.set(Load::Failed(error.clone())); handle_failure(app, error); }
+                Err(error) => {
+                    app.interfaces.set(Load::Failed(error.clone()));
+                    handle_failure(app, error);
+                }
+            }
+        }
+        "/lan" => {
+            app.lan.set(Load::Loading);
+            app.lan_leases.set(Load::Loading);
+            app.lan_config.set(Load::Loading);
+            app.lan_action.set(None);
+            // `lan_unknown` is deliberately *not* cleared here: entering the route
+            // is not an answer to the unanswered call. A status read resolves it.
+            // The configuration projection decides whether a lifecycle control
+            // may exist at all, so it is read before the lifecycle word is shown.
+            match crate::lan::config(&token).await {
+                Ok(value)
+                    if has_observation(&value.captured_at, &value.source_revision, &value) =>
+                {
+                    app.lan_config.set(Load::Ready(value))
+                }
+                Ok(_) => app.lan_config.set(Load::Failed(missing_observation())),
+                Err(error) => {
+                    app.lan_config.set(Load::Failed(error.clone()));
+                    handle_failure(app, error);
+                }
+            }
+            match crate::lan::status(&token).await {
+                Ok(value)
+                    if has_observation(&value.captured_at, &value.source_revision, &value) =>
+                {
+                    // A status observation is the *only* exit from an unknown
+                    // lifecycle outcome (see `AppContext::lan_unknown`) — and it
+                    // resolves the lock only when it moved. The rule lives in
+                    // `lan::after_status_read` so this route, the card's exit button
+                    // and the toolbar refresh all apply one rule and none of them can
+                    // claim an outcome the gateway did not report.
+                    if let Some(unknown) = app.lan_unknown.get_untracked() {
+                        let (resolved, sentence) =
+                            crate::lan::after_status_read(&unknown, &value.state, &value.reason);
+                        // Answer first, then release the lock, so no render shows
+                        // an unlock without the sentence that explains it.
+                        app.lan_action.set(Some(format!(
+                            "{sentence} 网关返回：{} （{}）",
+                            value.state, value.reason
+                        )));
+                        if resolved {
+                            // The store's record goes with the lock: a slot left
+                            // behind would restore as a lock nobody can account for.
+                            set_lan_unknown(app, None);
+                        }
+                    }
+                    app.lan.set(Load::Ready(value))
+                }
+                Ok(_) => app.lan.set(Load::Failed(missing_observation())),
+                Err(error) => {
+                    app.lan.set(Load::Failed(error.clone()));
+                    handle_failure(app, error);
+                }
+            }
+            // The lease surface is a separate observation: it is fetched even if
+            // the status read failed, because an unopened book is itself evidence.
+            match crate::lan::leases(&token).await {
+                Ok(value)
+                    if has_observation(&value.captured_at, &value.source_revision, &value) =>
+                {
+                    app.lan_leases.set(Load::Ready(value))
+                }
+                Ok(_) => app.lan_leases.set(Load::Failed(missing_observation())),
+                Err(error) => {
+                    app.lan_leases.set(Load::Failed(error.clone()));
+                    handle_failure(app, error);
+                }
             }
         }
         route if route.starts_with("/operations/") => {
             app.operation.set(Load::Loading);
             let id = route.trim_start_matches("/operations/").to_owned();
             match crate::write::operation(&token, &id).await {
-                Ok(value) if has_observation(&value.captured_at, &value.source_revision, &value) => app.operation.set(Load::Ready(value)),
+                Ok(value)
+                    if has_observation(&value.captured_at, &value.source_revision, &value) =>
+                {
+                    app.operation.set(Load::Ready(value))
+                }
                 Ok(_) => app.operation.set(Load::Failed(missing_observation())),
-                Err(error) => { app.operation.set(Load::Failed(error.clone())); handle_failure(app, error); }
+                Err(error) => {
+                    app.operation.set(Load::Failed(error.clone()));
+                    handle_failure(app, error);
+                }
             }
         }
         _ => {}
@@ -323,8 +682,22 @@ async fn load_current(app: AppContext, route: &str) {
 
 pub(crate) fn handle_failure(app: AppContext, error: ApiFailure) {
     if error.denied() {
-        clear_token(); app.token.set(None); app.status.set(Load::Idle); app.interfaces.set(Load::Idle);
-        app.credential_error.set(Some(if error.status == Some(403) { "已认证但无权限（403）。v0.1.0 无权限申请路径。" } else { "令牌被拒绝（401）。令牌无效或已轮换。" }.into()));
+        clear_token();
+        app.token.set(None);
+        app.status.set(Load::Idle);
+        app.interfaces.set(Load::Idle);
+        app.lan.set(Load::Idle);
+        app.lan_leases.set(Load::Idle);
+        app.lan_config.set(Load::Idle);
+        app.lan_action.set(None);
+        app.credential_error.set(Some(
+            if error.status == Some(403) {
+                "已认证但无权限（403）。v0.1.0 无权限申请路径。"
+            } else {
+                "令牌被拒绝（401）。令牌无效或已轮换。"
+            }
+            .into(),
+        ));
     }
 }
 
@@ -374,6 +747,86 @@ fn App() -> impl IntoView {
                         </div>
                     }.into_view()
                 }}
+                // The answer to a LAN read is announced here, outside the lock
+                // notice, so resolving the lock does not also delete the sentence
+                // that says the observation moved. On /lan the card owns this
+                // announcement, so the surface is decided once, by one rule.
+                {move || {
+                    let route = app.route.get();
+                    let locked = app.lan_unknown.get().is_some();
+                    if !crate::lan::shell_announces_lan_answer(&route, locked) {
+                        return view! {}.into_view();
+                    }
+                    match app.lan_action.get() {
+                        Some(note) => view! {
+                            <p id="lan-unknown-shell-note" class="meta" role="status">{note}</p>
+                        }.into_view(),
+                        None => view! {}.into_view(),
+                    }
+                }}
+                // A discarded LAN record is named once, on the page that discarded
+                // it. It explains why the verbs are shut without a card to read,
+                // and it never suggests pressing one: the hand-check is the CLI read.
+                {move || app.lan_lock_note.get().map(|note| view! {
+                    <div id="lan-lock-record-refused" class="notice info" role="status"><div>
+                        <strong>"LAN 未知态记录无法用于判定"</strong>
+                        <p>{note}</p>
+                    </div></div>
+                })}
+                // The LAN unknown-outcome lock outlives the document that set it, so
+                // it must be visible — with its one exit — on *every* route, not only
+                // on /lan. The card owns the exit while it renders; this notice takes
+                // it only when the card cannot (another route, or a LAN view whose
+                // status or configuration projection is not an observation), so the
+                // lock always has exactly one exit and never two competing ones.
+                {move || {
+                    if app.token.get().is_none() { return view! {}.into_view(); }
+                    let Some(unknown) = app.lan_unknown.get() else { return view! {}.into_view(); };
+                    let owner = crate::lan::exit_owner(
+                        &app.route.get(),
+                        matches!(app.lan.get(), Load::Ready(ref value) if has_observation(&value.captured_at, &value.source_revision, value)),
+                        matches!(app.lan_config.get(), Load::Ready(ref value) if has_observation(&value.captured_at, &value.source_revision, value)),
+                    );
+                    if owner == crate::lan::LanExitOwner::Card { return view! {}.into_view(); }
+                    let shell_exit = unknown.clone();
+                    view! {
+                        <div id="lan-unknown-shell-notice" class="notice warn" role="status"><div>
+                            <strong>"LAN 生命周期调用结果未知：不提供重试入口"</strong>
+                            <p>"stage（网关命名的环节）：" <span class="mono">{unknown.stage.clone()}</span></p>
+                            <p>"未答复的动词（本页记录）："
+                                <span class="mono">{unknown.verb_label().map(str::to_string)
+                                    .unwrap_or_else(|| "—（记录未提供）".into())}</span></p>
+                            <p>"生命周期动词已锁定：不得换动词再发送。「重新查询」是读取 status，不是重试；唯一出口是读一次 status。"</p>
+                            <p id="lan-unknown-shell-operator-action">"运维动作（网关公布）："
+                                <span class="mono">{unknown.operator_action_label().map(str::to_string)
+                                    .unwrap_or_else(|| crate::lan::UNKNOWN_NO_OPERATOR_ACTION.into())}</span></p>
+                            <p id="lan-unknown-shell-restart-limit"
+                               class="meta">{crate::lan::UNKNOWN_RESTART_NOT_OFFERED}</p>
+                            <p id="lan-unknown-shell-self-heal-limit"
+                               class="meta">{crate::lan::UNKNOWN_SELF_HEAL_LIMIT}</p>
+                            {move || crate::lan::lan_lock_hazard(&unknown, app.lan_unknown_persisted.get()).map(|hazard| view! {
+                                <p id="lan-unknown-shell-unpersisted" class="field-error" role="alert">{hazard}</p>
+                            })}
+                            <button class="button secondary" type="button" id="lan-unknown-shell-exit"
+                                    on:click=move |_| crate::lan_ui::exit_lan_unknown(app, shell_exit.clone(), app.lan_action)>
+                                {crate::lan::UNKNOWN_EXIT_LABEL}
+                            </button>
+                            // While this notice holds the lock, the answer is reported
+                            // here — it is the same surface that shows the hazard, and
+                            // the operator asked the question from this control.
+                            {move || {
+                                if !crate::lan::shell_notice_announces_answer(&app.route.get(), true) {
+                                    return view! {}.into_view();
+                                }
+                                match app.lan_action.get() {
+                                    Some(note) => view! { <p id="lan-unknown-shell-notice-note" class="field-error">{note}</p> }.into_view(),
+                                    None => view! {}.into_view(),
+                                }
+                            }}
+
+                        </div></div>
+                    }.into_view()
+                }}
                 {move || match app.token.get() {
                     None => view! { <CredentialGate app/> }.into_view(),
                     Some(_) => view! { <Authenticated app/> }.into_view(),
@@ -390,13 +843,17 @@ fn page_title(route: &str) -> &'static str {
     match route {
         "/network/interfaces" => "接口与链路 / Interfaces",
         "/dns/resolve" => "查询 / DNS resolve",
+        "/lan" => "LAN / 网关上网切片",
         route if route.starts_with("/operations/") => "operation 详情 / Operation detail",
         _ => "总览 / Overview",
     }
 }
 
 fn build_footer(status: Load<Status>) -> String {
-    match status { Load::Ready(s) => format!("构建 {}", s.version), _ => "构建号未提供".into() }
+    match status {
+        Load::Ready(s) => format!("构建 {}", s.version),
+        _ => "构建号未提供".into(),
+    }
 }
 
 #[component]
@@ -408,6 +865,7 @@ fn Authenticated(app: AppContext) -> impl IntoView {
             "/overview" | "/" => view! { <Overview app reload=reload.clone()/> }.into_view(),
             "/network/interfaces" => view! { <NetworkView app reload=reload.clone()/> }.into_view(),
             "/dns/resolve" => view! { <DnsView/> }.into_view(),
+            "/lan" => view! { <crate::lan_ui::LanView app reload=reload.clone()/> }.into_view(),
             route if route.starts_with("/operations/") => OperationView(app, route.trim_start_matches("/operations/").to_owned()).into_view(),
             _ => view! { <NotFound/> }.into_view(),
         }}
@@ -425,6 +883,8 @@ fn SideNav(app: AppContext) -> impl IntoView {
             <a href="/network/interfaces" aria-current=move || (route() == "/network/interfaces").then_some("page") on:click=move |e| { e.prevent_default(); navigate(app, "/network/interfaces"); }>"接口与链路"</a>
             <span class="nav-group">"解析"</span>
             <a href="/dns/resolve" aria-current=move || (route() == "/dns/resolve").then_some("page") on:click=move |e| { e.prevent_default(); navigate(app, "/dns/resolve"); }>"查询"</a>
+            <span class="nav-group">"网关"</span>
+            <a href="/lan" aria-current=move || (route() == "/lan").then_some("page") on:click=move |e| { e.prevent_default(); navigate(app, "/lan"); }>"LAN"</a>
         </nav>
     }
 }
@@ -448,18 +908,52 @@ fn ThemeControl(app: AppContext) -> impl IntoView {
         </div>
     }
 }
-fn radio_tab(checked: bool) -> &'static str { if checked { "0" } else { "-1" } }
+fn radio_tab(checked: bool) -> &'static str {
+    if checked { "0" } else { "-1" }
+}
 // ARIA flags must render "true"/"false"; a bare bool would be emitted as a
 // boolean attribute whose value is the attribute name itself.
-pub(crate) fn aria_flag(value: bool) -> &'static str { if value { "true" } else { "false" } }
-fn theme_id(theme: Theme) -> &'static str { match theme { Theme::System => "theme-system", Theme::Light => "theme-light", Theme::Dark => "theme-dark" } }
-fn apply_theme(theme: Theme) {
-    let dark = match theme { Theme::Dark => true, Theme::Light => false, Theme::System => !window().match_media("(prefers-color-scheme: light)").ok().flatten().is_some_and(|m| m.matches()) };
-    let root = document().document_element().unwrap();
-    let _ = root.set_attribute("data-theme", match theme { Theme::System => "system", Theme::Light => "light", Theme::Dark => "dark" });
-    let _ = root.set_attribute("style", if dark { "color-scheme: dark" } else { "color-scheme: light" });
+pub(crate) fn aria_flag(value: bool) -> &'static str {
+    if value { "true" } else { "false" }
 }
-pub(crate) fn document() -> web_sys::Document { window().document().unwrap() }
+fn theme_id(theme: Theme) -> &'static str {
+    match theme {
+        Theme::System => "theme-system",
+        Theme::Light => "theme-light",
+        Theme::Dark => "theme-dark",
+    }
+}
+fn apply_theme(theme: Theme) {
+    let dark = match theme {
+        Theme::Dark => true,
+        Theme::Light => false,
+        Theme::System => !window()
+            .match_media("(prefers-color-scheme: light)")
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.matches()),
+    };
+    let root = document().document_element().unwrap();
+    let _ = root.set_attribute(
+        "data-theme",
+        match theme {
+            Theme::System => "system",
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        },
+    );
+    let _ = root.set_attribute(
+        "style",
+        if dark {
+            "color-scheme: dark"
+        } else {
+            "color-scheme: light"
+        },
+    );
+}
+pub(crate) fn document() -> web_sys::Document {
+    window().document().unwrap()
+}
 
 #[component]
 #[rustfmt::skip]
@@ -515,12 +1009,31 @@ fn CredentialGate(app: AppContext) -> impl IntoView {
 }
 
 fn credential_message(error: ApiFailure) -> String {
-    if error.denied() { return if error.status == Some(403) { "已认证但无权限（403）。v0.1.0 无权限申请路径。" } else { "令牌被拒绝（401）。令牌无效或已轮换。" }.into(); }
-    if error.network { "无法连接网关：无法判断是网关不可达还是本地网络断开。可重新查询，或使用本地 CLI。".into() }
-    else {
+    if error.denied() {
+        return if error.status == Some(403) {
+            "已认证但无权限（403）。v0.1.0 无权限申请路径。"
+        } else {
+            "令牌被拒绝（401）。令牌无效或已轮换。"
+        }
+        .into();
+    }
+    if error.network {
+        "无法连接网关：无法判断是网关不可达还是本地网络断开。可重新查询，或使用本地 CLI。".into()
+    } else {
         match &error.envelope {
-            Some(envelope) => format!("网关返回 {}：{}（stage={}）。", error.status.map(|s| s.to_string()).unwrap_or_else(|| "未知状态".into()), envelope.error, envelope.stage),
-            None => error.status.map(|s| format!("网关返回 {s}；不是网络不可达。")).unwrap_or_else(|| "网关响应无法解析；无法判断业务结果。".into()),
+            Some(envelope) => format!(
+                "网关返回 {}：{}（stage={}）。",
+                error
+                    .status
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "未知状态".into()),
+                envelope.error,
+                envelope.stage
+            ),
+            None => error
+                .status
+                .map(|s| format!("网关返回 {s}；不是网络不可达。"))
+                .unwrap_or_else(|| "网关响应无法解析；无法判断业务结果。".into()),
         }
     }
 }
@@ -528,16 +1041,27 @@ fn credential_message(error: ApiFailure) -> String {
 fn logout(app: AppContext) {
     let result = storage().map(|s| s.remove_item("loimi.credential"));
     if matches!(result, Some(Err(_)) | None) {
-        app.shell_error.set(Some("凭据清除失败；不能声明已退出。请关闭页面后重试。".into())); return;
+        app.shell_error.set(Some(
+            "凭据清除失败；不能声明已退出。请关闭页面后重试。".into(),
+        ));
+        return;
     }
-    app.token.set(None); app.status.set(Load::Idle); app.interfaces.set(Load::Idle); app.evidence.set(Evidence::None);
+    app.token.set(None);
+    app.status.set(Load::Idle);
+    app.interfaces.set(Load::Idle);
+    app.evidence.set(Evidence::None);
+    app.lan.set(Load::Idle);
+    app.lan_leases.set(Load::Idle);
+    app.lan_config.set(Load::Idle);
+    app.lan_action.set(None);
     // The unresolved idempotency key deliberately survives a logout: it is not a
     // credential and not business data, it is the only handle on a submit nobody
     // has accounted for. Signing in again must not become a way to mint a second
     // key for it — the re-query by that key stays the only exit.
     // The gate renders on whatever route is open, so the URL is kept: signing in
     // again returns to the same view instead of a route the app does not implement.
-    app.shell_error.set(None); app.credential_error.set(None);
+    app.shell_error.set(None);
+    app.credential_error.set(None);
 }
 
 #[component]
@@ -560,9 +1084,20 @@ fn Timestamp(#[prop(into)] value: String) -> impl IntoView {
 }
 
 fn observation_failed(error: ApiFailure) -> (String, String) {
-    if error.network { ("无法连接网关".into(), "无法判断是网关不可达还是本地网络断开。本视图无离线快照，因为 v0.1.0 未实现本地快照存储（快照可序列化性 = 否）。".into()) }
-    else if error.denied() { ("访问被拒绝".into(), "需要重新提供凭据。".into()) }
-    else { ("无法完成观察".into(), error.envelope.as_ref().map(|e| format!("{}：{}", e.stage, e.error)).unwrap_or_else(|| "响应缺少可核验的观察元数据或无法解析。".into())) }
+    if error.network {
+        ("无法连接网关".into(), "无法判断是网关不可达还是本地网络断开。本视图无离线快照，因为 v0.1.0 未实现本地快照存储（快照可序列化性 = 否）。".into())
+    } else if error.denied() {
+        ("访问被拒绝".into(), "需要重新提供凭据。".into())
+    } else {
+        (
+            "无法完成观察".into(),
+            error
+                .envelope
+                .as_ref()
+                .map(|e| format!("{}：{}", e.stage, e.error))
+                .unwrap_or_else(|| "响应缺少可核验的观察元数据或无法解析。".into()),
+        )
+    }
 }
 
 #[component]
@@ -737,7 +1272,11 @@ pub(crate) const VIEW_ORDER: [&str; 2] = ["table", "topology"];
 /// The tablist order of the interface drawer: index 0 is the detail panel.
 pub(crate) const DRAWER_ORDER: [&str; 2] = ["detail", "config"];
 
-pub(crate) fn focus_tab(id: &str) { if let Some(element) = document().get_element_by_id(id) { let _ = element.unchecked_ref::<web_sys::HtmlElement>().focus(); } }
+pub(crate) fn focus_tab(id: &str) {
+    if let Some(element) = document().get_element_by_id(id) {
+        let _ = element.unchecked_ref::<web_sys::HtmlElement>().focus();
+    }
+}
 
 #[component]
 #[rustfmt::skip]
@@ -802,7 +1341,13 @@ fn InterfaceTable(app: AppContext, value: Interfaces, selected: RwSignal<Option<
     }
 }
 
-fn aria_sort(current: &(String, bool), key: &str) -> &'static str { if current.0 == key { if current.1 { "descending" } else { "ascending" } } else { "none" } }
+fn aria_sort(current: &(String, bool), key: &str) -> &'static str {
+    if current.0 == key {
+        if current.1 { "descending" } else { "ascending" }
+    } else {
+        "none"
+    }
+}
 
 #[component]
 #[rustfmt::skip]
@@ -862,20 +1407,34 @@ fn Topology(value: Interfaces, selected: RwSignal<Option<String>>, select: impl 
     }
 }
 
-fn topology_key(event: KeyboardEvent, index: usize, count: usize, _selected: RwSignal<Option<String>>, select: impl Fn(String) + Clone + 'static, interfaces: Vec<Interface>) {
+fn topology_key(
+    event: KeyboardEvent,
+    index: usize,
+    count: usize,
+    _selected: RwSignal<Option<String>>,
+    select: impl Fn(String) + Clone + 'static,
+    interfaces: Vec<Interface>,
+) {
     let next = match event.key().as_str() {
         "ArrowRight" | "ArrowDown" => Some((index + 1).min(count - 1)),
         "ArrowLeft" | "ArrowUp" => Some(index.saturating_sub(1)),
-        "Home" => Some(0), "End" => count.checked_sub(1), _ => None,
+        "Home" => Some(0),
+        "End" => count.checked_sub(1),
+        _ => None,
     };
     if let Some(next) = next {
         event.prevent_default();
-        if let Some(element) = document().query_selector(&format!("[data-node-index=\"{next}\"]")).ok().flatten() {
+        if let Some(element) = document()
+            .query_selector(&format!("[data-node-index=\"{next}\"]"))
+            .ok()
+            .flatten()
+        {
             let _ = element.unchecked_ref::<web_sys::HtmlElement>().focus();
         }
         select(interfaces[next].id.clone());
     } else if event.key() == "Enter" || event.key() == " " {
-        event.prevent_default(); select(interfaces[index].id.clone());
+        event.prevent_default();
+        select(interfaces[index].id.clone());
     }
 }
 
@@ -949,7 +1508,18 @@ fn DnsView() -> impl IntoView {
 }
 
 fn outcome_description(outcome: &str) -> &'static str {
-    match outcome { "noerror" => "查询成功", "nxdomain" => "名称不存在", "servfail" => "解析器失败", "refused" => "查询被拒绝", "timeout" => "上游未在上限内回答", "upstream_unreachable" => "无法连接上游", "transport_error" => "传输错误", "truncated" => "响应被截断", "invalid_query" => "查询无效", _ => "结果分类未提供" }
+    match outcome {
+        "noerror" => "查询成功",
+        "nxdomain" => "名称不存在",
+        "servfail" => "解析器失败",
+        "refused" => "查询被拒绝",
+        "timeout" => "上游未在上限内回答",
+        "upstream_unreachable" => "无法连接上游",
+        "transport_error" => "传输错误",
+        "truncated" => "响应被截断",
+        "invalid_query" => "查询无效",
+        _ => "结果分类未提供",
+    }
 }
 
 #[component]
@@ -1113,13 +1683,23 @@ fn Placeholder(#[prop(into)] text: String) -> impl IntoView {
 #[component]
 #[rustfmt::skip]
 fn NotFound() -> impl IntoView {
-    view! { <><PageHeader title="视图未实现" description="该视图在 v0.2.0 未实现。可用入口：总览、接口与链路、查询、operation 详情（/operations/<op_id>）。"/><nav aria-label="可用入口"><a href="/overview">"总览"</a> <a href="/network/interfaces">"接口与链路"</a> <a href="/dns/resolve">"查询"</a></nav></> }
+    view! { <><PageHeader title="视图未实现" description="该视图在 v0.3.0 未实现。可用入口：总览、接口与链路、查询、LAN、operation 详情（/operations/<op_id>）。"/><nav aria-label="可用入口"><a href="/overview">"总览"</a> <a href="/network/interfaces">"接口与链路"</a> <a href="/dns/resolve">"查询"</a> <a href="/lan">"LAN"</a></nav></> }
 }
 
 pub(crate) fn query() -> std::collections::HashMap<String, String> {
-    window().location().search().ok().and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok()).map(|params| {
-        let mut result = std::collections::HashMap::new();
-        for key in ["view", "if", "panel", "name", "type"] { if let Some(value) = params.get(key) { result.insert(key.into(), value); } }
-        result
-    }).unwrap_or_default()
+    window()
+        .location()
+        .search()
+        .ok()
+        .and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok())
+        .map(|params| {
+            let mut result = std::collections::HashMap::new();
+            for key in ["view", "if", "panel", "name", "type"] {
+                if let Some(value) = params.get(key) {
+                    result.insert(key.into(), value);
+                }
+            }
+            result
+        })
+        .unwrap_or_default()
 }

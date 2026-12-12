@@ -42,6 +42,25 @@ pub enum Command {
     },
     /// Explicitly converge persisted desired state after restart or drift.
     Reconcile(ReconcileArgs),
+    /// Inspect or control the LAN slice (DHCP/DNS/forwarding).
+    Lan {
+        #[command(subcommand)]
+        action: LanAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LanAction {
+    /// Read the LAN lifecycle status.
+    Status,
+    /// Read the read-only LAN plan projection.
+    Config,
+    /// Read current lease evidence.
+    Leases,
+    /// Start the LAN slice: open leases, own NAT, then bind.
+    Start,
+    /// Stop the LAN slice: unbind first, then release NAT.
+    Stop,
 }
 
 #[derive(Debug, Args)]

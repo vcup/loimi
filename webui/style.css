@@ -17,7 +17,7 @@
   a { color: var(--semantic-color-accent-default); text-underline-offset: var(--primitive-dimension-space-4); }
   button, input, select { font: inherit; color: inherit; }
   button { cursor: pointer; }
-  button:disabled { cursor: wait; color: var(--semantic-color-text-disabled); border-color: var(--semantic-color-line-subtle); }
+  button:disabled { cursor: not-allowed; color: var(--semantic-color-text-disabled); border-color: var(--semantic-color-line-subtle); }
   :focus-visible { outline: var(--semantic-focus-width) solid var(--semantic-color-focus-ring); outline-offset: var(--semantic-focus-offset); }
   input, select { min-height: var(--semantic-target-touch); background: var(--semantic-color-surface-inset); border: var(--primitive-dimension-border-1) solid var(--semantic-color-line-strong); border-radius: var(--component-input-radius); padding: var(--primitive-dimension-space-8) var(--primitive-dimension-space-12); }
   input:focus, select:focus { border-color: var(--semantic-color-accent-default); }
@@ -60,9 +60,13 @@
   .local-path code { overflow-wrap: anywhere; }
   .button { min-height: var(--component-button-min-target); min-width: var(--semantic-target-min); padding: var(--primitive-dimension-space-8) var(--primitive-dimension-space-16); border-radius: var(--component-button-radius); transition: background var(--semantic-motion-state); }
   .button.secondary { background: var(--semantic-color-surface-inset); color: var(--semantic-color-text-primary); border: var(--primitive-dimension-border-1) solid var(--semantic-color-line-strong); }
-  .button.secondary:hover { background: var(--semantic-color-surface-card); }
+  .button.secondary:hover:not(:disabled) { background: var(--semantic-color-surface-card); }
+  /* component.button.disabled.border is line-subtle, and text.disabled is exempt
+     from the contrast floor: a refused control must not keep the strong border it
+     has when it is pressable, or "disabled" would be a colour-free no-op. */
+  .button:disabled { color: var(--semantic-color-text-disabled); border-color: var(--semantic-color-line-subtle); background: none; }
   .button.ghost { background: none; border: var(--primitive-dimension-border-0) solid transparent; color: var(--semantic-color-text-secondary); }
-  .button.ghost:hover { background: var(--semantic-color-surface-inset); }
+  .button.ghost:hover:not(:disabled) { background: var(--semantic-color-surface-inset); }
   .link { background: none; border: 0; padding: var(--primitive-dimension-space-4); min-height: var(--semantic-target-min); text-align: start; color: var(--semantic-color-accent-default); text-decoration: underline; }
   .notice { border-inline-start: var(--component-notice-bar-width) solid var(--semantic-color-status-danger-fg); padding: var(--primitive-dimension-space-12) var(--primitive-dimension-space-16); margin-block-end: var(--semantic-space-section); background: none; }
   .notice.warn { border-color: var(--semantic-color-status-warn-fg); }

@@ -170,7 +170,10 @@ class ProbeMakeTests(unittest.TestCase):
             "verify.py run",                    # generic
             "tools/version.py --root . check",  # version
             "cargo clippy --manifest-path probes/Cargo.toml",  # TCX
-            "cargo test --locked -p loimi-core -p loimi",  # product
+            "cargo test --locked -p loimi-core -- ",
+            "cargo test --locked -p loimi -- ",
+            "cargo test --locked -p loimi-core --features nat-netfilter -- ",
+            "cargo test --locked -p loimi --features nat-netfilter -- ",
             "python3 -m unittest discover -s tests/webui -v",  # WebUI
             "python3 -m unittest discover -s tests/product_vm -p 'test_*.py' -v",  # 3-VM product
             "harness/map-probe/vm.sh",          # map

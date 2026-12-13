@@ -1,0 +1,23 @@
+[Unit]
+Description=Loimi LAN gateway
+Conflicts=loimi.service
+Wants=network-online.target
+After=loimi.service network-online.target
+
+[Service]
+Type=exec
+# Forwarding sysctls require root. Limit privileges to networking.
+User=root
+CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+NoNewPrivileges=yes
+RuntimeDirectory=loimi
+RuntimeDirectoryMode=0700
+LoadCredential=loimi.toml:/etc/loimi/loimi.toml
+StateDirectory=loimi
+StateDirectoryMode=0700
+UMask=0077
+ExecStartPre=/usr/local/bin/loimi --config %d/loimi.toml check-config
+ExecStart=/usr/local/bin/loimi --config %d/loimi.toml serve --start-lan
+
+[Install]
+WantedBy=multi-user.target

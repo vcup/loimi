@@ -1,0 +1,18 @@
+[Unit]
+Description=Loimi management API
+After=network.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+LoadCredential=loimi.toml:/etc/loimi/loimi.toml
+StateDirectory=loimi
+StateDirectoryMode=0700
+UMask=0077
+ExecStartPre=/usr/local/bin/loimi --config %d/loimi.toml check-config
+ExecStart=/usr/local/bin/loimi --config %d/loimi.toml serve
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

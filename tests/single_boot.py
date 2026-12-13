@@ -1,0 +1,70 @@
+"""Run the standalone binary from an empty private directory."""
+import http.client
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from pathlib import Path
+
+binary = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/loimi").resolve()
+
+
+def launch(config):
+    with subprocess.Popen([binary], cwd=config.parent, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT) as process:
+        try:
+            deadline = time.monotonic() + 10
+            while process.poll() is None and time.monotonic() < deadline:
+                connection = http.client.HTTPConnection("127.0.0.1", 8787, timeout=2)
+                try:
+                    connection.request("GET", "/")
+                    response = connection.getresponse()
+                    assert response.status == 200 and b"<html" in response.read().lower()
+                    break
+                except ConnectionRefusedError:
+                    time.sleep(0.05)
+                finally:
+                    connection.close()
+            else:
+                raise AssertionError("local UI did not start")
+        finally:
+            process.terminate()
+            output = process.communicate(timeout=5)[0]
+    assert process.returncode == 0, "gateway did not shut down cleanly"
+    assert stat.S_IMODE(config.stat().st_mode) == 0o600
+    management = tomllib.loads(config.read_text())["management"]
+    assert management["listen"] == "127.0.0.1:8787"
+    token = management["token"]
+    assert re.fullmatch("[a-f0-9]{64}", token) and token.encode() not in output
+    return token
+
+
+with tempfile.TemporaryDirectory() as directory:
+    config = Path(directory) / "loimi.toml"
+    token = launch(config)
+    original = config.read_text()
+    assert launch(config) == token and config.read_text() == original
+
+    def refused():
+        before = config.read_bytes()
+        result = subprocess.run([binary], cwd=directory, capture_output=True, timeout=5)
+        assert result.returncode > 0 and token.encode() not in result.stdout + result.stderr
+        assert config.read_bytes() == before
+
+    config.chmod(0o644)
+    refused()
+    config.chmod(0o600)
+    config.write_text(original + "[invalid")
+    refused()
+    config.write_text(original.replace("127.0.0.1:8787", "0.0.0.0:8787")
+                      .replace("[management]", "[management]\nallow_remote = true"))
+    refused()
+    config.write_text(original)
+    saved = config.with_suffix(".saved")
+    config.rename(saved)
+    config.symlink_to(saved)
+    refused()
+    assert config.is_symlink()

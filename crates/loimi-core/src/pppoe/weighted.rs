@@ -1,0 +1,125 @@
+use super::{Session, nameservers, valid_interface};
+use std::{
+    env, fs, io,
+    net::Ipv4Addr,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
+    path::PathBuf,
+    process::Command,
+};
+
+const PREFIX: &str = "/run/loimi-ppp-";
+pub(super) struct State(PathBuf);
+
+impl State {
+    pub(super) fn configure(cmd: &mut Command) -> io::Result<Self> {
+        let uuid = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+        let path = PathBuf::from(format!("{PREFIX}{}", uuid.trim()));
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        let state = Self(path);
+        cmd.args(["noresolvconf", "ip-up-script"])
+            .arg(env::current_exe()?)
+            .arg("ipparam")
+            .arg(&state.0);
+        Ok(state)
+    }
+}
+impl Drop for State {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Dispatch only our private ipparam before normal CLI parsing.
+pub fn weighted_hook() -> Option<io::Result<()>> {
+    let args: Vec<_> = env::args_os().collect();
+    let [_, interface, _, _, local, _, param] = args.as_slice() else {
+        return None;
+    };
+    let token = param.to_str()?.strip_prefix(PREFIX)?;
+    if token.len() != 36 || !token.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return None;
+    }
+    let interface = interface.to_str()?;
+    let address = local.to_str()?.parse::<Ipv4Addr>().ok()?;
+    if !valid_interface(interface) {
+        return None;
+    }
+    Some((|| {
+        let dir = PathBuf::from(param);
+        let meta = fs::symlink_metadata(&dir)?;
+        if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o777 != 0o700 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        // SAFETY: getppid takes no pointers. pppd forks the script directly.
+        let pid = unsafe { libc::getppid() };
+        let index = fs::read_to_string(format!("/sys/class/net/{interface}/ifindex"))?;
+        let mut record = format!("{pid} {interface} {} {address}\n", index.trim());
+        for key in ["DNS1", "DNS2"] {
+            if let Some(ip) = env::var(key).ok().and_then(|s| s.parse::<Ipv4Addr>().ok()) {
+                record.push_str(&format!("nameserver {ip}\n"));
+            }
+        }
+        let tmp = dir.join("pending");
+        fs::write(&tmp, record)?;
+        fs::rename(tmp, dir.join("dns"))
+    })())
+}
+
+impl Session {
+    pub fn owns_link(&self, state: &serde_json::Value) -> bool {
+        self.link_dns(state).is_some()
+    }
+
+    // A completed hook with no negotiated DNS still proves link ownership.
+    pub(super) fn link_dns(&self, state: &serde_json::Value) -> Option<Vec<Ipv4Addr>> {
+        self.session_dns(
+            state["ifindex"].as_u64()?,
+            state["address"].as_str()?.parse().ok()?,
+        )
+    }
+
+    pub fn session_dns(&self, ifindex: u64, address: Ipv4Addr) -> Option<Vec<Ipv4Addr>> {
+        let (Some(child), Some(state)) = (&self.child, &self.hook) else {
+            return None;
+        };
+        let expected = format!("{} {} {ifindex} {address}\n", child.id(), self.interface);
+        fs::read_to_string(state.0.join("dns"))
+            .ok()
+            .and_then(|s| s.strip_prefix(&expected).map(nameservers))
+    }
+}
+
+#[test]
+fn weighted_identity_and_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session");
+    fs::create_dir(&path).unwrap();
+    let child = Command::new("sleep").arg("10").spawn().unwrap();
+    let pid = child.id();
+    let mut session = Session {
+        weighted: true,
+        hook: Some(State(path.clone())),
+        child: Some(child),
+        interface: "ppp0".into(),
+        peer: String::new(),
+        route: None,
+    };
+    let local = Ipv4Addr::new(192, 0, 2, 1);
+    let write = |id| {
+        fs::write(
+            path.join("dns"),
+            format!("{id} ppp0 7 {local}\nnameserver 192.0.2.53\nnameserver 192.0.2.54\n"),
+        )
+        .unwrap()
+    };
+    write(pid + 1);
+    assert!(session.session_dns(7, local).is_none());
+    write(pid);
+    assert!(session.session_dns(8, local).is_none());
+    assert!(session.session_dns(7, Ipv4Addr::LOCALHOST).is_none());
+    assert_eq!(session.session_dns(7, local).unwrap().len(), 2);
+    fs::write(path.join("dns"), format!("{pid} ppp0 7 {local}\n")).unwrap();
+    assert_eq!(session.session_dns(7, local), Some(vec![]));
+    session.stop().unwrap();
+    assert!(!path.exists());
+}

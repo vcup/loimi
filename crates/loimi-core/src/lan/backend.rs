@@ -1,32 +1,4 @@
-//! Backend-neutral NAT ownership.
-//!
-//! The LAN slice forwards packets and — optionally — rewrites their addresses.
-//! Those are two different capabilities, and this module is the seam that keeps
-//! the second one from being hard-wired to netfilter:
-//!
-//! * [`NatBackend`] is the only interface the lifecycle has for address
-//!   rewriting. `LanDependencies.nat` is an `Arc<dyn NatBackend>`, so the
-//!   service cannot name `nft`, a table or a chain.
-//! * [`NatBackendKind::None`] is the **default** and the only backend a default
-//!   build contains. It owns `net.ipv4.ip_forward` ([`crate::lan::forwarding`])
-//!   and rewrites nothing: a gateway that must forward without NAT is a real
-//!   configuration (`[lan].masquerade = false`), not a degraded one.
-//! * [`NatBackendKind::Netfilter`] exists only when the `nat-netfilter` Cargo
-//!   feature is enabled. It is an **escape hatch and a test reference**, never a
-//!   production default: the datapath comparison
-//!   (`docs/research/v0.3.1-datapath-architecture-comparison.md`) shows two NAT
-//!   implementations on one path are two NATs in series, and a default profile
-//!   must run on a machine with neither `nft` nor a netfilter module set.
-//! * eBPF is reserved for v0.3.1 and is deliberately **not** a variant here yet:
-//!   a config value that names it is refused with a message that says so, instead
-//!   of parsing into a backend that does not exist.
-//!
-//! Three availability answers stay distinct because the operator action differs:
-//! [`NatAvailability::Available`] (works), [`NatAvailability::Unavailable`] (the
-//! host or the plan cannot run it — a fact the operator can act on) and
-//! [`NatAvailability::NotCompiled`] (this binary does not contain it — a
-//! packaging decision). Folding `NotCompiled` into `Unavailable` would tell an
-//! operator to install a kernel module for a backend the binary never had.
+//! WAN gateways use ownct on tc hooks. Forwarding-only plans use `none`.
 //!
 //! # What a backend may not do
 //!
@@ -34,8 +6,7 @@
 //!    never `已停用`; [`NatStatus::owned`] is only `true` when the backend can
 //!    prove the resource is its own.
 //! 2. **Claim a resource it did not create.** Ownership is proved by identity
-//!    (the nftables table's owner comment, which names the subnet *and* the lease
-//!    file), not by a matching name or by a matching subnet.
+//!    of the owning slice and namespace.
 //! 3. **Mutate from `status`.** `status` observes and `availability` probes
 //!    without side effects. Only `apply`/`remove` write.
 //! 4. **Guess.** A missing capability is a named refusal
@@ -54,16 +25,15 @@ use crate::{
 };
 use serde::Serialize;
 use std::sync::Arc;
+mod ebpf;
 
 /// Which datapath rewrites addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NatBackendKind {
-    /// No address rewriting. Owns `net.ipv4.ip_forward` only. The default.
+    /// Forwarding without address rewriting.
     None,
-    /// `nftables` masquerade through the `ip loimi` table. Escape hatch and test
-    /// reference, compiled only with the `nat-netfilter` feature.
-    Netfilter,
+    Ebpf,
 }
 
 impl NatBackendKind {
@@ -72,32 +42,19 @@ impl NatBackendKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
-            Self::Netfilter => "netfilter",
+            Self::Ebpf => "ebpf",
         }
     }
 
     /// Parses a configured backend name.
     ///
-    /// `"ebpf"` is recognized and refused **by name**: it is the v0.3.1
-    /// production backend and does not exist in this build. Accepting the string
-    /// and silently falling back would be the "guess" this module forbids, and
-    /// refusing it as an unknown word would hide that it is planned.
     pub fn parse(value: &str) -> Result<Self, Error> {
         match value {
             "none" => Ok(Self::None),
-            "netfilter" => Ok(Self::Netfilter),
-            "ebpf" => Err(Error::new(
-                "config_lan",
-                "lan.nat_backend = \"ebpf\" is the v0.3.1 datapath and is not implemented in this \
-                 build; use \"none\" (forward only) or \"netfilter\" (escape hatch)",
-            )
-            .with_kind("nat_backend_unimplemented")),
+            "ebpf" => Ok(Self::Ebpf),
             other => Err(Error::new(
                 "config_lan",
-                format!(
-                    "lan.nat_backend {other:?} is not a backend this build knows; expected \"none\" \
-                     or \"netfilter\""
-                ),
+                format!("lan.nat_backend {other:?} is unsupported; expected \"ebpf\" or \"none\""),
             )
             .with_kind("invalid_lan_config")),
         }
@@ -109,14 +66,7 @@ impl NatBackendKind {
 /// `available_backends` on the wire is this list: a fact about the build, not a
 /// guess about the host. It always contains [`NatBackendKind::None`].
 pub fn compiled_backends() -> Vec<NatBackendKind> {
-    #[cfg(feature = "nat-netfilter")]
-    {
-        vec![NatBackendKind::None, NatBackendKind::Netfilter]
-    }
-    #[cfg(not(feature = "nat-netfilter"))]
-    {
-        vec![NatBackendKind::None]
-    }
+    vec![NatBackendKind::None, NatBackendKind::Ebpf]
 }
 
 /// The report-order wire names of [`compiled_backends`].
@@ -127,14 +77,6 @@ pub fn compiled_backend_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// True when this build can construct `kind`.
-pub fn is_compiled(kind: NatBackendKind) -> bool {
-    match kind {
-        NatBackendKind::None => true,
-        NatBackendKind::Netfilter => cfg!(feature = "nat-netfilter"),
-    }
-}
-
 /// Whether a backend can act on this host and this plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NatAvailability {
@@ -142,8 +84,6 @@ pub enum NatAvailability {
     Available,
     /// The host or this plan cannot run it: a fact the operator can act on.
     Unavailable { why: &'static str },
-    /// This binary does not contain it: a packaging decision.
-    NotCompiled,
 }
 
 impl NatAvailability {
@@ -156,18 +96,11 @@ impl NatAvailability {
         match self {
             Self::Available => "available",
             Self::Unavailable { why } => why,
-            Self::NotCompiled => "not_compiled",
         }
     }
 }
 
 /// Operator-visible NAT state, using the closed L1 vocabulary.
-///
-/// `table`/`chain`/`rule`/`nft_available` are **netfilter words**: they stay in
-/// the shape for the escape hatch, and a backend that owns no nftables object
-/// reports an empty table/chain with `nft_available = false` rather than a
-/// plausible-looking lie. [`NatStatus::backend`] says which backend produced the
-/// observation, so a reader branches on that instead of on an empty string.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NatStatus {
     /// The backend that produced this observation ([`NatBackendKind::as_str`]).
@@ -181,11 +114,6 @@ pub struct NatStatus {
     pub owned: bool,
     /// Observation of `net.ipv4.ip_forward`, or `None` when unreadable.
     pub forwarding: Option<String>,
-    /// Netfilter escape hatch only; empty for every other backend.
-    pub table: &'static str,
-    pub chain: &'static str,
-    pub rule: Option<String>,
-    pub nft_available: bool,
     /// The lease digest named by the namespace's forwarding record, or `None` when
     /// there is no record (or it cannot be read).
     ///
@@ -212,7 +140,6 @@ pub struct NatStatus {
 }
 
 impl NatStatus {
-    /// A status for a backend that owns no nftables object.
     pub fn without_table(
         backend: NatBackendKind,
         state: &'static str,
@@ -227,10 +154,6 @@ impl NatStatus {
             reason,
             owned,
             forwarding,
-            table: "",
-            chain: "",
-            rule: None,
-            nft_available: false,
             forwarding_owner: None,
             source_validation: crate::lan::source_validation::OFF,
             source_validation_interfaces: Vec::new(),
@@ -310,35 +233,10 @@ pub trait NatBackend: Send + Sync {
 pub const NAT_UNAVAILABLE: &str = "nat_unavailable";
 
 /// The backend a plan asks for, or a named refusal.
-///
-/// This is the single place a backend is constructed, so "no silent fallback"
-/// is enforced by construction rather than by every caller remembering it:
-///
-/// * `none` — [`NoneNatBackend`], always present;
-/// * `netfilter` — the escape hatch, only when `--features nat-netfilter`
-///   compiled it. A production build that names it gets
-///   `nat_backend_not_compiled`, which says the *binary* lacks it; reporting a
-///   host capability would send an operator looking for a missing kernel module
-///   in a binary that never had the code.
-///
-/// Configuration is validated before this runs (`LanConfig::validate`), so a
-/// failure here is a bug in that ordering rather than a hostile config — it is
-/// still named instead of panicking.
 pub fn backend_for(plan: &LanPlan) -> Result<Arc<dyn NatBackend>, Error> {
     match plan.nat_backend() {
+        NatBackendKind::Ebpf => Ok(Arc::new(ebpf::Backend::new(plan)?)),
         NatBackendKind::None => Ok(Arc::new(NoneNatBackend::new(plan))),
-        #[cfg(feature = "nat-netfilter")]
-        NatBackendKind::Netfilter => Ok(Arc::new(crate::lan::nat::NatController::new(
-            plan,
-            Arc::new(crate::lan::nat::SystemCommandRunner),
-        ))),
-        #[cfg(not(feature = "nat-netfilter"))]
-        NatBackendKind::Netfilter => Err(Error::new(
-            "config_lan",
-            "lan.nat_backend = \"netfilter\" is not compiled into this build; rebuild with \
-             --features nat-netfilter or use lan.nat_backend = \"none\"",
-        )
-        .with_kind("nat_backend_not_compiled")),
     }
 }
 
@@ -478,9 +376,7 @@ impl NoneNatBackend {
             "lan_start",
             format!(
                 "lan.masquerade = true needs a NAT backend, but the configured backend is {:?}: set \
-                 lan.masquerade = false to forward without NAT, or build with --features \
-                 nat-netfilter and set lan.nat_backend = \"netfilter\" (escape hatch, not the \
-                 production path)",
+                 lan.masquerade = false to forward without NAT, or set lan.nat_backend = \"ebpf\"",
                 self.plan.nat_backend().as_str()
             ),
         )

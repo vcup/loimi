@@ -294,7 +294,34 @@ impl std::fmt::Debug for Book {
     }
 }
 
+/// Option 12 may supply only one host label inside the configured zone.
+fn host_label(name: &str) -> Option<String> {
+    ((1..=63).contains(&name.len())
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    .then(|| name.to_ascii_lowercase())
+}
+
 impl LeaseBook {
+    /// Bound DNS labels, addresses and remaining lease seconds at Unix time `now`.
+    pub fn live_names(&self, now: u64) -> Vec<(String, Ipv4Addr, u64)> {
+        let Ok(book) = self.inner.lock() else {
+            return Vec::new();
+        };
+        book.leases
+            .values()
+            .filter(|entry| entry.state == "bound" && entry.alive(now))
+            .filter_map(|entry| {
+                Some((
+                    entry.hostname.clone()?,
+                    entry.address,
+                    entry.expires_at - now,
+                ))
+            })
+            .collect()
+    }
+
     /// Opens the book with production timings: 3600s leases, 120s offers and a
     /// 300s quarantine, using the wall clock to judge restored leases.
     pub fn open(
@@ -354,7 +381,7 @@ impl LeaseBook {
                         mac: record.mac,
                         address: record.address.parse().expect("validated above"),
                         state: record.state,
-                        hostname: record.hostname,
+                        hostname: record.hostname.as_deref().and_then(host_label),
                         offered_at: record.offered_at,
                         expires_at: record.expires_at,
                         updated_at: record.updated_at,
@@ -414,14 +441,16 @@ impl LeaseBook {
         // A live, non-quarantined record keeps its address: re-offering the same
         // lease is idempotent and avoids churn in the operator's lease table.
         if book.leases.contains_key(client) {
+            // DISCOVER alone cannot rename or extend a published binding.
+            if let Some(entry) = book.leases.get(client).filter(|e| e.state == "bound") {
+                return Ok(entry.address);
+            }
             let offer_seconds = book.offer_seconds;
             let mut next = book.leases.clone();
             let entry = next.get_mut(client).expect("client exists");
             entry.updated_at = now;
             entry.expires_at = entry.expires_at.max(now + offer_seconds);
-            if let Some(hostname) = hostname {
-                entry.hostname = Some(hostname.to_owned());
-            }
+            entry.hostname = hostname.and_then(host_label);
             let address = entry.address;
             book.commit(&next)?;
             book.leases = next;
@@ -437,7 +466,7 @@ impl LeaseBook {
             mac: mac.to_owned(),
             address,
             state: "offered".into(),
-            hostname: hostname.map(ToOwned::to_owned),
+            hostname: hostname.and_then(host_label),
             offered_at: now,
             expires_at: now + book.offer_seconds,
             updated_at: now,
@@ -567,9 +596,10 @@ impl LeaseBook {
             mac: mac.to_owned(),
             address,
             state: "bound".into(),
-            hostname: hostname
-                .map(ToOwned::to_owned)
-                .or_else(|| existing.as_ref().and_then(|entry| entry.hostname.clone())),
+            hostname: match hostname {
+                Some(name) => host_label(name),
+                None => existing.as_ref().and_then(|entry| entry.hostname.clone()),
+            },
             offered_at: existing
                 .as_ref()
                 .map(|entry| entry.offered_at)
@@ -616,6 +646,7 @@ impl LeaseBook {
         let mut next = book.leases.clone();
         let entry = next.get_mut(client).expect("checked above");
         entry.state = "quarantined".into();
+        entry.hostname = None;
         entry.updated_at = now;
         entry.expires_at = now + quarantine_seconds;
         book.commit(&next)?;
@@ -780,4 +811,68 @@ pub(crate) fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn live_names_follow_committed_bindings() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(TomlLeaseStore::new(dir.path().join("leases.toml")));
+        let ip = |n| Ipv4Addr::new(192, 168, 1, n);
+        let pool = AddressPool::new(ip(10), ip(20), ip(0), ip(255), 24).unwrap();
+        let open = || {
+            LeaseBook::load(pool.clone(), store.clone(), 60, 120, 300, 100)
+                .unwrap()
+                .0
+        };
+        let book = open();
+        let mac = "02:00:00:00:00:01";
+        let addr = book.offer(mac, mac, Some("PC-1"), None, 100).unwrap();
+        assert!(book.live_names(100).is_empty());
+        book.request(mac, mac, None, addr, RequestPath::Selecting, 101)
+            .unwrap();
+        let book = open();
+        book.offer(mac, mac, Some("other"), None, 102).unwrap();
+        assert_eq!(book.live_names(102), [("pc-1".into(), addr, 59)]);
+        assert!(book.live_names(161).is_empty());
+        book.request(
+            mac,
+            mac,
+            Some("bad.label"),
+            addr,
+            RequestPath::Renewing,
+            103,
+        )
+        .unwrap();
+        assert!(book.live_names(103).is_empty());
+        book.request(mac, mac, Some("new"), addr, RequestPath::Renewing, 104)
+            .unwrap();
+        assert_eq!(book.live_names(104), [("new".into(), addr, 60)]);
+        book.release(mac, addr).unwrap();
+        assert!(book.live_names(104).is_empty());
+        book.request(mac, mac, Some("again"), addr, RequestPath::Selecting, 105)
+            .unwrap();
+        book.decline(mac, addr, 106).unwrap();
+        assert!(open().live_names(106).is_empty());
+    }
+    #[test]
+    fn only_single_safe_labels() {
+        for name in [
+            "",
+            "-a",
+            "a-",
+            "a.b",
+            "a b",
+            " a",
+            "*",
+            "a_b",
+            "é",
+            &"x".repeat(64),
+        ] {
+            assert_eq!(host_label(name), None);
+        }
+        assert!(host_label(&"x".repeat(63)).is_some());
+    }
 }

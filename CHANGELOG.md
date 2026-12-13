@@ -2,6 +2,21 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。日期表示工程发布日期，不代表产品成熟度或验收完成。
 
+## [0.4.0] - 2026-12-14
+
+**候选构建，未正式发布。** 验收与已知限制见[候选记录](docs/product/release-gaps.md)。
+
+### Added
+
+- 网关模式默认启用 eBPF NAT 与 ownct；可执行文件内嵌 WebUI 和 BPF 对象，管理界面也可独立打包。
+- 支持静态、DHCPv4、托管 PPPoE 出口，主备及加权多线、线路探测、单线 IPv6 和前缀委派。
+- 内建 DNS 支持本地权威区、租约名称、条件转发、缓存、指定信任锚验证及授权区域传送。
+- 增加 WAN 管理、状态与回滚，配套安装及隔离来宾验收。
+
+### Removed
+
+- 移除旧 netfilter 后端及构建开关。升级前检查显式后端配置；仅配置 LAN 时仍默认只转发。
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

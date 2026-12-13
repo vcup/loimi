@@ -55,6 +55,19 @@ fn rejects_invalid_upstreams_and_timeout() {
 }
 
 #[test]
+fn parse_diagnostics_do_not_quote_input_values() {
+    let secret = "private-value-in-invalid-token-field";
+    let text = valid().replace(
+        r#""0123456789abcdef0123456789abcdef""#,
+        &format!(r#"["{secret}"]"#),
+    );
+    let error = Config::parse(&text).unwrap_err();
+    assert_eq!(error.stage(), "config_parse");
+    assert!(error.to_string().contains("line 5"));
+    assert!(!error.to_string().contains(secret));
+}
+
+#[test]
 fn rejects_duplicate_upstreams() {
     let error =
         Config::parse(&valid().replace("[\"1.1.1.1:53\"]", "[\"1.1.1.1:53\", \"1.1.1.1:53\"]"))

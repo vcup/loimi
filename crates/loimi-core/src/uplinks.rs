@@ -1,0 +1,324 @@
+//! Stable identity and selection are independent of the access protocol.
+use crate::{Config, Error, config::WanConfig};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Uplink {
+    pub id: String,
+    pub priority: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prefer_clients: Vec<std::net::Ipv4Addr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_upstreams: Option<Vec<std::net::SocketAddr>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<Probe>,
+    pub wan: WanConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Probe {
+    pub tcp: std::net::SocketAddrV4,
+    pub failures: u8,
+}
+
+impl Uplink {
+    pub fn project(&self, base: &Config) -> Config {
+        let mut config = base.clone();
+        config.uplinks.clear();
+        config.wan = Some(self.wan.clone());
+        // Managed PPP devices exist only during the selected session. Keep
+        // explicit ingress protection and include the current data interface.
+        if config.lan.enabled && config.lan.source_validation.as_deref() != Some("off") {
+            let ingress = config.lan.wan_interface.get_or_insert_with(Vec::new);
+            if !ingress.contains(&self.wan.interface) {
+                ingress.push(self.wan.interface.clone());
+            }
+        }
+        if let Some(upstreams) = &self.dns_upstreams {
+            config.dns.upstreams.clone_from(upstreams);
+        }
+        config
+    }
+}
+
+pub fn validate(config: &Config) -> Result<(), Error> {
+    if config.uplinks.is_empty() {
+        return Ok(());
+    }
+    if config.wan.is_some() {
+        return Err(Error::new(
+            "config_wan",
+            "wan and uplinks are mutually exclusive",
+        ));
+    }
+    if config.uplinks.iter().any(|u| u.weight.is_some()) {
+        crate::active::validate(config)?;
+    }
+    let mut clients = HashSet::new();
+    for link in config
+        .uplinks
+        .iter()
+        .filter(|u| !u.prefer_clients.is_empty())
+    {
+        if link.weight.is_none() {
+            return Err(Error::new(
+                "config_wan",
+                "prefer_clients requires weighted uplinks",
+            ));
+        }
+        let (gateway, prefix) = config
+            .lan
+            .address
+            .as_deref()
+            .filter(|_| config.lan.enabled)
+            .and_then(|s| s.split_once('/'))
+            .and_then(|(ip, bits)| {
+                Some((
+                    ip.parse::<std::net::Ipv4Addr>().ok()?,
+                    bits.parse::<u8>().ok()?,
+                ))
+            })
+            .filter(|(_, bits)| (8..=32).contains(bits))
+            .ok_or_else(|| Error::new("config_wan", "prefer_clients requires an IPv4 LAN"))?;
+        let (network, broadcast) = crate::lan::plan::subnet(gateway, prefix);
+        for &ip in &link.prefer_clients {
+            if ip <= network || ip >= broadcast || ip == gateway || !clients.insert(ip) {
+                return Err(Error::new(
+                    "config_wan",
+                    format!("invalid or duplicate prefer_clients address {ip}"),
+                ));
+            }
+        }
+    }
+    let mut ids = HashSet::new();
+    let mut interfaces = HashSet::new();
+    let mut projected = config.clone();
+    projected.uplinks.clear();
+    for link in &config.uplinks {
+        if link.id.is_empty()
+            || link.id.len() > 64
+            || !link
+                .id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+            || !ids.insert(&link.id)
+        {
+            return Err(Error::new("config_wan", "invalid or duplicate uplink id"));
+        }
+        if !interfaces.insert(&link.wan.interface) {
+            return Err(Error::new("config_wan", "duplicate uplink interface"));
+        }
+        if let Some(probe) = link.probe {
+            let ip = probe.tcp.ip();
+            if !(1..=10).contains(&probe.failures)
+                || probe.tcp.port() == 0
+                || ip.is_loopback()
+                || ip.octets()[0] == 0
+                || ip.octets()[0] >= 224
+            {
+                return Err(Error::new(
+                    "config_wan",
+                    "uplink probe requires IPv4 unicast TCP endpoint and failures 1..10",
+                ));
+            }
+        }
+        projected.wan = Some(link.wan.clone());
+        if let Some(upstreams) = &link.dns_upstreams {
+            crate::config::validate_resolvers(upstreams)?;
+        }
+        projected
+            .dns
+            .upstreams
+            .clone_from(link.dns_upstreams.as_ref().unwrap_or(&config.dns.upstreams));
+        projected.validate()?;
+    }
+    Ok(())
+}
+
+pub fn select(links: &[Uplink], mut eligible: impl FnMut(&Uplink) -> bool) -> Option<&Uplink> {
+    links
+        .iter()
+        .filter(|link| eligible(link))
+        .min_by_key(|link| (link.priority, &link.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preferred_clients() {
+        let text = r#"version=1
+[management]
+listen="127.0.0.1:8080"
+token="01234567890123456789012345678901"
+[lan]
+enabled=true
+interface="lan0"
+address="192.168.1.1/25"
+pool_start="192.168.1.10"
+pool_end="192.168.1.20"
+lease_path="/tmp/leases"
+[[uplinks]]
+id="a"
+priority=1
+weight=1
+prefer_clients=["192.168.1.2"]
+wan={interface="wan0", mode="dhcp"}
+[[uplinks]]
+id="b"
+priority=2
+weight=1
+wan={interface="wan1", mode="dhcp"}
+"#;
+        let config = Config::parse(text).unwrap();
+        assert_eq!(
+            config.uplinks[0].prefer_clients[0].to_string(),
+            "192.168.1.2"
+        );
+        assert!(
+            !toml::to_string(&config.uplinks[1])
+                .unwrap()
+                .contains("prefer_clients")
+        );
+        for bad in [
+            "192.168.1.0",
+            "192.168.1.1",
+            "192.168.1.127",
+            "192.168.1.128",
+            "::1",
+            r#"192.168.1.2","192.168.1.2"#,
+        ] {
+            assert!(
+                Config::parse(&text.replace(r#"["192.168.1.2"]"#, &format!(r#"["{bad}"]"#)))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        assert!(Config::parse(&text.replace("weight=1", "")).is_err());
+        assert!(
+            Config::parse(&text.replace(
+                "priority=2",
+                r#"priority=2
+prefer_clients=["192.168.1.2"]"#
+            ))
+            .is_err()
+        );
+        assert!(
+            Config::parse(&text.replace(
+                &text[text.find("[lan]").unwrap()..text.find("[[uplinks]]").unwrap()],
+                ""
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn dns_policy_projection() {
+        let text = r#"version = 1
+[management]
+listen = "127.0.0.1:8080"
+token = "01234567890123456789012345678901"
+[dns]
+lease_domain = "lan.test"
+upstreams = ["192.0.2.1:53"]
+routes = [{domain="test", upstreams=["192.0.2.2:53"]}, {domain="dev.test", upstreams=["192.0.2.3:53"]}]
+[[uplinks]]
+id="a"
+priority=1
+dns_upstreams=["192.0.2.4:53"]
+wan={interface="wan0", mode="dhcp"}
+[[uplinks]]
+id="b"
+priority=2
+wan={interface="wan1", mode="dhcp"}
+"#;
+        let config = Config::parse(text).unwrap();
+        let a = config.uplinks[0].project(&config);
+        assert_eq!(a.dns.upstreams[0].to_string(), "192.0.2.4:53");
+        assert_eq!(a.dns.routes, config.dns.routes);
+        assert_eq!(config.uplinks[1].project(&config).dns, config.dns);
+        for (from, to) in [
+            ("lan.test", "bad..test"),
+            ("dev.test", "TEST."),
+            ("dev.test", "-bad"),
+            ("192.0.2.2:53", "192.0.2.2:0"),
+            ("192.0.2.4:53", "0.0.0.0:53"),
+            (r#""192.0.2.4:53""#, ""),
+        ] {
+            assert!(Config::parse(&text.replace(from, to)).is_err(), "{to}");
+        }
+    }
+
+    #[test]
+    fn probe_validation() {
+        let text = r#"version = 1
+[management]
+listen = "127.0.0.1:8080"
+token = "01234567890123456789012345678901"
+[[uplinks]]
+id="a"
+priority=1
+wan={interface="wan0", mode="dhcp"}
+probe={tcp="192.0.2.1:80", failures=2}
+"#;
+        assert_eq!(
+            Config::parse(text).unwrap().uplinks[0]
+                .probe
+                .unwrap()
+                .failures,
+            2
+        );
+        for endpoint in [
+            "host:80",
+            "127.0.0.1:80",
+            "0.0.0.0:80",
+            "224.0.0.1:80",
+            "192.0.2.1:0",
+        ] {
+            assert!(Config::parse(&text.replace("192.0.2.1:80", endpoint)).is_err());
+        }
+        for bad in ["failures=0", "failures=11"] {
+            assert!(Config::parse(&text.replace("failures=2", bad)).is_err());
+        }
+    }
+
+    #[test]
+    fn priority_failover_recovery() {
+        let link = |id: &str, priority| Uplink {
+            weight: None,
+            prefer_clients: vec![],
+            id: id.into(),
+            priority,
+            dns_upstreams: None,
+            probe: None,
+            wan: WanConfig {
+                ppp_address: None,
+                dhcp_server: None,
+                interface: id.into(),
+                mode: crate::config::WanMode::Dhcp,
+                ipv6: false,
+                peer: None,
+                address: None,
+                gateway: None,
+            },
+        };
+        let links = [link("c", 10), link("b", 10), link("a", 5)];
+        for (up, expected) in [
+            ("abc", Some("a")),
+            ("bc", Some("b")),
+            ("c", Some("c")),
+            ("", None),
+            ("ac", Some("a")),
+        ] {
+            assert_eq!(
+                select(&links, |link| up.contains(&link.id)).map(|link| link.id.as_str()),
+                expected
+            );
+        }
+    }
+}

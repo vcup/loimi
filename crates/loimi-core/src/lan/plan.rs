@@ -198,6 +198,7 @@ pub struct LanPlan {
     dns_upstreams: Vec<SocketAddr>,
     dns_timeout_ms: u64,
     masquerade: bool,
+    pub(super) nat_wans: Vec<(String, Option<Ipv4Addr>)>,
     nat_backend: NatBackendKind,
     /// The policy word **as configured** (`auto`, `rp_filter` or `off`). Kept apart
     /// from the resolved value because a reader must be able to tell "asked for
@@ -225,9 +226,7 @@ pub struct LanPlanView {
     pub dns_listen: String,
     pub dns_upstreams: Vec<String>,
     pub masquerade: bool,
-    /// The configured rewrites-addresses backend: `none` (default) or
-    /// `netfilter` (escape hatch). Whether this build *contains* it is
-    /// reported separately by `available_backends` on the NAT observation.
+    /// Resolved backend, either `ebpf` or `none`.
     pub nat_backend: &'static str,
     pub lease_path: String,
     /// Where this network namespace keeps the forwarding ownership record. Not a
@@ -274,6 +273,21 @@ impl LanPlan {
             return Ok(None);
         }
         let lan = &config.lan;
+        let mut wan_interfaces = lan.wan_interface.clone().unwrap_or_default();
+        let mut nat_wans = Vec::new();
+        if let Some(wan) = &config.wan {
+            nat_wans.push((wan.interface.clone(), None));
+        } else if config.uplinks.iter().any(|u| u.weight.is_some()) {
+            for link in &config.uplinks {
+                if !wan_interfaces.contains(&link.wan.interface) {
+                    wan_interfaces.push(link.wan.interface.clone());
+                }
+                let address = link.wan.weighted_address()?;
+                nat_wans.push((link.wan.interface.clone(), Some(address)));
+            }
+        }
+        let use_ownct =
+            !nat_wans.is_empty() && lan.masquerade != Some(false) && lan.nat_backend.is_none();
         let address = lan
             .address
             .as_deref()
@@ -333,18 +347,13 @@ impl LanPlan {
             dns_listen,
             dns_upstreams,
             dns_timeout_ms: lan.dns_timeout_ms.unwrap_or(DEFAULT_DNS_TIMEOUT_MS),
-            // The default follows the default backend: `none` rewrites nothing, so
-            // a slice that states neither field forwards without NAT and can start
-            // out of the box. Defaulting the *request* to `true` while defaulting
-            // the *capability* to `none` produced a shipped configuration that
-            // every `start` refused with `nat_unavailable` — a default that cannot
-            // run is not a default. Rewriting is now an explicit `masquerade =
-            // true` plus a backend that can honour it (`LanConfig::validate`
-            // refuses the pair `netfilter` + not-true).
-            masquerade: lan.masquerade.unwrap_or(false),
-            // Validated by `LanConfig::validate`; the parse here cannot fail for
-            // a config that reached this point, and an error is still named.
-            nat_backend: NatBackendKind::parse(lan.nat_backend.as_deref().unwrap_or("none"))?,
+            masquerade: lan.masquerade.unwrap_or(use_ownct),
+            nat_wans,
+            nat_backend: NatBackendKind::parse(
+                lan.nat_backend
+                    .as_deref()
+                    .unwrap_or(if use_ownct { "ebpf" } else { "none" }),
+            )?,
             configured_source_validation: SourceValidationPolicy::parse(
                 lan.source_validation.as_deref().unwrap_or(AUTO),
             )?,
@@ -354,8 +363,8 @@ impl LanPlan {
             source_validation: SourceValidationPolicy::parse(
                 lan.source_validation.as_deref().unwrap_or(AUTO),
             )?
-            .resolve(usable_ingress(&lan.wan_interface, lan.interface.as_deref())),
-            wan_interfaces: lan.wan_interface.clone().unwrap_or_default(),
+            .resolve(usable_ingress(&wan_interfaces, lan.interface.as_deref())),
+            wan_interfaces,
         }))
     }
 
@@ -407,6 +416,14 @@ impl LanPlan {
     }
     pub fn masquerade(&self) -> bool {
         self.masquerade
+    }
+
+    pub(super) fn forwarding_only(&self) -> Self {
+        Self {
+            masquerade: false,
+            nat_backend: NatBackendKind::None,
+            ..self.clone()
+        }
     }
     /// The backend this plan asks for. Never a fallback: the value is exactly
     /// what the operator configured (or the documented default).
@@ -468,7 +485,7 @@ impl LanPlan {
     /// half-configured one.
     pub fn source_validation_unconfigured(&self) -> bool {
         self.source_validation.applies()
-            && usable_ingress(&Some(self.wan_interfaces.clone()), Some(&self.interface)) == 0
+            && usable_ingress(&self.wan_interfaces, Some(&self.interface)) == 0
     }
     pub fn source_validation_gap_reason(&self) -> Option<String> {
         self.source_validation_unconfigured().then(|| {
@@ -518,10 +535,8 @@ impl LanPlan {
 /// (forwarded traffic never arrives through it), and the LAN ingress itself (a
 /// routed LAN client's reverse path legitimately leaves elsewhere, so strict
 /// there drops traffic that must be forwarded).
-fn usable_ingress(named: &Option<Vec<String>>, lan: Option<&str>) -> usize {
+fn usable_ingress(named: &[String], lan: Option<&str>) -> usize {
     named
-        .as_deref()
-        .unwrap_or_default()
         .iter()
         .filter(|name| !name.is_empty())
         .filter(|name| name.as_str() != crate::lan::source_validation::LOOPBACK)
@@ -540,6 +555,129 @@ fn parse_required(value: Option<&str>, field: &str) -> Result<Ipv4Addr, Error> {
 mod tests {
     use super::*;
 
+    fn weighted_config() -> Config {
+        Config::parse(
+            r#"
+
+version = 1
+[management]
+listen = "127.0.0.1:8080"
+token = "0123456789abcdef0123456789abcdef"
+[dns]
+upstreams = ["192.0.2.53:53"]
+[lan]
+enabled = true
+interface = "eth1"
+address = "10.14.0.1/24"
+pool_start = "10.14.0.100"
+pool_end = "10.14.0.110"
+lease_path = "/run/loimi/leases.toml"
+
+[[uplinks]]
+id = "wan1"
+priority = 1
+weight = 1
+[uplinks.wan]
+interface = "wan1"
+address = "192.0.1.2/24"
+gateway = "192.0.1.1"
+[[uplinks]]
+id = "wan2"
+priority = 2
+weight = 2
+[uplinks.wan]
+interface = "wan2"
+address = "192.0.2.2/24"
+gateway = "192.0.2.1"
+"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn weighted_ppp_requires_projection_before_lan() {
+        let mut c = weighted_config();
+        let w = &mut c.uplinks[1].wan;
+        w.mode = crate::config::WanMode::Pppoe;
+        w.address = None;
+        w.gateway = None;
+        assert!(c.validate().is_err());
+        c.uplinks[1].wan.peer = Some("isp".into());
+        c.validate().unwrap();
+        assert!(LanPlan::from_config(&c).is_err());
+        let ip = Ipv4Addr::new(203, 0, 113, 1);
+        c.uplinks[1].wan.ppp_address = Some(ip);
+        c.validate().unwrap();
+        assert_eq!(
+            LanPlan::from_config(&c).unwrap().unwrap().nat_wans[1].1,
+            Some(ip)
+        );
+        c.uplinks[1].wan.ppp_address = Some(Ipv4Addr::new(192, 0, 1, 1));
+        assert!(c.validate().is_err());
+    }
+    #[test]
+    fn weighted_dhcp_requires_projection_before_lan() {
+        let mut config = weighted_config();
+        for i in [1, 0] {
+            let wan = &mut config.uplinks[i].wan;
+            wan.mode = crate::config::WanMode::Dhcp;
+            wan.address = None;
+            wan.gateway = None;
+            config.validate().unwrap();
+            assert!(LanPlan::from_config(&config).is_err());
+        }
+        config.uplinks[0].dns_upstreams = Some(config.dns.upstreams.clone());
+        config.validate().unwrap();
+        assert!(LanPlan::from_config(&config).is_err());
+        config.uplinks[0].dns_upstreams = Some(Vec::new());
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn weighted_ingress_preserves_extra_interfaces_and_honors_off() {
+        let mut config = weighted_config();
+        config.lan.wan_interface = Some(vec!["extra".into(), "wan2".into()]);
+        let plan = LanPlan::from_config(&config).unwrap().unwrap();
+        assert_eq!(plan.wan_interfaces(), ["extra", "wan2", "wan1"]);
+        assert_eq!(plan.source_validation(), SourceValidationPolicy::RpFilter);
+
+        config.lan.wan_interface = None;
+        config.lan.source_validation = Some("off".into());
+        let plan = LanPlan::from_config(&config).unwrap().unwrap();
+        assert_eq!(plan.source_validation(), SourceValidationPolicy::Off);
+    }
+
+    #[test]
+    fn same_gateway_keeps_nat_addresses_per_device() {
+        let mut config = weighted_config();
+        config.uplinks[1].wan.gateway = config.uplinks[0].wan.gateway;
+        config.uplinks[1].wan.address = Some("192.0.1.3/24".into());
+        config.validate().unwrap();
+        let plan = LanPlan::from_config(&config).unwrap().unwrap();
+        assert_eq!(
+            plan.nat_wans,
+            vec![
+                ("wan1".into(), Some(Ipv4Addr::new(192, 0, 1, 2))),
+                ("wan2".into(), Some(Ipv4Addr::new(192, 0, 1, 3)))
+            ]
+        );
+    }
+
+    #[test]
+    fn weighted_uplinks_bind_distinct_nat_addresses() {
+        let config = weighted_config();
+        let plan = LanPlan::from_config(&config).unwrap().unwrap();
+        assert_eq!(plan.wan_interfaces(), ["wan1", "wan2"]);
+        assert_eq!(plan.source_validation(), SourceValidationPolicy::RpFilter);
+        assert!(plan.masquerade());
+        assert_eq!(
+            plan.nat_wans,
+            vec![
+                ("wan1".into(), Some(Ipv4Addr::new(192, 0, 1, 2))),
+                ("wan2".into(), Some(Ipv4Addr::new(192, 0, 2, 2)))
+            ]
+        );
+    }
     fn plan() -> LanPlan {
         let config = Config::parse(
             r#"

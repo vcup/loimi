@@ -1,20 +1,5 @@
-//! Source-address validation for forwarded traffic, without netfilter.
-//!
-//! # The gap this closes
-//!
-//! The default profile (`nat_backend = none`) forwards and rewrites nothing, and
-//! until this module it validated **no** source address: a frame arriving on the
-//! WAN uplink with a forged LAN source (`10.14.0.100`) was forwarded verbatim, so
-//! an upstream saw the LAN address as the originator. The public-standard audit
-//! records this as `P0-A`
-//! (`docs/research/v0.3.0-standards-compliance.md` §5.1.1, §9) — the one remaining
-//! defect on the **default delivery path**, not the escape hatch.
-//!
-//! The audited remedy there is a `drop` in a filter `forward` chain. That remedy is
-//! netfilter, and this product's default build contains no netfilter at all
-//! (see [`crate::lan::backend`]). This module therefore uses the kernel's own
-//! reverse-path facility, which runs **before** netfilter in the input path and
-//! needs no module, no rule, and no table.
+//! Source-address validation uses kernel reverse-path filtering to reject
+//! forged LAN sources on the WAN uplink (audit P0-A).
 //!
 //! # Why `rp_filter`, and what the measurements forced
 //!
@@ -113,6 +98,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -281,6 +267,19 @@ pub fn is_strict(value: u8) -> bool {
 /// netlink dependency: the `conf` directory is exactly the set the kernel keeps
 /// `rp_filter` for.
 pub trait RpFilterSysctl: Send + Sync {
+    fn index(&self, _interface: &str) -> Result<Option<u32>, Error> {
+        Ok(None)
+    }
+    fn destroyed(&self, _index: u32) -> Result<bool, Error> {
+        Ok(false)
+    }
+    fn read_owned(&self, interface: &str, _index: Option<u32>) -> Result<String, Error> {
+        self.read(interface)
+    }
+    fn write_owned(&self, interface: &str, value: &str, _index: Option<u32>) -> Result<(), Error> {
+        self.write(interface, value)
+    }
+
     fn read(&self, interface: &str) -> Result<String, Error>;
     fn write(&self, interface: &str, value: &str) -> Result<(), Error>;
     fn read_all(&self) -> Result<String, Error>;
@@ -341,7 +340,133 @@ impl Default for ProcRpFilter {
     }
 }
 
+fn restore_interface(
+    sysctl: &dyn RpFilterSysctl,
+    interface: &str,
+    baseline: &str,
+    index: Option<u32>,
+) -> Result<Option<String>, Error> {
+    if let Some(id) = index
+        && sysctl.destroyed(id)?
+    {
+        return Ok(None);
+    }
+    let result = sysctl
+        .write_owned(interface, baseline, index)
+        .and_then(|()| sysctl.read_owned(interface, index));
+    // The link can also disappear between open, write and readback.
+    if let Some(id) = index
+        && sysctl.destroyed(id)?
+    {
+        return Ok(None);
+    }
+    result.map(Some)
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+    #[test]
+    fn destroyed_link_skips_replacement_and_live_write_errors_propagate() {
+        let root = tempfile::tempdir().unwrap();
+        let sys = ProcRpFilter::new(root.path());
+        let file = sys.interface_path("ppp0");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "2\n").unwrap();
+        assert_eq!(
+            restore_interface(&sys, "ppp0", "1", Some(i32::MAX as u32)).unwrap(),
+            None
+        );
+        assert_eq!(sys.read("ppp0").unwrap(), "2");
+        let live = ProcRpFilter::system().index("lo").unwrap();
+        assert!(restore_interface(&sys, "ppp0", "1", live).is_err());
+        assert_eq!(sys.read("ppp0").unwrap(), "2");
+        assert_eq!(
+            restore_interface(&sys, "missing", "1", live)
+                .unwrap_err()
+                .kind(),
+            Some("source_validation_write")
+        );
+    }
+}
+
+fn write_error(path: &Path, error: io::Error) -> Error {
+    Error::new(
+        "lan_source_validation",
+        format!("{}: {error}", path.display()),
+    )
+    .with_kind("source_validation_write")
+}
+
 impl RpFilterSysctl for ProcRpFilter {
+    fn read_owned(&self, interface: &str, index: Option<u32>) -> Result<String, Error> {
+        let value = self.read(interface)?;
+        if self.root == Path::new("/proc/sys/net/ipv4")
+            && (index.is_none() || self.index(interface)? != index)
+        {
+            return Err(Error::new(
+                "lan_source_validation",
+                format!("cannot confirm rp_filter on {interface}: interface identity changed or was not recorded"),
+            )
+            .with_kind("source_validation_readback"));
+        }
+        Ok(value)
+    }
+
+    fn index(&self, interface: &str) -> Result<Option<u32>, Error> {
+        if self.root != Path::new("/proc/sys/net/ipv4") {
+            return Ok(None);
+        }
+        let name = std::ffi::CString::new(interface)
+            .map_err(|_| Error::new("lan_source_validation", "invalid interface"))?;
+        // SAFETY: name is NUL terminated and lives through the call.
+        let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+        if index == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(Some(index))
+    }
+
+    fn write_owned(&self, interface: &str, value: &str, index: Option<u32>) -> Result<(), Error> {
+        use std::io::Write;
+        let Some(index) = index else {
+            if self.root == Path::new("/proc/sys/net/ipv4") {
+                return Err(Error::new(
+                    "lan_source_validation",
+                    "cannot restore interface without recorded index",
+                ));
+            }
+            return self.write(interface, value);
+        };
+        // Open before checking identity so a later rename cannot redirect this write.
+        let path = self.interface_path(interface);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .map_err(|e| write_error(&path, e))?;
+        if self.index(interface)? != Some(index) {
+            return Err(Error::new(
+                "lan_source_validation",
+                "interface changed during rp_filter update",
+            ));
+        }
+        writeln!(file, "{value}").map_err(|e| write_error(&path, e))
+    }
+
+    fn destroyed(&self, index: u32) -> Result<bool, Error> {
+        let mut name = [0; libc::IF_NAMESIZE];
+        // SAFETY: name has the IF_NAMESIZE writable bytes required by libc.
+        if !unsafe { libc::if_indextoname(index, name.as_mut_ptr()) }.is_null() {
+            return Ok(false);
+        }
+        let error = io::Error::last_os_error();
+        if matches!(error.raw_os_error(), Some(libc::ENXIO | libc::ENODEV)) {
+            Ok(true)
+        } else {
+            Err(error.into())
+        }
+    }
+
     fn read(&self, interface: &str) -> Result<String, Error> {
         self.read_value(&self.interface_path(interface))
     }
@@ -383,6 +508,8 @@ impl RpFilterSysctl for ProcRpFilter {
 pub struct InterfaceBaseline {
     pub interface: Option<String>,
     pub baseline: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ifindex: Option<u32>,
 }
 
 /// The persisted record. Every field is optional in the *type* so a damaged file
@@ -437,6 +564,7 @@ impl SourceValidationState {
                     .map(|(interface, baseline)| InterfaceBaseline {
                         interface: Some(interface.clone()),
                         baseline: Some(baseline.clone()),
+                        ifindex: None,
                     })
                     .collect(),
             ),
@@ -554,6 +682,7 @@ impl SourceValidationState {
         let Some(baselines) = self.interfaces.as_deref() else {
             return Err(state_error(path, String::from("carries no interface list")));
         };
+        let mut indices = BTreeMap::new();
         let mut decoded = Vec::with_capacity(baselines.len());
         for entry in baselines {
             let Some(interface) = entry.interface.as_deref().filter(|item| !item.is_empty()) else {
@@ -571,6 +700,12 @@ impl SourceValidationState {
                     ),
                 ));
             };
+            if let Some(id) = entry.ifindex {
+                if id == 0 {
+                    return Err(state_error(path, "invalid interface index".into()));
+                }
+                indices.insert(interface.to_owned(), id);
+            }
             decoded.push((interface.to_owned(), baseline.to_owned()));
         }
         Ok(DecodedState {
@@ -578,6 +713,7 @@ impl SourceValidationState {
             owner: owner.to_owned(),
             policy,
             baselines: decoded,
+            indices,
             applied: self.applied.unwrap_or(true),
         })
     }
@@ -638,6 +774,7 @@ pub struct DecodedState {
     pub owner: String,
     pub policy: SourceValidationPolicy,
     pub baselines: Vec<(String, String)>,
+    indices: BTreeMap<String, u32>,
     pub applied: bool,
 }
 
@@ -778,6 +915,7 @@ impl TomlSourceValidationStore {
 pub struct SourceValidationGrant {
     /// The interfaces this epoch made strict, and the value each must return to.
     pub baselines: Vec<(String, String)>,
+    indices: BTreeMap<String, u32>,
     /// True when *this call* created the record.
     pub record_created: bool,
 }
@@ -1187,6 +1325,7 @@ impl SourceValidation {
                 }
                 SourceValidationGrant {
                     baselines: state.baselines,
+                    indices: state.indices,
                     record_created: false,
                 }
             }
@@ -1200,12 +1339,14 @@ impl SourceValidation {
             // cannot name, and reusing them is the B7/B8 adoption one level down.
             Observation::Superseded(record) => return Err(self.superseded_error(&record)),
             Observation::Absent => {
+                let mut indices = BTreeMap::new();
                 let mut baselines = Vec::with_capacity(targets.len());
                 for interface in &targets {
-                    let baseline = match self.sysctl.read(interface) {
-                        Ok(value) => value,
-                        Err(_) => return Err(self.unknown_interface(interface)),
-                    };
+                    let index = self.sysctl.index(interface)?;
+                    if let Some(id) = index {
+                        indices.insert(interface.clone(), id);
+                    }
+                    let baseline = self.sysctl.read_owned(interface, index)?;
                     if rp_value(&baseline).is_none() {
                         return Err(state_error(
                             &self.state_path,
@@ -1217,33 +1358,34 @@ impl SourceValidation {
                     }
                     baselines.push((interface.clone(), baseline));
                 }
-                self.store.save(&SourceValidationState::claimed(
-                    &self.netns,
-                    &self.owner,
-                    self.policy.as_str(),
-                    &baselines,
-                ))?;
-                SourceValidationGrant {
+                let grant = SourceValidationGrant {
                     baselines,
+                    indices,
                     record_created: true,
-                }
+                };
+                self.save_grant(&grant, false)?;
+                grant
             }
         };
         // Recorded before the write (see `applied`), then written.
-        self.mark_applied(&grant.baselines)?;
+        self.save_grant(&grant, true)?;
         for (interface, _) in &grant.baselines {
-            if let Err(error) = self.sysctl.write(interface, "1") {
+            if let Err(error) =
+                self.sysctl
+                    .write_owned(interface, "1", grant.indices.get(interface).copied())
+            {
                 return Err(self.unwind(&grant, error));
             }
         }
-        match self.verify(&grant.baselines) {
+        match self.verify(&grant) {
             Ok(()) => Ok(self.status()),
             Err(error) => Err(self.unwind(&grant, error)),
         }
     }
 
-    /// Rewrites the record with `applied = true`, keeping the baselines verbatim.
-    fn mark_applied(&self, baselines: &[(String, String)]) -> Result<(), Error> {
+    /// Preserve the original interface identity even across an interrupted claim.
+    fn save_grant(&self, grant: &SourceValidationGrant, applied: bool) -> Result<(), Error> {
+        let baselines = &grant.baselines;
         self.store.save(&SourceValidationState {
             schema_version: Some(SCHEMA_VERSION),
             netns_id: Some(self.netns.netns_id().to_owned()),
@@ -1257,10 +1399,11 @@ impl SourceValidation {
                     .map(|(interface, baseline)| InterfaceBaseline {
                         interface: Some(interface.clone()),
                         baseline: Some(baseline.clone()),
+                        ifindex: grant.indices.get(interface).copied(),
                     })
                     .collect(),
             ),
-            applied: Some(true),
+            applied: Some(applied),
         })
     }
 
@@ -1269,10 +1412,12 @@ impl SourceValidation {
     /// Reading the interface alone is not enough: `conf.all` can fold a `1` away
     /// (see the module docs), and a successful `apply` that leaves the effective
     /// value loose is the lie this readback exists to stop.
-    fn verify(&self, baselines: &[(String, String)]) -> Result<(), Error> {
+    fn verify(&self, grant: &SourceValidationGrant) -> Result<(), Error> {
         let all_value = self.sysctl.read_all()?;
-        for (interface, _) in baselines {
-            let value = self.sysctl.read(interface)?;
+        for (interface, _) in &grant.baselines {
+            let value = self
+                .sysctl
+                .read_owned(interface, grant.indices.get(interface).copied())?;
             let effective = effective(&value, &all_value)?;
             if !is_strict(effective) {
                 return Err(Error::new(
@@ -1298,26 +1443,21 @@ impl SourceValidation {
     fn unwind(&self, grant: &SourceValidationGrant, error: Error) -> Error {
         let mut problems = Vec::new();
         for (interface, baseline) in &grant.baselines {
-            match self.sysctl.write(interface, baseline) {
+            match restore_interface(
+                self.sysctl.as_ref(),
+                interface,
+                baseline,
+                grant.indices.get(interface).copied(),
+            ) {
+                Ok(None) => {}
+                Ok(Some(current)) if current == *baseline => {}
+                Ok(Some(current)) => problems.push(format!(
+                    "restore {interface}: readback {current} is not the recorded {baseline}"
+                )),
                 Err(restore) => problems.push(format!(
                     "restore {interface}={baseline}: {}",
                     restore.kind().unwrap_or("source_validation_write")
                 )),
-                // A write the kernel accepted is not yet a restore: the readback is
-                // the only evidence that the value came back, exactly as it is for
-                // the write this unwind is undoing. A silent refusal (a masked
-                // `/proc`, a value the kernel folds away) leaves the sysctl strict
-                // with nothing written down.
-                Ok(()) => match self.sysctl.read(interface) {
-                    Ok(current) if current == *baseline => {}
-                    Ok(current) => problems.push(format!(
-                        "restore {interface}: readback {current} is not the recorded {baseline}"
-                    )),
-                    Err(read) => problems.push(format!(
-                        "restore {interface}: readback failed: {}",
-                        read.kind().unwrap_or("source_validation_unreadable")
-                    )),
-                },
             }
         }
         // A record this call created is dropped only when the unwind is complete:
@@ -1367,8 +1507,15 @@ impl SourceValidation {
             Observation::Ours(state) => {
                 if state.applied {
                     for (interface, baseline) in &state.baselines {
-                        self.sysctl.write(interface, baseline)?;
-                        let readback = self.sysctl.read(interface)?;
+                        let Some(readback) = restore_interface(
+                            self.sysctl.as_ref(),
+                            interface,
+                            baseline,
+                            state.indices.get(interface).copied(),
+                        )?
+                        else {
+                            continue;
+                        };
                         if readback != *baseline {
                             return Err(Error::new(
                                 "lan_source_validation",
@@ -1407,7 +1554,7 @@ impl SourceValidation {
                     .iter()
                     .map(|(name, _)| name.clone())
                     .collect(),
-                true,
+                state.applied,
             ),
             _ => (Vec::new(), false),
         };
@@ -1486,7 +1633,13 @@ impl SourceValidation {
         };
         let strict = applied;
         for interface in &names {
-            let value = match self.sysctl.read(interface) {
+            let readback = match &record {
+                Observation::Ours(state) => self
+                    .sysctl
+                    .read_owned(interface, state.indices.get(interface).copied()),
+                _ => self.sysctl.read(interface),
+            };
+            let value = match readback {
                 Ok(value) => value,
                 Err(error) => {
                     return SourceValidationObservation {
@@ -1537,7 +1690,7 @@ impl SourceValidation {
             reason: format!(
                 "source_validation_strict: effective rp_filter is 1 on {} with conf.all \
                  {all_value}, so a forwarded packet whose reverse path leaves through another \
-                 interface is dropped before netfilter",
+                 interface is dropped by reverse-path filtering",
                 named.join(", ")
             ),
             strict,

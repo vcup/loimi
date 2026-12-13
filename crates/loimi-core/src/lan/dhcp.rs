@@ -132,6 +132,9 @@ impl DhcpOutcome {
 
 /// Transport seam used by the runtime: a decoded frame is itself the input.
 pub trait DhcpHandler: Send + Sync {
+    fn interface(&self) -> Option<&str> {
+        None
+    }
     /// Returns the reply frame to send, or `None` when the frame is ignored.
     fn handle_frame(&self, frame: &[u8], now_seconds: u64) -> Result<Option<Vec<u8>>, Error>;
 }
@@ -691,6 +694,9 @@ fn option_string(code: u8, value: &str) -> Vec<u8> {
 }
 
 impl DhcpHandler for DhcpService {
+    fn interface(&self) -> Option<&str> {
+        Some(self.plan.interface())
+    }
     fn handle_frame(&self, frame: &[u8], now_seconds: u64) -> Result<Option<Vec<u8>>, Error> {
         Ok(self.handle(frame, now_seconds)?.reply)
     }
@@ -803,12 +809,11 @@ fn parse_frame(frame: &[u8]) -> Result<ParsedFrame<'_>, String> {
             .get(..4)
             .map(|raw| Ipv4Addr::new(raw[0], raw[1], raw[2], raw[3]))
     });
+    // Preserve absent versus invalid: omission keeps the previous label on
+    // renewal, while an explicit invalid value clears it at ACK time.
     let hostname = options
         .get(&OPTION_HOSTNAME)
-        .and_then(|value| std::str::from_utf8(value).ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 255)
-        .map(ToOwned::to_owned);
+        .map(|value| String::from_utf8_lossy(value).into_owned());
     Ok(ParsedFrame {
         message_type,
         mac,

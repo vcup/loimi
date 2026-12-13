@@ -1,6 +1,7 @@
 use crate::{
     Error,
     config::Config,
+    lan::dns_forward::{routes::Routes, zone::Zones},
     observation::{SOURCE_REVISION, captured_at},
 };
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,9 @@ pub struct DnsResponse {
 }
 
 pub struct DnsResolver {
+    validator: Option<crate::lan::dns_forward::Validator>,
+    routes: Routes,
+    zones: Zones,
     upstreams: Vec<SocketAddr>,
     timeout: Duration,
 }
@@ -42,24 +46,55 @@ impl DnsResolver {
             .validate()
             .map_err(|_| Error::new("config_validation", "configuration is invalid"))?;
         Ok(Self {
+            validator: crate::lan::dns_forward::load_validator(config)?,
+            routes: Routes::new(config),
+            zones: Zones::with_unavailable_leases(config)?,
             upstreams: config.dns.upstreams.clone(),
             timeout: Duration::from_millis(config.dns.timeout_ms),
         })
     }
 
     pub async fn resolve(&self, name: &str, record_type: &str) -> Result<DnsResponse, Error> {
+        validate_query(name, record_type)?;
         let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
-        validate_query(&name, record_type)?;
         let record_number = if record_type == "A" { 1 } else { 28 };
         let started = Instant::now();
+        let response = |answers, upstream| DnsResponse {
+            name: name.clone(),
+            record_type: record_type.into(),
+            answers,
+            upstream,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            captured_at: captured_at(),
+            source_revision: SOURCE_REVISION.into(),
+            outcome: "noerror",
+            error: None,
+        };
+        // An authoritative negative or decoding failure must never trigger forwarding.
+        if let Some(packet) = self.zones.answer(&encode_query(0, &name, record_number)) {
+            let answers =
+                decode_response(&packet, 0, record_number, &name).map_err(network_error)?;
+            return Ok(response(answers, "local".into()));
+        }
         let mut last_error = Error::new("dns_upstream", "no upstream configured");
-        for upstream in &self.upstreams {
+        for upstream in self
+            .routes
+            .select(name.split('.').map(str::as_bytes), &self.upstreams)
+        {
             let upstream = *upstream;
             let query_id = query_id(upstream);
             let query = encode_query(query_id, &name, record_number);
             let query_name = name.clone();
             let timeout = self.timeout;
+            let validator = self.validator.clone();
             let result = tokio::task::spawn_blocking(move || {
+                if let Some(validator) = validator {
+                    let packet = crate::lan::dns_forward::DnsForwarder::validated_query(
+                        &validator, upstream, &query, timeout,
+                    )?;
+                    return decode_response(&packet, query_id, record_number, &query_name)
+                        .map_err(network_error);
+                }
                 exchange(
                     &upstream,
                     query_id,
@@ -73,17 +108,7 @@ impl DnsResolver {
             .map_err(|_| Error::new("dns_worker", "DNS worker failed").with_kind("worker_error"))?;
             match result {
                 Ok(answers) => {
-                    return Ok(DnsResponse {
-                        name,
-                        record_type: record_type.into(),
-                        answers,
-                        upstream: upstream.to_string(),
-                        elapsed_ms: started.elapsed().as_millis() as u64,
-                        captured_at: captured_at(),
-                        source_revision: SOURCE_REVISION.into(),
-                        outcome: "noerror",
-                        error: None,
-                    });
+                    return Ok(response(answers, upstream.to_string()));
                 }
                 Err(error) => {
                     tracing::warn!(upstream = %upstream, error = %error, "DNS upstream failed");
@@ -476,6 +501,35 @@ pub fn record_type_is_supported(record_type: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preflight_dnssec_anchor() {
+        let mut config = Config::parse(
+            r#"version = 1
+[management]
+listen = "127.0.0.1:8080"
+token = "0123456789abcdef0123456789abcdef"
+[dns]
+upstreams = ["192.0.2.1:53"]
+"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("anchor.key");
+        config.dns.dnssec_trust_anchor = Some(path.clone());
+        assert!(DnsResolver::new(&config).is_err());
+        for text in ["", "; DNSKEY", ". IN DNSKEY 257 3 13 secret!value"] {
+            std::fs::write(&path, text).unwrap();
+            let err = DnsResolver::new(&config).err().unwrap();
+            assert!(!format!("{err:?}").contains("secret"));
+        }
+        std::fs::write(
+            &path,
+            "example. IN DNSKEY 257 3 15 11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n",
+        )
+        .unwrap();
+        assert!(DnsResolver::new(&config).unwrap().validator.is_some());
+    }
 
     fn response_packet(id: u16, name: &[u8], record_number: u16) -> Vec<u8> {
         let mut packet = vec![0, 0, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0];

@@ -1,0 +1,1039 @@
+//! Weighted IPv4 defaults. Like WanSession, requires serialized network writers.
+use super::*;
+use crate::{Config, config::WanMode};
+use std::fs;
+
+#[path = "wan/preference.rs"]
+mod preference;
+
+// Static plans are restricted to /1../31. A projected PPP /32 has no gateway.
+fn weighted_plan(wan: &crate::config::WanConfig) -> Result<WanPlan, Error> {
+    if wan.mode == WanMode::Static {
+        return wan.plan();
+    }
+    let address = wan.weighted_address()?;
+    if !(1..224).contains(&address.octets()[0]) || address.is_loopback() {
+        return Err(error("invalid PPP local IPv4"));
+    }
+    Ok(WanPlan {
+        interface: wan.interface.clone(),
+        address,
+        prefix_len: 32,
+        gateway: Ipv4Addr::UNSPECIFIED,
+    })
+}
+
+fn gateway(p: &WanPlan) -> Option<Ipv4Addr> {
+    (p.prefix_len != 32).then_some(p.gateway)
+}
+
+fn on_link_host(plan: &WanPlan, target: std::net::IpAddr) -> Option<Ipv4Addr> {
+    let std::net::IpAddr::V4(ip) = target else {
+        return None;
+    };
+    let host = u32::MAX.checked_shr(plan.prefix_len.into()).unwrap_or(0);
+    let addr = u32::from(ip);
+    if ip == plan.address
+        || (addr ^ u32::from(plan.address)) & !host != 0
+        || (plan.prefix_len < 31 && matches!(addr & host, n if n == 0 || n == host))
+    {
+        return None;
+    }
+    Some(ip)
+}
+
+fn lease_targets<'a>(
+    config: &'a Config,
+    plan: &'a WanPlan,
+    leased: &[String],
+) -> impl Iterator<Item = Ipv4Addr> + 'a {
+    let renew = config
+        .uplinks
+        .iter()
+        .find(|u| u.wan.interface == plan.interface && leased.contains(&plan.interface))
+        .and_then(|u| u.wan.dhcp_server)
+        .and_then(|ip| on_link_host(plan, ip.into()));
+    renew.into_iter().chain(
+        config
+            .dns
+            .learned_devices
+            .iter()
+            .filter(|(_, dev)| dev == &plan.interface)
+            .filter_map(|&(server, _)| on_link_host(plan, server.ip())),
+    )
+}
+
+pub(crate) fn validate(config: &Config) -> Result<(), Error> {
+    if config.lan.masquerade == Some(false) || config.lan.nat_backend.as_deref() == Some("none") {
+        return Err(Error::new(
+            "config_wan",
+            "weighted uplinks require eBPF NAT",
+        ));
+    }
+    let mut plans: Vec<WanPlan> = Vec::new();
+    if config.uplinks.is_empty() {
+        return Err(Error::new(
+            "config_wan",
+            "weighted mode needs at least one uplink",
+        ));
+    }
+    for u in &config.uplinks {
+        if !matches!(u.weight, Some(1..=256))
+            || (u.wan.mode == WanMode::Pppoe && u.wan.peer.is_none())
+            || u.wan.ipv6
+        {
+            return Err(Error::new(
+                "config_wan",
+                "weighted uplinks require weight 1..256 and static, DHCP or managed PPPoE IPv4",
+            ));
+        }
+        // Lease projection reruns validation with the assigned subnet.
+        if u.wan.mode == WanMode::Dhcp
+            || (u.wan.mode == WanMode::Pppoe && u.wan.ppp_address.is_none())
+        {
+            continue;
+        }
+        let p = weighted_plan(&u.wan)?;
+        config.check_wan_subnet(p.address, p.prefix_len)?;
+        if let Some(probe) = &u.probe
+            && p.prefix_len != 32
+        {
+            let target = u32::from(*probe.tcp.ip());
+            let local = u32::from(p.address);
+            let host = u32::MAX >> p.prefix_len;
+            if target == local
+                || (target ^ local) & !host != 0
+                || (p.prefix_len < 31 && (target & host == 0 || target & host == host))
+            {
+                return Err(Error::new(
+                    "config_wan",
+                    "weighted probe requires a remote host on the WAN subnet",
+                ));
+            }
+        }
+        for q in &plans {
+            if (u32::from(p.address) ^ u32::from(q.address)).leading_zeros()
+                < u32::from(p.prefix_len.min(q.prefix_len))
+            {
+                continue;
+            }
+            if p.prefix_len != q.prefix_len || p.address == q.address || p.gateway != q.gateway {
+                return Err(Error::new("config_wan", "weighted WAN subnets overlap"));
+            }
+        }
+        plans.push(p);
+    }
+    // A device-bound probe can reach a shared gateway, but must not test
+    // an address that belongs to this router. Check all plans, in either order.
+    let lan_address = config
+        .lan
+        .address
+        .as_deref()
+        .and_then(|address| address.split_once('/'))
+        .and_then(|(ip, _)| ip.parse::<Ipv4Addr>().ok());
+    for probe in config.uplinks.iter().filter_map(|u| u.probe) {
+        let target = *probe.tcp.ip();
+        let ip = std::net::IpAddr::V4(target);
+        if plans.iter().any(|p| p.address == target)
+            || lan_address == Some(target)
+            || config.management.listen.ip().to_canonical() == ip
+            || config
+                .lan
+                .dns_listen
+                .is_some_and(|listen| listen.ip().to_canonical() == ip)
+        {
+            return Err(Error::new(
+                "config_wan",
+                "weighted probe target matches a configured local address",
+            ));
+        }
+    }
+    Ok(())
+}
+
+const HASH: &str = "/proc/sys/net/ipv4/fib_multipath_hash_policy";
+fn policy() -> Result<String, Error> {
+    fs::read_to_string(HASH)
+        .map(|s| s.trim().to_owned())
+        .map_err(|e| error(format!("read {HASH}: {e}")))
+}
+fn set_policy(value: &str) -> Result<(), Error> {
+    fs::write(HASH, value).map_err(|e| error(format!("write {HASH}: {e}")))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HostRoute {
+    target: String,
+    devices: Vec<String>,
+}
+impl HostRoute {
+    fn spec(&self) -> String {
+        let mut spec = format!("{}/32 table main proto static metric {METRIC}", self.target);
+        for dev in &self.devices {
+            spec.push_str(&format!(" nexthop dev {dev}"));
+        }
+        spec
+    }
+    fn matches(&self, route: &Route) -> bool {
+        route.dst == self.target
+            && route.protocol.as_deref() == Some("static")
+            && route.metric == Some(METRIC)
+            && route.dev.is_none()
+            && route.gateway.is_none()
+            && matches!(route.kind.as_deref(), None | Some("unicast"))
+            && route.nhid.is_none()
+            && route.via.is_none()
+            && route
+                .nexthops
+                .as_ref()
+                .and_then(|v| v.as_array())
+                .is_some_and(|hops| {
+                    hops.len() == self.devices.len()
+                        && hops.iter().zip(&self.devices).all(|(hop, dev)| {
+                            hop["dev"] == *dev
+                                && hop["weight"] == 1
+                                && hop.get("gateway").is_none()
+                                && hop.get("via").is_none()
+                                && hop.get("nhid").is_none()
+                        })
+                })
+    }
+}
+
+#[must_use]
+#[derive(Debug)]
+pub struct Active {
+    preferences: preference::Preferences,
+    probe_routes: Vec<HostRoute>,
+    leased_interfaces: Vec<String>,
+    links: Vec<(WanSession, u16)>,
+    owned: Vec<usize>,
+    restore: Option<String>,
+}
+
+impl Active {
+    pub fn prepare(config: &Config) -> Result<Self, Error> {
+        Self::prepare_with_leased(config, &[])
+    }
+
+    /// Projected DHCP addresses remain owned by the lease client.
+    pub fn prepare_with_leased(
+        config: &Config,
+        leased_interfaces: &[String],
+    ) -> Result<Self, Error> {
+        let slots: Vec<_> = (0..config.uplinks.len()).collect();
+        Self::prepare_projected(config, leased_interfaces, &slots)
+    }
+
+    /// Keep policy resources indexed by desired configuration, not lease arrival order.
+    pub fn prepare_projected(
+        config: &Config,
+        leased_interfaces: &[String],
+        slots: &[usize],
+    ) -> Result<Self, Error> {
+        config.validate()?;
+        validate(config)?;
+        let mut links = Vec::new();
+        for u in &config.uplinks {
+            let plan = weighted_plan(&u.wan)?;
+            let index = plan.link(&mut Linux)?.ifindex;
+            links.push((
+                WanSession {
+                    plan,
+                    index,
+                    added_address: false,
+                    added_route: false,
+                },
+                u.weight.unwrap(),
+            ));
+        }
+        let mut a = Self {
+            preferences: preference::Preferences::new(config, slots)?,
+            probe_routes: Vec::new(),
+            leased_interfaces: leased_interfaces.to_vec(),
+            links,
+            owned: Vec::new(),
+            restore: None,
+        };
+        if !a.routes()?.is_empty() {
+            return Err(error("existing main IPv4 default"));
+        }
+        if let Err(e) = a.install_probe_routes(config) {
+            if let Err(rollback) = a.cleanup() {
+                return Err(error(format!("{e}; rollback: {rollback}")));
+            }
+            return Err(e);
+        }
+        Ok(a)
+    }
+
+    // Strict reverse-path validation needs every shared link represented
+    // even while its default is withdrawn. Never replace a foreign host route.
+    fn desired_hosts(&self, config: &Config) -> Result<Vec<HostRoute>, Error> {
+        let mut pending = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for (u, (session, _)) in config.uplinks.iter().zip(&self.links) {
+            let plan = &session.plan;
+            if plan.prefix_len == 32 {
+                continue;
+            }
+            let peers: Vec<_> = self
+                .links
+                .iter()
+                .filter(|(s, _)| s.plan.gateway == plan.gateway)
+                .collect();
+            if peers.len() < 2 {
+                continue;
+            }
+            let dns = u
+                .dns_upstreams
+                .iter()
+                .flatten()
+                .filter(|_| config.lan.dns_upstreams.is_empty())
+                .filter_map(|&server| on_link_host(plan, server.ip()));
+            let leased = lease_targets(config, plan, &self.leased_interfaces);
+            for target in u
+                .probe
+                .map(|probe| *probe.tcp.ip())
+                .into_iter()
+                .chain(dns)
+                .chain(leased)
+            {
+                if !seen.insert(target) {
+                    continue;
+                }
+                if peers.iter().any(|(s, _)| s.plan.address == target) {
+                    return Err(error("shared WAN resolver matches local address"));
+                }
+
+                let mut devices = Vec::new();
+                for (s, _) in &peers {
+                    s.checked_link(&mut Linux)?;
+                    devices.push(s.plan.interface.clone());
+                }
+                pending.push(HostRoute {
+                    target: target.to_string(),
+                    devices,
+                });
+            }
+        }
+        Ok(pending)
+    }
+
+    fn install_probe_routes(&mut self, config: &Config) -> Result<(), Error> {
+        let pending = self.desired_hosts(config)?;
+        for route in &pending {
+            let host = format!("{}/32", route.target);
+            if !Linux
+                .run(&["-4", "route", "show", "table", "main", "exact", &host])?
+                .is_empty()
+            {
+                return Err(error(format!("existing probe route for {host}")));
+            }
+        }
+        // Removing the last IPv4 address can flush unrelated device routes.
+        // Finish conflict checks before installing even the first address.
+        self.addresses()?;
+        for spec in pending {
+            Self::change_probe("add", &spec.spec())?;
+            self.probe_routes.push(spec);
+        }
+        Ok(())
+    }
+
+    /// DNS-only. `dns_applied_cleanup` means committed; keep serving and retry
+    /// stale route removal on the next reload or shutdown. Other errors reject.
+    pub fn reload_dns(
+        &mut self,
+        next: &Config,
+        apply: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let desired = self.desired_hosts(next)?;
+        if desired.is_empty() && self.probe_routes.is_empty() {
+            return apply();
+        }
+        Self::switch_hosts(
+            &mut self.probe_routes,
+            &desired,
+            Self::read_hosts,
+            Self::change_probe,
+            apply,
+        )
+    }
+
+    fn switch_hosts(
+        owned: &mut Vec<HostRoute>,
+        desired: &[HostRoute],
+        mut read: impl FnMut() -> Result<Vec<Route>, Error>,
+        mut change: impl FnMut(&str, &str) -> Result<(), Error>,
+        apply: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let routes = read()?;
+        let mut missing = Vec::new();
+        for host in desired {
+            let mut present = false;
+            for route in routes.iter().filter(|r| r.dst == host.target) {
+                if !owned.contains(host) || !host.matches(route) || present {
+                    return Err(error(format!(
+                        "existing probe route for {}/32",
+                        host.target
+                    )));
+                }
+                present = true;
+            }
+            if !present {
+                missing.push(host);
+            }
+        }
+        let mut added = Vec::new();
+        let result = missing
+            .into_iter()
+            .try_for_each(|host| {
+                change("add", &host.spec())?;
+                added.push(host.clone());
+                Ok(())
+            })
+            .and_then(|()| apply());
+        if let Err(e) = result {
+            // Re-read before rollback: even a failed callback may have changed routes.
+            if let Err(rollback) = Self::prune(&mut added, &[], read, change) {
+                for host in added {
+                    if !owned.contains(&host) {
+                        owned.push(host);
+                    }
+                }
+                return Err(error(format!("{e}; rollback: {rollback}")));
+            }
+            return Err(e);
+        }
+        for host in added {
+            if !owned.contains(&host) {
+                owned.push(host);
+            }
+        }
+        Self::prune(owned, desired, read, change).map_err(|e| e.with_kind("dns_applied_cleanup"))
+    }
+
+    fn prune(
+        owned: &mut Vec<HostRoute>,
+        desired: &[HostRoute],
+        read: impl FnOnce() -> Result<Vec<Route>, Error>,
+        mut change: impl FnMut(&str, &str) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if owned.iter().all(|h| desired.contains(h)) {
+            return Ok(());
+        }
+        let routes = read()?;
+        let mut result = Ok(());
+        owned.retain(|host| {
+            if desired.contains(host) {
+                return true;
+            }
+            if routes.iter().any(|r| host.matches(r))
+                && let Err(e) = change("del", &host.spec())
+            {
+                result = Err(e);
+                return true;
+            }
+            false
+        });
+        result
+    }
+
+    fn read_hosts() -> Result<Vec<Route>, Error> {
+        let bytes = Linux.run(&["-j", "-4", "route", "show", "table", "main"])?;
+        let routes: Vec<Route> =
+            serde_json::from_slice(&bytes).map_err(|_| error("invalid WAN host route readback"))?;
+        Ok(routes)
+    }
+
+    fn maintain_hosts(&self) -> Result<(), Error> {
+        if self.probe_routes.is_empty() {
+            return Ok(());
+        }
+        let routes = Self::read_hosts()?;
+        for host in &self.probe_routes {
+            // Never replace a foreign route, even with a different metric.
+            if !routes.iter().any(|r| r.dst == host.target) {
+                Self::change_probe("add", &host.spec())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn change_probe(op: &str, spec: &str) -> Result<(), Error> {
+        let mut args = vec!["-4", "route", op];
+        args.extend(spec.split_ascii_whitespace());
+        Linux.run(&args)?;
+        Ok(())
+    }
+
+    fn addresses(&mut self) -> Result<Vec<bool>, Error> {
+        let mut available = vec![true; self.links.len()];
+        for ((s, _), present) in self.links.iter_mut().zip(&mut available) {
+            let link = match s.checked_link(&mut Linux) {
+                Ok(link) => link,
+                Err(_) if s.plan.prefix_len == 32 => {
+                    // A PPP device can disappear ahead of the session monitor.
+                    *present = false;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if !link.flags.iter().any(|f| f == "UP") && s.plan.prefix_len != 32 {
+                return Err(error("weighted WAN interface down"));
+            }
+            if s.plan.prefix_len == 32 {
+                let mut ips = link.addr_info.iter().filter(|a| a.family != "inet6");
+                *present = link.flags.iter().any(|f| f == "UP")
+                    && link.flags.iter().any(|f| f == "POINTOPOINT")
+                    && ips.next().is_some_and(|a| {
+                        a.family == "inet"
+                            && a.local == s.plan.address.to_string()
+                            && a.prefixlen == 32
+                    })
+                    && ips.next().is_none();
+                continue;
+            }
+            let leased = self.leased_interfaces.contains(&s.plan.interface);
+            if leased {
+                // Lease withdrawal or replacement can race generation teardown.
+                *present = matches!(s.plan.addressed_as(&link, true), Ok(true));
+                continue;
+            }
+            if !s.plan.addressed(&link)? {
+                s.added_address = false;
+                s.plan.address_change(&mut Linux, "add")?;
+                s.added_address = true;
+                if !s.plan.addressed(&s.checked_link(&mut Linux)?)? {
+                    return Err(error("weighted WAN address missing"));
+                }
+            }
+        }
+        Ok(available)
+    }
+
+    pub fn selected(&self) -> &[usize] {
+        &self.owned
+    }
+
+    fn routes(&self) -> Result<Vec<Route>, Error> {
+        self.links[0].0.plan.routes(&mut Linux)
+    }
+    fn matches(&self, r: &Route) -> bool {
+        r.dst == "default"
+            && matches!(r.kind.as_deref(), None | Some("unicast"))
+            && r.nhid.is_none()
+            && r.via.is_none()
+            && !self.owned.is_empty()
+            && r.protocol.as_deref() == Some("static")
+            && r.metric == Some(METRIC)
+            && self.matches_hops(r)
+    }
+    fn matches_hops(&self, r: &Route) -> bool {
+        if let [i] = self.owned.as_slice()
+            && r.nexthops.is_none()
+        {
+            let p = &self.links[*i].0.plan;
+            return r.dev.as_ref() == Some(&p.interface) && r.gateway == gateway(p);
+        }
+        r.gateway.is_none()
+            && r.dev.is_none()
+            && r.nexthops
+                .as_ref()
+                .and_then(|v| v.as_array())
+                .is_some_and(|hops| {
+                    hops.len() == self.owned.len()
+                        && hops.iter().zip(&self.owned).all(|(h, &i)| {
+                            let (s, w) = &self.links[i];
+                            h["dev"] == s.plan.interface
+                                && match gateway(&s.plan) {
+                                    Some(ip) => h["gateway"] == ip.to_string(),
+                                    None => h.get("gateway").is_none(),
+                                }
+                                && h.get("via").is_none()
+                                && h.get("nhid").is_none()
+                                && h["weight"] == *w
+                        })
+                })
+    }
+
+    fn change(&self, op: &str, selected: &[usize]) -> Result<(), Error> {
+        let mut args = format!("-4 route {op} default table main proto static metric {METRIC}");
+        for &i in selected {
+            let (s, w) = &self.links[i];
+            s.checked_link(&mut Linux)?;
+            if selected.len() > 1 {
+                args.push_str(" nexthop");
+            }
+            if let Some(ip) = gateway(&s.plan) {
+                args.push_str(&format!(" via {ip}"));
+            }
+            args.push_str(&format!(" dev {}", s.plan.interface));
+            if selected.len() > 1 {
+                args.push_str(&format!(" weight {w}"));
+            }
+        }
+        Linux.run(&args.split_ascii_whitespace().collect::<Vec<_>>())?;
+        Ok(())
+    }
+
+    pub fn reconcile(&mut self) -> Result<(), Error> {
+        self.reconcile_enabled(&vec![true; self.links.len()])
+    }
+    pub fn reconcile_enabled(&mut self, enabled: &[bool]) -> Result<(), Error> {
+        if enabled.len() != self.links.len() {
+            return Err(error("weighted uplink count mismatch"));
+        }
+        let routes = self.routes()?;
+        if !routes.iter().any(|r| self.matches(r)) {
+            self.owned.clear();
+        }
+        if !routes.is_empty() && (self.owned.is_empty() || routes.len() != 1) {
+            return Err(error("conflicting main IPv4 default"));
+        }
+        let available = self.addresses()?;
+        self.maintain_hosts()?;
+        let selected: Vec<_> = enabled
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &on)| (on && available[i]).then_some(i))
+            .collect();
+        if selected.is_empty() {
+            self.preferences.reconcile(&selected)?;
+            if !self.owned.is_empty() {
+                self.change("del", &self.owned)?;
+                self.owned.clear();
+            }
+            if !self.routes()?.is_empty() {
+                return Err(error("weighted default withdrawal mismatch"));
+            }
+            return Ok(());
+        }
+        let old = policy()?;
+        if old != "1" {
+            if self.restore.is_some() {
+                return Err(error("multipath hash policy changed externally"));
+            }
+            set_policy("1")?;
+            self.restore = Some(old);
+            if policy()? != "1" {
+                return Err(error("multipath hash readback mismatch"));
+            }
+        }
+        if self.owned != selected {
+            self.change(
+                if self.owned.is_empty() {
+                    "add"
+                } else {
+                    "replace"
+                },
+                &selected,
+            )?;
+            self.owned = selected;
+        }
+        if !matches!(self.routes()?.as_slice(),[r] if self.matches(r)) {
+            return Err(error("weighted default readback mismatch"));
+        }
+        self.preferences.reconcile(&self.owned)
+    }
+
+    pub fn remove_route(&mut self) -> Result<(), Error> {
+        let preference_cleanup = self.preferences.cleanup();
+        if !self.owned.is_empty() {
+            if self.routes()?.iter().any(|r| self.matches(r)) {
+                self.change("del", &self.owned)?;
+            }
+            self.owned.clear();
+        }
+        if let Some(old) = &self.restore {
+            if policy()? == "1" {
+                set_policy(old)?;
+            }
+            self.restore = None;
+        }
+        preference_cleanup
+    }
+
+    pub fn cleanup(&mut self) -> Result<(), Error> {
+        self.remove_route()?;
+        let mut result = Self::prune(
+            &mut self.probe_routes,
+            &[],
+            Self::read_hosts,
+            Self::change_probe,
+        );
+        for (s, _) in self.links.iter_mut().rev() {
+            result = result.and(s.stop());
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host(n: u8) -> HostRoute {
+        HostRoute {
+            target: format!("192.0.2.{n}"),
+            devices: vec!["wan0".into(), "wan1".into()],
+        }
+    }
+    fn snapshot() -> Result<Vec<Route>, Error> {
+        Ok([1,53].map(|n|serde_json::from_value(serde_json::json!({"dst":host(n).target,"protocol":"static","metric":METRIC,"nexthops":[{"dev":"wan0","weight":1},{"dev":"wan1","weight":1}]})).unwrap()).into())
+    }
+    #[test]
+    fn dns_switch_preserves_shared_target() {
+        let mut owned = vec![host(1), host(53), host(55)];
+        let events = std::cell::RefCell::new(Vec::new());
+        Active::switch_hosts(
+            &mut owned,
+            &[host(1), host(54)],
+            snapshot,
+            |op, spec| {
+                events.borrow_mut().push(format!("{op} {spec}"));
+                Ok(())
+            },
+            || {
+                events.borrow_mut().push("apply".into());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(owned, [host(1), host(54)]);
+        assert_eq!(
+            events.into_inner(),
+            [
+                format!("add {}", host(54).spec()),
+                "apply".into(),
+                format!("del {}", host(53).spec())
+            ]
+        );
+    }
+    #[test]
+    fn dns_switch_tracks_errors_and_refuses_unowned_exact_route() {
+        let mut owned = vec![host(1)];
+        assert!(
+            Active::switch_hosts(
+                &mut owned,
+                &[host(53)],
+                snapshot,
+                |_, _| panic!(),
+                || panic!()
+            )
+            .is_err()
+        );
+        assert!(
+            Active::switch_hosts(
+                &mut owned,
+                &[host(54)],
+                snapshot,
+                |op, _| {
+                    assert_eq!(op, "add");
+                    Ok(())
+                },
+                || Err(error("apply"))
+            )
+            .is_err()
+        );
+        assert_eq!(owned, [host(1)]);
+    }
+    #[test]
+    fn dns_partial_add_rollback_and_post_commit_failure() {
+        let mut owned = vec![host(1)];
+        let mut first = true;
+        let mut ops = Vec::new();
+        let err = Active::switch_hosts(
+            &mut owned,
+            &[host(53), host(54)],
+            || {
+                let mut routes = snapshot()?;
+                if first {
+                    routes.pop();
+                    first = false;
+                }
+                Ok(routes)
+            },
+            |op, spec| {
+                ops.push(op.to_owned());
+                if spec == host(54).spec() {
+                    return Err(error("add"));
+                }
+                Ok(())
+            },
+            || panic!(),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), None);
+        assert_eq!(ops, ["add", "add", "del"]);
+        assert_eq!(owned, [host(1)]);
+        let err = Active::switch_hosts(
+            &mut owned,
+            &[],
+            snapshot,
+            |op, _| {
+                assert_eq!(op, "del");
+                Err(error("delete"))
+            },
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), Some("dns_applied_cleanup"));
+        assert_eq!(owned, [host(1)]);
+    }
+    #[test]
+    fn host_cleanup_requires_exact_multipath_identity() {
+        let host = HostRoute {
+            target: "192.0.2.53".into(),
+            devices: vec!["wan0".into(), "wan1".into()],
+        };
+        let route = serde_json::json!({"dst":"192.0.2.53","protocol":"static","metric":METRIC,
+            "nexthops":[{"dev":"wan0","weight":1},{"dev":"wan1","weight":1}]});
+        let matches = |v| host.matches(&serde_json::from_value(v).unwrap());
+        assert!(matches(route.clone()));
+        for (path, value) in [
+            ("/metric", serde_json::json!(55)),
+            ("/nexthops/0/dev", serde_json::json!("other")),
+            ("/nexthops/1/weight", serde_json::json!(2)),
+            ("/protocol", serde_json::json!("boot")),
+        ] {
+            let mut foreign = route.clone();
+            *foreign.pointer_mut(path).unwrap() = value;
+            assert!(!matches(foreign));
+        }
+    }
+
+    const CONFIG: &str = r#"version=1
+[management]
+listen="127.0.0.1:8080"
+token="01234567890123456789012345678901"
+[dns]
+upstreams=["192.0.2.1:53"]
+[[uplinks]]
+id="a"
+priority=1
+weight=1
+wan={interface="wan0",address="192.0.2.2/24",gateway="192.0.2.1"}
+[[uplinks]]
+id="b"
+priority=2
+weight=256
+wan={interface="wan1",address="198.51.100.2/24",gateway="198.51.100.1"}
+"#;
+    #[test]
+    fn resolver_route_only_for_remote_on_link_hosts() {
+        let config = Config::parse(CONFIG).unwrap();
+        let plan = weighted_plan(&config.uplinks[0].wan).unwrap();
+        let resolve =
+            |s: &str| on_link_host(&plan, s.parse::<std::net::SocketAddr>().unwrap().ip());
+        assert_eq!(
+            resolve("192.0.2.53:5353"),
+            Some(Ipv4Addr::new(192, 0, 2, 53))
+        );
+        for server in [
+            "192.0.2.2:53",
+            "192.0.2.0:53",
+            "192.0.2.255:53",
+            "198.51.100.53:53",
+            "[::1]:53",
+        ] {
+            assert_eq!(resolve(server), None, "{server}");
+        }
+    }
+
+    #[test]
+    fn weighted_shared_subnet() {
+        let shared = CONFIG
+            .replace("198.51.100.2", "192.0.2.3")
+            .replace("198.51.100.1", "192.0.2.1");
+        Config::parse(&shared).unwrap();
+        for text in [
+            shared.replace(".3/24", ".2/24"),
+            shared.replace(".3/24", ".3/25"),
+            shared.replace(".2/24", ".2/25"),
+            shared.replacen(r#"gateway="192.0.2.1""#, r#"gateway="192.0.2.4""#, 1),
+        ] {
+            assert!(Config::parse(&text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn weighted_shared_subnet_probes() {
+        let shared = CONFIG
+            .replace("198.51.100.2", "192.0.2.3")
+            .replace("198.51.100.1", "192.0.2.1");
+        let first = shared.replace(
+            "priority=1",
+            "priority=1\nprobe={tcp='192.0.2.1:80',failures=1}",
+        );
+        let second = |text: &str| {
+            text.replace(
+                "priority=2",
+                "priority=2\nprobe={tcp='192.0.2.1:80',failures=1}",
+            )
+        };
+        for text in [&first, &second(&shared), &second(&first)] {
+            Config::parse(text).unwrap();
+        }
+        for (text, sibling) in [(&first, "192.0.2.3"), (&second(&shared), "192.0.2.2")] {
+            let text = text.replace("192.0.2.1:80", &format!("{sibling}:80"));
+            assert_eq!(
+                Config::parse(&text).unwrap_err().message(),
+                "weighted probe target matches a configured local address",
+            );
+        }
+    }
+
+    #[test]
+    fn weighted_probes_reject_configured_listener_addresses() {
+        let config = CONFIG.replace(
+            "priority=1",
+            "priority=1\nprobe={tcp='192.0.2.1:80',failures=1}",
+        );
+        for listen in ["192.0.2.1:8080", "[::ffff:192.0.2.1]:8080"] {
+            let text = config.replace(
+                "listen=\"127.0.0.1:8080\"",
+                &format!("listen=\"{listen}\"\nallow_remote=true"),
+            );
+            assert_eq!(
+                Config::parse(&text).unwrap_err().message(),
+                "weighted probe target matches a configured local address",
+            );
+        }
+    }
+
+    #[test]
+    fn weighted_shared_lease_targets() {
+        let mut config = Config::parse(
+            &CONFIG
+                .replace("198.51.100.2", "192.0.2.3")
+                .replace("198.51.100.1", "192.0.2.1"),
+        )
+        .unwrap();
+        config.dns.learned_devices = vec![
+            ("192.0.2.53:53".parse().unwrap(), "wan0".into()),
+            ("192.0.2.54:53".parse().unwrap(), "wan1".into()),
+            ("203.0.113.1:53".parse().unwrap(), "wan0".into()),
+        ];
+        let plan = weighted_plan(&config.uplinks[0].wan).unwrap();
+        let server = Ipv4Addr::new(192, 0, 2, 67);
+        config.uplinks[0].wan.dhcp_server = Some(server);
+        assert_eq!(
+            lease_targets(&config, &plan, &["wan0".into(), "wan1".into()]).collect::<Vec<_>>(),
+            [server, Ipv4Addr::new(192, 0, 2, 53)]
+        );
+        assert_eq!(
+            lease_targets(&config, &plan, &[]).collect::<Vec<_>>(),
+            [Ipv4Addr::new(192, 0, 2, 53)]
+        );
+        config.uplinks[0].wan.dhcp_server = Some(Ipv4Addr::new(203, 0, 113, 67));
+        assert_eq!(
+            lease_targets(&config, &plan, &["wan0".into()]).collect::<Vec<_>>(),
+            [Ipv4Addr::new(192, 0, 2, 53)]
+        );
+    }
+
+    #[test]
+    fn weighted_validation() {
+        for (servers, valid) in [
+            ("['192.0.2.3:5353']", true),
+            ("[]", false),
+            ("['192.0.2.3:0']", false),
+        ] {
+            let text = CONFIG.replace(
+                "weight=256",
+                &format!("weight=256\ndns_upstreams={servers}"),
+            );
+            assert_eq!(Config::parse(&text).is_ok(), valid, "{servers}");
+        }
+        let mut config = Config::parse(CONFIG).unwrap();
+        for (target, valid) in [
+            ("198.51.100.1", true),
+            ("192.0.2.1", false),
+            ("198.51.100.2", false),
+            ("198.51.100.0", false),
+            ("198.51.100.255", false),
+        ] {
+            let text = CONFIG.replace(
+                "weight=256",
+                &format!("weight=256\nprobe={{tcp='{target}:80',failures=1}}"),
+            );
+            assert_eq!(Config::parse(&text).is_ok(), valid, "{target}");
+        }
+        config.lan.masquerade = Some(true);
+        config.lan.nat_backend = Some("none".into());
+        assert!(validate(&config).is_err());
+        for (from, to) in [
+            ("weight=256", ""),
+            ("weight=256", "weight=257"),
+            ("weight=1", "weight=0"),
+            ("198.51.100", "192.0.2"),
+            ("interface=", "ipv6=true, interface="),
+            (
+                "weight=256",
+                "weight=1
+probe={tcp='192.0.2.1:80',failures=1}",
+            ),
+        ] {
+            assert!(Config::parse(&CONFIG.replace(from, to)).is_err(), "{to}");
+        }
+    }
+    #[test]
+    fn route_identity_includes_weights_and_metric() {
+        let config = Config::parse(CONFIG).unwrap();
+        let links = config
+            .uplinks
+            .iter()
+            .map(|u| {
+                (
+                    WanSession {
+                        plan: u.wan.plan().unwrap(),
+                        index: 1,
+                        added_address: false,
+                        added_route: false,
+                    },
+                    u.weight.unwrap(),
+                )
+            })
+            .collect();
+        let mut a = Active {
+            preferences: preference::Preferences::new(&config, &[0, 1]).unwrap(),
+            probe_routes: Vec::new(),
+            leased_interfaces: Vec::new(),
+            links,
+            owned: vec![0, 1],
+            restore: None,
+        };
+        let mut r:Route=serde_json::from_value(serde_json::json!({"dst":"default","protocol":"static","metric":4242,"nexthops":[{"gateway":"192.0.2.1","dev":"wan0","weight":1},{"gateway":"198.51.100.1","dev":"wan1","weight":256}]})).unwrap();
+        assert!(a.matches(&r));
+        assert!(a.reconcile_enabled(&[true]).is_err());
+        let flat:Route=serde_json::from_value(serde_json::json!({"dst":"default","protocol":"static","metric":4242,"dev":"wan1","gateway":"198.51.100.1"})).unwrap();
+        let mut flat = flat;
+        assert!(!a.matches(&flat));
+        a.owned = vec![1];
+        assert!(a.matches(&flat));
+        assert!(!a.matches(&r));
+        a.owned.clear();
+        assert!(!a.matches(&flat));
+        a.owned = vec![0, 1];
+        r.metric = None;
+        assert!(!a.matches(&r));
+        r.metric = Some(METRIC);
+        r.nexthops.as_mut().unwrap()[0]["weight"] = 2.into();
+        assert!(!a.matches(&r));
+        a.links[1].0.plan.prefix_len = 32;
+        let hops = r.nexthops.as_mut().unwrap();
+        hops[0]["weight"] = 1.into();
+        assert!(!a.matches(&r));
+        r.nexthops.as_mut().unwrap()[1]
+            .as_object_mut()
+            .unwrap()
+            .remove("gateway");
+        assert!(a.matches(&r));
+        a.owned = vec![1];
+        assert!(!a.matches(&flat));
+        flat.gateway = None;
+        assert!(a.matches(&flat));
+    }
+}

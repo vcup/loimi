@@ -13,13 +13,6 @@ path = "src/main.rs"
 name = "product"
 path = "../../tests/product/backend.rs"
 
-[features]
-# Forwarded, not defaulted: `--features nat-netfilter` builds the gateway with
-# the nftables escape hatch. The default binary has no NAT implementation, which
-# is what lets it run on a machine without `nft` or any netfilter module.
-default = []
-nat-netfilter = ["loimi-core/nat-netfilter"]
-
 [dependencies]
 loimi-core.workspace = true
 axum.workspace = true

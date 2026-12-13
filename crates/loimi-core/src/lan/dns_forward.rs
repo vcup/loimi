@@ -1,10 +1,7 @@
-//! Transparent DNS forwarding.
+//! LAN authoritative DNS, caching and forwarding.
 //!
-//! The forwarder does not rewrite the client's query: the transaction ID, the
-//! question name and the question type are part of the client's contract with its
-//! resolver, and a forwarder that mutates them is indistinguishable from a cache
-//! poisoning surface. Instead every response is validated against the query
-//! before it is returned:
+//! The forwarder preserves the client transaction ID and question. Every
+//! upstream response is checked against its corresponding request:
 //!
 //! * the message must be a response (`QR=1`) with the same transaction ID;
 //! * it must contain exactly one question, matching name, type and class;
@@ -31,26 +28,33 @@
 //! responses") and echoes the client's `CD` bit, whose semantics a transparent
 //! forwarder must not silently change (RFC 4035 §3.2.2).
 //!
-//! `AD` is never *set* here, and for exactly one reason: this slice validates no
-//! signature, so a locally synthesised `AD` would fabricate a security result it
-//! never computed. That reason does **not** apply to an `AD` the upstream set.
-//! RFC 4035 §3.2.3 makes `AD` a claim about the RRsets in the response, and a
-//! forwarder that changes neither the RRsets nor their signatures has no standing
-//! to withdraw that claim. Two properties follow from this and are enforced
-//! below: the two UDP paths — passthrough and truncation — carry the **same** `AD`
-//! the upstream sent, and a truncated answer keeps it too. "The answer is
-//! incomplete" is what `TC=1` says; `AD` says "these RRsets are authentic", and
-//! truncation removes whole records without touching the authenticity of the ones
-//! that remain. Clearing `AD` on truncation would make a validating client believe
-//! its upstream verified nothing — this file used to do that and it was wrong.
+//! Only locally validated data can set AD, and only when the client signals
+//! DO or AD. CD requests bypass validation and never use the cache.
+
+mod cache;
+mod privacy;
+pub(crate) mod routes;
+mod validator;
+pub(crate) use validator::Validator;
+
+pub(crate) fn load_validator(config: &Config) -> Result<Option<Validator>, Error> {
+    config
+        .dns
+        .dnssec_trust_anchor
+        .as_deref()
+        .map(Validator::load)
+        .transpose()
+        .map_err(|err| Error::new("config_dns_anchor", err.to_string()))
+}
+pub(crate) mod zone;
 
 use crate::{Error, config::Config, lan::plan::LanPlan};
 use serde::Serialize;
 use std::{
     io::{Read, Write},
-    net::{IpAddr, SocketAddr, TcpStream, UdpSocket},
+    net::{SocketAddr, TcpStream, UdpSocket},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -85,7 +89,7 @@ const RESPONDER_MAX_UDP_PAYLOAD: usize = 4_096;
 /// One forwarded exchange result.
 #[derive(Debug, Clone)]
 pub struct DnsOutcome {
-    /// `forwarded`, `servfail`, `formerr`, `notimp`, or `badvers`.
+    /// `authoritative`, `cached`, `refused`, `forwarded`, `servfail`, `formerr`, `notimp`, or `badvers`.
     pub outcome: &'static str,
     pub upstream: Option<SocketAddr>,
     pub elapsed_ms: u64,
@@ -111,6 +115,25 @@ pub enum DnsTransport {
 /// drops exactly what this seam refuses, and a client never times out on a query
 /// the server could have answered.
 pub trait DnsHandler: Send + Sync {
+    /// Write an authorized AXFR as framed TCP messages. Otherwise use handle_query.
+    fn transfer(
+        &self,
+        _peer: std::net::IpAddr,
+        _query: &[u8],
+        _out: &mut dyn Write,
+    ) -> std::io::Result<bool> {
+        Ok(false)
+    }
+
+    fn handle_query_from(
+        &self,
+        _peer: std::net::IpAddr,
+        transport: DnsTransport,
+        query: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        self.handle_query(transport, query)
+    }
+
     /// Returns the datagram or TCP-stream payload to send back to the client.
     fn handle_query(&self, transport: DnsTransport, query: &[u8]) -> Result<Vec<u8>, Error>;
 }
@@ -124,6 +147,17 @@ pub trait DnsHandler: Send + Sync {
 /// the two happened for a given frame is on [`DnsOutcome::outcome`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub struct DnsCounters {
+    pub authoritative: u64,
+    pub cache_hits: u64,
+    /// Recursive lookups without a usable answer, including disabled caching.
+    pub cache_misses: u64,
+    pub cache_entries: usize,
+    pub cache_capacity: usize,
+    /// One per resolver tried, including retries. TCP fallback stays one attempt.
+    pub upstream_attempts: u64,
+    /// Attempts ending in transport/validation errors (including timeout) or SERVFAIL.
+    pub upstream_failures: u64,
+    /// Client queries answered with an upstream response, including SERVFAIL.
     pub forwarded: u64,
     pub servfail: u64,
     /// Client frames refused to forward: answered locally with an error rcode, or
@@ -134,14 +168,24 @@ pub struct DnsCounters {
 }
 
 pub struct DnsForwarder {
+    validator: Option<validator::Validator>,
+    routes: routes::Routes,
+    zones: zone::Zones,
+    cache: Mutex<cache::DnsCache>,
     listen: SocketAddr,
     upstreams: Vec<SocketAddr>,
+    learned_devices: Vec<(SocketAddr, String)>,
     timeout: Duration,
     counters: Arc<AtomicCounters>,
 }
 
 #[derive(Default)]
 struct AtomicCounters {
+    authoritative: AtomicU64,
+    cache_hits: AtomicU64,
+    cache_misses: AtomicU64,
+    upstream_attempts: AtomicU64,
+    upstream_failures: AtomicU64,
     forwarded: AtomicU64,
     servfail: AtomicU64,
     rejected: AtomicU64,
@@ -150,8 +194,15 @@ struct AtomicCounters {
 }
 
 impl AtomicCounters {
-    fn snapshot(&self) -> DnsCounters {
+    fn snapshot(&self, (cache_entries, cache_capacity): (usize, usize)) -> DnsCounters {
         DnsCounters {
+            cache_entries,
+            cache_capacity,
+            cache_misses: self.cache_misses.load(Ordering::Relaxed),
+            upstream_attempts: self.upstream_attempts.load(Ordering::Relaxed),
+            upstream_failures: self.upstream_failures.load(Ordering::Relaxed),
+            authoritative: self.authoritative.load(Ordering::Relaxed),
+            cache_hits: self.cache_hits.load(Ordering::Relaxed),
             forwarded: self.forwarded.load(Ordering::Relaxed),
             servfail: self.servfail.load(Ordering::Relaxed),
             rejected: self.rejected.load(Ordering::Relaxed),
@@ -169,15 +220,25 @@ impl DnsForwarder {
         config
             .validate()
             .map_err(|_| Error::new("config_validation", "configuration is invalid"))?;
-        if plan.dns_upstreams().is_empty() {
+        if plan.dns_upstreams().is_empty()
+            && !config.dns.awaiting_lease
+            && config.dns.zones.is_empty()
+            && config.dns.routes.is_empty()
+            && config.dns.lease_domain.is_none()
+        {
             return Err(
                 Error::new("lan_dns", "at least one LAN DNS upstream is required")
                     .with_kind("upstream_missing"),
             );
         }
         Ok(Self {
+            validator: load_validator(config)?,
+            routes: routes::Routes::new(config),
+            zones: zone::Zones::new(&config.dns.zones)?,
+            cache: Mutex::new(cache::DnsCache::new(config.dns.cache_entries)),
             listen: plan.dns_listen(),
             upstreams: plan.dns_upstreams().to_vec(),
+            learned_devices: config.dns.learned_devices.clone(),
             timeout: plan.dns_timeout(),
             counters: Arc::new(AtomicCounters::default()),
         })
@@ -197,37 +258,168 @@ impl DnsForwarder {
     }
 
     pub fn counters(&self) -> DnsCounters {
-        self.counters.snapshot()
+        let cache = self.cache.lock().unwrap_or_else(|err| err.into_inner());
+        self.counters.snapshot(cache.occupancy(Instant::now()))
     }
 
     /// Forwards one query. A frame with no addressable transaction is an `Err`;
     /// every other outcome is a reply for the client, so a malformed-but-locatable
     /// query still receives `FORMERR` or `NOTIMP` rather than silence.
     pub fn forward(&self, transport: DnsTransport, query: &[u8]) -> Result<DnsOutcome, Error> {
+        self.forward_from(None, transport, query)
+    }
+    fn forward_from(
+        &self,
+        peer: Option<std::net::IpAddr>,
+        transport: DnsTransport,
+        query: &[u8],
+    ) -> Result<DnsOutcome, Error> {
         let started = Instant::now();
         let question = match validate_query(query) {
             Ok(question) => question,
             Err(refusal) => return self.refuse(query, refusal, started),
         };
+        let filtered = match privacy::sanitize(query) {
+            Ok(packet) => packet,
+            Err(()) => {
+                return self.refuse(
+                    query,
+                    formerr("invalid DNS sections or EDNS options").with_question(
+                        question.labels,
+                        question.record_type,
+                        question.class,
+                    ),
+                    started,
+                );
+            }
+        };
+        let query = filtered.as_ref();
+        let respond = |outcome, upstream, reply| {
+            Ok(DnsOutcome {
+                outcome,
+                upstream,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                reply: match transport {
+                    DnsTransport::Udp => fit_to_client(query, reply),
+                    DnsTransport::Tcp => reply,
+                },
+            })
+        };
+        // Only the peer-aware TCP path can authorize a transfer. Never recurse.
+        if matches!(question.record_type, 251 | 252) {
+            self.counters.rejected.fetch_add(1, Ordering::Relaxed);
+            let mut reply = Self::local_reply(query, 5, Some(&question), "transfer refused");
+            reply[3] &= !0x80;
+            return respond("refused", None, reply);
+        }
+        if let Some(mut reply) = self.zones.answer_from(peer, query) {
+            if reply[3] & 15 == 5 {
+                self.counters.rejected.fetch_add(1, Ordering::Relaxed);
+                reply[3] &= !0x80;
+                return respond("refused", None, reply);
+            }
+            self.counters.authoritative.fetch_add(1, Ordering::Relaxed);
+            if self.upstreams.is_empty() && self.routes.is_empty() {
+                reply[3] &= !0x80;
+            }
+            return respond("authoritative", None, reply);
+        }
+        let upstreams = self
+            .routes
+            .select(question.labels.iter().map(Vec::as_slice), &self.upstreams);
+        if upstreams.is_empty() {
+            self.counters.rejected.fetch_add(1, Ordering::Relaxed);
+            let mut reply = Self::local_reply(query, 5, Some(&question), "outside zone");
+            reply[3] &= !0x80;
+            return respond("refused", None, reply);
+        }
+        // This cache stores wire responses without proof status or signature expiry.
+        let unchecked = query[3] & 0x10 != 0;
+        let cacheable = self.validator.is_none() && !unchecked;
+        if cacheable
+            && let Some(reply) = self
+                .cache
+                .lock()
+                .ok()
+                .and_then(|mut cache| cache.get(query, started))
+        {
+            self.counters.cache_hits.fetch_add(1, Ordering::Relaxed);
+            return respond("cached", None, reply);
+        }
+        self.counters.cache_misses.fetch_add(1, Ordering::Relaxed);
         let mut last_error: Option<Error> = None;
-        for upstream in &self.upstreams {
-            let upstream = *upstream;
-            match exchange(upstream, query, &question, self.timeout, &self.counters) {
-                Ok(reply) => {
-                    self.counters.forwarded.fetch_add(1, Ordering::Relaxed);
-                    return Ok(DnsOutcome {
-                        outcome: "forwarded",
-                        upstream: Some(upstream),
-                        elapsed_ms: started.elapsed().as_millis() as u64,
-                        // Only UDP has a payload-size contract to honour; a TCP
-                        // answer is bounded by the 16-bit length field (§4.2.2).
-                        reply: match transport {
-                            DnsTransport::Udp => fit_to_client(query, reply),
-                            DnsTransport::Tcp => reply,
-                        },
-                    });
+        let mut answer = None;
+        // Default servers follow WAN priority, even when addresses repeat.
+        // Conditional routes retain their own server order.
+        let mut attempts = Vec::new();
+        if std::ptr::eq(upstreams, self.upstreams.as_slice()) && !self.learned_devices.is_empty() {
+            attempts.extend(
+                self.learned_devices
+                    .iter()
+                    .map(|(addr, dev)| (*addr, Some(dev))),
+            );
+        } else {
+            for &addr in upstreams {
+                let before = attempts.len();
+                for (server, dev) in &self.learned_devices {
+                    if *server == addr {
+                        attempts.push((addr, Some(dev)));
+                    }
+                }
+                if attempts.len() == before {
+                    attempts.push((addr, None));
+                }
+            }
+        }
+        for (upstream, device) in attempts {
+            self.counters
+                .upstream_attempts
+                .fetch_add(1, Ordering::Relaxed);
+            let result = match &self.validator {
+                Some(validator) if !unchecked => Self::checked_exchange(
+                    validator,
+                    upstream,
+                    device.cloned(),
+                    query,
+                    &question,
+                    self.timeout,
+                    Arc::clone(&self.counters),
+                ),
+                _ => exchange(
+                    upstream,
+                    device.map(String::as_str),
+                    query,
+                    &question,
+                    self.timeout,
+                    &self.counters,
+                )
+                .map(|reply| (reply, false)),
+            };
+            match result {
+                Ok((mut reply, secure)) => {
+                    // This server is not authoritative for forwarded data.
+                    reply[2] &= !0x04;
+                    reply[3] = (reply[3] & !0x30) | (query[3] & 0x10);
+                    if secure
+                        && (query[3] & 0x20 != 0 || client_opt(query).is_some_and(|opt| opt.do_bit))
+                    {
+                        reply[3] |= 0x20;
+                    }
+                    // Keep the upstream error (including any EDNS diagnostics) if
+                    // later resolvers are unreachable. Negative answers are final.
+                    let retry = is_servfail(&reply);
+                    answer = Some((upstream, reply));
+                    if !retry {
+                        break;
+                    }
+                    self.counters
+                        .upstream_failures
+                        .fetch_add(1, Ordering::Relaxed);
                 }
                 Err(error) => {
+                    self.counters
+                        .upstream_failures
+                        .fetch_add(1, Ordering::Relaxed);
                     tracing::warn!(%upstream, error = %error, "LAN DNS upstream failed");
                     if error.kind() == Some("timeout") {
                         self.counters.timeout.fetch_add(1, Ordering::Relaxed);
@@ -236,18 +428,81 @@ impl DnsForwarder {
                 }
             }
         }
+        if let Some((upstream, reply)) = answer {
+            self.counters.forwarded.fetch_add(1, Ordering::Relaxed);
+            if cacheable && let Ok(mut cache) = self.cache.lock() {
+                cache.insert(query, &reply, Instant::now());
+            }
+            return respond("forwarded", Some(upstream), reply);
+        }
         self.counters.servfail.fetch_add(1, Ordering::Relaxed);
         let reason = last_error
             .as_ref()
             .map(|error| error.kind().unwrap_or("transport_error"))
             .unwrap_or("no_upstream");
-        let reply = self.local_reply(query, RCODE_SERVFAIL, Some(&question), reason);
+        let reply = Self::local_reply(query, RCODE_SERVFAIL, Some(&question), reason);
         Ok(DnsOutcome {
             outcome: "servfail",
             upstream: None,
             elapsed_ms: started.elapsed().as_millis() as u64,
             reply,
         })
+    }
+
+    /// Management queries share LAN proof checks without consulting LAN zones or caches.
+    pub(crate) fn validated_query(
+        validator: &Validator,
+        upstream: SocketAddr,
+        query: &[u8],
+        timeout: Duration,
+    ) -> Result<Vec<u8>, Error> {
+        let question = validate_query(query).map_err(|err| refused("dns_query", err.message))?;
+        let (mut reply, _) = Self::checked_exchange(
+            validator,
+            upstream,
+            None,
+            query,
+            &question,
+            timeout,
+            Arc::default(),
+        )?;
+        reply[3] &= !0x20;
+        Ok(reply)
+    }
+
+    fn checked_exchange(
+        validator: &validator::Validator,
+        upstream: SocketAddr,
+        device: Option<String>,
+        query: &[u8],
+        question: &Question,
+        timeout: Duration,
+        counters: Arc<AtomicCounters>,
+    ) -> Result<(Vec<u8>, bool), Error> {
+        let deadline = Instant::now() + timeout;
+        let result = validator.validate(query, deadline, move |packet| {
+            let question = validate_query(packet)
+                .map_err(|_| std::io::Error::other("invalid validation query"))?;
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or(std::io::ErrorKind::TimedOut)?;
+            exchange(
+                upstream,
+                device.as_deref(),
+                packet,
+                &question,
+                remaining,
+                &counters,
+            )
+            .map_err(|err| std::io::Error::other(err.to_string()))
+        });
+        if Instant::now() >= deadline {
+            return Err(refused("timeout", "DNSSEC validation timed out"));
+        }
+        let (reply, secure) =
+            result.map_err(|err| Error::new("lan_dns", err.to_string()).with_kind("dnssec"))?;
+        validate_response(&reply, u16::from_be_bytes([query[0], query[1]]), question)?;
+        Ok((reply, secure))
     }
 
     /// Answers a query this forwarder refuses to forward.
@@ -266,7 +521,10 @@ impl DnsForwarder {
         let Some(rcode) = refusal.rcode else {
             return Err(refused("dns_query", refusal.message));
         };
-        let reply = self.local_reply(query, rcode, refusal.question.as_ref(), refusal.message);
+        let mut reply = Self::local_reply(query, rcode, refusal.question.as_ref(), refusal.message);
+        if self.upstreams.is_empty() && self.routes.is_empty() {
+            reply[3] &= !0x80;
+        }
         Ok(DnsOutcome {
             outcome: match rcode {
                 RCODE_FORMERR => "formerr",
@@ -286,11 +544,7 @@ impl DnsForwarder {
     /// (RFC 1035 §4.1.1: set by the originator "and copied into the response"),
     /// its `RD` bit, `RA=1` because this resolver does answer on the client's
     /// behalf, and the requested rcode. `CD` is copied for the reason given in the
-    /// module docs. `AD` is clear — and here clearing it is *correct*, not a
-    /// convenience: this reply is not the upstream's answer at all, it is one this
-    /// forwarder invented because it never got (or never accepted) an answer, so
-    /// there is no upstream security result to preserve. A forwarded answer is a
-    /// different case and keeps the upstream's `AD` (see `fit_to_client`).
+    /// module docs. Locally generated errors carry no authentication claim.
     ///
     /// The question is echoed when it could be read, so the client can match the
     /// reply (it must also match on ID), and an `OPT` is echoed when — and only
@@ -299,13 +553,7 @@ impl DnsForwarder {
     /// A frame too short to hold a header yields an empty `Vec`: the caller
     /// counted it as dropped, and a fabricated transaction ID would be worse than
     /// silence.
-    fn local_reply(
-        &self,
-        query: &[u8],
-        rcode: u8,
-        question: Option<&Question>,
-        _reason: &str,
-    ) -> Vec<u8> {
+    fn local_reply(query: &[u8], rcode: u8, question: Option<&Question>, _reason: &str) -> Vec<u8> {
         if query.len() < HEADER_LEN {
             return Vec::new();
         }
@@ -354,6 +602,27 @@ impl DnsForwarder {
 }
 
 impl DnsHandler for DnsForwarder {
+    fn handle_query_from(
+        &self,
+        peer: std::net::IpAddr,
+        transport: DnsTransport,
+        query: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        Ok(self.forward_from(Some(peer), transport, query)?.reply)
+    }
+    fn transfer(
+        &self,
+        peer: std::net::IpAddr,
+        query: &[u8],
+        out: &mut dyn Write,
+    ) -> std::io::Result<bool> {
+        if self.zones.transfer(peer, query, out)? {
+            self.counters.authoritative.fetch_add(1, Ordering::Relaxed);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn handle_query(&self, transport: DnsTransport, query: &[u8]) -> Result<Vec<u8>, Error> {
         Ok(self.forward(transport, query)?.reply)
     }
@@ -387,6 +656,7 @@ struct ClientOpt {
     advertised_size: u16,
     /// The EDNS version the request asks for; this slice implements only 0.
     version: u8,
+    extended_rcode: u8,
     /// How many `OPT` records the message carries; more than one is a FORMERR
     /// (RFC 6891 §6.1.1).
     count: u32,
@@ -487,6 +757,7 @@ fn client_opt(packet: &[u8]) -> Option<ClientOpt> {
                 do_bit: found.map_or(ttl & 0x8000 != 0, |opt| opt.do_bit),
                 advertised_size: found.map_or(class, |opt| opt.advertised_size),
                 version: found.map_or((ttl >> 16) as u8, |opt| opt.version),
+                extended_rcode: (ttl >> 24) as u8,
                 count,
             });
         }
@@ -560,14 +831,7 @@ fn client_payload_limit(query: &[u8]) -> usize {
 /// RFC 6891 §7 requires the truncated minimal response of an EDNS client to carry
 /// its `OPT`.
 ///
-/// `AD` and `CD` are **copied from the upstream response untouched**, on the
-/// truncated path exactly as on the passthrough path (see the module docs). The one
-/// bit this function sets is `TC`, and the one thing it rewrites is the section
-/// counts — both are statements about *this* message's completeness, which is the
-/// only question a forwarder is entitled to answer. A truncated reply is still the
-/// upstream's answer for the RRsets it kept: `TC=1` already tells the client the
-/// answer is partial, so clearing `AD` would add a second, false signal ("nobody
-/// verified this") to the true one.
+/// Truncation preserves the AD and CD flags chosen by the resolver.
 fn fit_to_client(query: &[u8], response: Vec<u8>) -> Vec<u8> {
     if query.len() < HEADER_LEN || response.len() < HEADER_LEN {
         return response;
@@ -606,8 +870,6 @@ fn fit_to_client(query: &[u8], response: Vec<u8>) -> Vec<u8> {
     reply.extend_from_slice(&response[..2]);
     let mut flags = u16::from_be_bytes([response[2], response[3]]);
     flags |= 0x0200; // TC=1: this answer is incomplete; retry over TCP.
-    // `AD` and `CD` are *not* touched: they describe the upstream's answer and
-    // this client's request respectively, and neither changed here.
     reply.extend_from_slice(&flags.to_be_bytes());
     reply.extend_from_slice(&[0; 8]); // counts are filled in below
     write_name(&mut reply, &question.labels);
@@ -879,41 +1141,54 @@ fn validate_response(response: &[u8], xid: u16, question: &Question) -> Result<(
     Ok(())
 }
 
+fn is_servfail(reply: &[u8]) -> bool {
+    reply[3] & 0x0f == RCODE_SERVFAIL && client_opt(reply).is_none_or(|opt| opt.extended_rcode == 0)
+}
+
 fn exchange(
     upstream: SocketAddr,
+    device: Option<&str>,
     query: &[u8],
     question: &Question,
     timeout: Duration,
     counters: &AtomicCounters,
 ) -> Result<Vec<u8>, Error> {
+    let deadline = Instant::now() + timeout;
     let xid = u16::from_be_bytes([query[0], query[1]]);
-    let udp = udp_exchange(upstream, query, timeout)?;
-    match udp {
-        Some(response) => {
-            validate_response(&response, xid, question)?;
-            Ok(response)
+    // Large TCP client queries can exceed even the maximum UDP datagram.
+    if query.len() <= RESPONDER_MAX_UDP_PAYLOAD {
+        let response = udp_exchange(upstream, device, query, timeout)?;
+        validate_response(&response, xid, question)?;
+        if response[2] & 0x02 == 0 {
+            return Ok(response);
         }
-        None => {
-            counters.tcp_fallback.fetch_add(1, Ordering::Relaxed);
-            let response = tcp_exchange(upstream, query, timeout)?;
-            validate_response(&response, xid, question)?;
-            Ok(response)
-        }
+        counters.tcp_fallback.fetch_add(1, Ordering::Relaxed);
     }
+    let response = tcp_exchange(upstream, device, query, deadline)?;
+    validate_response(&response, xid, question)?;
+    if response[2] & 0x02 != 0 {
+        return Err(refused("dns_response", "DNS TCP response is truncated"));
+    }
+    Ok(response)
 }
 
-/// Returns `Ok(None)` when the upstream set `TC=1`, which requires TCP retry.
 fn udp_exchange(
     upstream: SocketAddr,
+    device: Option<&str>,
     query: &[u8],
     timeout: Duration,
-) -> Result<Option<Vec<u8>>, Error> {
+) -> Result<Vec<u8>, Error> {
     let bind = if upstream.is_ipv4() {
         "0.0.0.0:0"
     } else {
         "[::]:0"
     };
     let socket = UdpSocket::bind(bind).map_err(transport)?;
+    if let Some(device) = device {
+        socket2::SockRef::from(&socket)
+            .bind_device(Some(device.as_bytes()))
+            .map_err(transport)?;
+    }
     socket.set_read_timeout(Some(timeout)).map_err(transport)?;
     socket.set_write_timeout(Some(timeout)).map_err(transport)?;
     socket.connect(upstream).map_err(transport)?;
@@ -933,19 +1208,7 @@ fn udp_exchange(
         Err(error) => return Err(transport_kind(error, "transport_error")),
     };
     datagram.truncate(size);
-    let xid = u16::from_be_bytes([query[0], query[1]]);
-    if size >= 4 && u16::from_be_bytes([datagram[0], datagram[1]]) != xid {
-        return Err(refused("dns_response", "DNS transaction ID mismatch"));
-    }
-    if size >= 4 && datagram[2] & 0x80 == 0 {
-        return Err(refused("dns_response", "DNS message is not a response"));
-    }
-    if size >= 4 && datagram[2] & 0x02 != 0 {
-        // The truncated payload only signals "retry over TCP"; it is never sent
-        // to the client because it cannot carry the full answer.
-        return Ok(None);
-    }
-    Ok(Some(datagram))
+    Ok(datagram)
 }
 
 /// One DNS message over TCP, with the length field and the message in a single
@@ -968,26 +1231,56 @@ pub(crate) fn tcp_message(payload: &[u8]) -> Vec<u8> {
 /// field and the payload are read to completion.
 pub(crate) fn read_tcp_message(stream: &mut impl Read) -> std::io::Result<Option<Vec<u8>>> {
     let mut length = [0u8; 2];
-    match stream.read_exact(&mut length) {
+    match stream.read_exact(&mut length[..1]) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(error) => return Err(error),
     }
+    stream.read_exact(&mut length[1..])?;
     let mut message = vec![0u8; u16::from_be_bytes(length) as usize];
     stream.read_exact(&mut message)?;
     Ok(Some(message))
 }
 
-fn tcp_exchange(upstream: SocketAddr, query: &[u8], timeout: Duration) -> Result<Vec<u8>, Error> {
-    let address = match upstream {
-        SocketAddr::V4(value) => SocketAddr::new(IpAddr::V4(*value.ip()), value.port()),
-        SocketAddr::V6(value) => SocketAddr::new(IpAddr::V6(*value.ip()), value.port()),
-    };
-    let mut stream = TcpStream::connect_timeout(&address, timeout).map_err(transport)?;
-    stream.set_read_timeout(Some(timeout)).map_err(transport)?;
-    stream.set_write_timeout(Some(timeout)).map_err(transport)?;
+fn tcp_exchange(
+    upstream: SocketAddr,
+    device: Option<&str>,
+    query: &[u8],
+    deadline: Instant,
+) -> Result<Vec<u8>, Error> {
+    fn remaining(deadline: Instant) -> std::io::Result<Duration> {
+        deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(std::io::ErrorKind::TimedOut.into())
+    }
+    struct TimedReader(TcpStream, Instant);
+    impl Read for TimedReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.set_read_timeout(Some(remaining(self.1)?))?;
+            self.0.read(buf)
+        }
+    }
+    let socket = socket2::Socket::new(
+        socket2::Domain::for_address(upstream),
+        socket2::Type::STREAM,
+        None,
+    )
+    .map_err(transport)?;
+    if let Some(device) = device {
+        socket
+            .bind_device(Some(device.as_bytes()))
+            .map_err(transport)?;
+    }
+    socket
+        .connect_timeout(&upstream.into(), remaining(deadline).map_err(transport)?)
+        .map_err(transport)?;
+    let mut stream = TcpStream::from(socket);
+
+    stream
+        .set_write_timeout(Some(remaining(deadline).map_err(transport)?))
+        .map_err(transport)?;
     stream.write_all(&tcp_message(query)).map_err(transport)?;
-    match read_tcp_message(&mut stream).map_err(transport)? {
+    match read_tcp_message(&mut TimedReader(stream, deadline)).map_err(transport)? {
         Some(response) => Ok(response),
         None => Err(transport_kind(
             std::io::Error::new(
@@ -1012,4 +1305,276 @@ fn transport_kind(error: std::io::Error, fallback: &'static str) -> Error {
         _ => fallback,
     };
     Error::new("lan_dns", error.to_string()).with_kind(kind)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const QUERY: [u8; 17] = [0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1];
+
+    fn fixture() -> Config {
+        let text = r#"
+version = 1
+[management]
+listen = "127.0.0.1:8080"
+token = "0123456789abcdef0123456789abcdef"
+[dns]
+cache_entries = 0
+[[dns.zones]]
+name = "home.arpa"
+records = [{name="host",type="A",value="192.0.2.1"}]
+[lan]
+enabled = true
+interface = "eth1"
+address = "10.14.0.1/24"
+pool_start = "10.14.0.100"
+pool_end = "10.14.0.110"
+lease_path = "/run/loimi/leases.toml"
+"#;
+        Config::parse(text).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_device_never_sends_to_default_route() {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = socket.local_addr().unwrap();
+        let listener = std::net::TcpListener::bind(addr).unwrap();
+        let mut config = fixture();
+        config.dns.learned_devices.push((addr, "missing/if".into()));
+        let plan = LanPlan::from_config(&config).unwrap().unwrap();
+        let mut server = DnsForwarder::new(&config, &plan).unwrap();
+        server.upstreams = vec![addr];
+        server.timeout = Duration::from_millis(40);
+        server.forward(DnsTransport::Udp, &QUERY).unwrap();
+        assert_eq!(server.counters().upstream_attempts, 1);
+        tcp_exchange(
+            addr,
+            Some("missing/if"),
+            &QUERY,
+            Instant::now() + server.timeout,
+        )
+        .unwrap_err();
+        socket.set_nonblocking(true).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            socket.recv(&mut [0; 32]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn authority_only_serves_both_transports_without_advertising_recursion() {
+        let config = fixture();
+        let plan = LanPlan::from_config(&config).unwrap().unwrap();
+        let mut missing = config.clone();
+        missing.dns.dnssec_trust_anchor = Some("/dev/null/missing.key".into());
+        assert!(DnsForwarder::new(&missing, &plan).is_err());
+        let server = DnsForwarder::new(&config, &plan).unwrap();
+        for transport in [DnsTransport::Udp, DnsTransport::Tcp] {
+            let mut query =
+                b"\x01\x02\x01\0\0\x01\0\0\0\0\0\0\x04host\x04home\x04arpa\0\0\x01\0\x01".to_vec();
+            let answer = server.handle_query(transport, &query).unwrap();
+            assert_eq!(answer[2] & 4, 4);
+            assert_eq!(answer[3], 0);
+            assert!(answer.ends_with(&[192, 0, 2, 1]));
+            query[18] = b'z';
+            let refused = server.handle_query(transport, &query).unwrap();
+            assert_eq!(refused[3], 5);
+        }
+        assert_eq!(server.counters().authoritative, 2);
+        assert_eq!(server.counters().cache_misses, 0);
+        assert_eq!(server.counters().forwarded, 0);
+    }
+
+    #[test]
+    fn tcp_eof_is_clean_only_between_messages() {
+        assert_eq!(read_tcp_message(&mut &[][..]).unwrap(), None);
+        for mut partial in [&[0][..], &[0, 2, 1][..]] {
+            assert_eq!(
+                read_tcp_message(&mut partial).unwrap_err().kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+        }
+    }
+
+    #[test]
+    fn cd_bypasses_cache_and_clears_upstream_ad() {
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        udp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let forwarder = DnsForwarder {
+            validator: None,
+            routes: Default::default(),
+            zones: zone::Zones::new(&[]).unwrap(),
+            cache: Mutex::new(cache::DnsCache::new(16)),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            upstreams: vec![udp.local_addr().unwrap()],
+            learned_devices: Default::default(),
+            timeout: Duration::from_secs(2),
+            counters: Arc::default(),
+        };
+        let server = std::thread::spawn(move || {
+            for n in 1..=2 {
+                let mut packet = [0; 512];
+                let (size, peer) = udp.recv_from(&mut packet).unwrap();
+                assert_ne!(packet[3] & 0x10, 0);
+                let mut reply = packet[..size].to_vec();
+                reply[2] = 0x81;
+                reply[3] = 0xa0;
+                reply[7] = 1;
+                reply.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, n]);
+                udp.send_to(&reply, peer).unwrap();
+            }
+        });
+        let mut query = QUERY;
+        query[3] = 0x30;
+        for n in 1..=2 {
+            let reply = forwarder.forward(DnsTransport::Udp, &query).unwrap().reply;
+            assert_eq!(reply[3], 0x90);
+            assert_eq!(reply.last(), Some(&n));
+        }
+        server.join().unwrap();
+        assert_eq!(forwarder.counters().cache_entries, 0);
+    }
+
+    #[test]
+    fn upstream_ad_is_cleared_on_udp_and_cached_tcp_replies() {
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = udp.local_addr().unwrap();
+        let forwarder = DnsForwarder {
+            validator: None,
+            routes: Default::default(),
+            zones: zone::Zones::new(&[]).unwrap(),
+            cache: Mutex::new(cache::DnsCache::new(16)),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            upstreams: vec![address],
+            learned_devices: Default::default(),
+            timeout: Duration::from_secs(2),
+            counters: Arc::default(),
+        };
+        let server = std::thread::spawn(move || {
+            let mut packet = [0; 512];
+            let (size, peer) = udp.recv_from(&mut packet).unwrap();
+            let mut reply = packet[..size].to_vec();
+            reply[2] = 0x85; // upstream AA is not local authority
+            reply[3] = 0xa0; // RA + AD
+            reply[7] = 1;
+            reply.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 1]);
+            udp.send_to(&reply, peer).unwrap();
+        });
+        for transport in [DnsTransport::Udp, DnsTransport::Tcp] {
+            let result = forwarder.forward(transport, &QUERY).unwrap();
+            assert_eq!(result.reply[2], 0x81);
+            assert_eq!(result.reply[3], 0x80);
+        }
+        server.join().unwrap();
+        assert_eq!(forwarder.counters().cache_hits, 1);
+    }
+
+    #[test]
+    fn tcp_client_gets_complete_retry_or_servfail_if_tcp_is_also_truncated() {
+        for truncated in [false, true] {
+            let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let address = udp.local_addr().unwrap();
+            let tcp = std::net::TcpListener::bind(address).unwrap();
+            let forwarder = DnsForwarder {
+                validator: None,
+                routes: Default::default(),
+                zones: zone::Zones::new(&[]).unwrap(),
+                cache: Mutex::new(cache::DnsCache::new(16)),
+                listen: "127.0.0.1:0".parse().unwrap(),
+                upstreams: vec![address],
+                learned_devices: vec![(address, "missing/if".into()), (address, "lo".into())],
+                timeout: Duration::from_secs(2),
+                counters: Arc::default(),
+            };
+            let server = std::thread::spawn(move || {
+                let mut packet = [0; 512];
+                let (size, peer) = udp.recv_from(&mut packet).unwrap();
+                assert_eq!(packet[..size], QUERY);
+                packet[2] |= 0x82;
+                udp.send_to(&packet[..size], peer).unwrap();
+                let (mut stream, _) = tcp.accept().unwrap();
+                assert_eq!(read_tcp_message(&mut stream).unwrap().unwrap(), QUERY);
+                if !truncated {
+                    packet[2] &= !2;
+                    packet[3] |= 0x20;
+                }
+                stream.write_all(&tcp_message(&packet[..size])).unwrap();
+            });
+            let result = forwarder.forward(DnsTransport::Tcp, &QUERY).unwrap();
+            assert_eq!(forwarder.counters().upstream_attempts, 2);
+            assert_eq!(forwarder.counters().tcp_fallback, 1);
+            assert_eq!(result.reply[2] & 2, 0);
+            assert_eq!(result.reply[3] & 0x20, 0);
+            assert_eq!(
+                result.reply[3] & 15,
+                if truncated { RCODE_SERVFAIL } else { 0 }
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn extended_rcode_with_low_bits_two_is_not_servfail() {
+        let mut reply = QUERY.to_vec();
+        reply[2] |= 0x80;
+        reply[3] = 2;
+        reply[11] = 1;
+        reply.extend_from_slice(&[0, 0, 41, 2, 0, 1, 0, 0, 0, 0, 0]);
+        assert!(!is_servfail(&reply));
+    }
+
+    #[test]
+    fn upstream_servfail_retries_but_nxdomain_is_final() {
+        for (rcode, expected) in [(RCODE_SERVFAIL, 1), (3, 0)] {
+            let primary = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let secondary = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let upstreams = vec![
+                primary.local_addr().unwrap(),
+                secondary.local_addr().unwrap(),
+            ];
+            let forwarder = DnsForwarder {
+                validator: None,
+                learned_devices: Default::default(),
+                routes: Default::default(),
+                zones: zone::Zones::new(&[]).unwrap(),
+                cache: Mutex::new(cache::DnsCache::new(16)),
+                listen: "127.0.0.1:0".parse().unwrap(),
+                upstreams,
+                timeout: Duration::from_secs(1),
+                counters: Arc::default(),
+            };
+            let server = std::thread::spawn(move || {
+                for (socket, code) in [(primary, rcode), (secondary, 0)]
+                    .into_iter()
+                    .take(expected + 1)
+                {
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let mut packet = [0; 512];
+                    let (size, peer) = socket.recv_from(&mut packet).unwrap();
+                    assert_eq!(packet[..size], QUERY);
+                    packet[2] |= 0x80;
+                    packet[3] = code;
+                    socket.send_to(&packet[..size], peer).unwrap();
+                }
+            });
+            let result = forwarder.forward(DnsTransport::Udp, &QUERY).unwrap();
+            assert_eq!(result.upstream, Some(forwarder.upstreams[expected]));
+            assert_eq!(forwarder.counters().forwarded, 1);
+            let stats = forwarder.counters();
+            assert_eq!(stats.cache_misses, 1);
+            assert_eq!(stats.upstream_attempts, expected as u64 + 1);
+            assert_eq!(stats.upstream_failures, expected as u64);
+            assert_eq!(stats.timeout, 0);
+            server.join().unwrap();
+        }
+    }
 }

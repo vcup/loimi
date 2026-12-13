@@ -220,6 +220,28 @@ impl LanRuntime for SocketLanRuntime {
         }
         let dhcp = UdpSocket::bind(handlers.dhcp_bind)
             .map_err(|error| bind_error("dhcp", handlers.dhcp_bind, error))?;
+        if let Some(interface) = handlers.dhcp.interface() {
+            use std::os::fd::AsRawFd;
+            let name = std::ffi::CString::new(interface)
+                .map_err(|_| Error::new("lan_bind", "invalid DHCP interface"))?;
+            // SAFETY: both socket and NUL-terminated interface name live through setsockopt.
+            let ret = unsafe {
+                libc::setsockopt(
+                    dhcp.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_BINDTODEVICE,
+                    name.as_ptr().cast(),
+                    name.as_bytes_with_nul().len() as _,
+                )
+            };
+            if ret != 0 {
+                return Err(bind_error(
+                    "dhcp",
+                    handlers.dhcp_bind,
+                    std::io::Error::last_os_error(),
+                ));
+            }
+        }
         dhcp.set_read_timeout(Some(POLL))
             .map_err(|error| bind_error("dhcp", handlers.dhcp_bind, error))?;
         // Replies to a client without an address are broadcast frames.
@@ -407,7 +429,7 @@ fn serve_dns_udp(socket: UdpSocket, handler: Arc<dyn DnsHandler>, stop: Arc<Atom
             Ok(value) => value,
             Err(_) => continue,
         };
-        match handler.handle_query(DnsTransport::Udp, &buffer[..size]) {
+        match handler.handle_query_from(peer.ip(), DnsTransport::Udp, &buffer[..size]) {
             // An empty reply means the handler had no transaction to answer —
             // there is no datagram to send and no error to report.
             Ok(reply) if reply.is_empty() => {
@@ -482,6 +504,7 @@ fn serve_dns_connection(
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(POLL))?;
     stream.set_write_timeout(Some(TCP_IDLE_TIMEOUT))?;
+    let peer = stream.peer_addr()?.ip();
     let mut pending: Vec<u8> = Vec::new();
     let mut deadline = std::time::Instant::now() + TCP_IDLE_TIMEOUT;
     let mut chunk = [0u8; 4_096];
@@ -497,7 +520,11 @@ fn serve_dns_connection(
         match next_message(&mut stream, &mut pending, &mut chunk, deadline, stop) {
             Ok(Some(message)) => {
                 deadline = std::time::Instant::now() + TCP_IDLE_TIMEOUT;
-                match handler.handle_query(DnsTransport::Tcp, &message) {
+                if handler.transfer(peer, &message, &mut stream)? {
+                    deadline = std::time::Instant::now() + TCP_IDLE_TIMEOUT;
+                    continue;
+                }
+                match handler.handle_query_from(peer, DnsTransport::Tcp, &message) {
                     Ok(reply) if reply.is_empty() => {
                         // The handler refused a frame it could not address; there
                         // is no transaction to answer, so keep serving the stream.

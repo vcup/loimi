@@ -388,7 +388,7 @@ mod linux {
         let prefixlen = *header.get(1)?;
         let scope = *header.get(3)?;
         let index = u32::from_ne_bytes(header[4..8].try_into().ok()?);
-        let bytes = decode_attributes(payload.get(8..)?)?;
+        let bytes = decode_attributes(family, payload.get(8..)?)?;
         let address = match family {
             0x02 => {
                 let octets: [u8; 4] = bytes.try_into().ok()?;
@@ -416,8 +416,9 @@ mod linux {
         ))
     }
 
-    fn decode_attributes(mut bytes: &[u8]) -> Option<Vec<u8>> {
+    fn decode_attributes(family: u8, mut bytes: &[u8]) -> Option<&[u8]> {
         let mut address = None;
+        let mut local = None;
         while bytes.len() >= 4 {
             let length = u16::from_ne_bytes(bytes[..2].try_into().ok()?) as usize;
             if length < 4 {
@@ -425,13 +426,18 @@ mod linux {
             }
             let value = bytes.get(4..length)?;
             match u16::from_ne_bytes(bytes[2..4].try_into().ok()?) {
-                1 => address = Some(value.to_vec()), // IFA_ADDRESS
-                2 if address.is_none() => address = Some(value.to_vec()), // IFA_LOCAL
+                1 => address = Some(value), // IFA_ADDRESS
+                2 => local = Some(value),   // IFA_LOCAL
                 _ => {}
             }
             bytes = bytes.get((length + 3) & !3..)?;
         }
-        address
+        // On IPv4 point-to-point links IFA_ADDRESS can identify the peer.
+        if family == libc::AF_INET as u8 {
+            local.or(address)
+        } else {
+            address.or(local)
+        }
     }
 
     fn scope_name(scope: u8) -> &'static str {
@@ -464,8 +470,29 @@ mod linux {
         }
 
         #[test]
+        fn prefers_ppp_local_ipv4_and_preserves_ipv6_address_in_either_order() {
+            for (family, size, expected) in [(2, 4, "192.0.2.2"), (10, 16, "::1")] {
+                for order in [[1_u16, 2], [2, 1]] {
+                    let mut message = vec![0; 16];
+                    message.extend([family, size * 8, 0, 0]);
+                    message.extend(7_u32.to_ne_bytes());
+                    for kind in order {
+                        message.extend(u16::from(size + 4).to_ne_bytes());
+                        message.extend(kind.to_ne_bytes());
+                        if size == 4 {
+                            message.extend([192, 0, 2, kind as u8]);
+                        } else {
+                            message.extend(u128::from(kind).to_be_bytes());
+                        }
+                    }
+                    assert_eq!(decode_address(&message).unwrap().0.address, expected);
+                }
+            }
+        }
+
+        #[test]
         fn rejects_truncated_netlink_attributes() {
-            assert!(decode_attributes(&[8, 0, 1, 0, 127]).is_none());
+            assert!(decode_attributes(2, &[8, 0, 1, 0, 127]).is_none());
         }
     }
 }

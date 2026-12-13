@@ -2,17 +2,13 @@
 //!
 //! Run inside a throwaway network namespace, e.g.
 //! `unshare -rn -- target/debug/examples/lan_live_probe <config.toml>`.
-//! It is evidence of **escape-hatch** wiring (real nft, real `/proc` sysctl, real
-//! sockets), not a substitute for the contract tests and not a verification gate.
-//! The example requires `--features nat-netfilter`: the default build has no
-//! `nft` code path to probe, and a probe that compiled in that build would claim
-//! a backend the binary does not contain.
+//! This checks LAN lifecycle and sockets only. NAT requires separate traffic tests.
 
 use loimi_core::{
     config::Config,
     lan::{
-        CommandRunner, LanDependencies, LanPlan, LanService, NatController, SocketLanRuntime,
-        SystemClock, SystemCommandRunner, TomlLeaseStore,
+        LanDependencies, LanPlan, LanService, SocketLanRuntime, SystemClock, TomlLeaseStore,
+        backend_for,
     },
 };
 use std::{net::UdpSocket, sync::Arc, time::Duration};
@@ -28,7 +24,7 @@ fn main() {
         .expect("lan enabled");
     println!("PLAN {}", serde_json::to_string(&plan.view()).unwrap());
 
-    let controller = NatController::new(&plan, Arc::new(SystemCommandRunner));
+    let controller = backend_for(&plan).expect("LAN backend");
     println!(
         "NAT_BEFORE {}",
         serde_json::to_string(&controller.status()).unwrap()
@@ -38,7 +34,7 @@ fn main() {
         &config,
         LanDependencies {
             runtime: Arc::new(SocketLanRuntime::new()),
-            nat: Arc::new(NatController::new(&plan, Arc::new(SystemCommandRunner))),
+            nat: controller.clone(),
             leases: Arc::new(TomlLeaseStore::new(plan.lease_path())),
             clock: Arc::new(SystemClock),
         },
@@ -60,11 +56,6 @@ fn main() {
             return;
         }
     }
-    let runner = SystemCommandRunner;
-    println!(
-        "NFT_TABLE_WHILE_RUNNING {:?}",
-        runner.run("nft", &["list", "table", "ip", "loimi"])
-    );
 
     // Real DHCP DISCOVER on the wire. The reply is broadcast, which an
     // unconfigured namespace cannot route, so the observable is the lease the
@@ -131,10 +122,6 @@ fn main() {
         serde_json::to_string(&service.status().unwrap()).unwrap()
     );
     println!("STOP {:?}", service.stop().map(|status| status.state));
-    println!(
-        "NFT_TABLE_AFTER {:?}",
-        runner.run("nft", &["list", "table", "ip", "loimi"])
-    );
     println!(
         "NAT_AFTER {}",
         serde_json::to_string(&controller.status()).unwrap()

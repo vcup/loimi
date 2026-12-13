@@ -1,6 +1,6 @@
 //! IPv4 forwarding (`net.ipv4.ip_forward`) and the netns-global ownership record.
 //!
-//! Forwarding is **not** a netfilter resource: `/proc/sys/net/ipv4/ip_forward` is a
+//! `/proc/sys/net/ipv4/ip_forward` is a
 //! kernel sysctl, and a gateway that forwards without rewriting any address still
 //! needs it. It is therefore owned by every NAT backend that starts a gateway —
 //! including `nat-none`, which rewrites nothing — instead of living inside one
@@ -28,7 +28,7 @@
 //! So the ownership truth is **one record per network namespace**
 //! ([`crate::lan::netns::RECORD_DIRECTORY`] + the namespace inode, configurable as
 //! `lan.forwarding_state_path`), and the record carries the identity of the slice
-//! that owns it, exactly as the nftables escape hatch stamps its table (see
+//! that owns it (see
 //! [`crate::lan::identity`]). Consequences:
 //!
 //! * a slice that does not own the record is refused with `forwarding_foreign`
@@ -716,11 +716,7 @@ pub struct ForwardingGrant {
 
 /// Owns `net.ipv4.ip_forward` and the namespace's record for one slice.
 ///
-/// Every backend that runs a gateway composes this: `nat-none` forwards without
-/// rewriting, and the netfilter backend forwards *and* rewrites. The two must not
-/// keep separate copies of the sysctl logic — the record protocol has one correct
-/// order and a second implementation would be a second chance to lose the
-/// pre-state.
+/// All backends share one record protocol to preserve the pre-start state.
 pub struct ForwardingOwnership {
     lease_path: PathBuf,
     owner: String,

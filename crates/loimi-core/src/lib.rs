@@ -1,11 +1,20 @@
 pub mod config;
+pub mod dhcp_client;
 pub mod dns;
 pub mod error;
+pub mod ipv6;
 pub mod lan;
 pub mod network;
 pub mod network_config;
 pub mod observation;
+pub mod ownct;
+pub mod pppoe;
 pub mod status;
+pub mod uplinks;
+pub mod wan;
+pub use wan::active;
+pub mod wan_dhcp;
+pub mod zone_serial;
 
 pub use observation::{SOURCE_REVISION, captured_at};
 

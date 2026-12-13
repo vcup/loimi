@@ -1,8 +1,7 @@
 //! v0.3.0 LAN core contract tests.
 //!
 //! Tests drive the public `loimi_core::lan` seam: configuration plan, lease book,
-//! DHCPv4 responder, transparent DNS forwarding, forwarding plus nftables
-//! ownership, and the start/stop/status lifecycle. DHCP, DNS and nft fixtures are
+//! DHCPv4 responder, transparent DNS forwarding and lifecycle. DHCP and DNS fixtures are
 //! built separately from the production encoders so an assertion cannot pass by
 //! repeating the implementation's arithmetic.
 
@@ -15,16 +14,7 @@ use loimi_core::lan::{
     ProcRpFilter, ProcSysctl, RequestOutcome, RequestPath, RestoreReport, TomlLeaseStore,
     backend_for,
 };
-// The nftables escape hatch's own names. A default build must not import them: a
-// name from `nat.rs` in this list would be the first sign that a "no netfilter"
-// build still references the module, and the compiler rejects it outright — which
-// is precisely the guarantee the feature split is supposed to give.
-#[cfg(feature = "nat-netfilter")]
-use loimi_core::lan::{CommandOutput, CommandRunner, NatController, NatStatus, SystemClock};
-#[cfg(feature = "nat-netfilter")]
-use loimi_core::lan::{ForwardingSysctl, LanDependencies};
-#[cfg(feature = "nat-netfilter")]
-use std::collections::VecDeque;
+use loimi_core::lan::{LanDependencies, SystemClock};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::path::Path;
@@ -74,40 +64,6 @@ fn record_path(plan: &LanPlan) -> std::path::PathBuf {
 /// This slice's identity in the namespace record.
 fn identity(plan: &LanPlan) -> String {
     loimi_core::lan::lease_digest(plan.lease_path())
-}
-
-/// A record naming `owner` in `plan`'s namespace, as the store writes it.
-///
-/// The namespace fields are taken from the plan rather than invented: a record's
-/// `netns_id`/`boot_id` are what put it in *this* namespace, and a fixture that
-/// guessed them would be testing a record this build refuses to place (B7).
-#[cfg(feature = "nat-netfilter")]
-fn record_text(plan: &LanPlan, owner: &str, baseline: &str, applied: bool) -> String {
-    format!(
-        "schema_version = 3\nnetns_id = {:?}\nboot_id = {:?}\nnetns_cookie = {:?}\nowner = \"{owner}\"\nbaseline = \"{baseline}\"\napplied = {applied}\n",
-        plan.netns().netns_id(),
-        plan.netns().boot_id(),
-        plan.netns().cookie()
-    )
-}
-
-/// A record left by a previous process of *this* slice which had already enabled
-/// forwarding: the pre-state it recorded is the value a release must restore.
-///
-/// Only the escape hatch's tests drive the record (a `nat-none` slice exercises it
-/// through `NatBackend`, which the non-feature tests already cover), so the helper is
-/// gated with the tests that use it rather than left dead in a default build.
-#[cfg(feature = "nat-netfilter")]
-fn write_record(plan: &LanPlan, baseline: &str) {
-    write_record_at(plan, &record_path(plan), &identity(plan), baseline);
-}
-
-#[cfg(feature = "nat-netfilter")]
-fn write_record_at(plan: &LanPlan, path: &Path, owner: &str, baseline: &str) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
-    }
-    std::fs::write(path, record_text(plan, owner, baseline, true)).unwrap();
 }
 
 /// The baseline this slice's record names, or `None` when there is no record it
@@ -225,8 +181,7 @@ fn a_disabled_section_may_not_carry_lan_fields() {
 /// B6: an enabled slice must name its lease file with an absolute path.
 ///
 /// The lease file is the slice's identity — the cross-process lock is
-/// `<lease_path>.lock` and (in the `nat-netfilter` build) the table owner comment
-/// carries a digest of the path *as configured*, deliberately not canonicalised.
+/// `<lease_path>.lock` and the owner digest uses the configured path.
 /// A relative spelling therefore gives one identity to what `open(2)` resolves
 /// against the working directory: the same `leases.toml` under two different
 /// gateways' working directories is two lease files behind one name, so the lock
@@ -2827,30 +2782,8 @@ fn a_local_servfail_copies_cd_and_never_sets_ad() {
     assert_eq!(outcome.reply[2] & 0x02, 0x00, "no TC on an error reply");
 }
 
-/// N3 (new in the standards re-review): the `AD` bit a forwarder sends describes
-/// the upstream's answer, and it is the **same bit on both UDP paths**.
-///
-/// Two code paths reach the client: an answer that fits is returned verbatim, and
-/// an answer that does not fit is rebuilt record-by-record by `fit_to_client`. The
-/// passthrough path always carried the upstream's `AD`. The truncating path used
-/// to clear it, with the comment "never claim a security result for a cut answer".
-/// That reasoning was wrong twice over:
-///
-/// * Truncation removes whole records. The records it keeps are the upstream's,
-///   with the signatures the upstream attached; the authenticity claim RFC 4035
-///   §3.2.3 makes ("MUST NOT set `AD` ... unless the name server considers all
-///   RRsets in the Answer and Authority sections ... authentic") is untouched by
-///   cutting the list short.
-/// * "This answer is incomplete" already has a bit: `TC` (RFC 1035 §4.2.1). Adding
-///   a cleared `AD` says a *second*, different thing — "nobody verified this" —
-///   which the forwarder has no evidence for and which a validating client would
-///   act on by re-validating, or by distrusting the path.
-///
-/// So the two paths must agree. The forwarder itself never *sets* `AD` (it verifies
-/// nothing); that claim belongs to `a_local_servfail_copies_cd_and_never_sets_ad`,
-/// which covers the locally synthesised replies.
 #[test]
-fn a_truncated_answer_keeps_the_upstream_ad_bit_like_the_passthrough_path() {
+fn forwarded_udp_answers_clear_upstream_ad_with_or_without_truncation() {
     let query = dns_query(0x7a7a, "example.test");
     // Same rrset-level answer twice; only the size differs. 0x20 is AD, 0x01 is RD.
     let small = dns_response(&query, 0x7a7a, [10, 14, 0, 100], 0x81);
@@ -2870,19 +2803,19 @@ fn a_truncated_answer_keeps_the_upstream_ad_bit_like_the_passthrough_path() {
         "the fixture must exceed the 512-octet limit"
     );
 
-    // AD set, on the passthrough path: the upstream's bit arrives.
+    // An upstream assertion alone does not authenticate the answer.
     let mut small_ad = small.clone();
     small_ad[3] |= 0x20;
     let passthrough = exchange_once(&query, small_ad);
     assert_eq!(passthrough.outcome, "forwarded");
     assert_eq!(
         passthrough.reply[3] & 0x20,
-        0x20,
-        "a forwarded answer carries the upstream's AD (this path always did)"
+        0,
+        "a forwarded answer does not assert authentication"
     );
     assert_eq!(passthrough.reply[2] & 0x02, 0x00, "no TC: it fit");
 
-    // AD set, on the truncating path: the same bit must survive the cut.
+    // AD set, on the truncating path: the same authentication rule applies.
     let mut big_ad = big.clone();
     big_ad[3] |= 0x20;
     let truncated = exchange_once(&query, big_ad);
@@ -2890,7 +2823,7 @@ fn a_truncated_answer_keeps_the_upstream_ad_bit_like_the_passthrough_path() {
     assert_eq!(
         truncated.reply[2] & 0x02,
         0x02,
-        "the answer really was truncated, so this is the AD-clearing path"
+        "the answer really was truncated, not passed through unchanged"
     );
     assert!(
         truncated.reply.len() < big.len(),
@@ -2898,8 +2831,8 @@ fn a_truncated_answer_keeps_the_upstream_ad_bit_like_the_passthrough_path() {
     );
     assert_eq!(
         truncated.reply[3] & 0x20,
-        0x20,
-        "truncation does not withdraw the upstream's AD; TC already says it is partial"
+        0,
+        "a truncated answer does not assert authentication"
     );
 
     // AD clear on both paths: the forwarder does not invent one.
@@ -2925,14 +2858,8 @@ fn a_truncated_answer_keeps_the_upstream_ad_bit_like_the_passthrough_path() {
     );
 }
 
-/// N3, the unreachable fallback path: when the question cannot be re-parsed, the
-/// header-only truncation notice must not clear `AD` either.
-///
-/// This branch is unreachable from `forward` (the question was validated before
-/// forwarding), which is exactly why it is worth pinning: it is the copy of the
-/// bug that a future edit would leave behind after fixing the reachable one.
 #[test]
-fn the_header_only_truncation_fallback_also_keeps_ad() {
+fn oversized_udp_response_clears_ad_and_sets_tc() {
     let query = dns_query(0x4b4b, "example.test");
     let mut response = dns_response(&query, 0x4b4b, [10, 14, 0, 100], 0x81);
     // Make the response parse as a message whose answer section overruns the
@@ -2947,8 +2874,8 @@ fn the_header_only_truncation_fallback_also_keeps_ad() {
     assert_eq!(outcome.reply[2] & 0x02, 0x02, "truncated");
     assert_eq!(
         outcome.reply[3] & 0x20,
-        0x20,
-        "the fallback preserves AD too; one truncation rule, not two"
+        0,
+        "truncation does not relay upstream AD"
     );
 }
 
@@ -3089,7 +3016,7 @@ fn the_socket_runtime_sends_a_locally_answered_formerr_over_udp() {
 fn one_tcp_connection_answers_every_pipelined_query() {
     use loimi_core::lan::SocketLanRuntime;
     // The upstream is a scripted UDP responder: each of the three queries has a
-    // distinct transaction ID, so the replies are attributable.
+    // distinct transaction ID and name so all three are cache misses.
     let upstream = UdpSocket::bind("127.0.0.1:0").unwrap();
     let upstream_address = upstream.local_addr().unwrap();
     upstream
@@ -3131,7 +3058,7 @@ fn one_tcp_connection_answers_every_pipelined_query() {
     // the pipelining the RFC forbids a server from treating as an error.
     let mut pipelined = Vec::new();
     for xid in &ids[..2] {
-        let query = dns_query(*xid, "pipeline.test");
+        let query = dns_query(*xid, &format!("q{xid}.pipeline.test"));
         pipelined.extend_from_slice(&(query.len() as u16).to_be_bytes());
         pipelined.extend_from_slice(&query);
     }
@@ -3150,7 +3077,7 @@ fn one_tcp_connection_answers_every_pipelined_query() {
     assert_eq!(&second[..2], &ids[1].to_be_bytes());
 
     // The same connection is still open: a third query gets its own answer.
-    let query = dns_query(ids[2], "pipeline.test");
+    let query = dns_query(ids[2], &format!("q{}.pipeline.test", ids[2]));
     stream
         .write_all(&(query.len() as u16).to_be_bytes())
         .unwrap();
@@ -3165,7 +3092,7 @@ fn one_tcp_connection_answers_every_pipelined_query() {
         assert_eq!(u16::from_be_bytes([query[0], query[1]]), xid);
         assert_eq!(
             &query[12..],
-            &dns_query(xid, "pipeline.test")[12..],
+            &dns_query(xid, &format!("q{xid}.pipeline.test"))[12..],
             "the pipelined query is forwarded unmodified"
         );
     }
@@ -3489,8 +3416,6 @@ fn none_service_with(section: &str) -> (tempfile::TempDir, tempfile::TempDir, La
     let plan = LanPlan::from_config(&config).unwrap().unwrap();
     let proc = proc_dir("0");
     // The one backend a default build contains, over a writable `ip_forward`.
-    // Nothing here can reach `nft`: the seam is the trait object, and this is the
-    // only constructor that exists without the feature.
     let service = LanService::new(
         &config,
         loimi_core::lan::LanDependencies {
@@ -3661,7 +3586,6 @@ fn the_out_of_the_box_default_slice_starts_and_only_forwards() {
     // The regression proper: a bare section used to be refused at `start` with
     // `nat_unavailable` *because* it omitted both fields. Nothing here may be
     // refused, and the start must take the forwarding-only path: `ip_forward`
-    // enabled with its baseline recorded, no table, no nft, no bound sockets.
     let dir = tempfile::tempdir().unwrap();
     let lease = dir.path().join("leases.toml");
     let section = bare_section(&lease);
@@ -3672,12 +3596,6 @@ fn the_out_of_the_box_default_slice_starts_and_only_forwards() {
     assert_eq!(nat.backend, "none");
     assert_eq!(nat.reason, "nat_forwarding_owned");
     assert_eq!(nat.forwarding.as_deref(), Some("1"));
-    assert!(
-        !nat.nft_available,
-        "the default path consults no nft, so none may be claimed"
-    );
-    assert_eq!(nat.table, "", "a forwarding-only slice has no table");
-    assert_eq!(nat.chain, "");
     assert_eq!(
         std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
             .unwrap()
@@ -3709,73 +3627,21 @@ fn the_out_of_the_box_default_slice_starts_and_only_forwards() {
 
 #[test]
 fn a_rewriting_backend_requires_an_explicit_masquerade() {
-    // The other half of the contract: the default flip must not be achieved by
-    // accepting `nat_backend = "netfilter"` next to the new `masquerade = false`
-    // default, because that would load a rewriting backend nobody asked to
-    // rewrite.
-    //
-    // Ordering is part of the contract, not an accident: an uncompiled backend is
-    // a *build* decision and is reported first, so a default build never reaches
-    // the masquerade rule at all. Only a build that contains the backend can be
-    // asked about the flag.
     let lease = unique_lease_path();
     let base = bare_section(&lease);
 
-    let omitted = Config::parse(&base_config(&format!(
-        "{base}nat_backend = \"netfilter\"\n"
-    )))
-    .unwrap_err();
+    let omitted =
+        Config::parse(&base_config(&format!("{base}nat_backend = \"ebpf\"\n"))).unwrap_err();
     assert_eq!(omitted.stage(), "config_lan", "{omitted}");
     let explicit_false = Config::parse(&base_config(&format!(
-        "{base}masquerade = false\nnat_backend = \"netfilter\"\n"
+        "{base}masquerade = false\nnat_backend = \"ebpf\"\n"
     )))
     .unwrap_err();
     assert_eq!(explicit_false.stage(), "config_lan", "{explicit_false}");
 
-    #[cfg(not(feature = "nat-netfilter"))]
-    {
-        // No rewriting backend in this binary: the build decision wins for every
-        // spelling, so the flag is never even consulted.
-        for error in [&omitted, &explicit_false] {
-            assert_eq!(error.kind(), Some("nat_backend_not_compiled"), "{error}");
-        }
-        let listed = Config::parse(&base_config(&format!(
-            "{base}masquerade = true\nnat_backend = \"netfilter\"\n"
-        )))
-        .unwrap_err();
-        assert_eq!(listed.kind(), Some("nat_backend_not_compiled"), "{listed}");
-    }
-
-    #[cfg(feature = "nat-netfilter")]
-    {
-        // The backend is here, so the flag decides. Omitting it is the *new*
-        // contradiction that the flipped default creates, and it must be refused
-        // by name rather than silently treated as `true`.
-        assert_eq!(omitted.kind(), Some("invalid_lan_config"), "{omitted}");
-        assert!(
-            omitted.message().contains("explicit") && omitted.message().contains("masquerade"),
-            "the refusal must say the field has to be written: {omitted}"
-        );
-        assert_eq!(
-            explicit_false.kind(),
-            Some("invalid_lan_config"),
-            "{explicit_false}"
-        );
-        assert!(
-            explicit_false.message().contains("masquerade = false"),
-            "a hand-written `false` is refused as the contradiction it is: {explicit_false}"
-        );
-
-        let plan = LanPlan::from_config(
-            &Config::parse(&base_config(&format!(
-                "{base}masquerade = true\nnat_backend = \"netfilter\"\n"
-            )))
-            .unwrap(),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(plan.nat_backend(), NatBackendKind::Netfilter);
-        assert!(plan.masquerade(), "rewriting happens only when asked for");
+    for error in [omitted, explicit_false] {
+        assert_eq!(error.kind(), Some("invalid_lan_config"));
+        assert!(error.message().contains("masquerade"), "{error}");
     }
 }
 
@@ -3793,317 +3659,76 @@ fn an_explicit_masquerade_false_next_to_the_default_backend_is_accepted() {
     assert!(backend_for(&plan).unwrap().availability().is_available());
 }
 
-#[cfg(feature = "nat-netfilter")]
-mod netfilter {
+mod lifecycle {
     use super::*;
 
-    /// The shared fixture plus the explicit `masquerade = true` these tests need.
-    ///
-    /// `masquerade` defaults to `false` (forward without rewriting), so a slice
-    /// that omits it no longer asks for a rule — and every test in this module is
-    /// about the rewriting backend. Relying on the default would have made this
-    /// module assert a rule that the fixture never requested, so the request is
-    /// now written down where it belongs: in the fixture, not in a default.
-    fn masquerading(section: &str) -> String {
-        format!("{section}masquerade = true\n")
+    #[test]
+    fn lease_identity_and_lock_path_survive_restarts() {
+        use loimi_core::lan::{lease_digest, lock_path};
+        let path = Path::new("/run/loimi/leases.toml");
+        assert_eq!(lock_path(path), Path::new("/run/loimi/leases.toml.lock"));
+        assert_eq!(lock_path(Path::new("leases")), Path::new("leases.lock"));
+        assert_eq!(lease_digest(path), "b391a01091766b9e");
+        assert_eq!(
+            lease_digest(Path::new("lan-leases.toml")),
+            "bd40fa679aa2adc6"
+        );
     }
 
-    /// A fresh section per call, with its own lease file, that asks for rewriting.
-    fn section() -> String {
-        masquerading(&super::section())
-    }
-
-    /// The same, for a caller that owns the lease path.
-    fn lan_section(lease_path: &Path) -> String {
-        masquerading(&super::lan_section(lease_path))
-    }
-
-    /// The rewriting slice over a fresh lease file.
-    fn plan() -> LanPlan {
-        LanPlan::from_config(&config(&section())).unwrap().unwrap()
-    }
-
-    /// The namespace record's path, under the escape hatch's own name for it.
-    fn baseline_path(plan: &LanPlan) -> std::path::PathBuf {
-        record_path(plan)
-    }
-
-    // ---------------------------------------------------------------- forwarding
-
-    struct ScriptedRunner {
-        calls: Mutex<Vec<String>>,
-        /// Overrides consumed by the next `nft list table` call only.
-        next_list: Mutex<VecDeque<CommandOutput>>,
-        table_exists: Mutex<bool>,
-        /// The table-level owner comment the scripted `ip loimi` carries:
-        /// `Some(None)` is an uncommented table, `None` means absent.
-        owner: Mutex<Option<String>>,
-        rule_present: Mutex<bool>,
-        /// The subnet the scripted masquerade rule was added for. The runner is the
-        /// *machine*, not a slice, so the rule it reports back is whatever the last
-        /// `add rule` said — a fixture that always printed `10.14.0.0/24` would make a
-        /// second slice's readback look broken.
-        rule_cidr: Mutex<String>,
-        delete_fails: Mutex<bool>,
-    }
-
-    fn ok(stdout: &str) -> CommandOutput {
-        CommandOutput {
-            status: 0,
-            stdout: stdout.into(),
-            stderr: String::new(),
-        }
-    }
-
-    fn fail(stderr: &str) -> CommandOutput {
-        CommandOutput {
-            status: 1,
-            stdout: String::new(),
-            stderr: stderr.into(),
-        }
-    }
-
-    /// The owner comment a slice over `plan` stamps on its table.
-    ///
-    /// The identity names the subnet **and** the lease file (v0.3.0 B5), so a
-    /// fixture cannot hard-code one comment for every plan: two tests' plans have
-    /// two lease paths, and a table that claimed one of them as its own would be
-    /// exactly the cross-slice defect the identity exists to prevent.
-    fn owner_comment_for(plan: &LanPlan) -> String {
-        loimi_core::lan::owner_comment(&plan.lan_cidr(), plan.lease_path())
-    }
-
-    /// A scripted `ip loimi` as `nft list table` renders it: the table comment is its
-    /// own statement in the table body, the chain and rule follow.
-    fn owned_listing(comment: Option<&str>, rule: bool, cidr: &str) -> String {
-        let mut text = String::from("table ip loimi # handle 1\n");
-        // A table with no comment renders without that statement at all.
-        if let Some(comment) = comment {
-            text.push_str(&format!("\tcomment \"{comment}\"\n"));
-        }
-        text.push_str(
-        "\tchain lan_postrouting {\n\t\ttype nat hook postrouting priority 100; policy accept;\n",
-    );
-        if rule {
-            text.push_str(&format!(
-                "\t\tip saddr {cidr} oifname != \"eth1\" masquerade comment \"loimi-lan\"\n"
-            ));
-        }
-        text.push_str("\t}\n");
-        text
-    }
-
-    impl ScriptedRunner {
-        /// The machine with **no** `ip loimi`: every table a test then sees was
-        /// created by the slice under test, stamped with that slice's identity.
-        ///
-        /// There is deliberately no "with a table" default. The identity names the
-        /// lease file (v0.3.0 B5), so a fixture cannot guess whose a pre-existing
-        /// table is: it would either hand the slice its own table (adoption) or
-        /// another slice's (refusal), and a guess would make the test say whichever
-        /// one it happened to agree with. Every test that starts from an existing
-        /// table states its owner — see [`ScriptedRunner::for_plan`] and
-        /// [`ScriptedRunner::carrying`].
-        fn new() -> Arc<Self> {
-            Self::carrying(None, false)
-        }
-
-        /// The machine whose pre-existing table carries `identity`.
-        ///
-        /// A fixture with a hard-coded comment could only ever model one lease
-        /// path's slice, and the identity names the lease file (v0.3.0 B5). Every
-        /// test that starts from an existing table therefore states whose it is:
-        /// its own slice's (so the call adopts it) or another slice's (so the call
-        /// must refuse it).
-        fn carrying(identity: Option<(String, String)>, rule_present: bool) -> Arc<Self> {
-            let rule_cidr = identity
-                .as_ref()
-                .map(|(_, cidr)| cidr.clone())
-                .unwrap_or_else(|| String::from("10.14.0.0/24"));
-            Arc::new(Self {
-                calls: Mutex::new(Vec::new()),
-                next_list: Mutex::new(VecDeque::new()),
-                table_exists: Mutex::new(identity.is_some()),
-                owner: Mutex::new(identity.map(|(owner, _)| owner)),
-                rule_present: Mutex::new(rule_present),
-                rule_cidr: Mutex::new(rule_cidr),
-                delete_fails: Mutex::new(false),
-            })
-        }
-
-        /// The same fixture whose existing table is `plan`'s own slice's.
-        fn for_plan(plan: &LanPlan, rule_present: bool) -> Arc<Self> {
-            Self::carrying(
-                Some((owner_comment_for(plan), plan.lan_cidr())),
-                rule_present,
-            )
-        }
-
-        fn calls(&self) -> Vec<String> {
-            self.calls.lock().unwrap().clone()
-        }
-
-        /// Forces the next `nft list table` response.
-        fn script_list(&self, output: CommandOutput) {
-            self.next_list.lock().unwrap().push_back(output);
-        }
-
-        /// Makes every `nft delete table` fail with a busy device.
-        fn fail_delete(&self) {
-            *self.delete_fails.lock().unwrap() = true;
-        }
-
-        /// Makes `nft delete table` stop failing again.
-        fn allow_delete(&self) {
-            *self.delete_fails.lock().unwrap() = false;
-        }
-    }
-
-    /// The quoted `comment "…"` argument of an `nft create table` vector, unquoted.
-    fn comment_argument(args: &[&str]) -> Option<String> {
-        let at = args.iter().position(|item| *item == "comment")?;
-        let token = args.get(at + 1)?;
-        Some(token.trim_matches('"').to_owned())
-    }
-
-    impl CommandRunner for ScriptedRunner {
-        fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, Error> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push(format!("{program} {}", args.join(" ")));
-            match args {
-                ["--version", ..] => Ok(ok("nftables v1.0.9")),
-                ["list", "table", _, _] => {
-                    if let Some(scripted) = self.next_list.lock().unwrap().pop_front() {
-                        if !scripted.success() {
-                            *self.table_exists.lock().unwrap() = false;
-                            *self.owner.lock().unwrap() = None;
-                        } else if scripted.stdout.contains("lan_postrouting") {
-                            *self.table_exists.lock().unwrap() = true;
-                            *self.owner.lock().unwrap() = listing_table_comment(&scripted.stdout);
-                        }
-                        return Ok(scripted);
-                    }
-                    if !*self.table_exists.lock().unwrap() {
-                        return Ok(fail(
-                            "Error: No such file or directory; did you mean table ‘foo’",
-                        ));
-                    }
-                    let owner = self.owner.lock().unwrap().clone();
-                    let cidr = self.rule_cidr.lock().unwrap().clone();
-                    Ok(ok(&owned_listing(
-                        owner.as_deref(),
-                        *self.rule_present.lock().unwrap(),
-                        &cidr,
-                    )))
-                }
-                // `create` is what the controller uses: it fails on an existing table
-                // instead of silently leaving that table's comment untouched.
-                ["create", "table", _, _, ..] => {
-                    if *self.table_exists.lock().unwrap() {
-                        return Ok(fail("Error: Could not process rule: File exists"));
-                    }
-                    *self.table_exists.lock().unwrap() = true;
-                    *self.owner.lock().unwrap() = comment_argument(args);
-                    *self.rule_present.lock().unwrap() = false;
-                    Ok(ok(""))
-                }
-                ["add", "chain", ..] => Ok(ok("")),
-                ["add", "rule", ..] => {
-                    // The machine remembers which subnet's rule it now carries, so a
-                    // readback by that slice matches and a readback by another does not.
-                    if let Some(at) = args.iter().position(|item| *item == "saddr")
-                        && let Some(cidr) = args.get(at + 1)
-                    {
-                        *self.rule_cidr.lock().unwrap() = (*cidr).to_owned();
-                    }
-                    *self.rule_present.lock().unwrap() = true;
-                    Ok(ok(""))
-                }
-                ["delete", "table", _, _] => {
-                    if *self.delete_fails.lock().unwrap() {
-                        return Ok(fail(
-                            "Error: Could not process rule: Device or resource busy",
-                        ));
-                    }
-                    if !*self.table_exists.lock().unwrap() {
-                        return Ok(fail("Error: No such file or directory"));
-                    }
-                    *self.table_exists.lock().unwrap() = false;
-                    *self.owner.lock().unwrap() = None;
-                    *self.rule_present.lock().unwrap() = false;
-                    Ok(ok(""))
-                }
-                _ => Ok(ok("")),
-            }
-        }
-    }
-
-    /// The **table-level** comment a listing carries, as the fixture's machine state.
-    ///
-    /// Deliberately an independent implementation rather than a call into the
-    /// controller: the fixture is the *machine*, and its job is to report what the
-    /// kernel would report. `nft list table` renders the table comment as a statement
-    /// inside the table block (depth 1) and a chain/set comment identically one level
-    /// deeper, so the depth is the whole rule. A first-comment-wins parse here would
-    /// make the fixture re-introduce the production defect and silently agree with it.
-    fn listing_table_comment(listing: &str) -> Option<String> {
-        let mut depth = 0usize;
-        let mut found = None;
-        for line in listing.lines() {
-            let line = line.trim();
-            let mut body = line;
-            while let Some(rest) = body.strip_prefix('}') {
-                depth = depth.saturating_sub(1);
-                body = rest.trim_start();
-            }
-            if depth == 1
-                && found.is_none()
-                && let Some(rest) = line.strip_prefix("comment")
-            {
-                found = Some(rest.trim().trim_matches('"').to_owned());
-            }
-            // Braces inside a quoted string are text, not structure.
-            let mut unquoted = String::with_capacity(body.len());
-            let mut inside = false;
-            for character in body.chars() {
-                if character == '"' {
-                    inside = !inside;
-                    unquoted.push(' ');
-                } else {
-                    unquoted.push(if inside { ' ' } else { character });
-                }
-            }
-            let opens = unquoted.matches('{').count()
-                + usize::from(unquoted.starts_with("table ") && !unquoted.contains('{'));
-            depth = depth
-                .saturating_add(opens)
-                .saturating_sub(unquoted.matches('}').count());
-        }
-        found
-    }
-
-    fn proc_root(forward_value: &str) -> tempfile::TempDir {
+    #[test]
+    fn a_second_process_is_refused_even_when_the_first_lives_in_this_process() {
+        // The lock is an open-file-description fact, so it also covers two services
+        // in one process — the configuration mistake a same-process test can make
+        // deterministic without a helper binary.
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("net/ipv4");
-        std::fs::create_dir_all(&path).unwrap();
-        std::fs::write(path.join("ip_forward"), format!("{forward_value}\n")).unwrap();
-        directory
-    }
+        let lease_path = directory.path().join("leases.toml");
+        let proc = proc_dir("0");
+        let first_runtime = FakeRuntime::new(false, false);
+        let first = service(
+            &lan_section(&lease_path),
+            first_runtime.clone(),
+            &proc,
+            Arc::new(TomlLeaseStore::new(&lease_path)),
+        );
+        first.start().unwrap();
 
-    fn nat(runner: Arc<dyn CommandRunner>, proc: &tempfile::TempDir) -> NatController {
-        nat_for(&plan(), runner, proc)
-    }
+        let second_runtime = FakeRuntime::new(false, false);
+        let second = service(
+            &lan_section(&lease_path),
+            second_runtime.clone(),
+            &proc,
+            Arc::new(TomlLeaseStore::new(&lease_path)),
+        );
+        let error = second.start().unwrap_err();
+        assert_eq!(error.kind(), Some("lan_already_running"), "{error}");
+        assert_eq!(second_runtime.starts.load(Ordering::SeqCst), 0);
 
-    /// A controller over an explicit plan, so a test can name the slice whose
-    /// durable baseline (`<lease_path>.forwarding`) it is exercising.
-    fn nat_for(
-        plan: &LanPlan,
-        runner: Arc<dyn CommandRunner>,
-        proc: &tempfile::TempDir,
-    ) -> NatController {
-        NatController::new(plan, runner).with_proc_root(proc.path().to_path_buf())
+        let status = first.status().unwrap();
+        assert_eq!(status.state, "运行中");
+        assert_eq!(forwarding(&proc), "1");
+
+        let stopped = second.stop().unwrap();
+        // M9: and it must not answer `已停用` over the durable forwarding baseline the
+        // first gateway recorded next to this lease file. `status` cannot take the
+        // cross-process lock, so it cannot prove that record is not its own debt —
+        // the honest word is `需恢复` with the observation named. The refusal path in
+        // `stop_stopped` still mutates nothing (asserted below), so this is a status
+        // word, not a release.
+        assert_eq!(stopped.state, "需恢复", "{}", stopped.reason);
+        assert!(
+            stopped
+                .reason
+                .starts_with("nat_residual: forwarding_restore_pending; last=lan_already_running:"),
+            "the debt must be named and the refusal kept as `last=`: {}",
+            stopped.reason
+        );
+        assert_eq!(forwarding(&proc), "1");
+        assert_eq!(first.status().unwrap().state, "运行中");
+
+        assert_eq!(first.stop().unwrap().state, "已停用");
+        // With the first gateway fully stopped the second one may take over.
+        assert_eq!(second.start().unwrap().state, "运行中");
+        second.stop().unwrap();
     }
 
     fn forwarding(proc: &tempfile::TempDir) -> String {
@@ -4114,181 +3739,149 @@ mod netfilter {
     }
 
     #[test]
-    fn apply_creates_the_owned_table_enables_forwarding_and_reads_it_back() {
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        let plan = plan();
-        let status: NatStatus = nat_for(&plan, runner.clone(), &proc).apply().unwrap();
-        assert_eq!(status.state, "运行中");
-        assert_eq!(status.chain, "lan_postrouting");
-        assert_eq!(status.forwarding.as_deref(), Some("1"));
-        assert!(status.owned);
-        assert_eq!(forwarding(&proc), "1");
-        let calls = runner.calls();
-        // The owner comment is part of the creation, not an afterthought: a table
-        // created bare would be one no later readback could prove this slice's.
-        let creation = format!(
-            "nft create table ip loimi {{ comment \"{}\" ; }}",
-            owner_comment_for(&plan)
-        );
-        assert!(
-            calls.contains(&creation),
-            "the table must be created with this slice's owner comment: {calls:?}"
-        );
-        assert!(
-        calls
-            .iter()
-            .any(|line| line == "nft add chain ip loimi lan_postrouting { type nat hook postrouting priority 100 ; policy accept ; }"),
-        "{calls:?}"
-    );
-        assert!(
-        calls.iter().any(|line| line
-            == "nft add rule ip loimi lan_postrouting ip saddr 10.14.0.0/24 oifname != eth1 masquerade comment loimi-lan"),
-        "{calls:?}"
-    );
-        assert!(
-            calls.iter().any(|line| line == "nft list table ip loimi"),
-            "apply must read back: {calls:?}"
-        );
+    fn failed_cleanup_keeps_the_lock_and_baseline_until_retry() {
+        use loimi_core::lan::LeaseLock;
+        for fail_bind in [false, true] {
+            let (_dir, plan) = forwarding_fixture(false);
+            let proc = proc_dir("0");
+            let forward = proc.path().join("net/ipv4/ip_forward");
+            let (runtime, entered, release) = BlockingRuntime::new(fail_bind);
+            let service = service(
+                &lan_section(plan.lease_path()),
+                runtime.clone(),
+                &proc,
+                Arc::new(MemoryStore::default()),
+            );
+            std::thread::scope(|scope| {
+                let start = scope.spawn(|| service.start());
+                entered
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                // Lose access to the sysctl after apply, before rollback or stop.
+                std::fs::rename(forward.parent().unwrap(), proc.path().join("saved")).unwrap();
+                release.send(()).unwrap();
+                let result = start.join().unwrap();
+                if fail_bind {
+                    assert_eq!(result.unwrap_err().kind(), Some("bind_failed"));
+                } else {
+                    result.unwrap();
+                    assert_eq!(service.stop().unwrap_err().kind(), Some("stop_incomplete"));
+                }
+            });
+            let status = service.status().unwrap();
+            assert_eq!(status.state, "需恢复");
+            if fail_bind {
+                assert!(
+                    status.reason.contains("bind_failed_and_nat_cleanup_failed"),
+                    "{}",
+                    status.reason
+                );
+            }
+            assert_eq!(record_baseline(&plan).as_deref(), Some("0"));
+            let error = LeaseLock::try_acquire(plan.lease_path()).err().unwrap();
+            assert_eq!(error.kind(), Some("lan_already_running"));
+
+            std::fs::rename(proc.path().join("saved"), forward.parent().unwrap()).unwrap();
+            if fail_bind {
+                release.send(()).unwrap();
+                assert_eq!(service.start().unwrap_err().kind(), Some("bind_failed"));
+                assert_eq!(runtime.starts.load(Ordering::SeqCst), 2);
+            } else {
+                assert_eq!(service.stop().unwrap().state, "已停用");
+            }
+            assert_eq!(std::fs::read_to_string(forward).unwrap().trim(), "0");
+            assert!(!record_path(&plan).exists());
+            LeaseLock::try_acquire(plan.lease_path()).unwrap();
+        }
     }
 
     #[test]
-    fn apply_is_idempotent_on_a_table_it_already_owns() {
-        let proc = proc_root("1");
-        let plan = plan();
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        let controller = nat_for(&plan, runner.clone(), &proc);
-        controller.apply().unwrap();
-        controller.apply().unwrap();
-        let calls = runner.calls();
-        assert!(
-            !calls
-                .iter()
-                .any(|line| line.starts_with("nft create table ip loimi")),
-            "an owned table is adopted, not recreated: {calls:?}"
+    fn stopped_successor_recovers_forwarding_without_binding() {
+        let (_dir, proc, plan, backend) = none_backend(false);
+        backend.apply().unwrap();
+        drop(backend);
+        let runtime = FakeRuntime::new(false, false);
+        let successor = service(
+            &lan_section(plan.lease_path()),
+            runtime.clone(),
+            &proc,
+            Arc::new(MemoryStore::default()),
         );
-    }
-
-    #[test]
-    fn readback_mismatch_rolls_back_the_table_and_forwarding() {
-        let proc = proc_root("0");
-        let plan = plan();
-        let runner = ScriptedRunner::for_plan(&plan, false);
-        // The create path succeeds, but the post-apply readback shows the table
-        // without our masquerade rule: the gateway must not claim success. The
-        // listing still carries this slice's identity, so the failure is the missing
-        // rule and not a foreign table.
-        runner.script_list(fail("Error: No such file or directory"));
-        runner.script_list(ok(&owned_listing(
-            Some(&owner_comment_for(&plan)),
-            false,
-            &plan.lan_cidr(),
-        )));
-        let controller = nat_for(&plan, runner.clone(), &proc);
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_readback"), "{error}");
-        let calls = runner.calls();
-        assert!(
-            calls.iter().any(|line| line == "nft delete table ip loimi"),
-            "rollback must delete the table: {calls:?}"
-        );
-        assert_eq!(
-            forwarding(&proc),
-            "0",
-            "forwarding restored to the prior value"
-        );
-    }
-
-    #[test]
-    fn a_foreign_table_is_refused_without_any_mutation() {
-        let proc = proc_root("1");
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(
-        "table ip loimi # handle 1\n\tchain someone_elses {\n\t\ttype filter hook forward priority 0; policy accept;\n\t}\n",
-    ));
-        let controller = nat(runner.clone(), &proc);
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_foreign_table"));
-        let calls = runner.calls();
-        assert!(
-            !calls.iter().any(|line| line.starts_with("nft delete table")
-                || line.starts_with("nft flush table")
-                || line.starts_with("nft add rule")),
-            "a foreign table must be left untouched: {calls:?}"
-        );
-        assert_eq!(forwarding(&proc), "1", "forwarding untouched");
-    }
-
-    #[test]
-    fn remove_is_idempotent_and_restores_forwarding() {
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        let controller = nat(runner.clone(), &proc);
-        controller.apply().unwrap();
-        let status = controller.remove().unwrap();
-        assert_eq!(status.state, "已停用");
-        assert_eq!(forwarding(&proc), "0");
-        let status = controller.remove().unwrap();
-        assert_eq!(status.state, "已停用");
-        let calls = runner.calls();
-        assert_eq!(
-            calls
-                .iter()
-                .filter(|line| line.starts_with("nft delete table"))
-                .count(),
-            1,
-            "cleanup deletes only its own table once: {calls:?}"
-        );
-    }
-
-    #[test]
-    fn an_absent_table_is_reported_stopped_even_if_forwarding_is_enabled_elsewhere() {
-        let proc = proc_root("1");
-        let runner = ScriptedRunner::new();
-        let controller = nat(runner, &proc);
-        let status = controller.status();
-        // Forwarding alone is not evidence that this gateway owns anything: another
-        // tool may have enabled it. Only a missing table under a running service is
-        // drift, and the service layer detects that against its own phase.
-        assert_eq!(status.state, "已停用");
+        let status = successor.status().unwrap();
+        assert_eq!(status.state, "需恢复");
         assert_eq!(
             status.reason,
-            "nat_table_absent_forwarding_enabled_elsewhere"
+            "nat_residual: forwarding_restore_pending; last=lan_disabled"
         );
-        assert!(!status.owned);
+        assert_eq!(record_baseline(&plan).as_deref(), Some("0"));
+        assert_eq!(forwarding(&proc), "1");
+        assert_eq!(successor.stop().unwrap().state, "已停用");
+        assert_eq!(forwarding(&proc), "0");
+        assert!(!record_path(&plan).exists());
+        assert_eq!(runtime.starts.load(Ordering::SeqCst), 0);
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
     }
 
     #[test]
-    fn status_reports_recovery_when_our_table_exists_but_forwarding_is_off() {
-        let proc = proc_root("0");
-        let plan = plan();
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        let controller = nat_for(&plan, runner, &proc);
-        let status = controller.status();
-        assert_eq!(status.state, "需恢复");
-        assert_eq!(status.reason, "nat_table_present_without_forwarding");
-        assert!(status.owned);
+    fn corrupt_forwarding_state_blocks_apply_and_cleanup_without_mutation() {
+        let (_dir, proc, plan, backend) = none_backend(false);
+        let path = record_path(&plan);
+        std::fs::write(&path, "invalid [").unwrap();
+        assert_eq!(
+            backend.apply().unwrap_err().kind(),
+            Some("forwarding_state")
+        );
+        assert!(backend.remove().is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "invalid [");
+        assert_eq!(
+            std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward")).unwrap(),
+            "0\n"
+        );
     }
 
-    // ---------------------------------------------------------------- lifecycle
+    #[test]
+    fn another_slice_cannot_adopt_or_clear_the_forwarding_baseline() {
+        let (dir, proc, plan, owner) = none_backend(false);
+        owner.apply().unwrap();
+        let other = dir.path().join("other.toml");
+        let section = lan_section(&other).replace(
+            state_path(&other).to_str().unwrap(),
+            record_path(&plan).to_str().unwrap(),
+        );
+        let other_plan = LanPlan::from_config(&config(&section)).unwrap().unwrap();
+        let outsider = NoneNatBackend::with_sysctl(
+            &other_plan,
+            Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
+        );
+        assert_eq!(
+            outsider.apply().unwrap_err().kind(),
+            Some("forwarding_foreign")
+        );
+        let observed = outsider.status();
+        assert_eq!(observed.state, "需恢复");
+        assert!(observed.reason.starts_with("forwarding_foreign:"));
+        assert_eq!(observed.forwarding_owner, Some(identity(&plan)));
+        assert_eq!(outsider.remove().unwrap().state, "需恢复");
+        assert_eq!(forwarding(&proc), "1");
+        assert_eq!(record_baseline(&plan).as_deref(), Some("0"));
+        owner.remove().unwrap();
+        assert_eq!(forwarding(&proc), "0");
+    }
 
     fn service(
         section_text: &str,
         runtime: Arc<dyn LanRuntime>,
-        runner: Arc<dyn CommandRunner>,
         proc: &tempfile::TempDir,
         leases: Arc<dyn LeasePersistence>,
     ) -> LanService {
         let config = config(section_text);
-        // The forwarding baseline is `<lease_path>.forwarding`, so the injected
-        // controller must be the plan the service itself validated: a controller over
-        // a different lease file would persist its baseline somewhere the service
-        // never looks. A disabled section has no plan, so the standalone fixture plan
-        // keeps the seam addressable.
         let plan = LanPlan::from_config(&config).unwrap().unwrap_or_else(plan);
         let dependencies = LanDependencies {
             runtime,
-            nat: Arc::new(nat_for(&plan, runner, proc)),
+            nat: Arc::new(NoneNatBackend::with_sysctl(
+                &plan,
+                Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
+            )),
             leases,
             clock: Arc::new(FixedClock(NOW)),
         };
@@ -4297,13 +3890,11 @@ mod netfilter {
 
     #[test]
     fn start_owns_nat_before_binding_and_status_reports_running() {
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
+        let proc = proc_dir("0");
         let runtime = FakeRuntime::new(false, false);
         let service = service(
             &section(),
             runtime.clone(),
-            runner.clone(),
             &proc,
             Arc::new(MemoryStore::default()),
         );
@@ -4331,130 +3922,49 @@ mod netfilter {
     }
 
     #[test]
-    fn a_bind_failure_rolls_back_nat_and_leaves_recovery_state() {
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        let runtime = FakeRuntime::new(true, false);
+    fn forwarding_drift_preserves_live_lease_counters() {
+        let proc = proc_dir("0");
+        let runtime = FakeRuntime::new(false, false);
         let service = service(
             &section(),
-            runtime,
-            runner.clone(),
+            runtime.clone(),
             &proc,
             Arc::new(MemoryStore::default()),
         );
+        service.start().unwrap();
+        let (dhcp, _) = runtime.handlers.lock().unwrap().clone().unwrap();
+        dhcp.handle_frame(&dhcp_frame(1, CLIENT_MAC, 21, &[]), NOW)
+            .unwrap()
+            .unwrap();
+        std::fs::write(proc.path().join("net/ipv4/ip_forward"), "0\n").unwrap();
+        let status = service.status().unwrap();
+        assert_eq!(status.state, "需恢复");
+        assert!(status.reason.starts_with("nat_drift:"), "{}", status.reason);
+        assert_eq!(status.leases.offered, 1);
+        assert_eq!(status.dhcp.offers, 1);
+        service.stop().unwrap();
+    }
+
+    #[test]
+    fn a_bind_failure_rolls_back_nat_and_leaves_recovery_state() {
+        let proc = proc_dir("0");
+        let runtime = FakeRuntime::new(true, false);
+        let service = service(&section(), runtime, &proc, Arc::new(MemoryStore::default()));
         let error = service.start().unwrap_err();
         assert_eq!(error.stage(), "lan_start");
         assert_eq!(error.kind(), Some("bind_failed"));
         assert_eq!(forwarding(&proc), "0", "NAT was rolled back");
-        let calls = runner.calls();
-        assert!(
-            calls.iter().any(|line| line == "nft delete table ip loimi"),
-            "{calls:?}"
-        );
         let status = service.status().unwrap();
         assert_eq!(status.state, "需恢复");
         assert!(status.reason.contains("bind_failed"), "{}", status.reason);
     }
 
     #[test]
-    fn nat_cleanup_failure_after_a_bind_failure_is_named_not_hidden() {
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        let runtime = FakeRuntime::new(true, false);
-        let service = service(
-            &section(),
-            runtime,
-            runner.clone(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        // NAT apply succeeds and the listener never binds, so the rollback delete is
-        // the only cleanup left; that delete fails on a busy device.
-        runner.fail_delete();
-        let error = service.start().unwrap_err();
-        assert_eq!(error.kind(), Some("bind_failed"));
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复");
-        assert!(
-            status.reason.contains("bind_failed_and_nat_cleanup_failed"),
-            "the failed rollback must be named, not hidden: {}",
-            status.reason
-        );
-    }
-
-    #[test]
-    fn a_failed_nat_cleanup_is_reported_as_recovery_not_stopped() {
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        let service = service(
-            &section(),
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        service.start().unwrap();
-        // The next `nft list table` claims our chain is gone while the delete fails,
-        // so stop cannot confirm the table was released.
-        runner.script_list(ok(""));
-        let error = service.stop().unwrap_err();
-        assert_eq!(error.stage(), "lan_stop");
-        assert_eq!(error.kind(), Some("stop_incomplete"));
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复");
-        assert_eq!(
-            forwarding(&proc),
-            "1",
-            "forwarding must not be claimed restored"
-        );
-    }
-
-    #[test]
-    fn nat_drift_under_a_running_service_is_reported_as_recovery() {
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        let runtime = FakeRuntime::new(false, false);
-        let service = service(
-            &section(),
-            runtime.clone(),
-            runner.clone(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        service.start().unwrap();
-        // Our table disappears while the service is still "running".
-        let (dhcp, _) = runtime
-            .handlers
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("handlers bound");
-        dhcp.handle_frame(&dhcp_frame(1, CLIENT_MAC, 21, &[]), NOW)
-            .expect("OFFER")
-            .expect("reply");
-        runner.script_list(fail("Error: No such file or directory"));
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复");
-        assert!(
-            status.reason.starts_with("nat_drift:"),
-            "drift must be named: {}",
-            status.reason
-        );
-        assert_eq!(
-            status.leases.offered, 1,
-            "a drifted status must still report the real lease state"
-        );
-        assert_eq!(status.dhcp.offers, 1);
-    }
-
-    #[test]
     fn an_unbind_failure_is_also_recovery_not_stopped() {
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
+        let proc = proc_dir("0");
         let service = service(
             &section(),
             FakeRuntime::new(false, true),
-            runner,
             &proc,
             Arc::new(MemoryStore::default()),
         );
@@ -4467,16 +3977,9 @@ mod netfilter {
 
     #[test]
     fn a_disabled_slice_refuses_to_start_and_reports_stopped() {
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
+        let proc = proc_dir("0");
         let runtime = FakeRuntime::new(false, false);
-        let service = service(
-            "",
-            runtime.clone(),
-            runner,
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
+        let service = service("", runtime.clone(), &proc, Arc::new(MemoryStore::default()));
         let error = service.start().unwrap_err();
         assert_eq!(error.kind(), Some("lan_disabled"));
         assert_eq!(runtime.starts.load(Ordering::SeqCst), 0);
@@ -4494,11 +3997,10 @@ mod netfilter {
         // already-stopped service deadlocked the caller instead of returning. A
         // deadlock is invisible to an assertion that runs afterwards, so each call
         // runs on its own thread and must answer within the deadline.
-        let proc = proc_root("0");
+        let proc = proc_dir("0");
         let service = Arc::new(service(
             &section(),
             FakeRuntime::new(false, false),
-            ScriptedRunner::new(),
             &proc,
             Arc::new(MemoryStore::default()),
         ));
@@ -4513,12 +4015,11 @@ mod netfilter {
 
     #[test]
     fn stop_after_start_then_stop_twice_is_still_stable() {
-        let proc = proc_root("0");
+        let proc = proc_dir("0");
         let runtime = FakeRuntime::new(false, false);
         let service = Arc::new(service(
             &section(),
             runtime.clone(),
-            ScriptedRunner::new(),
             &proc,
             Arc::new(MemoryStore::default()),
         ));
@@ -4549,36 +4050,29 @@ mod netfilter {
 
     #[test]
     fn start_twice_is_refused_without_a_second_nat_apply() {
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
+        let proc = proc_dir("0");
         let service = service(
             &section(),
             FakeRuntime::new(false, false),
-            runner.clone(),
             &proc,
             Arc::new(MemoryStore::default()),
         );
         service.start().unwrap();
         let error = service.start().unwrap_err();
         assert_eq!(error.kind(), Some("already_started"));
-        let adds = runner
-            .calls()
-            .iter()
-            .filter(|line| line.starts_with("nft create table ip loimi"))
-            .count();
-        assert_eq!(adds, 1, "the second start must not re-apply NAT");
+        service.stop().unwrap();
+        assert_eq!(forwarding(&proc), "0");
     }
 
     #[test]
     fn status_does_not_mutate_the_lease_file() {
-        let proc = proc_root("0");
+        let proc = proc_dir("0");
         let directory = tempfile::tempdir().unwrap();
         let lease_path = directory.path().join("leases.toml");
         let section_text = lan_section(&lease_path);
         let service = service(
             &section_text,
             FakeRuntime::new(false, false),
-            ScriptedRunner::new(),
             &proc,
             Arc::new(TomlLeaseStore::new(&lease_path)),
         );
@@ -4592,7 +4086,7 @@ mod netfilter {
 
     #[test]
     fn a_started_service_serves_leases_and_persists_them() {
-        let proc = proc_root("0");
+        let proc = proc_dir("0");
         let directory = tempfile::tempdir().unwrap();
         let lease_path = directory.path().join("nested/leases.toml");
         let section_text = lan_section(&lease_path);
@@ -4600,7 +4094,6 @@ mod netfilter {
         let service = service(
             &section_text,
             runtime.clone(),
-            ScriptedRunner::new(),
             &proc,
             Arc::new(TomlLeaseStore::new(&lease_path)),
         );
@@ -4630,14 +4123,13 @@ mod netfilter {
 
     #[test]
     fn a_corrupt_lease_file_blocks_start_and_names_the_cause() {
-        let proc = proc_root("0");
+        let proc = proc_dir("0");
         let directory = tempfile::tempdir().unwrap();
         let lease_path = directory.path().join("leases.toml");
         std::fs::write(&lease_path, "not = [valid").unwrap();
         let service = service(
             &lan_section(&lease_path),
             FakeRuntime::new(false, false),
-            ScriptedRunner::new(),
             &proc,
             Arc::new(TomlLeaseStore::new(&lease_path)),
         );
@@ -4657,11 +4149,10 @@ mod netfilter {
 
     #[test]
     fn nat_and_dhcp_status_are_serializable_for_evidence() {
-        let proc = proc_root("0");
+        let proc = proc_dir("0");
         let service = service(
             &section(),
             FakeRuntime::new(false, false),
-            ScriptedRunner::new(),
             &proc,
             Arc::new(MemoryStore::default()),
         );
@@ -4670,7 +4161,7 @@ mod netfilter {
         let json = serde_json::to_value(&status).unwrap();
         assert_eq!(json["state"], "运行中");
         assert_eq!(json["schema_version"], 1);
-        assert_eq!(json["nat"]["chain"], "lan_postrouting");
+        assert_eq!(json["nat"]["backend"], "none");
         assert_eq!(json["plan"]["pool_capacity"], 11);
     }
 
@@ -4906,13 +4397,11 @@ mod netfilter {
         // side effects and publish `Running` at the end. Two concurrent starts could
         // both pass the check, both apply NAT and both bind. With the transaction
         // lock the second caller waits, then sees `Starting`/`Running` and refuses.
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
+        let proc = proc_dir("0");
         let (runtime, entered, release) = BlockingRuntime::new(false);
         let service = Arc::new(service(
             &section(),
             runtime.clone(),
-            runner.clone(),
             &proc,
             Arc::new(MemoryStore::default()),
         ));
@@ -4926,7 +4415,7 @@ mod netfilter {
             .expect("the first start reached the bind step");
 
         // The first transaction is provably inside `start`; a second one must not
-        // reach the runtime or nftables.
+        // reach the runtime.
         let second = {
             let service = service.clone();
             std::thread::spawn(move || service.start().map(|status| status.state))
@@ -4951,24 +4440,16 @@ mod netfilter {
             1,
             "the refused start must not bind"
         );
-        let adds = runner
-            .calls()
-            .iter()
-            .filter(|line| line.starts_with("nft create table ip loimi"))
-            .count();
-        assert_eq!(adds, 1, "the refused start must not re-apply NAT");
     }
 
     #[test]
     fn a_start_that_meets_a_failed_transaction_reports_recovery_and_can_retry() {
         // The phase after a failed start is `需恢复`, not `已停用`: a retry is allowed
         // (nothing is owned), but the reason still names the failure.
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
+        let proc = proc_dir("0");
         let service = service(
             &section(),
             FakeRuntime::new(true, false),
-            runner.clone(),
             &proc,
             Arc::new(MemoryStore::default()),
         );
@@ -4984,11 +4465,10 @@ mod netfilter {
 
     #[test]
     fn book_opened_follows_the_lifecycle_and_capacity_falls_back_to_the_pool() {
-        let proc = proc_root("0");
+        let proc = proc_dir("0");
         let service = service(
             &section(),
             FakeRuntime::new(false, false),
-            ScriptedRunner::new(),
             &proc,
             Arc::new(MemoryStore::default()),
         );
@@ -5010,332 +4490,6 @@ mod netfilter {
             "capacity must not read as an exhausted pool after a stop"
         );
         assert_eq!(stopped.leases.bound, 0);
-    }
-
-    // ------------------------------------------------------- NAT ownership (B2, M)
-
-    /// The `[lan]` section with `masquerade` set as given.
-    ///
-    /// Built from the *unmasqueraded* base on purpose: the module's [`lan_section`]
-    /// already appends `masquerade = true`, and appending a second key would make
-    /// the section unparseable (duplicate key) instead of testing the flag.
-    fn masquerade_section(value: bool, lease_path: &Path) -> String {
-        super::lan_section(lease_path).replace(
-            "lease_path =",
-            &format!("masquerade = {value}\nlease_path ="),
-        )
-    }
-
-    #[test]
-    fn masquerade_disabled_installs_no_rule_and_still_owns_the_chain() {
-        // M1 regression: `masquerade = false` used to add the rule anyway, because
-        // `apply` never looked at the flag. The readback then "confirmed" a rule the
-        // operator had explicitly disabled.
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        // The baseline is durable (`<lease_path>.forwarding`), so the fixture needs a
-        // writable lease file beside the proc root; `/run/loimi` is a production path.
-        let lease_path = unique_lease_path();
-        let text = masquerade_section(false, &lease_path);
-        let plan = LanPlan::from_config(&config(&text)).unwrap().unwrap();
-        assert!(!plan.masquerade());
-        let controller =
-            NatController::new(&plan, runner.clone()).with_proc_root(proc.path().to_path_buf());
-        let status = controller.apply().unwrap();
-        assert_eq!(status.state, "运行中");
-        assert!(status.owned, "the chain is still ours");
-        assert!(status.rule.is_none(), "no masquerade rule may be installed");
-        let calls = runner.calls();
-        assert!(
-            !calls.iter().any(|line| line.starts_with("nft add rule")),
-            "no rule may be added when masquerade is off: {calls:?}"
-        );
-        assert!(
-            calls
-                .iter()
-                .any(|line| line.starts_with("nft add chain ip loimi lan_postrouting")),
-            "the chain still proves ownership: {calls:?}"
-        );
-    }
-
-    #[test]
-    fn a_masquerade_disabled_plan_refuses_a_listing_that_still_carries_the_rule() {
-        // M1, second half: the readback must also fail closed in the other
-        // direction. A plan that wants no rule must not report success on a table
-        // that has one — that would hide a rule left behind by an earlier configuration.
-        let proc = proc_root("0");
-        let lease_path = unique_lease_path();
-        let text = masquerade_section(false, &lease_path);
-        let plan = LanPlan::from_config(&config(&text)).unwrap().unwrap();
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        let controller =
-            NatController::new(&plan, runner.clone()).with_proc_root(proc.path().to_path_buf());
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_readback"), "{error}");
-        assert!(
-            error.message().contains("masquerade = false"),
-            "the reason must name the disabled flag: {}",
-            error.message()
-        );
-    }
-
-    #[test]
-    fn a_chain_failure_deletes_the_table_it_just_created() {
-        // M2 regression: `create_table` ran `add table` then `add chain` with `?`, so a
-        // chain failure left an empty `ip loimi` behind. The next `apply` then saw a
-        // table without our chain and refused it as foreign — the gateway wedged
-        // itself out of its own table.
-        let proc = proc_root("0");
-        let runner = Arc::new(ChainFailingRunner::default());
-        let controller =
-            NatController::new(&plan(), runner.clone()).with_proc_root(proc.path().to_path_buf());
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_chain"), "{error}");
-        assert!(
-            !*runner.table.lock().unwrap(),
-            "the half-created table must be deleted"
-        );
-        let calls = runner.calls.lock().unwrap().clone();
-        assert!(
-            calls.iter().any(|line| line == "nft delete table ip loimi"),
-            "cleanup must run: {calls:?}"
-        );
-        assert_eq!(forwarding(&proc), "0", "forwarding was never enabled");
-    }
-
-    #[derive(Default)]
-    struct ChainFailingRunner {
-        table: Mutex<bool>,
-        /// The identity `add table` stamped, so a readback can match it.
-        owner: Mutex<Option<String>>,
-        calls: Mutex<Vec<String>>,
-    }
-
-    impl CommandRunner for ChainFailingRunner {
-        fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, Error> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push(format!("{program} {}", args.join(" ")));
-            match args {
-                ["--version", ..] => Ok(ok("nftables v1.0.9")),
-                ["list", "table", _, _] => {
-                    if *self.table.lock().unwrap() {
-                        Ok(ok(&owned_listing(
-                            self.owner.lock().unwrap().as_deref(),
-                            true,
-                            "10.14.0.0/24",
-                        )))
-                    } else {
-                        Ok(fail("Error: No such file or directory"))
-                    }
-                }
-                ["add", "table", _, _] => {
-                    *self.table.lock().unwrap() = true;
-                    *self.owner.lock().unwrap() = comment_argument(args);
-                    Ok(ok(""))
-                }
-                ["add", "chain", ..] => Ok(fail("Error: Could not process rule: Invalid argument")),
-                ["delete", "table", _, _] => {
-                    *self.table.lock().unwrap() = false;
-                    Ok(ok(""))
-                }
-                _ => Ok(ok("")),
-            }
-        }
-    }
-
-    #[test]
-    fn an_unreadable_table_is_recovery_not_stopped() {
-        // M3 regression: `status` used `.ok()` on the nft listing, so a read failure
-        // collapsed into "no table" and the gateway reported `已停用` while it might
-        // still own a live masquerade rule.
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        // `nft list` fails for a reason that is not "no such table".
-        runner.script_list(fail(
-            "Error: Could not process rule: Operation not permitted",
-        ));
-        let controller =
-            NatController::new(&plan(), runner).with_proc_root(proc.path().to_path_buf());
-        let status = controller.status();
-        assert_eq!(status.state, "需恢复", "{status:?}");
-        assert!(
-            status.reason.starts_with("nat_unreadable:"),
-            "the reason must name the read failure: {}",
-            status.reason
-        );
-        assert!(!status.owned, "an unreadable table proves no ownership");
-    }
-
-    #[test]
-    fn an_unreadable_forwarding_sysctl_is_recovery_not_stopped() {
-        let proc = proc_root("0");
-        std::fs::remove_file(proc.path().join("net/ipv4/ip_forward")).unwrap();
-        let controller = NatController::new(&plan(), ScriptedRunner::new())
-            .with_proc_root(proc.path().to_path_buf());
-        let status = controller.status();
-        assert_eq!(status.state, "需恢复", "{status:?}");
-        assert!(
-            status.reason.starts_with("nat_unreadable:"),
-            "{}",
-            status.reason
-        );
-    }
-
-    #[test]
-    fn adopting_a_table_that_already_has_the_rule_does_not_add_it_twice() {
-        // M4 regression: adoption replayed `add rule` unconditionally, so every
-        // restart appended a second identical masquerade rule to our own chain.
-        let proc = proc_root("1");
-        let plan = plan();
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        let controller =
-            NatController::new(&plan, runner.clone()).with_proc_root(proc.path().to_path_buf());
-        let status = controller.apply().unwrap();
-        assert_eq!(status.state, "运行中");
-        assert!(status.rule.is_some());
-        let calls = runner.calls();
-        assert!(
-            !calls.iter().any(|line| line.starts_with("nft add rule")),
-            "an existing rule must not be added again: {calls:?}"
-        );
-        assert!(
-            !calls
-                .iter()
-                .any(|line| line.starts_with("nft create table ip loimi")),
-            "an existing table must not be recreated: {calls:?}"
-        );
-        // One list before the mutation (ownership) and one after (readback). The
-        // trailing `nft --version`/list pair belongs to the `status()` that `apply`
-        // returns, so the pre-status prefix is what this asserts.
-        let before_status: Vec<_> = calls
-            .iter()
-            .take_while(|line| line.as_str() != "nft --version")
-            .collect();
-        assert!(
-            !before_status.iter().any(|line| line.starts_with("nft add")),
-            "adoption must not add anything: {calls:?}"
-        );
-        assert_eq!(
-            before_status
-                .iter()
-                .filter(|line| line.as_str() == "nft list table ip loimi")
-                .count(),
-            2,
-            "apply reads the table once for ownership and once for readback: {calls:?}"
-        );
-    }
-
-    #[test]
-    fn remove_without_a_prior_apply_never_writes_ip_forward() {
-        // B2 regression. `remove` used to default the restore value to "0" and write
-        // it unconditionally, so a teardown on a gateway that never applied anything
-        // rewrote a sysctl it did not own. Here forwarding starts disabled and a
-        // foreign tool has since enabled it: `remove` must leave that alone.
-        let proc = proc_root("1");
-        let runner = ScriptedRunner::new();
-        let controller =
-            NatController::new(&plan(), runner.clone()).with_proc_root(proc.path().to_path_buf());
-        let status = controller.remove().unwrap();
-        assert_eq!(status.state, "已停用");
-        assert_eq!(
-            forwarding(&proc),
-            "1",
-            "a sysctl this process never wrote must keep its observed value"
-        );
-        let calls = runner.calls();
-        assert!(
-            !calls
-                .iter()
-                .any(|line| line.starts_with("nft delete table")),
-            "no table existed to delete: {calls:?}"
-        );
-    }
-
-    #[test]
-    fn remove_restores_only_a_value_this_process_observed_before_its_apply() {
-        let proc = proc_root("0");
-        let controller = NatController::new(&plan(), ScriptedRunner::new())
-            .with_proc_root(proc.path().to_path_buf());
-        assert_eq!(forwarding(&proc), "0");
-        controller.apply().unwrap();
-        assert_eq!(forwarding(&proc), "1");
-        controller.remove().unwrap();
-        assert_eq!(
-            forwarding(&proc),
-            "0",
-            "the observed prior value is restored"
-        );
-        // A second remove has nothing left to restore and stays a no-op.
-        controller.remove().unwrap();
-        assert_eq!(forwarding(&proc), "0");
-    }
-
-    #[test]
-    fn a_bind_failure_releases_an_adopted_table_and_restores_its_forwarding() {
-        // The service-level unwind is a full release (`remove`) because `start` ends
-        // with nothing bound; the narrower `NatController::rollback` (a failed
-        // `apply`) is what must leave an adopted table alone, covered separately.
-        let proc = proc_root("1");
-        // The fixture must carry the identity of the slice the *service* derives
-        // from this section: the lease file names the slice, so a detached `plan()`
-        // would be a different gateway and the table would rightly look foreign.
-        let section = section();
-        let plan = LanPlan::from_config(&config(&section)).unwrap().unwrap();
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        let service = service(
-            &section,
-            FakeRuntime::new(true, false),
-            runner.clone(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        let error = service.start().unwrap_err();
-        assert_eq!(error.kind(), Some("bind_failed"));
-        let calls = runner.calls();
-        assert!(
-            calls
-                .iter()
-                .any(|line| line.as_str() == "nft delete table ip loimi"),
-            "an owned (adopted) table is released on a bind failure: {calls:?}"
-        );
-        assert_eq!(
-            forwarding(&proc),
-            "1",
-            "the adopted table's forwarding is restored to the observed value"
-        );
-    }
-
-    #[test]
-    fn a_rollback_after_this_call_created_the_table_deletes_it() {
-        // The complementary case: a table this call created has no earlier state, so
-        // a bind failure must delete it rather than adopt it.
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        let service = service(
-            &section(),
-            FakeRuntime::new(true, false),
-            runner.clone(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        assert_eq!(service.start().unwrap_err().kind(), Some("bind_failed"));
-        let calls = runner.calls();
-        let adds = calls
-            .iter()
-            .filter(|line| line.starts_with("nft create table ip loimi"))
-            .count();
-        let deletes = calls
-            .iter()
-            .filter(|line| line.as_str() == "nft delete table ip loimi")
-            .count();
-        assert_eq!(adds, 1);
-        assert_eq!(
-            deletes, 1,
-            "the created table is deleted exactly once: {calls:?}"
-        );
-        assert_eq!(forwarding(&proc), "0");
     }
 
     #[test]
@@ -5371,3016 +4525,7 @@ mod netfilter {
         // An empty section stays valid.
         Config::parse(&base_config("[lan]\nenabled = false\n")).unwrap();
     }
-
-    #[test]
-    fn a_failed_apply_on_an_adopted_table_leaves_that_table_in_place() {
-        // B1: `apply` unwinds only what it created. An adopted table is earlier
-        // state; a readback failure on it must not delete it, or one bad start would
-        // destroy a working configuration from a previous run.
-        let proc = proc_root("1");
-        let plan = plan();
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        // Listing #1 is the ownership read and shows a table that already carries
-        // our rule, so nothing is added; listing #2 is the readback and shows the
-        // chain without it, which must fail closed without deleting the table.
-        runner.script_list(ok(&owned_listing(
-            Some(&owner_comment_for(&plan)),
-            true,
-            &plan.lan_cidr(),
-        )));
-        runner.script_list(ok(&owned_listing(
-            Some(&owner_comment_for(&plan)),
-            false,
-            &plan.lan_cidr(),
-        )));
-        let controller =
-            NatController::new(&plan, runner.clone()).with_proc_root(proc.path().to_path_buf());
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_readback"), "{error}");
-        let calls = runner.calls();
-        assert!(
-            !calls.iter().any(|line| line == "nft delete table ip loimi"),
-            "an adopted table must survive a failed apply: {calls:?}"
-        );
-        assert_eq!(
-            forwarding(&proc),
-            "1",
-            "forwarding returns to the value observed before this apply"
-        );
-    }
-
-    // ------------------------------------------- cross-process lock (v0.3.0 B1)
-
-    /// Asserts the lease lock is free, tolerating a transient `EWOULDBLOCK`.
-    ///
-    /// `flock` follows the *open file description*, and `Command::spawn` forks: a
-    /// child briefly inherits a copy of every descriptor this process has open,
-    /// including a lock guard held by another test thread, until `exec` closes the
-    /// `CLOEXEC` copies. A concurrent `try_acquire` inside that window is refused by
-    /// a lock that is about to disappear. The window is milliseconds, so a bounded
-    /// poll distinguishes "released" from "still held" without weakening the claim.
-    fn assert_unlocked(lease_path: &Path) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            match loimi_core::lan::LeaseLock::try_acquire(lease_path) {
-                Ok(_) => return,
-                Err(error) => {
-                    assert_eq!(
-                        error.kind(),
-                        Some("lan_already_running"),
-                        "an unexpected lock failure: {error}"
-                    );
-                    if std::time::Instant::now() >= deadline {
-                        panic!(
-                            "the lock stayed held for 5s, which no fork window explains: {error}"
-                        );
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-            }
-        }
-    }
-
-    /// Asserts the lease lock is held, for long enough that a fork window cannot be
-    /// mistaken for a held lock.
-    fn assert_locked(lease_path: &Path) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
-        while std::time::Instant::now() < deadline {
-            match loimi_core::lan::LeaseLock::try_acquire(lease_path) {
-                Err(error) => assert_eq!(
-                    error.kind(),
-                    Some("lan_already_running"),
-                    "an unexpected lock failure: {error}"
-                ),
-                Ok(held) => panic!(
-                    "the lock must be held here, but {} was acquirable",
-                    held.path().display()
-                ),
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-
-    /// A second OS process holding the lease lock, exactly like a second gateway.
-    ///
-    /// The holder is `python3` calling `fcntl.flock(fd, LOCK_EX|LOCK_NB)` — the very
-    /// syscall `LeaseLock` uses — on the same lock file, so the kernel, not a mock,
-    /// decides whether the lock is free. It announces `LOCK_HELD` only after the lock
-    /// is actually held, which is what lets a test assert without racing the child.
-    /// Dropping the holder (or a panic unwinding through `Drop`) kills it, and the
-    /// kernel releases the lock: that is the "a crashed gateway leaves no stale lock"
-    /// half of the contract.
-    struct LockHolder {
-        child: std::process::Child,
-    }
-
-    /// Holds the lock until killed. `LOCK_NB` makes a double acquisition fail loudly
-    /// instead of hanging the test that spawns it.
-    const LOCK_HOLDER_SCRIPT: &str = "\
-import fcntl, sys, time
-handle = open(sys.argv[1], 'a')
-fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-sys.stdout.write('LOCK_HELD\\n')
-sys.stdout.flush()
-time.sleep(300)
-";
-
-    impl LockHolder {
-        fn spawn(lease_path: &Path) -> Self {
-            let path = loimi_core::lan::lock_path(lease_path);
-            if let Some(parent) = path.parent().filter(|item| !item.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent).unwrap();
-            }
-            let mut child = std::process::Command::new("python3")
-                .args(["-c", LOCK_HOLDER_SCRIPT])
-                .arg(&path)
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .expect("python3 is a repository requirement and the cross-process holder");
-            let stdout = child.stdout.take().expect("holder stdout");
-            let mut reader = std::io::BufReader::new(stdout);
-            let mut line = String::new();
-            let read = std::io::BufRead::read_line(&mut reader, &mut line);
-            assert!(
-                read.is_ok_and(|size| size > 0),
-                "the holder exited before taking {}: it must not be locked already",
-                path.display()
-            );
-            assert_eq!(
-                line.trim(),
-                "LOCK_HELD",
-                "the holder must announce the lock before any assertion runs"
-            );
-            std::thread::spawn(move || {
-                let mut sink = String::new();
-                let _ = std::io::Read::read_to_string(&mut reader, &mut sink);
-            });
-            Self { child }
-        }
-    }
-
-    impl Drop for LockHolder {
-        fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-
-    /// Everything the second gateway must not touch: lease file, NAT and sockets.
-    fn assert_zero_side_effects(
-        runner: &ScriptedRunner,
-        runtime: &FakeRuntime,
-        lease_path: &Path,
-        proc: &tempfile::TempDir,
-    ) {
-        assert!(
-            runner.calls().is_empty(),
-            "a refused start must not run nft at all: {:?}",
-            runner.calls()
-        );
-        assert_eq!(
-            runtime.starts.load(Ordering::SeqCst),
-            0,
-            "a refused start must not bind"
-        );
-        assert!(
-            !lease_path.exists(),
-            "a refused start must not open (and persist) a lease book"
-        );
-        assert_eq!(
-            forwarding(proc),
-            "0",
-            "a refused start must not write ip_forward"
-        );
-    }
-
-    #[test]
-    fn a_second_process_holding_the_slice_is_refused_with_zero_side_effects() {
-        // The regression this slice exists for: without the cross-process lock the
-        // second gateway adopted the first one's table, failed to bind the ports it
-        // held, and then deleted that table in its bind-failure unwind.
-        let directory = tempfile::tempdir().unwrap();
-        let lease_path = directory.path().join("leases.toml");
-        let holder = LockHolder::spawn(&lease_path);
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        let runtime = FakeRuntime::new(false, false);
-        let service = Arc::new(service(
-            &lan_section(&lease_path),
-            runtime.clone(),
-            runner.clone(),
-            &proc,
-            Arc::new(TomlLeaseStore::new(&lease_path)),
-        ));
-
-        let error = run_with_deadline({
-            let service = service.clone();
-            move || service.start().map(|status| status.state)
-        })
-        .expect_err("the second gateway must be refused");
-        assert_eq!(error.stage(), "lan_start");
-        assert_eq!(error.kind(), Some("lan_already_running"), "{error}");
-        assert_eq!(
-            error.message(),
-            format!(
-                "{} is held by another loimi process; one gateway serves one lease file",
-                loimi_core::lan::lock_path(&lease_path).display()
-            )
-        );
-        assert_zero_side_effects(&runner, &runtime, &lease_path, &proc);
-
-        // A refusal is not a failure of this slice: the phase and the reason say the
-        // slice is not running here and never claims to own anything.
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "已停用");
-        assert!(!status.book_opened);
-        assert!(
-            status.reason.starts_with("lan_already_running:"),
-            "the refusal must be named in the status: {}",
-            status.reason
-        );
-
-        // Killing the holder releases the lock, and the same service can then start:
-        // an exited gateway leaves no stale lock behind.
-        drop(holder);
-        let started = run_with_deadline({
-            let service = service.clone();
-            move || service.start().map(|status| status.state)
-        })
-        .expect("the lock is free once the holder is gone");
-        assert_eq!(started, "运行中");
-        assert_eq!(runtime.starts.load(Ordering::SeqCst), 1, "the retry binds");
-        service.stop().unwrap();
-    }
-
-    #[test]
-    fn a_second_process_is_refused_even_when_the_first_lives_in_this_process() {
-        // The lock is an open-file-description fact, so it also covers two services
-        // in one process — the configuration mistake a same-process test can make
-        // deterministic without a helper binary.
-        let directory = tempfile::tempdir().unwrap();
-        let lease_path = directory.path().join("leases.toml");
-        let proc = proc_root("0");
-        let first_runner = ScriptedRunner::new();
-        let first_runtime = FakeRuntime::new(false, false);
-        let first = service(
-            &lan_section(&lease_path),
-            first_runtime.clone(),
-            first_runner.clone(),
-            &proc,
-            Arc::new(TomlLeaseStore::new(&lease_path)),
-        );
-        first.start().unwrap();
-
-        let second_runner = ScriptedRunner::new();
-        let second_runtime = FakeRuntime::new(false, false);
-        let second = service(
-            &lan_section(&lease_path),
-            second_runtime.clone(),
-            second_runner.clone(),
-            &proc,
-            Arc::new(TomlLeaseStore::new(&lease_path)),
-        );
-        let error = second.start().unwrap_err();
-        assert_eq!(error.kind(), Some("lan_already_running"), "{error}");
-        assert!(
-            second_runner.calls().is_empty(),
-            "the second service must not run nft: {:?}",
-            second_runner.calls()
-        );
-        assert_eq!(second_runtime.starts.load(Ordering::SeqCst), 0);
-
-        // The first gateway keeps its masquerade: exactly one apply, and it is
-        // still owned after the refused second start.
-        assert_eq!(
-            first_runner
-                .calls()
-                .iter()
-                .filter(|line| line.starts_with("nft create table ip loimi"))
-                .count(),
-            1
-        );
-        let status = first.status().unwrap();
-        assert_eq!(status.state, "运行中");
-        assert!(status.nat.expect("nat status").owned);
-        assert_eq!(forwarding(&proc), "1");
-
-        // A second gateway's `stop` must not release the first one's NAT either: it
-        // owns nothing, so it must not delete the live table.
-        let stopped = second.stop().unwrap();
-        // M9: and it must not answer `已停用` over the durable forwarding baseline the
-        // first gateway recorded next to this lease file. `status` cannot take the
-        // cross-process lock, so it cannot prove that record is not its own debt —
-        // the honest word is `需恢复` with the observation named. The refusal path in
-        // `stop_stopped` still mutates nothing (asserted below), so this is a status
-        // word, not a release.
-        assert_eq!(stopped.state, "需恢复", "{}", stopped.reason);
-        assert!(
-            stopped
-                .reason
-                .starts_with("nat_residual: forwarding_restore_pending; last=lan_already_running:"),
-            "the debt must be named and the refusal kept as `last=`: {}",
-            stopped.reason
-        );
-        assert_eq!(
-            first_runner
-                .calls()
-                .iter()
-                .filter(|line| line.starts_with("nft delete table"))
-                .count(),
-            0,
-            "the refused service must not delete the running gateway's table"
-        );
-        assert_eq!(first.status().unwrap().state, "运行中");
-
-        assert_eq!(first.stop().unwrap().state, "已停用");
-        // With the first gateway fully stopped the second one may take over.
-        assert_eq!(second.start().unwrap().state, "运行中");
-        second.stop().unwrap();
-    }
-
-    #[test]
-    fn the_lock_follows_the_lease_file_not_the_process() {
-        // Two slices with different lease files are two gateways: the lock must not
-        // serialise unrelated pools. Same table name would be a different conflict
-        // (both would claim `ip loimi`), which is why the plan, not the lock, is the
-        // thing that must differ here.
-        let first_directory = tempfile::tempdir().unwrap();
-        let second_directory = tempfile::tempdir().unwrap();
-        let proc = proc_root("0");
-        let first = service(
-            &lan_section(&first_directory.path().join("leases.toml")),
-            FakeRuntime::new(false, false),
-            ScriptedRunner::new(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        let second = service(
-            &lan_section(&second_directory.path().join("leases.toml")),
-            FakeRuntime::new(false, false),
-            ScriptedRunner::new(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        assert_eq!(first.start().unwrap().state, "运行中");
-        assert_eq!(second.start().unwrap().state, "运行中");
-        first.stop().unwrap();
-        second.stop().unwrap();
-    }
-
-    #[test]
-    fn a_confirmed_stop_releases_the_lock_and_a_failed_one_keeps_it() {
-        // The lock is held exactly while the slice may own something. A stop that
-        // confirmed the unbind and the NAT release hands the slice over; a stop that
-        // could not confirm the NAT release keeps it, because a table that may still
-        // be there must not be adopted-and-deleted by the next gateway.
-        let directory = tempfile::tempdir().unwrap();
-        let lease_path = directory.path().join("leases.toml");
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        let service = service(
-            &lan_section(&lease_path),
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        service.start().unwrap();
-        // The delete fails on a busy device, so `remove` cannot confirm the release
-        // and the stop is `stop_incomplete`, not `已停用`.
-        runner.fail_delete();
-        assert_eq!(service.stop().unwrap_err().kind(), Some("stop_incomplete"));
-        assert_locked(&lease_path);
-
-        // The retry now releases it, and the next gateway can take the slice.
-        runner.allow_delete();
-        assert_eq!(service.stop().unwrap().state, "已停用");
-        assert_unlocked(&lease_path);
-    }
-
-    #[test]
-    fn a_failed_start_that_unwound_everything_releases_the_lock() {
-        // The complementary case: a bind failure whose NAT rollback succeeded owns
-        // nothing, so the next gateway must be able to start immediately instead of
-        // waiting for an operator to notice a stale lock.
-        let directory = tempfile::tempdir().unwrap();
-        let lease_path = directory.path().join("leases.toml");
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        let unwound = service(
-            &lan_section(&lease_path),
-            FakeRuntime::new(true, false),
-            runner.clone(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        assert_eq!(unwound.start().unwrap_err().kind(), Some("bind_failed"));
-        assert!(
-            runner
-                .calls()
-                .iter()
-                .any(|line| line.as_str() == "nft delete table ip loimi"),
-            "the failed attempt released its own table"
-        );
-        assert_unlocked(&lease_path);
-
-        // A start whose NAT cleanup failed still owns a table, so it keeps the lock
-        // until a stop confirms the release.
-        let runner = ScriptedRunner::new();
-        let lease_path = directory.path().join("retained.toml");
-        let retained = service(
-            &lan_section(&lease_path),
-            FakeRuntime::new(true, false),
-            runner.clone(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        runner.fail_delete();
-        assert_eq!(retained.start().unwrap_err().kind(), Some("bind_failed"));
-        assert_locked(&lease_path);
-
-        // Now the NAT cleanup succeeds: the stop confirms the release and hands the
-        // slice over, so the parked guard is not a stale lock either.
-        runner.allow_delete();
-        let stopped = retained.stop().expect("the retry releases the table");
-        assert_eq!(stopped.state, "已停用");
-        assert_unlocked(&lease_path);
-    }
-
-    #[test]
-    fn a_start_that_could_not_unwind_its_nat_is_not_locked_out_by_itself() {
-        // A parked guard must not turn the owning service into a second gateway to
-        // its own lease file: its retry reuses the guard it already holds.
-        let directory = tempfile::tempdir().unwrap();
-        let lease_path = directory.path().join("leases.toml");
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        runner.fail_delete();
-        let runtime = FakeRuntime::new(true, false);
-        let service = service(
-            &lan_section(&lease_path),
-            runtime.clone(),
-            runner.clone(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        assert_eq!(service.start().unwrap_err().kind(), Some("bind_failed"));
-        assert_eq!(service.status().unwrap().state, "需恢复");
-        assert_locked(&lease_path);
-
-        // The retry reuses the parked guard; the bind still fails but the NAT
-        // cleanup now succeeds, which releases the lock.
-        runner.allow_delete();
-        assert_eq!(service.start().unwrap_err().kind(), Some("bind_failed"));
-        assert_eq!(
-            runtime.starts.load(Ordering::SeqCst),
-            2,
-            "the retry reached the bind step instead of being refused by the lock"
-        );
-        assert_unlocked(&lease_path);
-    }
-
-    #[test]
-    fn the_lock_file_sits_next_to_the_lease_file_without_replacing_its_extension() {
-        assert_eq!(
-            loimi_core::lan::lock_path(Path::new("/run/loimi/leases.toml")),
-            Path::new("/run/loimi/leases.toml.lock")
-        );
-        assert_eq!(
-            loimi_core::lan::lock_path(Path::new("leases")),
-            Path::new("leases.lock")
-        );
-    }
-
-    #[test]
-    fn an_unopenable_lock_file_is_named_and_never_opens_the_book() {
-        // A lock that cannot even be created is a configuration/permission fault, not
-        // "another gateway is running": the kind must say so, and the attempt still
-        // owns nothing.
-        let directory = tempfile::tempdir().unwrap();
-        let lease_path = directory.path().join("leases.toml");
-        // A directory where the lock file should be: `open` fails with EISDIR.
-        let lock_path = loimi_core::lan::lock_path(&lease_path);
-        std::fs::create_dir_all(&lock_path).unwrap();
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        let runtime = FakeRuntime::new(false, false);
-        let service = service(
-            &lan_section(&lease_path),
-            runtime.clone(),
-            runner.clone(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        let error = service.start().unwrap_err();
-        assert_eq!(error.stage(), "lan_start");
-        assert_eq!(error.kind(), Some("lease_lock"), "{error}");
-        assert!(
-            runner.calls().is_empty(),
-            "no nft call: {:?}",
-            runner.calls()
-        );
-        assert_eq!(runtime.starts.load(Ordering::SeqCst), 0);
-        assert_eq!(service.status().unwrap().state, "已停用");
-    }
-
-    #[test]
-    fn a_stop_after_a_parked_lock_hands_the_slice_over() {
-        // A failed start whose NAT cleanup could not be confirmed keeps the lock in
-        // `需恢复`. Once the retry releases the table, the stop must confirm the
-        // release and free the lock; a redundant stop must leave it free rather than
-        // reacquire it.
-        let directory = tempfile::tempdir().unwrap();
-        let lease_path = directory.path().join("leases.toml");
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        let service = service(
-            &lan_section(&lease_path),
-            FakeRuntime::new(true, false),
-            runner.clone(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        runner.fail_delete();
-        assert_eq!(service.start().unwrap_err().kind(), Some("bind_failed"));
-        assert_locked(&lease_path);
-        assert_eq!(service.status().unwrap().state, "需恢复");
-
-        // The retry can now release the table, so the stop is a confirmed clean stop.
-        runner.allow_delete();
-        assert_eq!(service.stop().unwrap().state, "已停用");
-        assert_unlocked(&lease_path);
-
-        // A second stop is still a no-op, and still leaves the lock free.
-        assert_eq!(service.stop().unwrap().state, "已停用");
-        assert_unlocked(&lease_path);
-    }
-
-    #[test]
-    fn a_refused_start_does_not_rewrite_a_recovery_reason() {
-        // A `需恢复` reason is this slice's own failure (here: a NAT cleanup that
-        // could not be confirmed). A later refusal from *another* gateway must not
-        // replace it with a fact about that gateway, or the operator loses the reason
-        // their snapshot needs recovery.
-        let directory = tempfile::tempdir().unwrap();
-        let lease_path = directory.path().join("leases.toml");
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        let runtime = FakeRuntime::new(true, false);
-        runner.fail_delete();
-        let recovering = service(
-            &lan_section(&lease_path),
-            runtime,
-            runner.clone(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        assert_eq!(recovering.start().unwrap_err().kind(), Some("bind_failed"));
-        let reason = recovering.status().unwrap().reason;
-        assert!(
-            reason.contains("bind_failed_and_nat_cleanup_failed"),
-            "{reason}"
-        );
-
-        // The failed attempt kept the lock (it may still own a table), so a second
-        // service over the same lease file is refused — and the first one's reason
-        // stays exactly what its own failure produced.
-        let second = service(
-            &lan_section(&lease_path),
-            FakeRuntime::new(false, false),
-            ScriptedRunner::new(),
-            &proc,
-            Arc::new(MemoryStore::default()),
-        );
-        assert_eq!(
-            second.start().unwrap_err().kind(),
-            Some("lan_already_running")
-        );
-        assert_eq!(
-            recovering.status().unwrap().reason,
-            reason,
-            "a refusal from another gateway must not rewrite this slice's recovery reason"
-        );
-    }
-
-    // ------------------------------- durable forwarding baseline (v0.3.0 B3/M7)
-
-    /// The slice a baseline test drives, with its own writable lease file so the
-    /// namespace's forwarding record lives in the fixture directory.
-    fn baseline_plan() -> LanPlan {
-        LanPlan::from_config(&config(&section())).unwrap().unwrap()
-    }
-
-    /// A `ForwardingSysctl` that also refuses every write, so a test can prove "this
-    /// gateway did not touch the sysctl" when the file itself would not show it.
-    struct CountingSysctl {
-        proc: ProcSysctl,
-        writes: Mutex<Vec<String>>,
-        fail_write: Mutex<bool>,
-    }
-
-    impl CountingSysctl {
-        fn new(proc: ProcSysctl) -> Arc<Self> {
-            Arc::new(Self {
-                proc,
-                writes: Mutex::new(Vec::new()),
-                fail_write: Mutex::new(false),
-            })
-        }
-
-        fn writes(&self) -> Vec<String> {
-            self.writes.lock().unwrap().clone()
-        }
-    }
-
-    impl ForwardingSysctl for CountingSysctl {
-        fn read(&self) -> Result<String, Error> {
-            self.proc.read()
-        }
-
-        fn write(&self, value: &str) -> Result<(), Error> {
-            self.writes.lock().unwrap().push(value.to_owned());
-            if *self.fail_write.lock().unwrap() {
-                return Err(
-                    Error::new("lan_forwarding", "injected sysctl write failure")
-                        .with_kind("forwarding_write"),
-                );
-            }
-            self.proc.write(value)
-        }
-    }
-
-    #[test]
-    fn the_forwarding_baseline_is_persisted_once_and_survives_a_retry() {
-        // B3: the pre-apply `ip_forward` value used to live only in the controller's
-        // memory, so a retry — a second `apply` in the same process, or a new process
-        // taking over after a failed start — read the sysctl *after* the first
-        // attempt had enabled it and recorded `1`. The value to restore then became
-        // `1`, i.e. "leave forwarding on", and the true pre-state was lost while the
-        // process still claimed a successful restore.
-        let proc = proc_root("0");
-        let plan = baseline_plan();
-        let runner = ScriptedRunner::new();
-        let first = nat_for(&plan, runner.clone(), &proc);
-        first.apply().unwrap();
-        assert_eq!(forwarding(&proc), "1");
-        assert_eq!(
-            record_baseline(&plan).as_deref(),
-            Some("0"),
-            "the pre-apply value is recorded, with this slice as its owner, before the first write"
-        );
-
-        // A *retry* runs on a fresh controller, exactly like a new process or the
-        // service's second `start` after a recoverable failure partition.
-        let second = nat_for(&plan, runner.clone(), &proc);
-        assert_eq!(
-            second.baseline().unwrap().as_deref(),
-            Some("0"),
-            "the durable baseline is what a later attempt reads, not the sysctl"
-        );
-        second.apply().unwrap();
-        assert_eq!(
-            record_baseline(&plan).as_deref(),
-            Some("0"),
-            "a second apply must not overwrite the baseline with its own `1`"
-        );
-
-        // Ending ownership restores the *original* value, not the `1` it read.
-        let status = second.remove().unwrap();
-        assert_eq!(status.state, "已停用");
-        assert_eq!(
-            forwarding(&proc),
-            "0",
-            "the persisted pre-state is what a remove restores"
-        );
-        assert!(
-            !baseline_path(&plan).exists(),
-            "a confirmed release deletes the baseline: the pre-state has been restored"
-        );
-    }
-
-    /// Two slices in **one** namespace: different lease files, so different slices,
-    /// and one shared `ip_forward` plus one shared record path.
-    fn two_slices(sharing: bool) -> (LanPlan, LanPlan, tempfile::TempDir) {
-        let proc = proc_root("0");
-        let first_lease = unique_lease_path();
-        let second_lease = unique_lease_path();
-        let first = LanPlan::from_config(&config(&lan_section(&first_lease)))
-            .unwrap()
-            .unwrap();
-        let mut second_section = sibling_section(&second_lease);
-        if sharing {
-            // The same *record* is the namespace's, whichever slice configures it:
-            // a second slice in one namespace inherits the first's record path
-            // because there is one sysctl to own. Configuring it explicitly is how
-            // an operator says so; the model still refuses a record the other slice
-            // owns.
-            second_section = second_section.replace(
-                &format!(
-                    "forwarding_state_path = \"{}\"",
-                    state_path(&second_lease).display()
-                ),
-                &format!(
-                    "forwarding_state_path = \"{}\"",
-                    record_path(&first).display()
-                ),
-            );
-        }
-        let second = LanPlan::from_config(&config(&second_section))
-            .unwrap()
-            .unwrap();
-        (first, second, proc)
-    }
-
-    #[test]
-    fn a_second_slice_cannot_adopt_the_namespaces_forwarding_record() {
-        // The defect the netns-global record exists for, and the one a *per-lease*
-        // baseline cannot see: `net.ipv4.ip_forward` is one sysctl, so two slices
-        // with two lease files are two writers of one resource and the lease lock
-        // cannot order them. Slice A owns the record; slice B's `apply` must refuse
-        // with `forwarding_foreign` and write **nothing** — not the sysctl, not a
-        // record of its own.
-        let (first, second, proc) = two_slices(true);
-        let runner_a = ScriptedRunner::for_plan(&first, true);
-        let a = nat_for(&first, runner_a.clone(), &proc);
-        a.apply().unwrap();
-        assert_eq!(forwarding(&proc), "1");
-        assert_eq!(record_baseline(&first).as_deref(), Some("0"));
-
-        let writes = CountingSysctl::new(ProcSysctl::new(proc.path().join("net/ipv4")));
-        let runner_b = ScriptedRunner::for_plan(&second, true);
-        let b = NatController::with_sysctl(&second, runner_b.clone(), writes.clone());
-        let error = b.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("forwarding_foreign"), "{error}");
-        assert!(
-            writes.writes().is_empty(),
-            "a foreign record must produce zero sysctl writes: {:?}",
-            writes.writes()
-        );
-        assert_eq!(
-            forwarding(&proc),
-            "1",
-            "slice A's forwarding is untouched by slice B's refused start"
-        );
-        // The record is still A's, with A's pre-state: B did not overwrite it.
-        assert_eq!(
-            record_baseline(&first).as_deref(),
-            Some("0"),
-            "the owner's pre-state survived the refused start"
-        );
-        // And B wrote no baseline of its own anywhere: it owns no file here.
-        assert_eq!(record_baseline(&second), None);
-
-        // A's own release is the only one that may end the ownership.
-        let stopped = a.remove().unwrap();
-        assert_eq!(stopped.state, "已停用");
-        assert_eq!(
-            forwarding(&proc),
-            "0",
-            "the owner restores the pre-state it recorded"
-        );
-        assert!(!record_path(&first).exists(), "the owner ends the record");
-    }
-
-    #[test]
-    fn a_second_slice_never_stops_a_namespace_the_first_one_owns() {
-        // The other verb. B's `stop` meets A's record: it must not restore A's
-        // baseline (B never observed a pre-state, and restoring another slice's value
-        // is how a live gateway's forwarding gets switched off), and it must not
-        // delete A's record. It must not answer `已停用` *for the namespace* either.
-        let (first, second, proc) = two_slices(true);
-        let runner_a = ScriptedRunner::for_plan(&first, true);
-        let a = nat_for(&first, runner_a.clone(), &proc);
-        a.apply().unwrap();
-
-        let writes = CountingSysctl::new(ProcSysctl::new(proc.path().join("net/ipv4")));
-        let b = NatController::with_sysctl(&second, ScriptedRunner::new(), writes.clone());
-        let observed = b.status();
-        assert_eq!(observed.state, "需恢复", "{}", observed.reason);
-        assert!(
-            observed.reason.starts_with("forwarding_foreign:"),
-            "the observation must name the record's owner: {}",
-            observed.reason
-        );
-        assert_eq!(
-            observed.forwarding_owner.as_deref(),
-            Some(identity(&first).as_str()),
-            "the owner is reported, not inferred"
-        );
-
-        let stopped = b.remove().unwrap();
-        assert!(
-            writes.writes().is_empty(),
-            "a slice that owns no record writes no sysctl: {:?}",
-            writes.writes()
-        );
-        assert_eq!(
-            forwarding(&proc),
-            "1",
-            "slice A's forwarding survived slice B's stop"
-        );
-        assert_eq!(
-            record_baseline(&first).as_deref(),
-            Some("0"),
-            "slice A's record is not another slice's to delete"
-        );
-        assert_eq!(
-            stopped.state, "需恢复",
-            "the namespace is still owned by someone else: {}",
-            stopped.reason
-        );
-        // A's own lifecycle is unaffected.
-        assert_eq!(a.status().state, "运行中");
-        a.remove().unwrap();
-        assert_eq!(forwarding(&proc), "0");
-    }
-
-    #[test]
-    fn a_second_slice_with_its_own_record_path_owns_its_own_forwarding() {
-        // The complement, and the reason the path is configurable: two namespaces
-        // (a container, a test namespace, a second `unshare`) each have their own
-        // sysctl and therefore their own record. Neither is foreign to the other, and
-        // each restores exactly the pre-state it observed.
-        let (first, second, proc) = two_slices(false);
-        assert_ne!(record_path(&first), record_path(&second));
-        let runner_a = ScriptedRunner::for_plan(&first, true);
-        let runner_b = ScriptedRunner::for_plan(&second, true);
-        let a = nat_for(&first, runner_a.clone(), &proc);
-        let b = nat_for(&second, runner_b.clone(), &proc);
-        a.apply().unwrap();
-        // Same temp `ip_forward`, so B observes `1` (A's write) — which is exactly
-        // what a real second namespace would *not* see, but here proves the record
-        // dimension is independent of the value: B records its own observation.
-        b.apply().unwrap();
-        assert_eq!(record_baseline(&first).as_deref(), Some("0"));
-        assert_eq!(record_baseline(&second).as_deref(), Some("1"));
-        // Each slice owns its own record: neither report is foreign.
-        assert_eq!(a.status().state, "运行中");
-        assert_eq!(b.status().state, "运行中");
-        a.remove().unwrap();
-        assert_eq!(
-            forwarding(&proc),
-            "0",
-            "the first namespace restores its own pre-state"
-        );
-        assert_eq!(
-            record_baseline(&second).as_deref(),
-            Some("1"),
-            "B still owns"
-        );
-        b.remove().unwrap();
-        assert_eq!(forwarding(&proc), "1", "B restores the value it observed");
-    }
-
-    #[test]
-    fn a_pre_global_per_slice_baseline_is_refused_by_name_and_never_adopted() {
-        // The migration half. A `<lease_path>.forwarding` file left by the previous
-        // per-slice form names no slice and no namespace owner, so this build cannot
-        // prove whose pre-state it holds. Adopting it would let one slice restore a
-        // value another recorded — the failure the global record exists to prevent —
-        // so it is refused with its own kind and zero sysctl writes, and the operator's
-        // remedy (inspect, then delete) is named in the message.
-        let proc = proc_root("0");
-        let plan = baseline_plan();
-        let legacy = plan.lease_path().with_extension("toml.forwarding");
-        std::fs::write(&legacy, "0\n").unwrap();
-        let writes = CountingSysctl::new(ProcSysctl::new(proc.path().join("net/ipv4")));
-        let controller = NatController::with_sysctl(&plan, ScriptedRunner::new(), writes.clone());
-
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("forwarding_legacy_baseline"), "{error}");
-        assert!(
-            error.message().contains("pre-global"),
-            "the refusal must name the form it found: {}",
-            error.message()
-        );
-        assert!(
-            error
-                .message()
-                .contains(&record_path(&plan).display().to_string()),
-            "and where the record now lives: {}",
-            error.message()
-        );
-        assert!(writes.writes().is_empty(), "{:?}", writes.writes());
-        assert_eq!(forwarding(&proc), "0", "the sysctl is untouched");
-        assert!(
-            !record_path(&plan).exists(),
-            "no global record was created for a refused start"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&legacy).unwrap(),
-            "0\n",
-            "the operator's evidence is left exactly as it was"
-        );
-
-        // The observation is recovery, not "stopped": this namespace's pre-state is
-        // unknown while that file exists.
-        let observed = controller.status();
-        assert_eq!(observed.state, "需恢复", "{}", observed.reason);
-        assert!(
-            observed.reason.starts_with("forwarding_legacy_baseline:"),
-            "{}",
-            observed.reason
-        );
-        // And `remove` will not silently "restore" it either.
-        let removed = controller.remove().unwrap_err();
-        assert_eq!(
-            removed.kind(),
-            Some("forwarding_legacy_baseline"),
-            "{removed}"
-        );
-        assert!(writes.writes().is_empty());
-
-        // Once the operator removes it, the next start records a fresh pre-state.
-        std::fs::remove_file(&legacy).unwrap();
-        controller.apply().unwrap();
-        assert_eq!(record_baseline(&plan).as_deref(), Some("0"));
-    }
-
-    #[test]
-    fn a_record_that_cannot_be_read_is_a_debt_not_an_absence() {
-        // "Cannot read the record" is not "there is no record". An unparseable or
-        // ownerless file must keep the slice out of 已停用 and out of `apply`: the
-        // pre-state is unknown, and guessing it would write a value nobody observed.
-        // Two classes of unreadable, and the kind is part of what the envelope says:
-        // a **version** this build cannot place is the incarnation word (a pre-B8 record
-        // is readable, it just names no incarnation -- `409` + `delete_stale_record`),
-        // while a file this build cannot parse at all keeps the layer's own word and
-        // stays a `500`. Both are debts with zero writes; only the operator's next step
-        // differs, which is exactly what the kind is for.
-        let namespace = netns_identity(1);
-        let unplaceable = format!(
-            "schema_version = 3\nnetns_id = {:?}\nboot_id = {:?}\nnetns_cookie = {:?}\n",
-            namespace.netns_id(),
-            namespace.boot_id(),
-            namespace.cookie()
-        );
-        let bodies = [
-            (
-                "schema_version = 1\nbaseline = \"0\"\napplied = true\n".to_owned(),
-                loimi_core::lan::forwarding::MISSING_NAMESPACE,
-            ),
-            (
-                "schema_version = 1\nowner = \"\"\nbaseline = \"0\"\n".to_owned(),
-                loimi_core::lan::forwarding::MISSING_NAMESPACE,
-            ),
-            (
-                "schema_version = 1\nowner = \"nothex\"\nbaseline = \"0\"\n".to_owned(),
-                loimi_core::lan::forwarding::MISSING_NAMESPACE,
-            ),
-            (
-                "schema_version = 99\nowner = \"0123456789abcdef\"\nbaseline = \"0\"\n".to_owned(),
-                loimi_core::lan::forwarding::MISSING_NAMESPACE,
-            ),
-            (
-                "schema_version = 1\nowner = \"0123456789abcdef\"\nbaseline = \"2\"\n".to_owned(),
-                loimi_core::lan::forwarding::MISSING_NAMESPACE,
-            ),
-            // Placeable version and identity, but the record still cannot be read: an
-            // empty owner, an owner that is not a digest, and a baseline that is not an
-            // `ip_forward` value. These keep the layer's own word.
-            (
-                format!("{unplaceable}owner = \"\"\nbaseline = \"0\"\n"),
-                "forwarding_state",
-            ),
-            (
-                format!("{unplaceable}owner = \"nothex\"\nbaseline = \"0\"\n"),
-                "forwarding_state",
-            ),
-            (
-                format!("{unplaceable}owner = \"0123456789abcdef\"\nbaseline = \"2\"\n"),
-                "forwarding_state",
-            ),
-            ("this is not toml\n".to_owned(), "forwarding_state"),
-        ];
-        for (body, expected) in bodies {
-            let proc = proc_root("1");
-            let plan = baseline_plan();
-            let path = record_path(&plan);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, &body).unwrap();
-            let writes = CountingSysctl::new(ProcSysctl::new(proc.path().join("net/ipv4")));
-            let controller =
-                NatController::with_sysctl(&plan, ScriptedRunner::new(), writes.clone());
-
-            let error = controller.apply().unwrap_err();
-            assert_eq!(
-                error.kind(),
-                Some(expected),
-                "unreadable record {body:?} must be its own named refusal: {error}"
-            );
-            assert!(
-                writes.writes().is_empty(),
-                "an unknown pre-state must not be followed by a sysctl write: {body:?}"
-            );
-            let observed = controller.status();
-            assert_eq!(observed.state, "需恢复", "{body:?}: {}", observed.reason);
-            assert!(
-                controller.forwarding_restore_pending(),
-                "an unreadable record is a debt, not an absence: {body:?}"
-            );
-            // `status` never rewrites or deletes what it cannot interpret.
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
-        }
-    }
-
-    #[test]
-    fn a_new_controller_restores_a_baseline_it_did_not_record() {
-        // The crash window: a gateway applied NAT and died before `remove`. Its
-        // successor has no memory of the pre-state and observes only `1`, yet it owes
-        // the operator the original value. Only the durable file bridges that gap.
-        let proc = proc_root("0");
-        let plan = baseline_plan();
-        // The dead predecessor's record, written before it enabled forwarding. It
-        // names *this* slice: a crashed owner is recoverable precisely because the
-        // record outlives the process and still says whose pre-state it holds.
-        write_record(&plan, "0");
-        std::fs::write(proc.path().join("net/ipv4/ip_forward"), "1\n").unwrap();
-
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        let successor = nat_for(&plan, runner.clone(), &proc);
-        let observed = successor.status();
-        assert!(
-            observed.owned,
-            "the predecessor's table is still there: the successor adopts it"
-        );
-
-        let status = successor.remove().unwrap();
-        assert_eq!(status.state, "已停用");
-        assert_eq!(
-            forwarding(&proc),
-            "0",
-            "a successor restores the predecessor's recorded pre-state"
-        );
-        assert!(
-            !baseline_path(&plan).exists(),
-            "the successor's confirmed release ends the recorded debt"
-        );
-    }
-
-    #[test]
-    fn a_rollback_restores_the_persisted_baseline_not_the_value_it_just_wrote() {
-        // B3, rollback half. A first attempt writes `1` and then fails its readback.
-        // The rollback used to restore *its own* fresh observation (already `1`), so a
-        // failed start left forwarding enabled while reporting `nat_readback`. The
-        // baseline recorded before the write is the only correct target.
-        let proc = proc_root("0");
-        let plan = baseline_plan();
-        let runner = ScriptedRunner::new();
-        // Listing #1 answers the ownership read (no table), listing #2 is the
-        // readback and shows the chain without our rule: a failed apply.
-        runner.script_list(fail("Error: No such file or directory"));
-        runner.script_list(ok(
-        "table ip loimi # handle 1\n\tcomment \"loimi-lan:10.14.0.0/24\"\n\tchain lan_postrouting {\n\t\ttype nat hook postrouting priority 100; policy accept;\n\t}\n",
-    ));
-        let controller = nat_for(&plan, runner.clone(), &proc);
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_readback"), "{error}");
-        assert_eq!(
-            forwarding(&proc),
-            "0",
-            "a failed apply must put the pre-apply value back, not the `1` it wrote"
-        );
-        assert!(
-            !baseline_path(&plan).exists(),
-            "the rollback restored the pre-state, so this attempt owes nothing more"
-        );
-    }
-
-    #[test]
-    fn a_corrupt_baseline_fails_closed_before_any_mutation() {
-        // An unparseable baseline is evidence that cannot be reconstructed: guessing
-        // (`0`, or the current value) would rewrite a sysctl whose pre-state is
-        // unknown. The attempt must refuse with a named kind and touch nothing.
-        let proc = proc_root("0");
-        let plan = baseline_plan();
-        write_record_at(&plan, &baseline_path(&plan), &identity(&plan), "yes");
-        let runner = ScriptedRunner::new();
-        let controller = nat_for(&plan, runner.clone(), &proc);
-        let error = controller.apply().unwrap_err();
-        // The record is the namespace's own file, so an uninterpretable one is named
-        // by *its* kind rather than the old per-slice `forwarding_baseline`. Either
-        // name would be honest; a single one is what the refusal must be.
-        assert_eq!(error.kind(), Some("forwarding_state"), "{error}");
-        let calls = runner.calls();
-        assert!(
-            !calls
-                .iter()
-                .any(|line| line.starts_with("nft add") || line.starts_with("nft delete")),
-            "an unknown pre-state must not be followed by a mutation: {calls:?}"
-        );
-        assert_eq!(
-            forwarding(&proc),
-            "0",
-            "the sysctl is untouched while the baseline is unreadable"
-        );
-    }
-
-    #[test]
-    fn a_baseline_this_attempt_recorded_is_dropped_when_the_table_cannot_be_created() {
-        // A `create table` failure owns nothing: the sysctl was never written and the
-        // table does not exist. Keeping the file would leave a recorded debt for a
-        // mutation that never happened, and the next start would "restore" a value
-        // nobody changed.
-        let proc = proc_root("0");
-        let plan = baseline_plan();
-        let runner = Arc::new(ChainFailingRunner::default());
-        let controller = nat_for(&plan, runner.clone(), &proc);
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_chain"), "{error}");
-        assert!(
-            !baseline_path(&plan).exists(),
-            "no mutation happened, so no pre-state needs restoring"
-        );
-        assert_eq!(forwarding(&proc), "0");
-    }
-
-    #[test]
-    fn a_foreign_table_is_refused_without_recording_a_baseline() {
-        // The zero-side-effect refusal must stay zero-side-effect now that a durable
-        // file is part of `apply`. A controller that wrote `<lease_path>.forwarding`
-        // before deciding ownership would leave a debt behind for a table it promised
-        // not to touch.
-        let proc = proc_root("1");
-        let plan = baseline_plan();
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(
-        "table ip loimi # handle 1\n\tchain someone_elses {\n\t\ttype filter hook forward priority 0; policy accept;\n\t}\n",
-    ));
-        let controller = nat_for(&plan, runner.clone(), &proc);
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_foreign_table"));
-        assert!(
-            !baseline_path(&plan).exists(),
-            "a refused apply must not record a baseline: {error}"
-        );
-        assert_eq!(forwarding(&proc), "1");
-    }
-
-    #[test]
-    fn remove_without_an_observed_baseline_still_never_writes_ip_forward() {
-        // B2's invariant, re-asserted against the durable record: `remove` restores the
-        // file, so "the file does not exist" must mean "this slice never wrote the
-        // sysctl". A foreign tool's `ip_forward = 1` is then untouched, and the
-        // sysctl seam sees no write at all.
-        let proc = proc_root("1");
-        let plan = baseline_plan();
-        let sysctl = CountingSysctl::new(ProcSysctl::new(proc.path().join("net/ipv4")));
-        let controller = NatController::with_sysctl(&plan, ScriptedRunner::new(), sysctl.clone());
-        let status = controller.remove().unwrap();
-        assert_eq!(status.state, "已停用");
-        assert!(
-            sysctl.writes().is_empty(),
-            "no baseline, no write: {:?}",
-            sysctl.writes()
-        );
-        assert_eq!(forwarding(&proc), "1");
-    }
-
-    #[test]
-    fn a_failed_restore_keeps_the_baseline_for_the_next_attempt() {
-        // A restore that cannot be confirmed must not delete the record: the sysctl may
-        // still be `1`, and the next attempt is the one that can finish the job.
-        let proc = proc_root("0");
-        let plan = baseline_plan();
-        let sysctl = CountingSysctl::new(ProcSysctl::new(proc.path().join("net/ipv4")));
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        let controller = NatController::with_sysctl(&plan, runner.clone(), sysctl.clone());
-        controller.apply().unwrap();
-        assert_eq!(forwarding(&proc), "1");
-
-        // The restore write fails, so remove cannot claim the release; the durable
-        // baseline must survive it, or the true pre-state would be gone.
-        *sysctl.fail_write.lock().unwrap() = true;
-        let error = controller.remove().unwrap_err();
-        assert_eq!(error.kind(), Some("forwarding_write"), "{error}");
-        assert!(
-            baseline_path(&plan).exists(),
-            "an unconfirmed restore must keep the recorded pre-state"
-        );
-
-        *sysctl.fail_write.lock().unwrap() = false;
-        let retried = nat_for(&plan, runner, &proc).remove().unwrap();
-        assert_eq!(retried.state, "已停用");
-        assert_eq!(forwarding(&proc), "0");
-        assert!(!baseline_path(&plan).exists());
-    }
-
-    // ------------------------------------- stopped slice with residual NAT (M7)
-
-    /// A service over a section whose lease file is `lease_path`, so a test can see
-    /// the same durable baseline the controller uses.
-    fn service_at(
-        lease_path: &Path,
-        runtime: Arc<dyn LanRuntime>,
-        runner: Arc<dyn CommandRunner>,
-        proc: &tempfile::TempDir,
-    ) -> LanService {
-        service(
-            &lan_section(lease_path),
-            runtime,
-            runner,
-            proc,
-            Arc::new(MemoryStore::default()),
-        )
-    }
-
-    #[test]
-    fn a_stopped_slice_that_still_owns_the_table_reports_recovery() {
-        // M7: `status` matched only `Running` against the observation, so a slice whose
-        // phase was `Stopped` while its table was still in the kernel reported
-        // `已停用` — over a live masquerade rule. That word invites a second `start`
-        // on top of it and makes a later `stop` answer "already clean".
-        let proc = proc_root("1");
-        let lease_path = unique_lease_path();
-        // A predecessor of *this slice* left the table behind; this process never
-        // applied anything, so the identity on the table is the slice's own.
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        let service = service_at(&lease_path, FakeRuntime::new(false, false), runner, &proc);
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复", "{}", status.reason);
-        assert!(
-            status.reason.starts_with("nat_residual:"),
-            "the reason must name the residue: {}",
-            status.reason
-        );
-        assert_eq!(status.nat.expect("nat status").state, "运行中");
-    }
-
-    #[test]
-    fn a_stop_on_a_stopped_slice_with_residue_actually_releases_it() {
-        // The residue must be *released*, not answered with an idempotent `已停用`.
-        // Before the fix the `already_stopped` branch returned `status()` with no
-        // `nft delete` and no `ip_forward` restore, so the table and the durable
-        // baseline survived a verb whose entire purpose is to end them.
-        let proc = proc_root("1");
-        let lease_path = unique_lease_path();
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        write_record(&plan, "1");
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        let runtime = FakeRuntime::new(false, false);
-        let service = service_at(&lease_path, runtime.clone(), runner.clone(), &proc);
-
-        let status = service.stop().unwrap();
-        assert_eq!(status.state, "已停用", "{}", status.reason);
-        let calls = runner.calls();
-        assert!(
-            calls.iter().any(|line| line == "nft delete table ip loimi"),
-            "the residual table must be deleted: {calls:?}"
-        );
-        assert_eq!(
-            runtime.stops.load(Ordering::SeqCst),
-            0,
-            "nothing was bound by this process, so there is nothing to unbind"
-        );
-        assert!(
-            !baseline_path(&plan).exists(),
-            "the released slice owes no further restore"
-        );
-    }
-
-    #[test]
-    fn a_stop_on_a_stopped_slice_without_residue_stays_a_pure_observation() {
-        // The complementary half: no table, no sysctl write, no unbind. An idempotent
-        // stop over a truly clean slice must not start mutating.
-        let proc = proc_root("1");
-        let lease_path = unique_lease_path();
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        let sysctl = CountingSysctl::new(ProcSysctl::new(proc.path().join("net/ipv4")));
-        let runner = ScriptedRunner::new();
-        let runtime = FakeRuntime::new(false, false);
-        let dependencies = LanDependencies {
-            runtime: runtime.clone(),
-            nat: Arc::new(NatController::with_sysctl(
-                &plan,
-                runner.clone(),
-                sysctl.clone(),
-            )),
-            leases: Arc::new(MemoryStore::default()),
-            clock: Arc::new(FixedClock(NOW)),
-        };
-        let service = LanService::new(&config(&lan_section(&lease_path)), dependencies).unwrap();
-        let status = service.stop().unwrap();
-        assert_eq!(status.state, "已停用");
-        let mutating: Vec<_> = runner
-            .calls()
-            .into_iter()
-            .filter(|line| line.starts_with("nft add") || line.starts_with("nft delete"))
-            .collect();
-        assert!(mutating.is_empty(), "{mutating:?}");
-        assert!(sysctl.writes().is_empty(), "{:?}", sysctl.writes());
-        assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
-        assert_eq!(forwarding(&proc), "1", "a foreign sysctl is not ours");
-    }
-
-    #[test]
-    fn a_stop_on_a_stopped_slice_refuses_to_delete_a_live_gateways_table() {
-        // Residue is only residue when nobody else owns the slice. If the
-        // cross-process lock is held, that table is a *running* gateway's and deleting
-        // it is exactly the interleaving the lock exists to prevent: the stop must
-        // fail closed as `需恢复` and touch nothing.
-        let directory = tempfile::tempdir().unwrap();
-        let lease_path = directory.path().join("leases.toml");
-        let proc = proc_root("1");
-        // The table the *live* gateway owns. That process serves this lease file, so
-        // the identity on the table is this plan's own -- and `stop` is refused by the
-        // lock, not by the identity.
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        let service = service_at(
-            &lease_path,
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-        );
-        let holder = LockHolder::spawn(&lease_path);
-
-        let error = service.stop().unwrap_err();
-        assert_eq!(error.stage(), "lan_stop");
-        assert_eq!(error.kind(), Some("stop_incomplete"), "{error}");
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复");
-        assert!(
-            status.reason.starts_with("nat_residual_locked:"),
-            "the reason must name the live owner: {}",
-            status.reason
-        );
-        let mutations: Vec<_> = runner
-            .calls()
-            .into_iter()
-            .filter(|line| line.starts_with("nft add") || line.starts_with("nft delete"))
-            .collect();
-        assert!(
-            mutations.is_empty(),
-            "a live gateway's table must not be deleted: {mutations:?}"
-        );
-        assert_eq!(forwarding(&proc), "1");
-
-        // Once the owner is gone the residue is this process's to release.
-        drop(holder);
-        assert_unlocked(&lease_path);
-        let released = service.stop().unwrap();
-        assert_eq!(released.state, "已停用");
-        assert!(
-            runner
-                .calls()
-                .iter()
-                .any(|line| line == "nft delete table ip loimi"),
-            "the residue is released once nobody else holds the slice"
-        );
-    }
-
-    #[test]
-    fn a_start_after_a_released_residue_records_a_fresh_baseline() {
-        // End to end: a stopped slice with residue is released, then a real start
-        // records its own pre-state (which is now the restored value) instead of
-        // inheriting the predecessor's stale record.
-        let proc = proc_root("1");
-        let lease_path = unique_lease_path();
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        write_record(&plan, "1");
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        let service = service_at(
-            &lease_path,
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-        );
-        assert_eq!(service.status().unwrap().state, "需恢复");
-        assert_eq!(service.stop().unwrap().state, "已停用");
-        assert!(!baseline_path(&plan).exists());
-
-        // The slice now owns nothing, so the runtime may bind and NAT may apply.
-        let started = service.start().unwrap();
-        assert_eq!(started.state, "运行中");
-        assert_eq!(
-            record_baseline(&plan).as_deref(),
-            Some("1"),
-            "the new baseline is the value this start observed, not a stale record"
-        );
-        service.stop().unwrap();
-    }
-
-    #[test]
-    fn a_stopped_slice_restores_a_baseline_whose_table_is_already_gone() {
-        // The narrowest crash window B3 leaves: a predecessor enabled forwarding and
-        // then lost its table (an operator deleted it, or its own failed readback
-        // rolled the table back) without ever restoring the sysctl. The table's
-        // absence is not evidence that forwarding is not ours — the durable baseline
-        // is — so a stop must still put the recorded value back.
-        let proc = proc_root("1");
-        let lease_path = unique_lease_path();
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        write_record(&plan, "0");
-        let runner = ScriptedRunner::new();
-        let service = service_at(
-            &lease_path,
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-        );
-        let status = service.stop().unwrap();
-        assert_eq!(status.state, "已停用", "{}", status.reason);
-        assert_eq!(
-            forwarding(&proc),
-            "0",
-            "the recorded pre-state is restored even with no table to delete"
-        );
-        assert!(
-            !baseline_path(&plan).exists(),
-            "the restored value ends the recorded debt"
-        );
-        let mutations: Vec<_> = runner
-            .calls()
-            .into_iter()
-            .filter(|line| line.starts_with("nft add") || line.starts_with("nft delete"))
-            .collect();
-        assert!(
-            mutations.is_empty(),
-            "there was no table of ours to delete: {mutations:?}"
-        );
-    }
-
-    #[test]
-    fn a_stopped_slice_that_only_owes_a_forwarding_restore_reports_recovery() {
-        // M9: residue is two observations, not one. `status` only escalated
-        // `observed.owned`, which is a *table* read — so the narrowest B3 crash window
-        // (a predecessor enabled forwarding and then lost its table without restoring
-        // the sysctl) reported `已停用` over an `ip_forward` this gateway left on, with
-        // the durable baseline still naming the value that belongs back. That word
-        // invites a second `start` and lets a `stop` answer "already clean".
-        let proc = proc_root("1");
-        let lease_path = unique_lease_path();
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        let baseline = baseline_path(&plan);
-        write_record(&plan, "0");
-        // No table of ours: `ScriptedRunner::new(false, ..)` answers `nft list` with
-        // "no such file", so only the recorded record is left as evidence.
-        let runner = ScriptedRunner::new();
-        let service = service_at(
-            &lease_path,
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-        );
-
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复", "{}", status.reason);
-        assert_eq!(
-            status.reason, "nat_residual: forwarding_restore_pending; last=lan_disabled",
-            "the reason must name the observation, and keep the stored reason it cannot replace"
-        );
-        let nat = status
-            .nat
-            .expect("nat status is observed for a configured slice");
-        assert!(
-            !nat.owned,
-            "the table is gone; the debt lives in the durable record"
-        );
-        assert_eq!(nat.state, "已停用", "the table read alone is clean");
-        assert!(
-            baseline.exists(),
-            "status never mutates: the record it reports is still there"
-        );
-        assert_eq!(
-            forwarding(&proc),
-            "1",
-            "the sysctl is still on, which is exactly what the baseline has to undo"
-        );
-    }
-
-    #[test]
-    fn a_stopped_slice_with_a_corrupt_baseline_reports_recovery() {
-        // A baseline that cannot be parsed is a debt, not an absence: guessing `0`
-        // would rewrite a sysctl whose pre-state is unknown, and ignoring the file
-        // would discard the only evidence of what it was. `forwarding_restore_pending`
-        // therefore counts an unreadable record as pending, and `status` must not
-        // answer `已停用` over it.
-        let proc = proc_root("1");
-        let lease_path = unique_lease_path();
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        let baseline = baseline_path(&plan);
-        write_record_at(&plan, &baseline, &identity(&plan), "yes");
-        let runner = ScriptedRunner::new();
-        let service = service_at(
-            &lease_path,
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-        );
-
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复", "{}", status.reason);
-        assert_eq!(
-            status.reason,
-            format!(
-                "nat_residual: forwarding_state_unreadable: forwarding_state: {}: baseline Some(\"yes\") is not an ip_forward value (0 or 1); refusing to guess what this gateway changed; last=lan_disabled",
-                baseline.display()
-            ),
-            "a corrupt record is a named debt, and the word stays 需恢复"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&baseline).unwrap(),
-            record_text(&plan, &identity(&plan), "yes", true),
-            "status never rewrites or deletes the record it cannot interpret"
-        );
-        assert!(
-            runner
-                .calls()
-                .iter()
-                .all(|line| line.starts_with("nft list") || line.starts_with("nft --version")),
-            "status must stay an observation: {:?}",
-            runner.calls()
-        );
-        assert_eq!(forwarding(&proc), "1");
-    }
-
-    #[test]
-    fn a_stopped_slice_holding_another_gateways_baseline_stays_a_pure_observation() {
-        // The mirror of `a_stop_on_a_stopped_slice_refuses_to_delete_a_live_gateways_table`:
-        // an unowned slice whose baseline belongs to someone else. Whatever that record
-        // says is the other holder's to restore, so the status names the debt (it is
-        // real, and this slice must not claim `已停用` over it) but mutates nothing and
-        // does not release the guard.
-        let directory = tempfile::tempdir().unwrap();
-        let lease_path = directory.path().join("leases.toml");
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        write_record(&plan, "0");
-        let proc = proc_root("1");
-        let runner = ScriptedRunner::new();
-        let sysctl = CountingSysctl::new(ProcSysctl::new(proc.path().join("net/ipv4")));
-        let runtime = FakeRuntime::new(false, false);
-        let dependencies = LanDependencies {
-            runtime: runtime.clone(),
-            nat: Arc::new(NatController::with_sysctl(
-                &plan,
-                runner.clone(),
-                sysctl.clone(),
-            )),
-            leases: Arc::new(MemoryStore::default()),
-            clock: Arc::new(FixedClock(NOW)),
-        };
-        let service = LanService::new(&config(&lan_section(&lease_path)), dependencies).unwrap();
-        let holder = LockHolder::spawn(&lease_path);
-
-        let status = service.status().unwrap();
-        assert_eq!(
-            status.state, "需恢复",
-            "the debt is real whether or not this slice may release it: {}",
-            status.reason
-        );
-        assert_eq!(
-            status.reason,
-            "nat_residual: forwarding_restore_pending; last=lan_disabled"
-        );
-        assert!(
-            sysctl.writes().is_empty(),
-            "status writes no sysctl: {:?}",
-            sysctl.writes()
-        );
-        assert!(
-            runner
-                .calls()
-                .iter()
-                .all(|line| line.starts_with("nft list") || line.starts_with("nft --version")),
-            "status mutates no table: {:?}",
-            runner.calls()
-        );
-        assert_eq!(runtime.starts.load(Ordering::SeqCst), 0);
-        assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
-        // The other holder's record is still theirs: status is not a release.
-        assert!(
-            baseline_path(&plan).exists(),
-            "an observation must not delete another gateway's recorded debt"
-        );
-        assert_locked(&lease_path);
-
-        // And the record really is the other holder's: once the guard is gone the
-        // same slice can stop and restore it, which proves the debt was not a fiction
-        // invented by `status`.
-        drop(holder);
-        assert_unlocked(&lease_path);
-        assert_eq!(service.stop().unwrap().state, "已停用");
-        assert_eq!(forwarding(&proc), "0");
-        assert!(!baseline_path(&plan).exists());
-    }
-
-    #[test]
-    fn a_running_slice_with_a_recorded_baseline_is_not_residual() {
-        // The new branch must not fire above `Stopped`: a running slice owns the debt
-        // by design (it is the value its own `remove` will restore), and reporting
-        // `nat_residual` there would make every healthy gateway look broken.
-        let proc = proc_root("0");
-        let lease_path = unique_lease_path();
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        let service = service_at(
-            &lease_path,
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-        );
-        let started = service.start().unwrap();
-        assert_eq!(started.state, "运行中");
-        assert!(
-            record_baseline(&plan).is_some(),
-            "a started slice holds a recorded baseline it owns"
-        );
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "运行中", "{}", status.reason);
-        assert_eq!(status.reason, "lan_running");
-    }
-
-    #[test]
-    fn a_stopped_slice_with_a_foreign_table_and_a_baseline_names_the_table_not_the_record() {
-        // "Someone else's table + a baseline": the table belongs to another gateway
-        // (`lan_postrouting` is absent, so `owned=false` and the NAT layer refuses to
-        // delete it), and a durable forwarding record sits next to this slice's lease
-        // file. The owned-table branch must not fire — this table is not ours to
-        // describe — so the word comes from the record, and `nat_residual` still says
-        // which observation produced it. Measured with the NAT state too: the table is
-        // present but foreign, so `NatStatus` itself reports `需恢复`.
-        let proc = proc_root("1");
-        let lease_path = unique_lease_path();
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        write_record(&plan, "0");
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(
-        "table ip loimi # handle 7\n\tchain someone_elses {\n\t\ttype filter hook forward priority 0; policy accept;\n\t}\n",
-    ));
-        let service = service_at(
-            &lease_path,
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-        );
-
-        let status = service.status().unwrap();
-        let nat = status
-            .nat
-            .as_ref()
-            .expect("nat status is observed for a configured slice");
-        assert!(!nat.owned, "a table without our chain is not ours");
-        assert_eq!(nat.state, "需恢复", "{}", nat.reason);
-        assert_eq!(
-            status.state, "需恢复",
-            "a foreign table and a baseline are both recovery: {}",
-            status.reason
-        );
-        // The table observation is quoted, not the record: `NatStatus` already named
-        // the foreign table, and a reason may not drop the more specific fact it just
-        // observed. The record still keeps the slice out of `已停用` on its own (the
-        // next test covers that shape with no baseline at all).
-        assert_eq!(
-            status.reason, "nat_residual: nat_foreign_table_present; last=lan_disabled",
-            "the observed NAT reason is what the word names here"
-        );
-        // Neither the foreign table nor the record is touched by a status read.
-        assert!(
-            runner
-                .calls()
-                .iter()
-                .all(|line| line.starts_with("nft list") || line.starts_with("nft --version")),
-            "status mutates no table: {:?}",
-            runner.calls()
-        );
-        assert!(baseline_path(&plan).exists());
-        assert_eq!(forwarding(&proc), "1", "a foreign sysctl is not ours");
-    }
-
-    #[test]
-    fn a_stopped_slice_with_a_foreign_table_and_no_baseline_is_recovery_not_stopped() {
-        // Fail-closed aggregation: `Stopped` may only answer `已停用` when the NAT
-        // observation positively shows nothing of ours. A foreign `ip loimi` table
-        // makes `NatStatus` itself report `需恢复` (it cannot prove ownership), and the
-        // old aggregate collapsed that into `已停用` because it read only
-        // `observed.owned` — so the read-only surface claimed a clean slice while the
-        // NAT block one field away said the opposite. Now the observed word is
-        // included, and the reason quotes the NAT observation that produced it.
-        let proc = proc_root("1");
-        let lease_path = unique_lease_path();
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(
-        "table ip loimi # handle 7\n\tchain someone_elses {\n\t\ttype filter hook forward priority 0; policy accept;\n\t}\n",
-    ));
-        let service = service_at(
-            &lease_path,
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-        );
-
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复", "{}", status.reason);
-        assert_eq!(
-            status.reason, "nat_residual: nat_foreign_table_present; last=lan_disabled",
-            "the reason must name the observation that made the slice recovery"
-        );
-        let nat = status.nat.expect("nat status");
-        assert!(!nat.owned, "a foreign table is never claimed as ours");
-        assert_eq!(nat.state, "需恢复");
-        assert_eq!(nat.reason, "nat_foreign_table_present");
-        // The foreign table is still never deleted: naming it is not owning it.
-        assert!(
-            runner
-                .calls()
-                .iter()
-                .all(|line| line.starts_with("nft list") || line.starts_with("nft --version")),
-            "status mutates no table: {:?}",
-            runner.calls()
-        );
-    }
-
-    #[test]
-    fn a_stop_on_a_stopped_slice_whose_debt_is_locked_answers_the_debt_not_already_stopped() {
-        // `stop_stopped`'s "no owned table, baseline pending, lock held elsewhere"
-        // exit is an observation, not a release: that record belongs to the other
-        // holder. It returns `status()`, and since M9 `status()` no longer claims
-        // `已停用` over a pending baseline — so the verb inherits the same honest word
-        // instead of contradicting the read-only surface one call earlier. Zero
-        // mutations is asserted too: naming a debt is not releasing it.
-        let directory = tempfile::tempdir().unwrap();
-        let lease_path = directory.path().join("leases.toml");
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        write_record(&plan, "0");
-        let proc = proc_root("1");
-        let runner = ScriptedRunner::new();
-        let sysctl = CountingSysctl::new(ProcSysctl::new(proc.path().join("net/ipv4")));
-        let dependencies = LanDependencies {
-            runtime: FakeRuntime::new(false, false),
-            nat: Arc::new(NatController::with_sysctl(
-                &plan,
-                runner.clone(),
-                sysctl.clone(),
-            )),
-            leases: Arc::new(MemoryStore::default()),
-            clock: Arc::new(FixedClock(NOW)),
-        };
-        let service = LanService::new(&config(&lan_section(&lease_path)), dependencies).unwrap();
-        let holder = LockHolder::spawn(&lease_path);
-
-        let status = service.stop().unwrap();
-        assert_eq!(status.state, "需恢复", "{}", status.reason);
-        assert!(
-            status
-                .reason
-                .starts_with("nat_residual: forwarding_restore_pending"),
-            "the debt must be named by the verb too: {}",
-            status.reason
-        );
-        assert!(
-            sysctl.writes().is_empty(),
-            "another holder's debt is not this call's to restore: {:?}",
-            sysctl.writes()
-        );
-        assert!(
-            runner
-                .calls()
-                .iter()
-                .all(|line| line.starts_with("nft list") || line.starts_with("nft --version")),
-            "no table mutation: {:?}",
-            runner.calls()
-        );
-        assert!(
-            baseline_path(&plan).exists(),
-            "a refused release must not delete the record"
-        );
-        assert_eq!(forwarding(&proc), "1");
-        assert_locked(&lease_path);
-
-        // With the holder gone the same slice may take the guard and really release
-        // the debt — which also proves the observation above was about a live owner
-        // and not a failure this slice invented.
-        drop(holder);
-        assert_unlocked(&lease_path);
-        assert_eq!(service.stop().unwrap().state, "已停用");
-        assert_eq!(forwarding(&proc), "0");
-        assert!(!baseline_path(&plan).exists());
-    }
-
-    #[test]
-    fn a_stopped_slice_whose_nft_listing_cannot_be_read_is_recovery_not_stopped() {
-        // The fail-closed half the aggregate used to lose: `NatStatus` reports
-        // `需恢复` when `nft list` fails for any reason other than "no such table",
-        // because it cannot tell whether it still owns a masquerade rule. A `Stopped`
-        // phase then collapsed that into `已停用` — the read-only surface claiming a
-        // clean slice while the NAT block beside it was explicitly saying it could not
-        // prove ownership. `已停用` is a claim about the kernel, and no read supports it.
-        let proc = proc_root("1");
-        let lease_path = unique_lease_path();
-        let runner = ScriptedRunner::new();
-        runner.script_list(fail(
-            "Error: Could not process rule: Operation not permitted",
-        ));
-        let service = service_at(
-            &lease_path,
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-        );
-
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复", "{}", status.reason);
-        assert!(
-            status
-                .reason
-                .starts_with("nat_residual: nat_unreadable: nat_readback:"),
-            "the unreadable observation must be quoted, not summarised away: {}",
-            status.reason
-        );
-        assert!(
-            status.reason.ends_with("last=lan_disabled"),
-            "the stored reason is kept: {}",
-            status.reason
-        );
-        let nat = status.nat.expect("nat status");
-        assert!(!nat.owned, "an unreadable table proves no ownership");
-        assert_eq!(nat.state, "需恢复");
-        // A read failure is still only a read: no mutation, no delete.
-        assert!(
-            runner
-                .calls()
-                .iter()
-                .all(|line| line.starts_with("nft list") || line.starts_with("nft --version")),
-            "status mutates no table: {:?}",
-            runner.calls()
-        );
-    }
-
-    #[test]
-    fn a_stopped_slice_whose_forwarding_sysctl_cannot_be_read_is_recovery_not_stopped() {
-        // The same rule for the sysctl seam. With `ip_forward` unreadable the NAT
-        // layer cannot say whether forwarding is `1` or `0`, so it reports `需恢复`;
-        // the aggregate must not answer `已停用` for a machine-global switch it cannot
-        // read. `已停用` there would be an assertion about the kernel built on a
-        // failed read.
-        let proc = proc_root("1");
-        std::fs::remove_file(proc.path().join("net/ipv4/ip_forward")).unwrap();
-        let lease_path = unique_lease_path();
-        let runner = ScriptedRunner::new();
-        let service = service_at(
-            &lease_path,
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-        );
-
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复", "{}", status.reason);
-        assert!(
-            status
-                .reason
-                .starts_with("nat_residual: nat_unreadable: forwarding_unavailable:"),
-            "the sysctl read failure must be quoted: {}",
-            status.reason
-        );
-        let nat = status.nat.expect("nat status");
-        assert_eq!(nat.state, "需恢复");
-        assert!(
-            nat.forwarding.is_none(),
-            "an unreadable sysctl has no value"
-        );
-        assert!(
-            runner
-                .calls()
-                .iter()
-                .all(|line| line.starts_with("nft list") || line.starts_with("nft --version")),
-            "status mutates no table: {:?}",
-            runner.calls()
-        );
-    }
-
-    #[test]
-    fn a_stopped_slice_with_no_baseline_and_a_clean_observation_stays_stopped() {
-        // The guard on the other side: `需恢复` must not become the default answer.
-        // A readable table of ours is absent, the sysctl is readable, and no record is
-        // pending, so `已停用` is the only honest word — and the baseline probe still
-        // did not turn into a status failure.
-        let proc = proc_root("1");
-        let lease_path = unique_lease_path();
-        let runner = ScriptedRunner::new();
-        let service = service_at(
-            &lease_path,
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-        );
-
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "已停用", "{}", status.reason);
-        assert_eq!(status.reason, "lan_disabled");
-        let nat = status.nat.expect("nat status");
-        assert_eq!(nat.state, "已停用");
-        assert_eq!(nat.reason, "nat_table_absent_forwarding_enabled_elsewhere");
-        assert!(!nat.owned);
-    }
-
-    // ------------------------- owner identity: one table, one slice (v0.3.0 B4)
-    //
-    // `ip loimi` is a machine-global name, while a slice is identified by its lease
-    // file. Two gateways for two subnets (`10.14.0.0/24` here, `10.99.0.0/24` in the
-    // sibling fixtures) therefore meet in one table, and the cross-process lease lock
-    // cannot separate them: it is keyed by lease file, and these slices have different
-    // ones. Before the owner comment the chain name was the only claim, so each side
-    // "adopted" the other's table: the second gateway appended its own rule for its own
-    // subnet to the first one's chain, and its `stop` deleted the table the first was
-    // still forwarding through.
-    //
-    // The identity is a table-level `comment "loimi-lan:<lan_cidr>"` written when the
-    // table is created. `apply`, `remove`, `status` and the post-`apply` readback all
-    // require it, and anything else under that name is foreign: refused with zero
-    // mutation, never adopted, never deleted, never reported `运行中`.
-
-    /// The sibling slice: `10.99.0.0/24`, its own lease file, its own table comment.
-    fn sibling_section(lease_path: &Path) -> String {
-        lan_section(lease_path)
-            .replace("address = \"10.14.0.1/24\"", "address = \"10.99.0.1/24\"")
-            .replace(
-                "pool_start = \"10.14.0.100\"",
-                "pool_start = \"10.99.0.100\"",
-            )
-            .replace("pool_end = \"10.14.0.110\"", "pool_end = \"10.99.0.110\"")
-    }
-
-    fn sibling_plan(lease_path: &Path) -> LanPlan {
-        let plan = LanPlan::from_config(&config(&sibling_section(lease_path)))
-            .unwrap()
-            .unwrap();
-        assert_eq!(plan.lan_cidr(), "10.99.0.0/24");
-        plan
-    }
-
-    /// A listing of `ip loimi` as one slice would leave it: given comment, given chain,
-    /// given rule.
-    fn listing(comment: Option<&str>, chain: &str, rule_cidr: Option<&str>) -> String {
-        let mut text = String::from("table ip loimi # handle 1\n");
-        if let Some(comment) = comment {
-            text.push_str(&format!("\tcomment \"{comment}\"\n"));
-        }
-        text.push_str(&format!(
-            "\tchain {chain} {{\n\t\ttype nat hook postrouting priority 100; policy accept;\n"
-        ));
-        if let Some(cidr) = rule_cidr {
-            text.push_str(&format!(
-                "\t\tip saddr {cidr} oifname != \"eth1\" masquerade comment \"loimi-lan\"\n"
-            ));
-        }
-        text.push_str("\t}\n");
-        text
-    }
-
-    /// No `nft` mutation of any kind — not a create, not a rule, not a delete.
-    fn assert_no_table_mutation(runner: &ScriptedRunner, context: &str) {
-        let calls = runner.calls();
-        assert!(
-            !calls.iter().any(|line| line.starts_with("nft create")
-                || line.starts_with("nft add")
-                || line.starts_with("nft delete")
-                || line.starts_with("nft flush")),
-            "{context}: a foreign table must see no mutation at all: {calls:?}"
-        );
-    }
-
-    #[test]
-    fn the_owner_identity_is_the_slice_not_the_table_name() {
-        // The identity's form is part of the contract: a table comment naming the
-        // *slice* is what a later readback compares, so the prefix, the CIDR spelling
-        // and the lease dimension all matter.
-        let plan = plan();
-        let controller =
-            NatController::new(&plan, ScriptedRunner::new()).with_proc_root(std::env::temp_dir());
-        let comment = controller.owner_comment();
-        assert!(
-            comment.starts_with("loimi-lan:10.14.0.0/24:"),
-            "the comment must still begin with the subnet identity: {comment}"
-        );
-        assert_eq!(
-            loimi_core::lan::owner_comment(&plan.lan_cidr(), plan.lease_path()),
-            comment,
-            "the free function and the controller must not be two identities"
-        );
-        assert_eq!(
-            loimi_core::lan::TABLE_COMMENT_PREFIX,
-            "loimi-lan:",
-            "the prefix is what distinguishes the owner comment from a rule comment"
-        );
-        // The lease field is the digest, in exactly the declared width, and it is the
-        // digest of *this* plan's configured lease path.
-        let digest = comment.rsplit(':').next().expect("a lease field");
-        assert_eq!(digest.len(), loimi_core::lan::LEASE_DIGEST_DIGITS);
-        assert!(
-            digest.chars().all(|item| item.is_ascii_hexdigit()),
-            "the lease field is hex: {digest}"
-        );
-        assert_eq!(
-            digest,
-            loimi_core::lan::lease_digest(plan.lease_path()),
-            "the field must be the digest of the configured lease path"
-        );
-        // The CIDR alone is no longer an identity, and a table carrying it is
-        // foreign -- which is the *pre-lease* form this build wrote before B5.
-        assert_ne!(comment, "loimi-lan:10.14.0.0/24");
-    }
-
-    #[test]
-    fn the_lease_digest_is_stable_across_processes_and_distinct_across_files() {
-        // The identity an operator's table carries must survive a restart, a rebuild
-        // and an upgrade, so it may not come from a process-random hash seed or from
-        // `std`'s unspecified `DefaultHasher`. These are pins on a *published*
-        // construction: the FNV-1a values below were computed from the algorithm
-        // itself, not recorded from a run of this implementation, so a change of
-        // construction fails here instead of silently re-keying every running
-        // gateway's table on upgrade.
-        let digest = |path: &str| loimi_core::lan::lease_digest(Path::new(path));
-        assert_eq!(digest("/run/loimi/leases.toml"), "b391a01091766b9e");
-        assert_eq!(digest("lan-leases.toml"), "bd40fa679aa2adc6");
-        assert_eq!(
-            digest("/run/loimi/leases.toml"),
-            digest("/run/loimi/leases.toml")
-        );
-        // Different files are different slices, and the digest is what tells them
-        // apart without any filesystem access.
-        assert_ne!(
-            digest("/run/loimi/leases.toml"),
-            digest("/run/loimi/staging-leases.toml")
-        );
-        assert_ne!(digest("leases"), digest("leases2"));
-        // The empty path is a value, not a panic: a plan that reached this layer
-        // without a lease path is a configuration fault named elsewhere.
-        assert_eq!(digest("").len(), loimi_core::lan::LEASE_DIGEST_DIGITS);
-    }
-
-    #[test]
-    fn two_plans_that_share_a_cidr_but_not_a_lease_file_have_two_identities() {
-        // The defect B5 names. `ip loimi` is machine-global and the cross-process
-        // lock is keyed by lease file, so two slices serving the *same* subnet from
-        // two lease files never exclude each other while colliding on the table name.
-        // With the CIDR as the whole identity each side read the other's table as its
-        // own: it adopted it, appended a second identical rule, and its `stop` deleted
-        // the table the first was still forwarding through.
-        let first_lease = unique_lease_path();
-        let second_lease = unique_lease_path();
-        let first = LanPlan::from_config(&config(&lan_section(&first_lease)))
-            .unwrap()
-            .unwrap();
-        let second = LanPlan::from_config(&config(&lan_section(&second_lease)))
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            first.lan_cidr(),
-            second.lan_cidr(),
-            "the fixture must keep the subnet identical: this is the same-CIDR case"
-        );
-        assert_ne!(first.lease_path(), second.lease_path());
-        let first_comment = owner_comment_for(&first);
-        let second_comment = owner_comment_for(&second);
-        assert_ne!(
-            first_comment, second_comment,
-            "one CIDR, two lease files, therefore two identities: {first_comment} vs {second_comment}"
-        );
-        // ... and the subnet field is still shared, so a log or a refusal can say
-        // both facts ("same subnet, different slice") instead of one.
-        assert!(first_comment.starts_with("loimi-lan:10.14.0.0/24:"));
-        assert!(second_comment.starts_with("loimi-lan:10.14.0.0/24:"));
-    }
-
-    #[test]
-    fn a_rule_comment_is_never_mistaken_for_the_table_identity() {
-        // The two comments now begin with the same letters: the rule carries
-        // `comment "loimi-lan"` and the table carries
-        // `comment "loimi-lan:<cidr>:<digest>"`. The listing parser takes only a line
-        // that *starts* with `comment` as the table's identity, so a rule line can
-        // never answer the ownership question. This pins that: the listing below
-        // carries our own chain and rule but no table comment, and it must be read as
-        // an *uncommented* table rather than adopted off the rule text.
-        let proc = proc_root("1");
-        let plan = plan();
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(&owned_listing(None, true, &plan.lan_cidr())));
-        let controller = nat_for(&plan, runner.clone(), &proc);
-
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_foreign_table"), "{error}");
-        assert!(
-            error.message().contains("no owner comment"),
-            "the rule's comment must not stand in for the table identity: {}",
-            error.message()
-        );
-        assert_no_table_mutation(&runner, "rule-comment-only apply");
-    }
-
-    #[test]
-    fn the_identity_prefix_cannot_be_confused_with_the_rule_comment() {
-        // The rule comment is a constant (`RULE_COMMENT`), the identity is the
-        // prefix plus two fields. Asserting the relation here keeps a future edit
-        // from making the two strings interchangeable -- e.g. by dropping the digest
-        // and leaving an identity that is the rule comment under another name.
-        let plan = plan();
-        let comment = owner_comment_for(&plan);
-        assert!(
-            comment.starts_with(loimi_core::lan::RULE_COMMENT),
-            "the identity extends the rule comment's prefix: {comment}"
-        );
-        assert_ne!(comment, loimi_core::lan::RULE_COMMENT);
-        assert!(
-            comment.len() > loimi_core::lan::RULE_COMMENT.len(),
-            "the identity carries fields the rule comment does not: {comment}"
-        );
-        // A rule line contains `RULE_COMMENT` and the CIDR, so only a dedicated parse
-        // keeps them apart; the assertion above the rule text is what this guards.
-        let rule = format!(
-            "ip saddr {} oifname != eth1 masquerade comment {}",
-            plan.lan_cidr(),
-            loimi_core::lan::RULE_COMMENT
-        );
-        assert!(
-            !rule.trim_start().starts_with("comment"),
-            "a rule line never starts with the identity statement: {rule}"
-        );
-    }
-
-    #[test]
-    fn a_chain_comment_is_never_read_as_the_table_identity() {
-        // The parser defect (architecture review §6.2). `nft list table` renders a
-        // chain comment in exactly the same shape as the table's own
-        // (`\t\tcomment "…"`), and the old parser took the first line that *started*
-        // with `comment`. A table with no comment of its own and a decoy chain
-        // comment was therefore read as carrying that identity — ownership decided by
-        // which comment rendered first.
-        //
-        // This listing is the real `nft list table` output shape, captured from
-        // nftables 1.1.7: the decoy chain's comment is byte-for-byte a valid owner
-        // comment, and the table itself carries none.
-        let proc = proc_root("0");
-        let plan = plan();
-        let decoy = owner_comment_for(&plan);
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(&format!(
-            "table ip loimi {{\n\tchain lan_postrouting {{\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t}}\n\n\tchain zz_decoy {{\n\t\tcomment \"{decoy}\"\n\t}}\n}}\n"
-        )));
-        let controller = nat_for(&plan, runner.clone(), &proc);
-
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_foreign_table"), "{error}");
-        assert!(
-            error.message().contains("no owner comment"),
-            "the decoy chain comment must not stand in for the table identity: {}",
-            error.message()
-        );
-        assert_no_table_mutation(&runner, "chain-comment-only apply");
-        assert_eq!(forwarding(&proc), "0", "a refused apply writes no sysctl");
-    }
-
-    #[test]
-    fn a_real_listing_keeps_the_table_identity_separate_from_every_inner_comment() {
-        // The complementary half: the same shape with the table's own comment
-        // present *and* a decoy chain comment whose text is another slice's identity.
-        // The table is ours and must be adopted; the decoy must decide nothing.
-        //
-        // Both halves of the defect are covered here: a depth-blind parser reads
-        // whichever comment renders first, and real `nft` renders the table's own
-        // comment before its chains — so the surviving witness for a decoy is the
-        // *readback* path, where the same listing decides ownership a second time. A
-        // parser that preferred a nested comment would fail the apply right there.
-        let proc = proc_root("1");
-        let plan = plan();
-        let ours = owner_comment_for(&plan);
-        // The machine already holds this slice's table *with* its rule, so the only
-        // thing the scripted listing contributes is the decoy chain comment. Seeding
-        // the rule matters: an adopted table without it is a genuine readback failure
-        // and would mask what this test is about.
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        runner.script_list(ok(&format!(
-            "table ip loimi {{\n\tcomment \"{ours}\"\n\tchain lan_postrouting {{\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tip saddr {} oifname != \"eth1\" masquerade comment \"loimi-lan\"\n\t}}\n\n\tchain zz_decoy {{\n\t\tcomment \"loimi-lan:10.99.0.0/24:0123456789abcdef\"\n\t}}\n}}\n",
-            plan.lan_cidr()
-        )));
-        let controller = nat_for(&plan, runner.clone(), &proc);
-        let status = controller.apply().unwrap();
-        assert!(
-            status.owned,
-            "the table comment is this slice's: {}",
-            status.reason
-        );
-        assert!(
-            status
-                .rule
-                .as_deref()
-                .is_some_and(|rule| rule.contains(&plan.lan_cidr())),
-            "the rule the plan wants is the one reported: {:?}",
-            status.rule
-        );
-        assert!(
-            !runner
-                .calls()
-                .iter()
-                .any(|line| line.starts_with("nft create table")),
-            "an owned table is adopted, not recreated: {:?}",
-            runner.calls()
-        );
-        // The listing is read three times: the ownership decision, `status` (which
-        // `apply` returns), and the readback. Every one of them must resolve the
-        // identity to the *table* comment, so the decoy never decides anything — a
-        // depth-blind parser would answer `foreign_table` here and the apply above
-        // could not have succeeded.
-        let listings = runner
-            .calls()
-            .iter()
-            .filter(|line| line.starts_with("nft list table"))
-            .count();
-        assert!(
-            listings >= 2,
-            "apply lists for ownership and for the readback: {:?}",
-            runner.calls()
-        );
-    }
-
-    #[test]
-    fn a_brace_less_table_statement_still_reads_the_table_identity() {
-        // A listing presented without the table's opening brace (`table ip loimi #
-        // handle 1`, the shape a saved or hand-written listing takes) is not
-        // structure the parser may fall over: the table statement opens the block even
-        // when its brace is on another line, and the identity inside is still the
-        // table's. A brace-anchored parser reads every statement as depth 0 and misses
-        // a table comment the kernel really does carry.
-        let proc = proc_root("0");
-        let plan = plan();
-        let ours = owner_comment_for(&plan);
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(&format!(
-            "table ip loimi # handle 1\n\tcomment \"{ours}\"\n\tchain lan_postrouting {{\n\t\ttype nat hook postrouting priority 100; policy accept;\n\t}}\n"
-        )));
-        let controller = nat_for(&plan, runner.clone(), &proc);
-        let status = controller.apply().unwrap();
-        assert!(status.owned, "{}", status.reason);
-        assert!(
-            !runner
-                .calls()
-                .iter()
-                .any(|line| line.starts_with("nft create table")),
-            "{:?}",
-            runner.calls()
-        );
-    }
-
-    #[test]
-    fn a_quoted_brace_in_a_comment_does_not_desynchronise_the_depth() {
-        // Braces inside a quoted string (a comment's text) are not structure. Counting
-        // them would shift every following statement one level and make the parser
-        // read a nested comment as the table's identity — the same defect as the decoy
-        // chain, reached by a different input.
-        let proc = proc_root("1");
-        let plan = plan();
-        let ours = owner_comment_for(&plan);
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(&format!(
-            "table ip loimi {{\n\tcomment \"{ours}\"\n\tchain lan_postrouting {{\n\t\ttype nat hook postrouting priority 100; policy accept;\n\t}}\n\n\tchain zz_decoy {{\n\t\tcomment \"}}{{\"\n\t}}\n}}\n"
-        )));
-        let controller = nat_for(&plan, runner.clone(), &proc);
-        let status = controller.apply().unwrap();
-        assert!(status.owned, "{}", status.reason);
-    }
-
-    #[test]
-    fn a_table_with_the_pre_lease_comment_is_foreign_rather_than_adopted() {
-        // The form this build wrote before B5: `loimi-lan:<lan_cidr>` names a subnet
-        // but no lease file, so it cannot prove *this* slice's table. It is refused
-        // with zero mutation like any other foreign table -- an in-place re-stamp
-        // would rewrite a table whose owner this call cannot establish -- and the
-        // refusal says which form it found, because that leftover is Loimi's own.
-        let proc = proc_root("0");
-        let lease_path = unique_lease_path();
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        let runner = ScriptedRunner::carrying(
-            Some((
-                String::from("loimi-lan:10.14.0.0/24"),
-                String::from("10.14.0.0/24"),
-            )),
-            true,
-        );
-        let controller = nat_for(&plan, runner.clone(), &proc);
-
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_foreign_table"), "{error}");
-        assert!(
-            error.message().contains("pre-lease owner comment"),
-            "the refusal must name the form it found: {}",
-            error.message()
-        );
-        assert!(
-            error.message().contains("names no lease file"),
-            "and why that form cannot prove ownership: {}",
-            error.message()
-        );
-        assert_no_table_mutation(&runner, "pre-lease comment apply");
-        assert_eq!(forwarding(&proc), "0", "a refused apply writes no sysctl");
-        assert!(!baseline_path(&plan).exists());
-
-        // The destructive half: this table is a leftover, but a leftover whose owner
-        // this call still cannot prove, so `stop` may not delete it either.
-        let removed = controller.remove().unwrap_err();
-        assert_eq!(removed.kind(), Some("nat_foreign_table"), "{removed}");
-        assert_no_table_mutation(&runner, "pre-lease comment remove");
-    }
-
-    #[test]
-    fn apply_stamps_the_owner_comment_when_it_creates_the_table() {
-        // The creation must carry the identity: a table created bare is one no later
-        // readback could prove this slice's, and the next gateway would refuse it.
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        let plan = plan();
-        let controller = nat_for(&plan, runner.clone(), &proc);
-        let status = controller.apply().unwrap();
-        assert!(status.owned);
-        let calls = runner.calls();
-        let creation = format!(
-            "nft create table ip loimi {{ comment \"{}\" ; }}",
-            owner_comment_for(&plan)
-        );
-        assert!(
-            calls.contains(&creation),
-            "the table must be created with this slice's owner comment: {calls:?}"
-        );
-        // `create`, not `add`: `add` succeeds on an existing table and leaves its
-        // comment alone, so a table that appeared between the ownership read and the
-        // creation would be adopted without ever being stamped.
-        assert!(
-            !calls.iter().any(|line| line == "nft add table ip loimi"),
-            "an existing table must never be silently adopted by `add`: {calls:?}"
-        );
-    }
-
-    #[test]
-    fn a_table_with_another_slices_comment_is_foreign_to_apply() {
-        // The defect B4 names: a sibling gateway for `10.99.0.0/24` owns `ip loimi`.
-        // Our chain name is on it, our rule is not, and the comment names their subnet.
-        // Chain-shaped ownership would adopt it and append our rule to their chain;
-        // identity-shaped ownership refuses before any mutation.
-        let proc = proc_root("0");
-        let lease_path = unique_lease_path();
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(&listing(
-            Some("loimi-lan:10.99.0.0/24"),
-            "lan_postrouting",
-            Some("10.99.0.0/24"),
-        )));
-        let controller = nat_for(&plan, runner.clone(), &proc);
-
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_foreign_table"), "{error}");
-        assert!(
-            error.message().contains("owner comment"),
-            "the refusal must name the identity it found: {}",
-            error.message()
-        );
-        assert!(
-            error.message().contains("10.99.0.0/24"),
-            "the other slice's subnet is the fact that decided this: {}",
-            error.message()
-        );
-        assert_no_table_mutation(&runner, "cross-slice apply");
-        assert_eq!(forwarding(&proc), "0", "a refused apply writes no sysctl");
-        assert!(
-            !baseline_path(&plan).exists(),
-            "a refused apply records no forwarding debt"
-        );
-    }
-
-    #[test]
-    fn a_table_with_another_slices_comment_is_foreign_to_remove() {
-        // The destructive half. `stop` on one slice must not delete the table another
-        // slice is forwarding through — that is exactly the two-gateway interleaving
-        // the lease lock, keyed by lease file, cannot see.
-        let proc = proc_root("1");
-        let lease_path = unique_lease_path();
-        let plan = LanPlan::from_config(&config(&lan_section(&lease_path)))
-            .unwrap()
-            .unwrap();
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(&listing(
-            Some("loimi-lan:10.99.0.0/24"),
-            "lan_postrouting",
-            Some("10.99.0.0/24"),
-        )));
-        let controller = nat_for(&plan, runner.clone(), &proc);
-
-        let error = controller.remove().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_foreign_table"), "{error}");
-        assert!(
-            error.message().contains("refusing to delete"),
-            "the refusal must be about deletion: {}",
-            error.message()
-        );
-        assert_no_table_mutation(&runner, "cross-slice remove");
-        assert_eq!(forwarding(&proc), "1", "their sysctl is not ours to write");
-    }
-
-    #[test]
-    fn an_uncommented_table_is_foreign_rather_than_adopted() {
-        // An operator's `nft add table ip loimi` has our chain name available to it but
-        // no identity. Guessing in the operator's favour is what deleted a live table
-        // before, so an absent comment is a refusal, and the reason says which half was
-        // missing.
-        let proc = proc_root("1");
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(&listing(None, "lan_postrouting", Some("10.14.0.0/24"))));
-        let controller = nat(runner.clone(), &proc);
-
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_foreign_table"), "{error}");
-        assert!(
-            error.message().contains("no owner comment"),
-            "the refusal must name the missing identity: {}",
-            error.message()
-        );
-        assert_no_table_mutation(&runner, "uncommented apply");
-    }
-
-    #[test]
-    fn a_chain_name_that_merely_looks_like_ours_is_foreign() {
-        // Token match, not substring: `lan_postrouting_extra` is not this slice's
-        // chain, and accepting it would adopt a table whose rules this gateway never
-        // wrote — with our comment would be a different bug, so this fixture has
-        // neither claim.
-        let proc = proc_root("1");
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(&listing(
-            None,
-            "lan_postrouting_extra",
-            Some("10.14.0.0/24"),
-        )));
-        let controller = nat(runner.clone(), &proc);
-
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_foreign_table"), "{error}");
-        assert!(
-            error
-                .message()
-                .contains("without the lan_postrouting chain"),
-            "the near-miss must be reported as a missing chain: {}",
-            error.message()
-        );
-        assert_no_table_mutation(&runner, "near-miss chain apply");
-    }
-
-    #[test]
-    fn status_does_not_report_running_over_another_slices_table() {
-        // `运行中` is the word that tells an operator this gateway is forwarding.
-        // A sibling slice's table is not evidence of that, so the word must not appear
-        // — the NAT layer reports `需恢复` (`nat_foreign_table_present`) and never
-        // claims `owned`.
-        let proc = proc_root("1");
-        let controller = NatController::new(&plan(), {
-            let runner = ScriptedRunner::new();
-            runner.script_list(ok(&listing(
-                Some("loimi-lan:10.99.0.0/24"),
-                "lan_postrouting",
-                Some("10.99.0.0/24"),
-            )));
-            runner
-        })
-        .with_proc_root(proc.path().to_path_buf());
-
-        let status = controller.status();
-        assert_ne!(status.state, "运行中", "{}", status.reason);
-        assert_eq!(status.state, "需恢复");
-        assert_eq!(status.reason, "nat_foreign_table_present");
-        assert!(
-            !status.owned,
-            "another slice's table is never claimed as ours"
-        );
-    }
-
-    #[test]
-    fn an_adopted_table_that_loses_its_comment_fails_the_readback() {
-        // The identity is re-proved after the mutation, not only before it. A table
-        // that matched at the ownership read and no longer matches at the readback
-        // changed hands in between, and reporting `运行中` would claim a table this
-        // slice cannot prove it owns. The adopted table is left in place: it is not
-        // this call's to delete.
-        let proc = proc_root("1");
-        let plan = plan();
-        let runner = ScriptedRunner::for_plan(&plan, true);
-        // Ownership read: ours. Readback: the comment now names another slice.
-        runner.script_list(ok(&owned_listing(
-            Some(&owner_comment_for(&plan)),
-            true,
-            "10.14.0.0/24",
-        )));
-        runner.script_list(ok(&listing(
-            Some("loimi-lan:10.99.0.0/24"),
-            "lan_postrouting",
-            Some("10.99.0.0/24"),
-        )));
-        let controller = nat_for(&plan, runner.clone(), &proc);
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_readback"), "{error}");
-        assert!(
-            error.message().contains("owner comment"),
-            "the readback must name the identity it saw: {}",
-            error.message()
-        );
-        let calls = runner.calls();
-        assert!(
-            !calls.iter().any(|line| line == "nft delete table ip loimi"),
-            "an adopted table must survive a failed readback: {calls:?}"
-        );
-    }
-
-    #[test]
-    fn two_instances_for_different_lease_files_and_subnets_have_zero_side_effects() {
-        // The full cross-slice scene, and the regression B4 asks for: two slices, two
-        // lease files, two subnets, one machine-global table name. The lock cannot
-        // separate them (different lease files), so the table's identity must.
-        //
-        // `first` really owns the table. `second` — a different lease file, a
-        // different `/24` — must see a foreign table: zero mutations, no baseline, no
-        // write to the sysctl, and its `stop` must not delete what `first` forwards
-        // through. Then `first` still releases its own table in one piece.
-        let proc = proc_root("0");
-        let first_lease = unique_lease_path();
-        let second_lease = unique_lease_path();
-        assert_ne!(first_lease, second_lease, "two slices, two lease files");
-        let first_plan = plan();
-        let second_plan = sibling_plan(&second_lease);
-
-        // One shared `ip loimi`, exactly as the kernel has one: the runner is the
-        // machine, not a slice.
-        let runner = ScriptedRunner::new();
-        let first = nat_for(&first_plan, runner.clone(), &proc);
-        let second = nat_for(&second_plan, runner.clone(), &proc);
-
-        let started = first.apply().unwrap();
-        assert_eq!(started.state, "运行中");
-        assert!(started.owned);
-        assert_eq!(forwarding(&proc), "1");
-        let table_after_first: Vec<String> = runner.calls();
-
-        // Second slice: a foreign table, refused before any mutation.
-        let calls_before = runner.calls().len();
-        let refused = second.apply().unwrap_err();
-        assert_eq!(refused.kind(), Some("nat_foreign_table"), "{refused}");
-        assert!(
-            refused.message().contains("10.14.0.0/24"),
-            "the refusal must name the subnet that owns the table: {}",
-            refused.message()
-        );
-        let second_calls: Vec<String> = runner.calls()[calls_before..].to_vec();
-        assert!(
-            !second_calls
-                .iter()
-                .any(|line| line.starts_with("nft create")
-                    || line.starts_with("nft add")
-                    || line.starts_with("nft delete")
-                    || line.starts_with("nft flush")),
-            "the second slice must mutate nothing: {second_calls:?}"
-        );
-        assert!(
-            !baseline_path(&second_plan).exists(),
-            "the second slice must not record a forwarding debt for a refused start"
-        );
-        assert_eq!(
-            forwarding(&proc),
-            "1",
-            "the second slice must not write the sysctl"
-        );
-
-        // Second slice's `stop` on the same table: refused, not destructive.
-        let calls_before = runner.calls().len();
-        let stop_refused = second.remove().unwrap_err();
-        assert_eq!(
-            stop_refused.kind(),
-            Some("nat_foreign_table"),
-            "{stop_refused}"
-        );
-        let stop_calls: Vec<String> = runner.calls()[calls_before..].to_vec();
-        assert!(
-            !stop_calls.iter().any(|line| line.starts_with("nft delete")),
-            "a stop must not delete another slice's table: {stop_calls:?}"
-        );
-
-        // The first slice is untouched by either attempt and still owns its table.
-        let observed = first.status();
-        assert_eq!(observed.state, "运行中", "{}", observed.reason);
-        assert!(observed.owned);
-
-        // Its own release still works: the identity it wrote is the identity it reads.
-        let released = first.remove().unwrap();
-        assert_eq!(released.state, "已停用");
-        assert_eq!(
-            forwarding(&proc),
-            "0",
-            "the owner restores its own pre-state"
-        );
-        let calls = runner.calls();
-        let deleted: Vec<&String> = calls
-            .iter()
-            .filter(|line| line.starts_with("nft delete table"))
-            .collect();
-        assert_eq!(
-            deleted.len(),
-            1,
-            "one table, one deletion, by the slice that owned it: {table_after_first:?}"
-        );
-    }
-
-    // ---------------- same CIDR, different lease files (v0.3.0 B5) -----------
-    //
-    // One level finer than B4, and the case the CIDR dimension alone cannot see. A
-    // slice is a *lease file*: the cross-process lock is keyed by it, so two gateway
-    // configs that serve one subnet from two lease files are two legitimate slices
-    // that never exclude each other — while they collide on the machine-global table
-    // name. With the CIDR as the whole identity each side read the other's table as
-    // its own: it adopted it, appended a second identical rule, and its `stop`
-    // deleted the table the first was still forwarding through. The identity
-    // therefore names the lease file too, as a stable digest.
-
-    /// A second slice that serves the **same** subnet from `lease_path`.
-    fn same_cidr_plan(lease_path: &Path) -> LanPlan {
-        let plan = LanPlan::from_config(&config(&lan_section(lease_path)))
-            .unwrap()
-            .unwrap();
-        assert_eq!(plan.lan_cidr(), "10.14.0.0/24");
-        plan
-    }
-
-    #[test]
-    fn two_instances_for_one_cidr_and_two_lease_files_have_zero_side_effects() {
-        // The regression B5 asks for, and the interleaving the CIDR-only identity
-        // missed. Same subnet, two lease files, one machine-global `ip loimi`.
-        //
-        // `first` owns the table. `second` — the same `/24` from a different lease
-        // file — must see a foreign table: zero mutations, no baseline, no sysctl
-        // write, and its `stop` must not delete what `first` forwards through. Then
-        // `first` releases its own table in one piece.
-        let proc = proc_root("0");
-        let first_lease = unique_lease_path();
-        let second_lease = unique_lease_path();
-        assert_ne!(first_lease, second_lease, "two slices, two lease files");
-        let first_plan = same_cidr_plan(&first_lease);
-        let second_plan = same_cidr_plan(&second_lease);
-        assert_eq!(
-            first_plan.lan_cidr(),
-            second_plan.lan_cidr(),
-            "this is the same-CIDR case: the subnet must not be the discriminator"
-        );
-        assert_ne!(
-            owner_comment_for(&first_plan),
-            owner_comment_for(&second_plan),
-            "one subnet, two lease files, therefore two identities"
-        );
-
-        // One shared `ip loimi`, exactly as the kernel has one.
-        let runner = ScriptedRunner::new();
-        let first = nat_for(&first_plan, runner.clone(), &proc);
-        let second = nat_for(&second_plan, runner.clone(), &proc);
-
-        let started = first.apply().unwrap();
-        assert_eq!(started.state, "运行中");
-        assert!(started.owned);
-        assert_eq!(forwarding(&proc), "1");
-        let calls_after_first: Vec<String> = runner.calls();
-
-        // Second slice: a foreign table, refused before any mutation.
-        let calls_before = runner.calls().len();
-        let refused = second.apply().unwrap_err();
-        assert_eq!(refused.kind(), Some("nat_foreign_table"), "{refused}");
-        assert!(
-            refused.message().contains(&owner_comment_for(&first_plan)),
-            "the refusal must name the lease-bound identity that owns the table: {}",
-            refused.message()
-        );
-        let second_calls: Vec<String> = runner.calls()[calls_before..].to_vec();
-        assert!(
-            !second_calls
-                .iter()
-                .any(|line| line.starts_with("nft create")
-                    || line.starts_with("nft add")
-                    || line.starts_with("nft delete")
-                    || line.starts_with("nft flush")),
-            "the second slice must mutate nothing: {second_calls:?}"
-        );
-        assert!(
-            !baseline_path(&second_plan).exists(),
-            "the second slice must not record a forwarding debt for a refused start"
-        );
-        assert_eq!(
-            forwarding(&proc),
-            "1",
-            "the second slice must not write the sysctl"
-        );
-
-        // Second slice's `stop` on the same table: refused, not destructive.
-        let calls_before = runner.calls().len();
-        let stop_refused = second.remove().unwrap_err();
-        assert_eq!(
-            stop_refused.kind(),
-            Some("nat_foreign_table"),
-            "{stop_refused}"
-        );
-        let stop_calls: Vec<String> = runner.calls()[calls_before..].to_vec();
-        assert!(
-            !stop_calls.iter().any(|line| line.starts_with("nft delete")),
-            "a stop must not delete a same-CIDR sibling's table: {stop_calls:?}"
-        );
-
-        // The first slice is untouched by either attempt and still owns its table.
-        let observed = first.status();
-        assert_eq!(observed.state, "运行中", "{}", observed.reason);
-        assert!(observed.owned);
-
-        // Its own release still works: the identity it wrote is the identity it reads.
-        let released = first.remove().unwrap();
-        assert_eq!(released.state, "已停用");
-        assert_eq!(
-            forwarding(&proc),
-            "0",
-            "the owner restores its own pre-state"
-        );
-        let deleted = runner
-            .calls()
-            .iter()
-            .filter(|line| line.starts_with("nft delete table"))
-            .count();
-        assert_eq!(
-            deleted, 1,
-            "one table, one deletion, by the slice that owned it: {calls_after_first:?}"
-        );
-    }
-
-    #[test]
-    fn a_stopped_slice_never_deletes_a_same_cidr_siblings_table() {
-        // The `stop_stopped` half, at the same identity. This slice's phase is
-        // already `Stopped`, its own lock is free, and the table present belongs to a
-        // sibling that serves the *same* subnet from another lease file. The residue
-        // branch must not fire: that table is not residue of anything this slice did,
-        // and deleting it would end a live gateway's masquerading.
-        let proc = proc_root("1");
-        let lease_path = unique_lease_path();
-        let sibling_plan = same_cidr_plan(&unique_lease_path());
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(&owned_listing(
-            Some(&owner_comment_for(&sibling_plan)),
-            true,
-            &sibling_plan.lan_cidr(),
-        )));
-        let service = service_at(
-            &lease_path,
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-        );
-
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复", "{}", status.reason);
-        assert_eq!(
-            status.reason, "nat_residual: nat_foreign_table_present; last=lan_disabled",
-            "the word must name the foreign table, not a residue of ours"
-        );
-
-        let calls_before = runner.calls().len();
-        let stopped = service.stop().unwrap();
-        assert_eq!(stopped.state, "需恢复", "{}", stopped.reason);
-        let stop_calls: Vec<String> = runner.calls()[calls_before..].to_vec();
-        assert!(
-            !stop_calls.iter().any(|line| line.starts_with("nft delete")),
-            "a same-CIDR sibling's table is not this slice's to delete: {stop_calls:?}"
-        );
-        assert_eq!(forwarding(&proc), "1", "and its sysctl is not ours either");
-    }
-
-    #[test]
-    fn a_same_cidr_sibling_can_start_after_the_first_slice_releases_the_table() {
-        // Handover, not adoption, at the same identity: once the owning slice is gone
-        // the name is free, and the sibling creates it with *its own* lease-bound
-        // comment — not the first one's, even though the subnet string is identical.
-        let proc = proc_root("0");
-        let first_plan = same_cidr_plan(&unique_lease_path());
-        let second_plan = same_cidr_plan(&unique_lease_path());
-        let runner = ScriptedRunner::new();
-
-        let first = nat_for(&first_plan, runner.clone(), &proc);
-        first.apply().unwrap();
-        first.remove().unwrap();
-
-        let calls_before_second = runner.calls().len();
-        let second = nat_for(&second_plan, runner.clone(), &proc);
-        let started = second.apply().unwrap();
-        assert_eq!(started.state, "运行中");
-        assert!(started.owned);
-        let second_calls: Vec<String> = runner.calls()[calls_before_second..].to_vec();
-        assert!(
-            second_calls.iter().any(|line| *line
-                == format!(
-                    "nft create table ip loimi {{ comment \"{}\" ; }}",
-                    owner_comment_for(&second_plan)
-                )),
-            "the second slice stamps its own identity: {second_calls:?}"
-        );
-        assert!(
-            !second_calls.iter().any(|line| *line
-                == format!(
-                    "nft create table ip loimi {{ comment \"{}\" ; }}",
-                    owner_comment_for(&first_plan)
-                )),
-            "the second slice must not inherit the first one's identity: {second_calls:?}"
-        );
-        let released = second.remove().unwrap();
-        assert_eq!(released.state, "已停用");
-        assert_eq!(forwarding(&proc), "0");
-    }
-
-    #[test]
-    fn a_stopped_slice_never_deletes_a_sibling_slices_table() {
-        // The `stop_stopped` path: this slice's phase is already `Stopped`, the table
-        // present is another slice's, and this slice's own lock is free. The residue
-        // branch must not fire — that table is not residue of anything this slice did —
-        // so the stop stays an observation and the word names the foreign table.
-        let proc = proc_root("1");
-        let lease_path = unique_lease_path();
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(&listing(
-            Some("loimi-lan:10.99.0.0/24"),
-            "lan_postrouting",
-            Some("10.99.0.0/24"),
-        )));
-        let service = service_at(
-            &lease_path,
-            FakeRuntime::new(false, false),
-            runner.clone(),
-            &proc,
-        );
-
-        let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复", "{}", status.reason);
-        assert_eq!(
-            status.reason, "nat_residual: nat_foreign_table_present; last=lan_disabled",
-            "the word must name the foreign table, not a residue of ours"
-        );
-
-        let calls_before = runner.calls().len();
-        let stopped = service.stop().unwrap();
-        assert_eq!(stopped.state, "需恢复", "{}", stopped.reason);
-        let stop_calls: Vec<String> = runner.calls()[calls_before..].to_vec();
-        assert!(
-            !stop_calls.iter().any(|line| line.starts_with("nft delete")),
-            "a sibling's table is not this slice's to delete: {stop_calls:?}"
-        );
-        assert_eq!(forwarding(&proc), "1", "and its sysctl is not ours either");
-    }
-
-    #[test]
-    fn a_slice_can_start_after_a_sibling_released_the_table() {
-        // Handover, not adoption: once the owning slice is gone the name is free, and
-        // the next slice creates it with its *own* comment. The identity it writes is
-        // the one a later readback compares, so the second slice must not inherit the
-        // first one's comment.
-        let proc = proc_root("0");
-        let first_plan = plan();
-        let second_lease = unique_lease_path();
-        let second_plan = sibling_plan(&second_lease);
-        let runner = ScriptedRunner::new();
-
-        let first = nat_for(&first_plan, runner.clone(), &proc);
-        first.apply().unwrap();
-        first.remove().unwrap();
-
-        let calls_before_second = runner.calls().len();
-        let second = nat_for(&second_plan, runner.clone(), &proc);
-        let started = second.apply().unwrap();
-        assert_eq!(started.state, "运行中");
-        assert!(started.owned);
-        let calls = runner.calls();
-        let second_calls: Vec<String> = calls[calls_before_second..].to_vec();
-        let second_creation = format!(
-            "nft create table ip loimi {{ comment \"{}\" ; }}",
-            owner_comment_for(&second_plan)
-        );
-        assert!(
-            second_calls.contains(&second_creation),
-            "the second slice stamps its own identity: {second_calls:?}"
-        );
-        // ... which is *not* the first slice's, even though the table name and the
-        // chain name are the same string for both.
-        let first_creation = format!(
-            "nft create table ip loimi {{ comment \"{}\" ; }}",
-            owner_comment_for(&first_plan)
-        );
-        assert!(
-            !second_calls.contains(&first_creation),
-            "the second slice must not inherit the first one's identity: {second_calls:?}"
-        );
-        let released = second.remove().unwrap();
-        assert_eq!(released.state, "已停用");
-        assert_eq!(forwarding(&proc), "0");
-    }
-
-    #[test]
-    fn a_rollback_never_deletes_a_table_that_stopped_being_ours() {
-        // The destructive guard, exercised where it is not a tautology. `apply` created
-        // the table, then its readback failed; between the create and the rollback the
-        // table changed hands (an operator recreated it, or a sibling slice claimed the
-        // name after this one's `delete`-and-`create`). The rollback may delete only a
-        // table whose comment is still this slice's, so the delete is refused and the
-        // failure names both identities instead of reporting a clean unwind.
-        let proc = proc_root("0");
-        let runner = ScriptedRunner::new();
-        // Ownership read: no table. Readback: another slice's, so the apply fails. The
-        // third read is the rollback's identity check.
-        runner.script_list(fail("Error: No such file or directory"));
-        runner.script_list(ok(&listing(
-            Some("loimi-lan:10.99.0.0/24"),
-            "lan_postrouting",
-            Some("10.99.0.0/24"),
-        )));
-        runner.script_list(ok(&listing(
-            Some("loimi-lan:10.99.0.0/24"),
-            "lan_postrouting",
-            Some("10.99.0.0/24"),
-        )));
-        let controller = nat(runner.clone(), &proc);
-        let error = controller.apply().unwrap_err();
-        let message = format!("{error}");
-        assert!(
-            message.contains("rollback incomplete")
-                && message.contains("table_cleanup=nat_foreign_table"),
-            "the refused cleanup must be reported, not swallowed: {message}"
-        );
-        let calls = runner.calls();
-        assert!(
-            !calls.iter().any(|line| line == "nft delete table ip loimi"),
-            "a table that is no longer ours must never be deleted: {calls:?}"
-        );
-    }
-
-    #[test]
-    fn a_commented_table_without_our_chain_is_still_refused() {
-        // The boundary the identity does not move. A table carrying *our* comment but no
-        // `lan_postrouting` chain can only be a create that crashed between `add table`
-        // and `add chain`. Creating the chain here would mean mutating a table whose
-        // creation never finished, which is the same "guess in the table's favour"
-        // reasoning that deleted live gateways before — so the refusal stands, and it
-        // names both facts so the operator can act.
-        let proc = proc_root("1");
-        let runner = ScriptedRunner::new();
-        runner.script_list(ok(&listing(
-            Some("loimi-lan:10.14.0.0/24"),
-            "someone_elses",
-            None,
-        )));
-        let controller = nat(runner.clone(), &proc);
-        let error = controller.apply().unwrap_err();
-        assert_eq!(error.kind(), Some("nat_foreign_table"), "{error}");
-        assert!(
-            error
-                .message()
-                .contains("without the lan_postrouting chain"),
-            "the missing chain is the reason reported: {}",
-            error.message()
-        );
-        assert_no_table_mutation(&runner, "chainless-but-commented apply");
-    }
 }
-
-// ---------------------------------------------------------------------------
-// Backend split (task-187)
-//
-// These run in **both** feature configurations: the contract is that a default
-// build forwards without rewriting, refuses `masquerade = true` by name, and
-// contains no nftables code path to call.
-// ---------------------------------------------------------------------------
-
 /// The `[lan]` section with `nat_backend` set as given.
 fn backend_section(backend: &str, masquerade: bool, lease_path: &Path) -> String {
     format!(
@@ -8402,26 +4547,15 @@ nat_backend = "{backend}"
 }
 
 #[test]
-fn a_default_build_contains_only_the_none_backend() {
+fn default_build_contains_none_and_ebpf() {
     // The compiled set is a fact about this binary, not about configuration.
     let kinds = loimi_core::lan::compiled_backends();
     assert_eq!(kinds.first(), Some(&NatBackendKind::None));
-    assert!(loimi_core::lan::is_compiled(NatBackendKind::None));
-    #[cfg(not(feature = "nat-netfilter"))]
-    {
-        assert_eq!(kinds, vec![NatBackendKind::None]);
-        assert!(!loimi_core::lan::is_compiled(NatBackendKind::Netfilter));
-        assert_eq!(loimi_core::lan::compiled_backend_names(), vec!["none"]);
-    }
-    #[cfg(feature = "nat-netfilter")]
-    {
-        assert_eq!(kinds, vec![NatBackendKind::None, NatBackendKind::Netfilter]);
-        assert!(loimi_core::lan::is_compiled(NatBackendKind::Netfilter));
-        assert_eq!(
-            loimi_core::lan::compiled_backend_names(),
-            vec!["none", "netfilter"]
-        );
-    }
+    assert_eq!(kinds, vec![NatBackendKind::None, NatBackendKind::Ebpf]);
+    assert_eq!(
+        loimi_core::lan::compiled_backend_names(),
+        vec!["none", "ebpf"]
+    );
 }
 
 #[test]
@@ -8439,18 +4573,19 @@ fn the_default_backend_is_none_and_is_never_selected_by_accident() {
 }
 
 #[test]
-fn an_unknown_backend_name_is_refused_and_ebpf_is_named_as_planned_not_typo() {
+fn unknown_backend_is_refused_and_ebpf_selects_ownct() {
     let lease = unique_lease_path();
     let error = Config::parse(&base_config(&backend_section("quic", true, &lease))).unwrap_err();
     assert_eq!(error.kind(), Some("invalid_lan_config"), "{error}");
-    assert!(error.message().contains("netfilter"), "{error}");
+    assert!(error.message().contains("ebpf"), "{error}");
 
-    let error = Config::parse(&base_config(&backend_section("ebpf", true, &lease))).unwrap_err();
-    assert_eq!(error.kind(), Some("nat_backend_unimplemented"), "{error}");
-    assert!(
-        error.message().contains("v0.3.1"),
-        "the refusal must say the backend is planned, not misspelled: {error}"
-    );
+    let section = backend_section("ebpf", true, &lease);
+    let plan = LanPlan::from_config(&config(&section)).unwrap().unwrap();
+    assert!(backend_for(&plan).is_err());
+    let plan = LanPlan::from_config(&config(&format!("{section}wan_interface = [\"wan0\"]")))
+        .unwrap()
+        .unwrap();
+    assert_eq!(backend_for(&plan).unwrap().kind(), NatBackendKind::Ebpf);
 }
 
 #[test]
@@ -8466,47 +4601,13 @@ fn nat_backend_is_rejected_next_to_a_disabled_section() {
 }
 
 #[test]
-fn an_uncompiled_backend_is_a_named_build_decision() {
-    #[cfg(not(feature = "nat-netfilter"))]
-    {
-        let lease = unique_lease_path();
+fn removed_backend_is_always_invalid() {
+    let lease = unique_lease_path();
+    for flag in [false, true] {
         let error =
-            Config::parse(&base_config(&backend_section("netfilter", true, &lease))).unwrap_err();
-        assert_eq!(error.kind(), Some("nat_backend_not_compiled"), "{error}");
-        assert!(
-            error.message().contains("--features nat-netfilter"),
-            "the refusal must name the build flag: {error}"
-        );
-        // The plan factory refuses the same way, so a plan built by hand cannot
-        // smuggle an uncompiled backend past the configuration gate.
-        let plan = plan();
-        assert_eq!(plan.nat_backend(), NatBackendKind::None);
-    }
-    #[cfg(feature = "nat-netfilter")]
-    {
-        let lease = unique_lease_path();
-        let config = Config::parse(&base_config(&backend_section("netfilter", true, &lease)))
-            .expect("the escape hatch is compiled in this configuration");
-        let plan = LanPlan::from_config(&config).unwrap().unwrap();
-        assert_eq!(plan.nat_backend(), NatBackendKind::Netfilter);
-        assert!(matches!(
-            backend_for(&plan).unwrap().kind(),
-            NatBackendKind::Netfilter
-        ));
-    }
-}
-
-#[test]
-fn a_masquerade_plan_cannot_select_a_backend_that_may_not_rewrite() {
-    // Naming a rewriting backend while forbidding rewriting is a contradiction,
-    // not a harmless combination: the operator would believe it loads.
-    #[cfg(feature = "nat-netfilter")]
-    {
-        let lease = unique_lease_path();
-        let error =
-            Config::parse(&base_config(&backend_section("netfilter", false, &lease))).unwrap_err();
+            Config::parse(&base_config(&backend_section("netfilter", flag, &lease))).unwrap_err();
         assert_eq!(error.kind(), Some("invalid_lan_config"), "{error}");
-        assert!(error.message().contains("masquerade"), "{error}");
+        assert_eq!(error.stage(), "config_lan");
     }
 }
 
@@ -8576,20 +4677,12 @@ fn none_backend(
 }
 
 #[test]
-fn nat_none_forwards_without_rewriting_and_needs_no_nft() {
-    // The whole point of the default backend: forwarding is a kernel sysctl, so a
-    // gateway can forward with no address rewriting and no nftables at all.
+fn nat_none_forwards_without_rewriting() {
     let (_dir, proc, plan, backend) = none_backend(false);
     assert!(backend.availability().is_available());
     assert_eq!(backend.availability().why(), "available");
     let before = backend.status();
     assert_eq!(before.backend, "none");
-    assert!(
-        !before.nft_available,
-        "no nft is consulted, so none may be claimed"
-    );
-    assert_eq!(before.table, "", "there is no table to name");
-    assert_eq!(before.chain, "");
 
     let running = backend.apply().unwrap();
     assert_eq!(running.state, "运行中");
@@ -9809,18 +5902,9 @@ fn forged_from(namespace_pid: u32, source: &str) {
     assert!(status.success(), "the forged sender must run");
 }
 
-/// A stale conntrack entry would rewrite the next verdict, so it is flushed
-/// before every probe — the audit's own methodological warning.
-fn flush_conntrack() {
-    let _ = std::process::Command::new("sh")
-        .args(["-c", "conntrack -F 2>/dev/null || true"])
-        .status();
-}
-
 fn forged_from_wan_arrives(lab: &Lab) -> bool {
     let listener = listen_at_server(lab);
     std::thread::sleep(std::time::Duration::from_millis(400));
-    flush_conntrack();
     forged_from(lab.wan_pid(), "10.14.0.100");
     let output = listener.wait_with_output().expect("listener output");
     String::from_utf8_lossy(&output.stdout).contains("ARRIVED")
@@ -9829,7 +5913,6 @@ fn forged_from_wan_arrives(lab: &Lab) -> bool {
 fn legit_from_lan_arrives(lab: &Lab) -> bool {
     let listener = listen_at_server(lab);
     std::thread::sleep(std::time::Duration::from_millis(400));
-    flush_conntrack();
     let status = std::process::Command::new("nsenter")
         .args([
             "-t",
@@ -11051,10 +7134,6 @@ impl loimi_core::lan::source_validation::RpFilterSysctl for CountingRp {
 /// An `ip_forward` seam that counts writes, so "no sysctl write" is measured
 /// rather than inferred from the file's final value.
 ///
-/// `CountingSysctl` lives inside the `netfilter` module (it was written for the
-/// escape hatch's baseline tests), so this file has its own copy rather than
-/// widening that one's visibility: the two tests assert different contracts and a
-/// shared counter would couple them.
 struct CountingForwarding {
     proc: ProcSysctl,
     writes: Mutex<Vec<String>>,

@@ -1,10 +1,10 @@
 //! LAN lifecycle: start, stop and status.
 //!
 //! Ordering is the contract. `start` establishes NAT ownership **before** any
-//! socket binds, so a bind failure rolls back the NAT table and forwarding instead
+//! socket binds, so a bind failure rolls back the NAT resource and forwarding instead
 //! of leaving a masquerade rule behind a dead service. `stop` unbinds first and
 //! only then releases NAT, so no packet is forwarded while the DHCP/DNS handlers
-//! are already gone. `status` never mutates: it reads the table, the sysctl and
+//! are already gone. `status` never mutates: it reads the resource, the sysctl and
 //! the lease book without writing the lease file.
 //!
 //! Serialization is the other half of the contract, at two scopes.
@@ -20,11 +20,8 @@
 //! confirmed the slice released everything it owned, or until the start failed
 //! and unwound. The phase and the transaction mutex are per `LanService`, so
 //! without that file lock a second process would see a stopped phase, adopt the
-//! running gateway's nftables table (adoption is idempotent, so no second table
-//! appears), fail to bind the ports the first process holds, and then delete the
-//! table in its bind-failure unwind — killing the first gateway's masquerade
-//! while it still reports `运行中`. A second process is now refused with
-//! `lan_already_running` before the lease book, nftables or a socket is touched,
+//! running gateway's resources and release them on bind failure. Refuse with
+//! `lan_already_running` before the lease book, NAT or a socket is touched,
 //! and the kernel releases the lock when the holder exits.
 //!
 //! Every partial failure ends in `需恢复` with a named reason; the service never
@@ -36,7 +33,7 @@ use crate::{
     lan::{
         backend::{NatAvailability, NatBackend, NatStatus},
         dhcp::{DhcpCounters, DhcpService},
-        dns_forward::{DnsCounters, DnsForwarder},
+        dns_forward::{DnsCounters, DnsForwarder, DnsHandler, DnsTransport},
         leases::{LeaseBook, LeasePersistence, LeaseSummary, RestoreReport, TomlLeaseStore},
         lock::LeaseLock,
         plan::{LanPlan, LanPlanView},
@@ -78,10 +75,6 @@ struct Inner {
 /// Injected seams. Production wiring is [`LanDependencies::system`]:
 /// `SystemClock`, `SocketLanRuntime`, the plan's configured [`NatBackend`] and
 /// `TomlLeaseStore`.
-///
-/// `nat` is a trait object on purpose: the lifecycle must not be able to name
-/// `nft`, a table or a chain, or the "no hard netfilter dependency" contract
-/// would be a comment instead of a type.
 pub struct LanDependencies {
     pub runtime: Arc<dyn LanRuntime>,
     pub nat: Arc<dyn NatBackend>,
@@ -91,11 +84,6 @@ pub struct LanDependencies {
 
 impl LanDependencies {
     /// Production wiring for a plan.
-    ///
-    /// The backend comes from [`crate::lan::backend_for`]: `none` by default,
-    /// the (feature-gated) nftables escape hatch when configured, and a named
-    /// error for a backend this build does not contain. Production wiring never
-    /// chooses a backend on the operator's behalf.
     pub fn system(plan: &LanPlan) -> Result<Self, Error> {
         Ok(Self {
             runtime: Arc::new(crate::lan::runtime::SocketLanRuntime::new()),
@@ -127,13 +115,48 @@ pub struct LanStatus {
     pub book_opened: bool,
 }
 
+// Snapshot before doing any network I/O, including zone transfers.
+struct LiveDns(Mutex<(Arc<DnsForwarder>, LanPlanView)>);
+
+impl LiveDns {
+    fn replace(&self, next: Arc<DnsForwarder>, plan: LanPlanView) -> Result<(), Error> {
+        *self.0.lock().map_err(lock_error)? = (next, plan);
+        Ok(())
+    }
+
+    fn snapshot(&self) -> Arc<DnsForwarder> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
+    }
+}
+impl DnsHandler for LiveDns {
+    fn handle_query(&self, transport: DnsTransport, query: &[u8]) -> Result<Vec<u8>, Error> {
+        self.snapshot().handle_query(transport, query)
+    }
+    fn handle_query_from(
+        &self,
+        peer: std::net::IpAddr,
+        transport: DnsTransport,
+        query: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        self.snapshot().handle_query_from(peer, transport, query)
+    }
+    fn transfer(
+        &self,
+        peer: std::net::IpAddr,
+        query: &[u8],
+        out: &mut dyn std::io::Write,
+    ) -> std::io::Result<bool> {
+        self.snapshot().transfer(peer, query, out)
+    }
+}
+
 pub struct LanService {
     config: Config,
     plan: Option<LanPlan>,
     dependencies: LanDependencies,
     book: Mutex<Option<LeaseBook>>,
     dhcp: Mutex<Option<Arc<DhcpService>>>,
-    dns: Mutex<Option<Arc<DnsForwarder>>>,
+    dns: Mutex<Option<Arc<LiveDns>>>,
     inner: Mutex<Inner>,
     /// Serializes whole `start`/`stop` transactions. Distinct from `inner` so a
     /// long `start` never blocks a read-only `status`.
@@ -173,6 +196,49 @@ impl LanService {
         self.plan.as_ref()
     }
 
+    /// Replace upstream selection for this run without changing other settings.
+    pub fn reload_dns(&self, config: &Config) -> Result<(), Error> {
+        let _transaction = self.begin()?;
+        let inactive =
+            || Error::new("lan_dns", "LAN slice is not running").with_kind("lan_not_running");
+        if self.lock_inner()?.phase != Phase::Running {
+            return Err(inactive());
+        }
+        check_dns_reload(&self.config, config)?;
+        let book = self
+            .book
+            .lock()
+            .map_err(lock_error)?
+            .clone()
+            .ok_or_else(inactive)?;
+        let plan = LanPlan::from_config(config)?.ok_or_else(inactive)?;
+        let next = self.forwarder(config, &plan, book)?;
+        let dns = self
+            .dns
+            .lock()
+            .map_err(lock_error)?
+            .clone()
+            .ok_or_else(inactive)?;
+        dns.replace(next, plan.view())
+    }
+
+    fn forwarder(
+        &self,
+        config: &Config,
+        plan: &LanPlan,
+        source: LeaseBook,
+    ) -> Result<Arc<DnsForwarder>, Error> {
+        let clock = self.dependencies.clock.clone();
+        DnsForwarder::new(config, plan)?
+            .with_leases(
+                config.dns.lease_domain.as_deref(),
+                plan.pool().network(),
+                plan.pool().broadcast(),
+                move || source.live_names(clock.now_seconds()),
+            )
+            .map(Arc::new)
+    }
+
     /// Opens the lease book, establishes NAT, then binds. Any failure after NAT
     /// ownership releases it and leaves `需恢复` with a named reason.
     ///
@@ -181,11 +247,11 @@ impl LanService {
     /// never a half-applied gateway. A `start` that finds `Starting`, `Stopping`
     /// or `Running` is refused by phase and touches nothing.
     ///
-    /// Before the lease book, nftables or a socket, `start` takes the
+    /// Before the lease book, NAT or a socket, `start` takes the
     /// cross-process lease lock (see the module docs). Another *process* holding
     /// it — or a second `LanService` in this process that was started over the
     /// same lease file — is refused with `lan_already_running`, and this attempt
-    /// then owns nothing: no lease file read, no `nft` call, no bind, no
+    /// then owns nothing: no lease file read, no NAT call, no bind, no
     /// `ip_forward` write. The guard is reused when this service already holds
     /// it from an earlier attempt that could not confirm its unwind, so a retry
     /// is not locked out by itself. A stopped slice records the refusal as its
@@ -219,7 +285,7 @@ impl LanService {
         }
         // Refusal point for the second gateway. Nothing below is reached unless
         // this attempt is the sole owner of the slice's durable state, so a
-        // refused start cannot adopt a table, open a book or bind a port.
+        // refused start cannot adopt a resource, open a book or bind a port.
         let lease_lock = match self.acquire_lease_lock(plan) {
             Ok(lock) => lock,
             Err(error) => {
@@ -239,17 +305,14 @@ impl LanService {
             }
         };
         // A capability gap is refused **before** the phase leaves `Stopped` and
-        // before the lease book, nftables or a port is touched. It is a fact about
+        // before the lease book, NAT or a port is touched. It is a fact about
         // this build or this host, not a failure of the slice, so the phase stays
         // `Stopped` and only the stored reason names the gap: a reader sees "not
         // started because this build cannot" instead of "started and broke"
         // (`需恢复`).
         //
         // The probe runs *after* the lease lock on purpose. A second gateway must
-        // be refused without a single `nft` call (the lock's whole contract), and
-        // a refusal that first probed the backend would run `nft --version` on a
-        // slice someone else owns. The guard is dropped by the early return, so a
-        // gap refuses without leaving the slice locked.
+        // be refused before probing resources another process owns.
         if let Some(error) = self.backend_gap() {
             let mut inner = self.lock_inner()?;
             if inner.phase == Phase::Stopped {
@@ -284,16 +347,16 @@ impl LanService {
             Ok(service) => Arc::new(service),
             Err(error) => return Err(self.fail("lan_start", error)),
         };
-        let dns = match DnsForwarder::new(&self.config, plan) {
-            Ok(forwarder) => Arc::new(forwarder),
+        let dns = match self.forwarder(&self.config, plan, book.clone()) {
+            Ok(forwarder) => Arc::new(LiveDns(Mutex::new((forwarder, plan.view())))),
             Err(error) => return Err(self.fail("lan_start", error)),
         };
 
         let nat = match self.dependencies.nat.apply() {
             Ok(status) => status,
             // `apply` already unwound whatever it created; a second release here
-            // would delete an adopted table and rewrite `ip_forward`. A rollback
-            // that could not finish is still an owned table, so the lock is kept
+            // would delete an adopted resource and rewrite `ip_forward`. A rollback
+            // that could not finish is still an owned resource, so the lock is kept
             // in that case: another gateway must not adopt-or-delete what this
             // attempt may still hold while it is in `需恢复`.
             Err(error) => {
@@ -403,10 +466,6 @@ impl LanService {
     /// with a named reason rather than `需恢复`:
     ///
     /// * [`crate::lan::NAT_UNAVAILABLE`] — the configured backend cannot act here.
-    ///   Its two answers stay distinct because `NotCompiled` is a packaging decision
-    ///   and `Unavailable` an environment fact: folding them into one word would
-    ///   send an operator to install a kernel module for a backend the binary never
-    ///   had.
     /// * the reverse-path capability refusals (`source_validation_override`,
     ///   `source_validation_unknown_interface`) — the namespace cannot honour the
     ///   policy, or the named ingress does not exist in it.
@@ -419,7 +478,6 @@ impl LanService {
     fn backend_gap(&self) -> Option<Error> {
         match self.dependencies.nat.availability() {
             NatAvailability::Available => {}
-            NatAvailability::NotCompiled => return Some(self.unavailable_gap("not_compiled")),
             NatAvailability::Unavailable { why } => return Some(self.unavailable_gap(why)),
         }
         self.dependencies.nat.capability_refusal()
@@ -447,9 +505,9 @@ impl LanService {
     ///
     /// A slice whose phase is already `Stopped` is not automatically clean: a
     /// predecessor may have died between `apply` and `remove`, leaving the owned
-    /// table (and the durable forwarding baseline) behind with no process holding
+    /// resource (and the durable forwarding baseline) behind with no process holding
     /// them. Such a stop must **release** that residue, not answer `已停用` over a
-    /// live masquerade table — which is what [`LanService::stop_stopped`] does.
+    /// live masquerade resource — which is what [`LanService::stop_stopped`] does.
     pub fn stop(&self) -> Result<LanStatus, Error> {
         // The phase guard is scoped so it is always released before `status()`
         // runs. `std::sync::Mutex` is not reentrant: holding it across a call
@@ -535,34 +593,8 @@ impl LanService {
     /// The phase alone is not evidence that nothing is owned. Kernel state
     /// outlives the process that wrote it, so a predecessor that died between
     /// `apply` and `remove` — or a start whose NAT cleanup could not be confirmed
-    /// and whose phase was then re-read as `Stopped` — leaves an owned table and a
-    /// durable forwarding baseline behind. Answering `已停用` there would be the
-    /// lie this path exists to prevent, and it would also let a later `start`
-    /// adopt a table whose baseline nobody restored.
-    ///
-    /// The three outcomes:
-    ///
-    /// "Residue" is deliberately two observations, not one: an owned table, **or**
-    /// a recorded baseline whose value has not been restored. The table can be
-    /// gone while the forwarding this gateway enabled is still on, and only the
-    /// file says which value belongs back.
-    ///
-    /// The outcomes:
-    ///
-    /// * no residue — a pure observation, no unbind, no `nft` mutation, no
-    ///   `ip_forward` write, and any stale guard this service still held is
-    ///   dropped because a slice that owns nothing protects nothing;
-    /// * residue and this process can take the slice — it is **actually
-    ///   released** through [`NatController::remove`], which deletes the table,
-    ///   restores the persisted baseline and deletes it;
-    /// * an owned table but the cross-process lock is held by someone else —
-    ///   that table is a *live* gateway's, not residue. Deleting it is exactly the
-    ///   interleaving the lock exists for, so the delete is refused, the phase
-    ///   becomes `需恢复` and the reason names the refusal. No socket, no `nft`
-    ///   mutation and no sysctl write happens here;
-    /// * an unowned slice whose baseline is held by someone else — whatever that
-    ///   record says is the other holder's to restore, so this stop stays an
-    ///   observation and leaves the guard where it is.
+    /// and whose phase was then re-read as `Stopped` — may leave owned resources
+    /// or unrestored sysctls. Reacquire the lock before attempting cleanup.
     fn stop_stopped(&self) -> Result<LanStatus, Error> {
         let Some(plan) = self.plan.as_ref() else {
             // A disabled slice owns no NAT, so there is nothing to observe.
@@ -570,12 +602,12 @@ impl LanService {
             return self.status();
         };
         let observed = self.dependencies.nat.status();
-        // A partial cleanup may leave either baseline after the table is gone.
+        // A partial cleanup may leave either baseline after the resource is gone.
         let pending = self.dependencies.nat.forwarding_restore_pending()
             || self.dependencies.nat.source_validation_restore_pending();
         if !observed.owned && !pending {
             // Nothing of ours is in the kernel. Forwarding alone never proves
-            // ownership (`nat.rs` §5.3), so a foreign or absent table with no
+            // ownership, so a foreign or absent resource with no
             // recorded baseline stays a no-op however the sysctl reads.
             self.release_lock();
             return self.status();
@@ -583,9 +615,9 @@ impl LanService {
         let lease_lock = match self.acquire_lease_lock(plan) {
             Ok(lock) => lock,
             // A lock this process cannot take means the slice is someone else's
-            // right now. An owned table is then a *live* gateway's, and deleting
+            // right now. An owned resource is then a *live* gateway's, and deleting
             // it is the interleaving the lock exists for, so this stop is
-            // `需恢复` and mutates nothing. With no owned table, whatever the
+            // `需恢复` and mutates nothing. With no owned resource, whatever the
             // baseline says belongs to that other holder: this slice observes
             // and returns, exactly like a stop on a slice that owns nothing.
             Err(_) if !observed.owned => {
@@ -655,9 +687,9 @@ impl LanService {
 
     /// Observes without mutating any resource.
     ///
-    /// A running service whose nftables table has disappeared is drift: the
+    /// A running service whose NAT has disappeared is drift: the
     /// status flips to `需恢复` with a `nat_drift:` reason. A `Stopped` service
-    /// whose kernel state still shows an owned table is the mirror image — a
+    /// whose kernel state still shows an owned resource is the mirror image — a
     /// predecessor's residue — and reports `需恢复` with `nat_residual:` instead of
     /// `已停用`. Both are the same rule: a state word is never allowed to claim a
     /// resource this gateway is not sure it released. Every other field is still
@@ -665,10 +697,10 @@ impl LanService {
     /// whole truth.
     ///
     /// The residue under `Stopped` is deliberately **two** observations, exactly
-    /// like [`LanService::stop_stopped`]: an owned table, or a recorded
+    /// like [`LanService::stop_stopped`]: an owned resource, or a recorded
     /// forwarding baseline this slice still owes a restore for. The second one is
-    /// invisible to a table read — a predecessor can enable forwarding and then
-    /// lose its table (an operator deleted it, or its own failed readback rolled
+    /// invisible to a resource read — a predecessor can enable forwarding and then
+    /// lose its resource (an operator deleted it, or its own failed readback rolled
     /// it back) — so reading only `nat.owned` would report `已停用` while
     /// `net.ipv4.ip_forward` is still on and the namespace's forwarding record
     /// (`lan.forwarding_state_path`) still names this slice and the value that
@@ -719,36 +751,16 @@ impl LanService {
             // nothing of ours is left. Three observations make that impossible,
             // and all of them are recovery, not "already clean":
             //
-            // * an owned table — the residue a predecessor left when it died
+            // * an owned resource — the residue a predecessor left when it died
             //   between `apply` and `remove`;
-            // * a NAT observation that is itself `需恢复` — an unreadable `nft`
-            //   listing or sysctl, or a foreign `ip loimi` table. The NAT layer
-            //   only uses that word when it cannot prove ownership, so letting a
-            //   `Stopped` phase collapse it into `已停用` would answer for a
-            //   resource this gateway cannot read, which is exactly the lie the
-            //   words exist to prevent. (See the third branch for the debt that no
-            //   table read can see.)
-            //
-            // `nat_residual` says which observation produced the word, and the
-            // stored reason is kept as a suffix: it may name a fact this
-            // observation cannot see (a refusal from another gateway whose table
-            // this is), and no reason may silently replace another.
+            // * unreadable state requires recovery even if ownership is uncertain.
             (Phase::Stopped, Some(observed)) if observed.owned || observed.state == "需恢复" => {
                 (
                     "需恢复",
                     format!("nat_residual: {}; last={stored_reason}", observed.reason),
                 )
             }
-            // The other half of the same residue, and the one no table read can
-            // see: a recorded `<lease_path>.forwarding` baseline this slice still
-            // owes a restore for. The table can be gone while the forwarding this
-            // gateway enabled is still on. A baseline that cannot be read, or
-            // whose content is not `0`/`1`, is a debt too — ignoring it would
-            // discard the only evidence of what the sysctl was before this
-            // gateway touched it. The reason names the observation
-            // (`forwarding_restore_pending`) rather than a `NatStatus` reason,
-            // because there is no table read to quote; `last=` still carries the
-            // stored reason, which this observation cannot replace.
+            // Forwarding may still need restoration after NAT cleanup.
             (Phase::Stopped, _) if forwarding_pending => (
                 "需恢复",
                 format!("nat_residual: forwarding_restore_pending; last={stored_reason}"),
@@ -782,16 +794,17 @@ impl LanService {
                 ..LeaseSummary::default()
             },
         };
+        let (plan, dns) = self.dns_status()?;
         Ok(LanStatus {
             schema_version: 1,
             captured_at: crate::observation::captured_at(),
             source_revision: crate::observation::SOURCE_REVISION.into(),
             state,
             reason,
-            plan: self.plan.as_ref().map(LanPlan::view),
+            plan,
             nat,
             dhcp: self.counters()?,
-            dns: self.dns_counters()?,
+            dns,
             leases,
             restored: restore.restored,
             book_opened,
@@ -818,14 +831,17 @@ impl LanService {
             .unwrap_or_default())
     }
 
-    fn dns_counters(&self) -> Result<DnsCounters, Error> {
-        Ok(self
-            .dns
-            .lock()
-            .map_err(lock_error)?
-            .as_ref()
-            .map(|forwarder| forwarder.counters())
-            .unwrap_or_default())
+    fn dns_status(&self) -> Result<(Option<LanPlanView>, DnsCounters), Error> {
+        let dns = self.dns.lock().map_err(lock_error)?.clone();
+        if let Some(dns) = dns {
+            let (forwarder, plan) = dns.0.lock().map_err(lock_error)?.clone();
+            Ok((Some(plan), forwarder.counters()))
+        } else {
+            Ok((
+                self.plan.as_ref().map(LanPlan::view),
+                DnsCounters::default(),
+            ))
+        }
     }
 
     /// Takes the guard for this attempt: the one this service already holds when
@@ -860,7 +876,7 @@ impl LanService {
     /// The slot holds one `Option<LeaseLock>` and no invariant a panic could
     /// corrupt, but a panic in another thread must not make this service
     /// *forget* that it owns the cross-process lock: dropping a held guard by
-    /// accident would let a second gateway adopt and delete a live table, which
+    /// accident would let a second gateway adopt and delete a live resource, which
     /// is the whole failure this lock exists to prevent. Recovering the slot is
     /// therefore strictly safer than propagating the poison. No contract test
     /// covers this: the slot is private and poisoning it requires a panic inside
@@ -899,6 +915,27 @@ impl LanService {
     }
 }
 
+fn check_dns_reload(original: &Config, next: &Config) -> Result<(), Error> {
+    let mut allowed = original.clone();
+    allowed.dns.upstreams.clone_from(&next.dns.upstreams);
+    allowed
+        .dns
+        .learned_devices
+        .clone_from(&next.dns.learned_devices);
+    allowed.dns.awaiting_lease = next.dns.awaiting_lease;
+    allowed
+        .lan
+        .dns_upstreams
+        .clone_from(&next.lan.dns_upstreams);
+    if allowed != *next {
+        return Err(
+            Error::new("lan_dns", "non-upstream settings changed; restart LAN")
+                .with_kind("lan_dns_restart_required"),
+        );
+    }
+    Ok(())
+}
+
 fn lock_error<T>(_: std::sync::PoisonError<T>) -> Error {
     Error::new("lan_lock", "LAN service lock poisoned").with_kind("lan_lock")
 }
@@ -931,4 +968,50 @@ fn cleanup_refusal_kind(
     let from_cleanup = cleanup.err().and_then(|error| record_refusal_kind(&error));
     let from_unbind = unbind.err().and_then(|error| record_refusal_kind(&error));
     from_cleanup.or(from_unbind).unwrap_or("stop_incomplete")
+}
+#[cfg(test)]
+#[test]
+fn live_dns_keeps_inflight_snapshot_and_routes_new_queries_to_new_counters() {
+    let mut config = Config::parse(
+        r#"
+version = 1
+[management]
+listen = "127.0.0.1:8080"
+token = "0123456789abcdef0123456789abcdef"
+[dns]
+upstreams = ["192.0.2.53:53"]
+[lan]
+enabled = true
+interface = "eth1"
+address = "10.14.0.1/24"
+pool_start = "10.14.0.100"
+pool_end = "10.14.0.110"
+lease_path = "/run/loimi/leases.toml"
+"#,
+    )
+    .unwrap();
+
+    let build = |config: &Config| {
+        let plan = LanPlan::from_config(config).unwrap().unwrap();
+        (
+            Arc::new(DnsForwarder::new(config, &plan).unwrap()),
+            plan.view(),
+        )
+    };
+    let handler = LiveDns(Mutex::new(build(&config)));
+    let old = handler.snapshot();
+    let original = config.clone();
+    config.dns.upstreams = vec!["192.0.2.54:53".parse().unwrap()];
+    assert!(check_dns_reload(&original, &config).is_ok());
+    let mut changed = config.clone();
+    changed.lan.dns_listen = Some("10.14.0.1:5353".parse().unwrap());
+    assert_eq!(
+        check_dns_reload(&original, &changed).unwrap_err().kind(),
+        Some("lan_dns_restart_required")
+    );
+    let (next, view) = build(&config);
+    handler.replace(next, view).unwrap();
+    let _ = handler.handle_query(DnsTransport::Udp, &[]);
+    assert_eq!(old.counters().rejected, 0);
+    assert_eq!(handler.snapshot().counters().rejected, 1);
 }

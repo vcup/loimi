@@ -18,6 +18,39 @@ timeout_ms = 500
     .unwrap()
 }
 
+#[tokio::test]
+async fn local_zone_never_reaches_upstream() {
+    let upstream = UdpSocket::bind("127.0.0.1:0").unwrap();
+    upstream.set_nonblocking(true).unwrap();
+    let mut cfg = config(upstream.local_addr().unwrap().to_string());
+    cfg.dns.zones.push(loimi_core::config::DnsZone {
+        clients: None,
+        allow_transfer: vec![],
+        name: "home.arpa".into(),
+        ttl: 60,
+        serial: 1,
+        records: vec![loimi_core::config::DnsRecord {
+            name: "host".into(),
+            record_type: "A".into(),
+            value: "192.0.2.1".into(),
+        }],
+    });
+    let resolver = DnsResolver::new(&cfg).unwrap();
+    let hit = resolver.resolve("HOST.home.arpa.", "A").await;
+    let nodata = resolver.resolve("host.home.arpa", "AAAA").await;
+    let missing = resolver.resolve("missing.home.arpa", "A").await;
+    assert_eq!(
+        upstream.recv(&mut [0; 512]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let hit = hit.unwrap();
+    assert_eq!(hit.upstream, "local");
+    assert_eq!(hit.answers[0].address, "192.0.2.1");
+    assert_eq!(hit.answers[0].ttl, 60);
+    assert!(nodata.unwrap().answers.is_empty());
+    assert_eq!(missing.unwrap_err().kind(), Some("nxdomain"));
+}
+
 fn spawn_answer_server() -> (String, std::thread::JoinHandle<()>) {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     socket

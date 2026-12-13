@@ -1,0 +1,717 @@
+//! Linux WAN SLAAC and DHCPv6 prefix delegation for one downstream LAN.
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::CString,
+    fs,
+    io::{self, Read},
+    net::{Ipv6Addr, SocketAddrV6, UdpSocket},
+    os::fd::{AsRawFd, FromRawFd},
+    process::Command,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct Delegation {
+    pub prefix: Ipv6Addr,
+    pub prefix_len: u8,
+    pub preferred_secs: u32,
+    pub valid_secs: u32,
+}
+#[derive(Clone, Debug)]
+struct Offer {
+    pd: Option<Delegation>,
+    na: Option<Delegation>,
+    server: Vec<u8>,
+    renew: u32,
+    rebind: u32,
+}
+impl Delegation {
+    fn aged(mut self, seconds: u32) -> Self {
+        self.valid_secs = self.valid_secs.saturating_sub(seconds);
+        self.preferred_secs = self.preferred_secs.saturating_sub(seconds);
+        self
+    }
+    fn ra(self) -> Vec<u8> {
+        let mut b = vec![134, 0, 0, 0, 64, 0];
+        b.extend((self.valid_secs.min(90) as u16).to_be_bytes());
+        b.extend([0; 8]);
+        b.extend([3, 4, 64, 192]);
+        b.extend(self.valid_secs.to_be_bytes());
+        b.extend(self.preferred_secs.to_be_bytes());
+        b.extend([0; 4]);
+        b.extend(self.prefix.octets());
+        b
+    }
+    fn address(self, lan: &str, add: bool) -> io::Result<()> {
+        let (addr, bits) = if self.prefix_len == 128 {
+            (self.prefix, 128)
+        } else {
+            (Ipv6Addr::from(u128::from(self.prefix) | 1), 64)
+        };
+        // Reserve address protocol 186 for this service. Never replace an untagged address.
+        let out = Command::new("ip")
+            .args(["-N", "-j", "-6", "addr", "show", "dev", lan])
+            .output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            ));
+        }
+        let links: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout)?;
+        let owned = links
+            .iter()
+            .filter_map(|link| link["addr_info"].as_array())
+            .flatten()
+            .any(|a| {
+                a["local"] == addr.to_string()
+                    && a["prefixlen"] == bits
+                    && (a["protocol"] == "0xba" || a["protocol"] == 186 || a["protocol"] == "186")
+            });
+        if !add && !owned {
+            return Ok(());
+        }
+        let mut cmd = Command::new("ip");
+        cmd.args([
+            "-6",
+            "addr",
+            if !add {
+                "del"
+            } else if owned {
+                "change"
+            } else {
+                "add"
+            },
+            &format!("{addr}/{bits}"),
+            "dev",
+            lan,
+        ]);
+        if add {
+            cmd.args([
+                "proto",
+                "186",
+                "valid_lft",
+                &self.valid_secs.to_string(),
+                "preferred_lft",
+                &self.preferred_secs.to_string(),
+            ]);
+        }
+        let out = cmd.output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+fn put(b: &mut Vec<u8>, code: u16, data: &[u8]) {
+    b.extend(code.to_be_bytes());
+    b.extend((data.len() as u16).to_be_bytes());
+    b.extend(data)
+}
+fn checked_option(mut b: &[u8], code: u16) -> Option<Option<&[u8]>> {
+    let mut result = None;
+    while !b.is_empty() {
+        let id = u16::from_be_bytes(b.get(..2)?.try_into().ok()?);
+        let n = u16::from_be_bytes(b.get(2..4)?.try_into().ok()?) as usize;
+        let value = b.get(4..4 + n)?;
+        if id == 13 && value.get(..2)? != [0, 0] {
+            return None;
+        }
+        if id == code && result.replace(value).is_some() {
+            return None;
+        }
+        b = &b[4 + n..];
+    }
+    Some(result)
+}
+fn option(b: &[u8], code: u16) -> Option<&[u8]> {
+    checked_option(b, code)?
+}
+const IAID: [u8; 4] = 1u32.to_be_bytes();
+fn packet(kind: u8, xid: [u8; 3], client: &[u8], offer: Option<&Offer>, elapsed: u16) -> Vec<u8> {
+    let mut b = vec![kind];
+    b.extend(xid);
+    put(&mut b, 1, client);
+    put(&mut b, 8, &elapsed.to_be_bytes());
+    put(&mut b, 6, &[0, 23, 0, 24]);
+    let mut ia = IAID.to_vec();
+    ia.extend([0; 8]);
+    let mut na = ia.clone();
+    if let Some(o) = offer {
+        if kind != 6 {
+            put(&mut b, 2, &o.server)
+        }
+        if let Some(addr) = o.na {
+            let mut hint = addr.prefix.octets().to_vec();
+            hint.extend([0; 8]);
+            put(&mut na, 5, &hint)
+        }
+        if let Some(pd) = o.pd {
+            let mut hint = vec![0; 8];
+            hint.push(pd.prefix_len);
+            hint.extend(pd.prefix.octets());
+            put(&mut ia, 26, &hint)
+        }
+    }
+    put(&mut b, 3, &na);
+    put(&mut b, 25, &ia);
+    b
+}
+fn number(b: &[u8]) -> Option<u32> {
+    Some(u32::from_be_bytes(b.get(..4)?.try_into().ok()?))
+}
+fn parse(
+    b: &[u8],
+    kind: u8,
+    xid: [u8; 3],
+    client: &[u8],
+    selected: Option<&Offer>,
+) -> Option<Offer> {
+    if b.first() != Some(&if kind == 1 { 2 } else { 7 })
+        || b.get(1..4)? != xid
+        || option(&b[4..], 1)? != client
+    {
+        return None;
+    }
+    let server = option(&b[4..], 2)?;
+    if !(2..=130).contains(&server.len())
+        || (kind != 6 && selected.is_some_and(|o| o.server != server))
+    {
+        return None;
+    }
+    let mut renew = u32::MAX;
+    let mut rebind = u32::MAX;
+    let mut association = |code, old: Option<Delegation>| -> Option<Option<Delegation>> {
+        let mut retain = || {
+            if let Some(lease) = old {
+                let remaining = lease.valid_secs;
+                rebind = rebind.min(remaining - remaining / 5);
+                renew = renew.min((remaining / 2).max(1)).min(rebind);
+            }
+            Some(old)
+        };
+        let Some(ia) = checked_option(&b[4..], code)? else {
+            return retain();
+        };
+        if ia.get(..4)? != IAID {
+            return None;
+        }
+        let t1 = number(&ia[4..])?;
+        let t2 = number(&ia[8..])?;
+        if t2 != 0 && t1 > t2 {
+            return None;
+        }
+        let mut rest = ia.get(12..)?;
+        let mut timers = None;
+        let mut active = None;
+        let mut withdrawn = false;
+        while !rest.is_empty() {
+            let id = u16::from_be_bytes(rest.get(..2)?.try_into().ok()?);
+            let size = u16::from_be_bytes(rest.get(2..4)?.try_into().ok()?) as usize;
+            let p = rest.get(4..4 + size)?;
+            rest = &rest[4 + size..];
+            if id == 13 && p.get(..2)? != [0, 0] {
+                return retain();
+            }
+            if id != if code == 3 { 5 } else { 26 } {
+                continue;
+            }
+            let (raw, prefix_len, times) = if code == 3 {
+                (p.get(..16)?, 128, &p[16..])
+            } else {
+                (p.get(9..25)?, p[8], p)
+            };
+            let prefix = Ipv6Addr::from(<[u8; 16]>::try_from(raw).ok()?);
+            let preferred_secs = number(times)?;
+            let valid_secs = number(&times[4..])?;
+            // We cannot safely allocate the first /64 with a prefix exclusion.
+            if checked_option(p.get(if code == 3 { 24 } else { 25 }..)?, 67)?.is_some() {
+                return None;
+            }
+            if !(matches!(prefix.octets()[0],0x20..=0x3f|0xfc..=0xfd))
+                || preferred_secs > valid_secs
+                || (code == 25
+                    && (!(1..=64).contains(&prefix_len) || u128::from(prefix) << prefix_len != 0))
+            {
+                return None;
+            }
+            if valid_secs == 0 {
+                if kind < 5
+                    || !old.is_some_and(|x| x.prefix == prefix && x.prefix_len == prefix_len)
+                {
+                    return None;
+                }
+                withdrawn = true;
+                continue;
+            }
+            let base = if preferred_secs == 0 {
+                valid_secs
+            } else {
+                preferred_secs
+            };
+            let second = if t2 == 0 {
+                (base - base / 5).max(t1)
+            } else {
+                t2
+            };
+            timers = Some((
+                second,
+                if t1 == 0 {
+                    (base / 2).max(1).min(second)
+                } else {
+                    t1
+                },
+            ));
+            if active
+                .replace(Delegation {
+                    prefix,
+                    prefix_len,
+                    preferred_secs,
+                    valid_secs,
+                })
+                .is_some()
+            {
+                return None;
+            }
+        }
+        if let Some((second, first)) = timers {
+            rebind = rebind.min(second);
+            renew = renew.min(first);
+        } else if !withdrawn {
+            return retain();
+        }
+        Some(active)
+    };
+    let previous = selected.filter(|_| kind >= 5);
+    let pd = association(25, previous.and_then(|o| o.pd))?;
+    let na = association(3, previous.and_then(|o| o.na))?;
+    if pd.is_none() && na.is_none() && previous.is_none() {
+        return None;
+    }
+    Some(Offer {
+        pd,
+        na,
+        server: server.to_vec(),
+        renew,
+        rebind,
+    })
+}
+#[derive(Default)]
+struct Settings(Vec<(String, String, String)>);
+impl Settings {
+    fn set(&mut self, iface: &str, key: &str, value: &str) -> io::Result<()> {
+        let path = format!("/proc/sys/net/ipv6/conf/{iface}/{key}");
+        let old = fs::read_to_string(&path)?;
+        if old.trim() != value {
+            fs::write(&path, value)?;
+            self.0.push((path, old, value.to_owned()))
+        }
+        Ok(())
+    }
+}
+impl Drop for Settings {
+    fn drop(&mut self) {
+        while let Some((path, old, value)) = self.0.pop() {
+            if !fs::read_to_string(&path).is_ok_and(|v| v.trim() == value) {
+                continue;
+            }
+            if let Err(e) = fs::write(&path, old) {
+                tracing::warn!(%path,%e,"IPv6 rollback failed")
+            }
+        }
+    }
+}
+fn bind(sock: &UdpSocket, name: &str) -> io::Result<u32> {
+    if name.is_empty()
+        || name.len() >= libc::IFNAMSIZ
+        || matches!(name, "all" | "default" | "." | "..")
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+    {
+        return Err(io::Error::other("invalid interface"));
+    }
+    let name = CString::new(name)?;
+    // SAFETY: name is NUL terminated and remains live through both syscalls.
+    unsafe {
+        let idx = libc::if_nametoindex(name.as_ptr());
+        if idx == 0
+            || libc::setsockopt(
+                sock.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_BINDTODEVICE,
+                name.as_ptr().cast(),
+                name.as_bytes_with_nul().len() as _,
+            ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(idx)
+    }
+}
+#[derive(Default)]
+struct State {
+    stop: AtomicBool,
+    current: Mutex<Option<(Delegation, Instant)>>,
+}
+struct Policy(String);
+impl Drop for Policy {
+    fn drop(&mut self) {
+        if let Err(e) = crate::ownct::remove_v6(&self.0) {
+            tracing::warn!(%e,"IPv6 policy cleanup failed")
+        }
+    }
+}
+pub struct Ipv6Service {
+    state: Arc<State>,
+    worker: Option<thread::JoinHandle<()>>,
+    _settings: Settings,
+    _policy: Policy,
+}
+impl Drop for Ipv6Service {
+    fn drop(&mut self) {
+        self.state.stop.store(true, Ordering::Release);
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+}
+impl Ipv6Service {
+    pub fn delegation(&self) -> Option<Delegation> {
+        self.state
+            .current
+            .lock()
+            .ok()?
+            .map(|(pd, t)| pd.aged(t.elapsed().as_secs() as u32))
+            .filter(|pd| pd.valid_secs > 0)
+    }
+    pub fn start(wan: &str, lan: &str) -> io::Result<Self> {
+        if wan == lan {
+            return Err(io::Error::other("distinct WAN and LAN required"));
+        }
+        let dhcp = UdpSocket::bind("[::]:546")?;
+        let upstream = SocketAddrV6::new("ff02::1:2".parse().unwrap(), 547, 0, bind(&dhcp, wan)?);
+        dhcp.set_read_timeout(Some(Duration::from_millis(250)))?;
+        // SAFETY: socket returns a fresh owned descriptor on success.
+        let raw = unsafe {
+            libc::socket(
+                libc::AF_INET6,
+                libc::SOCK_RAW | libc::SOCK_CLOEXEC,
+                libc::IPPROTO_ICMPV6,
+            )
+        };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let ra = unsafe { UdpSocket::from_raw_fd(raw) };
+        let downstream = SocketAddrV6::new("ff02::1".parse().unwrap(), 0, 0, bind(&ra, lan)?);
+        let hops = 255i32;
+        // SAFETY: hops is a live native integer with matching length.
+        if unsafe {
+            libc::setsockopt(
+                raw,
+                libc::IPPROTO_IPV6,
+                libc::IPV6_MULTICAST_HOPS,
+                (&hops as *const i32).cast(),
+                4,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let mut client = vec![0, 4];
+        let mut digest = Sha256::new();
+        digest.update(b"loimi-pd");
+        digest.update(
+            fs::read("/etc/machine-id")
+                .or_else(|_| fs::read(format!("/sys/class/net/{lan}/address")))?,
+        );
+        client.extend(&digest.finalize()[..16]);
+        client[8] = (client[8] & 15) | 80;
+        client[10] = (client[10] & 63) | 128;
+        crate::ownct::quarantine_v6(wan)?;
+        let policy = Policy(wan.to_owned());
+        let mut settings = Settings::default();
+        settings.set(wan, "accept_ra", "2")?;
+        settings.set(wan, "autoconf", "1")?;
+        settings.set(lan, "accept_ra", "0")?;
+        // Global forwarding affects unrelated interfaces. On kernels with per-link
+        // force_forwarding use that when global forwarding is off. Older kernels
+        // require the operator to enable IPv6 routing in the gateway namespace.
+        let global = fs::read_to_string("/proc/sys/net/ipv6/conf/all/forwarding")?;
+        for iface in [wan, lan] {
+            if global.trim() != "1" {
+                settings.set(iface, "force_forwarding", "1").map_err(|e| {
+                    io::Error::other(format!(
+                        "IPv6 routing disabled and {iface} force_forwarding unavailable: {e}"
+                    ))
+                })?;
+            }
+            settings.set(iface, "forwarding", "1")?
+        }
+        let state = Arc::new(State::default());
+        let worker_state = state.clone();
+        let wan = wan.to_owned();
+        let lan = lan.to_owned();
+        let mut random = fs::File::open("/dev/urandom")?;
+        let worker = thread::Builder::new()
+            .name("ipv6-pd".into())
+            .spawn(move || {
+                let state = worker_state;
+                let advertise = |pd: Delegation| {
+                    if let Err(e) = ra.send_to(&pd.ra(), downstream) {
+                        tracing::warn!(%e,"LAN RA failed")
+                    }
+                };
+                let withdraw = |pd: Delegation| {
+                    if pd.prefix_len == 128 {
+                        if let Err(e) = pd.address(&wan, false) {
+                            tracing::error!(%e, %wan, "WAN address cleanup failed");
+                        }
+                        return;
+                    }
+                    if let Err(e) = crate::ownct::quarantine_v6(&wan) {
+                        tracing::error!(%e,"IPv6 quarantine failed")
+                    }
+                    advertise(pd.aged(u32::MAX));
+                    if let Err(e) = pd.address(&lan, false) {
+                        tracing::error!(%e, %lan, "LAN address cleanup failed");
+                    }
+                    *state.current.lock().unwrap() = None;
+                };
+                let mut leased: Option<Offer> = None;
+                let mut selected = None;
+                let mut since = Instant::now();
+                let mut next_ra = since;
+                let mut next_tx = since;
+                let mut started = since;
+                let mut kind = 0;
+                let mut xid = [0; 3];
+                let mut delay = 1;
+                let mut buf = [0; 8192];
+                while !state.stop.load(Ordering::Acquire) {
+                    let now = Instant::now();
+                    let age = since.elapsed().as_secs() as u32;
+                    if let Some(o) = &mut leased {
+                        for slot in [&mut o.pd, &mut o.na] {
+                            if slot.is_some_and(|v| v.valid_secs <= age) {
+                                withdraw(slot.take().unwrap());
+                            }
+                        }
+                        if o.pd.is_none() && o.na.is_none() {
+                            leased = None;
+                        } else if let Some(pd) = o.pd
+                            && now >= next_ra
+                        {
+                            advertise(pd.aged(age));
+                            next_ra = now + Duration::from_secs(15)
+                        }
+                    }
+                    if selected.is_some() && started.elapsed().as_secs() >= 60 {
+                        selected = None
+                    }
+                    let phase = match &leased {
+                        Some(o) if age >= o.rebind => 6,
+                        Some(o) if age >= o.renew => 5,
+                        Some(_) => 0,
+                        None if selected.is_some() => 3,
+                        None => 1,
+                    };
+                    if phase != kind {
+                        kind = phase;
+                        started = now;
+                        next_tx = now;
+                        delay = 1;
+                        if random.read_exact(&mut xid).is_err() {
+                            break;
+                        }
+                    }
+                    let chosen = leased.as_ref().or(selected.as_ref());
+                    if kind != 0 && now >= next_tx {
+                        let data = packet(
+                            kind,
+                            xid,
+                            &client,
+                            chosen,
+                            (started.elapsed().as_millis() / 10).min(65535) as u16,
+                        );
+                        if let Err(e) = dhcp.send_to(&data, upstream) {
+                            tracing::warn!(%e,"DHCPv6 send failed")
+                        }
+                        next_tx = now + Duration::from_secs(delay);
+                        delay = (delay * 2).min(30)
+                    }
+                    let Ok((n, src)) = dhcp.recv_from(&mut buf) else {
+                        continue;
+                    };
+                    if kind == 0 || src.port() != 547 || n == buf.len() {
+                        continue;
+                    }
+                    let received = Instant::now();
+                    let mut previous = chosen.cloned();
+                    if kind >= 5
+                        && let Some(old) = &mut previous
+                    {
+                        let age = received.duration_since(since).as_millis().div_ceil(1000) as u32;
+                        for v in [&mut old.pd, &mut old.na].into_iter().flatten() {
+                            *v = v.aged(age)
+                        }
+                    }
+                    let Some(mut o) = parse(&buf[..n], kind, xid, &client, previous.as_ref())
+                    else {
+                        continue;
+                    };
+                    if kind == 1 {
+                        selected = Some(o);
+                        continue;
+                    }
+                    for (slot, old, dev) in [
+                        (&mut o.pd, leased.as_ref().and_then(|x| x.pd), &lan),
+                        (&mut o.na, leased.as_ref().and_then(|x| x.na), &wan),
+                    ] {
+                        if let Some(v) = old
+                            && slot.is_none_or(|new| new.prefix != v.prefix)
+                        {
+                            withdraw(v);
+                        }
+                        if let Some(v) = *slot
+                            && v.prefix_len != 128
+                            && old.is_none_or(|p| p.prefix != v.prefix)
+                            && let Err(e) = crate::ownct::install_v6(&wan, v.prefix)
+                        {
+                            tracing::error!(%e,"IPv6 policy install failed");
+                            *slot = None;
+                        }
+                        if let Some(v) = *slot
+                            && let Err(e) = v.address(dev, true)
+                        {
+                            tracing::warn!(%e,%dev,"IPv6 lease install failed");
+                            withdraw(v);
+                            *slot = None;
+                        }
+                    }
+                    selected = None;
+                    kind = 0;
+                    since = received;
+                    next_ra = since;
+                    *state.current.lock().unwrap() = o.pd.map(|pd| (pd, since));
+                    leased = (o.pd.is_some() || o.na.is_some()).then_some(o);
+                }
+                if let Some(old) = leased {
+                    for v in old.pd.into_iter().chain(old.na) {
+                        withdraw(v)
+                    }
+                }
+            })?;
+        Ok(Self {
+            state,
+            worker: Some(worker),
+            _settings: settings,
+            _policy: policy,
+        })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn reply() -> Vec<u8> {
+        let mut b = vec![2, 1, 2, 3];
+        put(&mut b, 1, b"test");
+        put(&mut b, 2, b"server");
+        let mut ia = IAID.to_vec();
+        ia.extend([0; 8]);
+        let mut p = vec![0, 0, 0, 100, 0, 0, 0, 200, 56];
+        p.extend("2001:db8::".parse::<Ipv6Addr>().unwrap().octets());
+        put(&mut ia, 26, &p);
+        put(&mut b, 25, &ia);
+        b
+    }
+    #[test]
+    fn renumber_and_withdraw() {
+        let mut b = reply();
+        let mut na = IAID.to_vec();
+        na.extend([0; 8]);
+        let mut addr = "2001:db8:1::2"
+            .parse::<Ipv6Addr>()
+            .unwrap()
+            .octets()
+            .to_vec();
+        addr.extend([0, 0, 0, 30, 0, 0, 0, 60]);
+        put(&mut na, 5, &addr);
+        put(&mut b, 3, &na);
+        let old = parse(&b, 1, [1, 2, 3], b"test", None).unwrap();
+        assert_eq!(old.renew, 15);
+        assert_eq!(old.na.unwrap().prefix_len, 128);
+        let mut msg = packet(5, [1, 2, 3], b"test", Some(&old), 0);
+        msg[0] = 7;
+        let empty = parse(&msg, 5, [1, 2, 3], b"test", Some(&old)).unwrap();
+        assert!(empty.na.is_none() && empty.pd.is_none());
+        let n = msg.len() - option(&msg[4..], 25).unwrap().len();
+        let mut pd = msg.split_off(n);
+        msg.truncate(n - 4);
+        let mut replacement = pd[16..].to_vec();
+        replacement[3] = 50;
+        replacement[7] = 100;
+        replacement[14] = 1;
+        put(&mut pd, 26, &replacement);
+        put(&mut msg, 25, &pd);
+        let new = parse(&msg, 5, [1, 2, 3], b"test", Some(&old)).unwrap();
+        assert_ne!(new.pd.unwrap().prefix, old.pd.unwrap().prefix);
+        assert!(new.na.is_none());
+    }
+    #[test]
+    fn exchanges() {
+        let b = reply();
+        let o = parse(&b, 1, [1, 2, 3], b"test", None).unwrap();
+        assert_eq!((o.renew, o.rebind), (50, 80));
+        for kind in [3, 5, 6] {
+            let msg = packet(kind, [4, 5, 6], b"test", Some(&o), 0);
+            assert_eq!(option(&msg[4..], 2).is_some(), kind != 6);
+            assert!(option(&msg[4..], 25).is_some())
+        }
+    }
+    #[test]
+    fn reject_invalid() {
+        let mut b = reply();
+        for n in 0..b.len() {
+            assert!(parse(&b[..n], 1, [1, 2, 3], b"test", None).is_none())
+        }
+        assert!(parse(&b, 1, [1, 2, 4], b"test", None).is_none());
+        *b.last_mut().unwrap() = 1;
+        assert!(parse(&b, 1, [1, 2, 3], b"test", None).is_none())
+    }
+    #[test]
+    fn omitted_pd_keeps_renewal_deadline() {
+        let mut old = parse(&reply(), 1, [1, 2, 3], b"test", None).unwrap();
+        old.pd = old.pd.map(|pd| pd.aged(160));
+        let mut msg = vec![7, 1, 2, 3];
+        put(&mut msg, 1, b"test");
+        put(&mut msg, 2, b"server");
+        let retained = parse(&msg, 5, [1, 2, 3], b"test", Some(&old)).unwrap();
+        assert_eq!((retained.renew, retained.rebind), (20, 32));
+        assert_eq!(retained.pd.unwrap().valid_secs, 40);
+        for _ in 0..2 {
+            put(&mut msg, 25, &[0; 12]);
+        }
+        assert!(parse(&msg, 5, [1, 2, 3], b"test", Some(&old)).is_none());
+    }
+    #[test]
+    fn lifetime() {
+        let pd = parse(&reply(), 1, [1, 2, 3], b"test", None)
+            .unwrap()
+            .pd
+            .unwrap();
+        let ra = pd.aged(110).ra();
+        assert_eq!(&ra[16..20], &[3, 4, 64, 192]);
+        assert_eq!(number(&ra[20..]), Some(90));
+        assert_eq!(number(&ra[24..]), Some(0));
+        let expired = pd.aged(210).ra();
+        assert_eq!(&expired[6..8], &[0; 2]);
+        assert_eq!(&expired[20..28], &[0; 8]);
+    }
+}

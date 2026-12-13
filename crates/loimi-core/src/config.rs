@@ -9,11 +9,45 @@ pub const SUPPORTED_CONFIG_VERSION: u32 = 1;
 pub struct Config {
     pub version: u32,
     pub management: ManagementConfig,
+    #[serde(default)]
     pub dns: DnsConfig,
     #[serde(default)]
     pub network: NetworkConfig,
     #[serde(default)]
     pub lan: LanConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wan: Option<WanConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uplinks: Vec<crate::uplinks::Uplink>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WanConfig {
+    pub interface: String,
+    #[serde(default)]
+    pub mode: WanMode,
+    #[serde(default)]
+    pub ipv6: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<String>,
+    /// Negotiated local IPv4, supplied only by the managed PPP session.
+    #[serde(skip)]
+    pub ppp_address: Option<std::net::Ipv4Addr>,
+    /// Runtime DHCP option 54, independent of the router option.
+    #[serde(skip)]
+    pub dhcp_server: Option<std::net::Ipv4Addr>,
+    pub address: Option<String>,
+    pub gateway: Option<std::net::Ipv4Addr>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WanMode {
+    #[default]
+    Static,
+    Dhcp,
+    Pppoe,
 }
 
 /// LAN slice contract. Disabled by default; an enabled section must fully
@@ -58,23 +92,10 @@ pub struct LanConfig {
     pub dns_upstreams: Vec<SocketAddr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns_timeout_ms: Option<u64>,
-    /// Whether this slice asks for address rewriting. Defaults to `false`, which
-    /// is the only default that can start on the default backend: `nat_backend`
-    /// defaults to `none`, and a slice that rewrites nothing is a supported
-    /// configuration rather than a degraded one. Rewriting must therefore be
-    /// asked for explicitly, and a rewriting backend named without
-    /// `masquerade = true` is refused at this stage (see
-    /// [`LanConfig::validate_nat_backend`]).
+    /// Defaults to true with WAN and automatic backend selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub masquerade: Option<bool>,
-    /// Which backend rewrites addresses: `"none"` (default) or `"netfilter"`.
-    ///
-    /// `"netfilter"` is an **escape hatch and a test reference**, not the
-    /// production path, and it must be compiled in (`--features nat-netfilter`).
-    /// `"ebpf"` is the v0.3.1 datapath and is refused by name here rather than
-    /// silently substituted. No value is ever silently swapped for another
-    /// backend: the whole point of the field is that the operator's choice is
-    /// what runs, or a named refusal.
+    /// `ebpf` requires explicit masquerading when selected manually. `none` only forwards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nat_backend: Option<String>,
     /// Source-address validation for **forwarded** traffic: `"rp_filter"` (strict
@@ -137,20 +158,138 @@ pub struct ManagementConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct DnsZone {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clients: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_transfer: Vec<std::net::IpAddr>,
+    pub name: String,
+    #[serde(default = "default_zone_ttl")]
+    pub ttl: u32,
+    #[serde(default = "default_serial")]
+    pub serial: u32,
+    #[serde(default)]
+    pub records: Vec<DnsRecord>,
+}
+
+fn default_zone_ttl() -> u32 {
+    300
+}
+fn default_serial() -> u32 {
+    1
+}
+fn default_cache_entries() -> usize {
+    1024
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnsRecord {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub record_type: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnsRoute {
+    pub domain: String,
+    pub upstreams: Vec<SocketAddr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DnsConfig {
+    #[serde(skip)]
+    pub learned_devices: Vec<(SocketAddr, String)>,
+    #[serde(skip)]
+    pub awaiting_lease: bool,
+    /// BIND public DNSKEY file for LAN recursive validation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dnssec_trust_anchor: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<DnsRoute>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<DnsZone>,
+    #[serde(default = "default_cache_entries")]
+    pub cache_entries: usize,
+    #[serde(default)]
     pub upstreams: Vec<SocketAddr>,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
+}
+
+impl Default for DnsConfig {
+    fn default() -> Self {
+        Self {
+            learned_devices: Default::default(),
+            awaiting_lease: false,
+            upstreams: Vec::new(),
+            zones: Vec::new(),
+            routes: Vec::new(),
+            dnssec_trust_anchor: None,
+            lease_domain: None,
+            cache_entries: default_cache_entries(),
+            timeout_ms: default_timeout_ms(),
+        }
+    }
 }
 
 fn default_timeout_ms() -> u64 {
     2_000
 }
 
+fn validate_domain(name: &str, max: usize) -> Result<&str, Error> {
+    let name = name.strip_suffix('.').unwrap_or(name);
+    if name.len() > max
+        || name.split('.').any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return Err(Error::new("config_dns_domain", "invalid DNS domain"));
+    }
+    Ok(name)
+}
+
+pub(crate) fn validate_resolvers(addresses: &[SocketAddr]) -> Result<(), Error> {
+    let mut seen = HashSet::new();
+    if addresses.is_empty()
+        || addresses.iter().any(|a| {
+            a.port() == 0 || a.ip().is_unspecified() || a.ip().is_multicast() || !seen.insert(a)
+        })
+    {
+        return Err(Error::new(
+            "config_dns_upstream",
+            "expected nonempty unique DNS upstreams with unicast addresses and nonzero ports",
+        ));
+    }
+    Ok(())
+}
+
 impl Config {
     pub fn parse(text: &str) -> Result<Self, Error> {
-        let config: Self =
-            toml::from_str(text).map_err(|error| Error::new("config_parse", error.message()))?;
+        let config: Self = toml::from_str(text).map_err(|error| {
+            // TOML diagnostics can quote arbitrary input, including management tokens.
+            let location = error.span().and_then(|span| text.get(..span.start));
+            let message = match location {
+                Some(prefix) => {
+                    let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
+                    let column = prefix.rsplit('\n').next().unwrap_or_default().chars().count() + 1;
+                    format!("invalid configuration TOML at line {line}, column {column}; check syntax and field types")
+                }
+                None => "invalid configuration TOML; check required sections and field types".into(),
+            };
+            Error::new("config_parse", message)
+        })?;
         config.validate()?;
         Ok(config)
     }
@@ -209,7 +348,50 @@ impl Config {
         if self.management.token.bytes().any(|byte| !byte.is_ascii()) {
             return Err(Error::new("config_token", "token must be ASCII"));
         }
-        if self.dns.upstreams.is_empty() {
+        crate::uplinks::validate(self)?;
+        if self
+            .dns
+            .dnssec_trust_anchor
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+        {
+            return Err(Error::new(
+                "config_dns_anchor",
+                "dns.dnssec_trust_anchor must be an absolute path",
+            ));
+        }
+        if self.dns.cache_entries > 65536 {
+            return Err(Error::new(
+                "config_dns_cache",
+                "dns.cache_entries must not exceed 65536",
+            ));
+        }
+        crate::lan::dns_forward::zone::Zones::new(&self.dns.zones)?;
+        if let Some(domain) = &self.dns.lease_domain {
+            // Reserve a 63-byte host label and separator.
+            validate_domain(domain, 189)?;
+        }
+        let mut domains = HashSet::new();
+        for route in &self.dns.routes {
+            if !domains.insert(validate_domain(&route.domain, 253)?.to_ascii_lowercase()) {
+                return Err(Error::new(
+                    "config_dns_domain",
+                    "duplicate DNS route domain",
+                ));
+            }
+            validate_resolvers(&route.upstreams)?;
+        }
+        if self.dns.upstreams.is_empty()
+            && self.dns.routes.is_empty()
+            && self.dns.lease_domain.is_none()
+            && self.dns.zones.is_empty()
+            && !self.dns.awaiting_lease
+            && self.uplinks.is_empty()
+            && !self
+                .wan
+                .as_ref()
+                .is_some_and(|w| w.mode == WanMode::Dhcp || w.peer.is_some())
+        {
             return Err(Error::new(
                 "config_dns_upstream",
                 "at least one upstream is required",
@@ -237,7 +419,107 @@ impl Config {
             ));
         }
         self.lan.validate()?;
+        if let Some(wan) = &self.wan {
+            if self.lan.interface.as_deref() == Some(wan.interface.as_str()) {
+                return Err(Error::new(
+                    "config_wan",
+                    "wan.interface must differ from lan.interface",
+                ));
+            }
+            if wan.interface.is_empty()
+                || wan.interface.len() >= libc::IFNAMSIZ
+                || matches!(wan.interface.as_str(), "lo" | "." | "..")
+                || wan.interface.starts_with('-')
+                || !wan
+                    .interface
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+            {
+                return Err(Error::new("config_wan", "invalid WAN interface"));
+            }
+            if let Some(peer) = &wan.peer {
+                if wan.mode != WanMode::Pppoe {
+                    return Err(Error::new("wan", "peer requires PPPoE"));
+                }
+                crate::pppoe::validate_peer(peer)?;
+            }
+            if wan.mode != WanMode::Static {
+                if wan.address.is_some() || wan.gateway.is_some() {
+                    return Err(Error::new(
+                        "config_wan",
+                        "dynamic WAN cannot specify static address or gateway",
+                    ));
+                }
+            } else {
+                let plan = wan.plan()?;
+                self.check_wan_subnet(plan.address, plan.prefix_len)?;
+            }
+        }
         Ok(())
+    }
+
+    pub fn check_wan_subnet(
+        &self,
+        address_v4: std::net::Ipv4Addr,
+        prefix_len: u8,
+    ) -> Result<(), Error> {
+        if let Some(address) = &self.lan.address {
+            let (ip, prefix) = address
+                .split_once('/')
+                .ok_or_else(|| Error::new("config_wan", "invalid LAN subnet"))?;
+            let ip: std::net::Ipv4Addr = ip
+                .parse()
+                .map_err(|_| Error::new("config_wan", "invalid LAN address"))?;
+            let prefix: u8 = prefix
+                .parse()
+                .map_err(|_| Error::new("config_wan", "invalid LAN prefix"))?;
+            let common = prefix.min(prefix_len);
+            if common == 0
+                || (u32::from(ip) ^ u32::from(address_v4)).leading_zeros() >= u32::from(common)
+            {
+                return Err(Error::new("config_wan", "WAN and LAN subnets overlap"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl WanConfig {
+    pub(crate) fn weighted_address(&self) -> Result<std::net::Ipv4Addr, Error> {
+        match self.mode {
+            WanMode::Static => Ok(self.plan()?.address),
+            WanMode::Pppoe if self.peer.is_some() => self.ppp_address.ok_or_else(|| {
+                Error::new("config_wan", "weighted PPP requires address projection")
+            }),
+            _ => Err(Error::new(
+                "config_wan",
+                "weighted WAN requires lease projection",
+            )),
+        }
+    }
+    pub fn plan(&self) -> Result<crate::wan::WanPlan, Error> {
+        let invalid = || {
+            Error::new(
+                "config_wan",
+                "wan.address must be an IPv4 address with prefix length",
+            )
+        };
+        let (address, prefix) = self
+            .address
+            .as_deref()
+            .and_then(|v| v.split_once('/'))
+            .ok_or_else(invalid)?;
+        let plan = crate::wan::WanPlan {
+            interface: self.interface.clone(),
+            address: address.parse().map_err(|_| invalid())?,
+            prefix_len: prefix.parse().map_err(|_| invalid())?,
+            gateway: self
+                .gateway
+                .ok_or_else(|| Error::new("config_wan", "static WAN requires gateway"))?,
+        };
+        plan.validate()
+            .map_err(|e| Error::new("config_wan", e.message()))?;
+        Ok(plan)
     }
 }
 
@@ -359,7 +641,7 @@ impl LanConfig {
         }
         // A relative lease path is refused at the configuration boundary, not
         // resolved. The lease file is this slice's *identity*: the cross-process
-        // lock is `<lease_path>.lock` and the netfilter owner comment carries a
+        // lock is `<lease_path>.lock` and the forwarding record carries a
         // digest of the path as configured (no canonicalisation, see
         // `lan::lease_digest`). A relative spelling therefore names one identity
         // while `open(2)` resolves it against the working directory, so two
@@ -683,47 +965,14 @@ impl LanConfig {
     }
 
     /// Validates `[lan].nat_backend`.
-    ///
-    /// Three refusals, all named at the configuration stage:
-    ///
-    /// * an unknown word — including `"ebpf"`, which is named specifically
-    ///   because it is planned for v0.3.1 and a generic "unknown backend" would
-    ///   read as a typo;
-    /// * a backend this build does not contain (`nat_backend_not_compiled`). The
-    ///   build decision is reported as a build decision, not as a host
-    ///   capability the operator might chase by installing a kernel module;
-    /// * a rewriting backend without an explicit `masquerade = true`: the backend
-    ///   exists to rewrite addresses, so naming one while `masquerade` is `false`
-    ///   *or absent* would let an operator believe a backend they disabled is
-    ///   loading. Both spellings are refused, and they are refused apart because
-    ///   the fix differs — `false` must be changed, an omitted field must be
-    ///   written. (The backend field itself is optional and defaults to `none`,
-    ///   which is *not* a refusal: the default is a fact about this build, not a
-    ///   claim about a disabled feature. `masquerade` likewise defaults to
-    ///   `false`, so the two defaults agree and a bare slice forwards.)
     fn validate_nat_backend(&self) -> Result<(), Error> {
         let Some(configured) = self.nat_backend.as_deref() else {
             return Ok(());
         };
         let kind = crate::lan::backend::NatBackendKind::parse(configured)?;
-        if !crate::lan::backend::is_compiled(kind) {
-            return Err(Error::new(
-                "config_lan",
-                format!(
-                    "lan.nat_backend = {configured:?} is not compiled into this build; \
-                     rebuild with --features nat-netfilter, or use \
-                     lan.nat_backend = \"none\" (forward only)"
-                ),
-            )
-            .with_kind("nat_backend_not_compiled"));
-        }
         if matches!(kind, crate::lan::backend::NatBackendKind::None) {
             return Ok(());
         }
-        // A rewriting backend must be asked for *explicitly*: `masquerade` defaults
-        // to `false`, so an omitted field means "no rewriting", and loading a
-        // rewriting backend under that declaration is the same contradiction as
-        // writing `false` by hand.
         match self.masquerade {
             Some(true) => Ok(()),
             Some(false) => Err(Error::new(

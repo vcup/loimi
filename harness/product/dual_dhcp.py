@@ -100,7 +100,9 @@ interface = "wan{i}"
 
         acks = {f"DHCP_ACK 192.0.{n}.2 DNS 192.0.{n}.53" for n in (2, 3)}
         if not acks.union({"NO_RETURN_ROUTE", "NO_NAT_TIMEOUT", "CLEAN_ACTIVE", "LOIMI_VM_RESULT=0"}).issubset(lines):
-            raise SystemExit("\n".join(lines[-35:]))
+            # A carrier transition can close management before the test fails.
+            # Keep the earlier service and link events, not just shutdown output.
+            raise SystemExit(result.stdout)
 
 
 if __name__ == "__main__":

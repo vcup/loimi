@@ -86,11 +86,6 @@ impl LanSurface {
             }
         })?;
         let service = match plan.as_ref() {
-            // The backend is built from the plan by core's own factory, so this
-            // layer never chooses one: a build without `nat-netfilter` cannot
-            // reach `nft` from here, and a plan naming an uncompiled backend is
-            // refused with the same named error `lan.nat_backend` validation
-            // would have produced.
             Some(plan) => Some(LanService::new(
                 config,
                 LanDependencies {
@@ -185,7 +180,7 @@ impl LanSurface {
     }
 
     /// `GET /api/v1/lan/config`: plan projection only. Reading it never opens
-    /// the lease book and never touches nftables.
+    /// the lease book or changes network state.
     pub fn config(&self) -> Result<Value, Error> {
         Ok(json!({
             "schema_version": 1,
@@ -238,6 +233,13 @@ impl LanSurface {
                     .with_kind("lan_disabled"),
             ),
         }
+    }
+
+    pub(crate) fn reload_dns(&self, config: &Config) -> Result<(), Error> {
+        self.service
+            .as_ref()
+            .ok_or_else(|| Error::new("lan_dns", "LAN is disabled"))?
+            .reload_dns(config)
     }
 
     pub fn stop(&self) -> Result<LanStatus, Error> {
@@ -344,7 +346,7 @@ fn lease_view(binding: &BindingView) -> Value {
     })
 }
 
-/// Upper bound for one LAN seam call. `nft`, a sysctl read and a socket bind are
+/// Upper bound for one LAN seam call. A sysctl read and a socket bind are
 /// all fast on a healthy gateway; a call that exceeds this is a hung seam, not a
 /// slow one, and must be surfaced instead of holding a management request open.
 pub const LAN_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -445,9 +447,9 @@ impl LifecycleGate {
 
 /// Runs a read-only surface call off the async reactor.
 ///
-/// Every LAN read may exec `nft`, stat the lease file or join a socket thread;
+/// LAN reads may stat the lease file or join a socket thread;
 /// none of that belongs on a reactor thread. The call is also bounded: a seam
-/// that never returns (a deadlocked mutex, a wedged `nft`) becomes a named
+/// that never returns (a deadlocked mutex) becomes a named
 /// `lan_timeout` failure rather than a request that hangs until the client gives
 /// up, so the operator learns which seam stalled. Repeating a *read* after a
 /// timeout is safe, which is why this path keeps its own word.
@@ -480,7 +482,7 @@ where
 /// reports a timeout as an **unknown outcome**, not a failure.
 ///
 /// Cancelling the `JoinHandle` would not stop the blocking task: it is already
-/// past the point of no return inside `nft`, `bind` and the lease file. The
+/// past the point of no return during socket binds and lease writes. The
 /// request therefore answers `503 lan_outcome_unknown` and names
 /// [`LAN_STATUS_PATH`]; only a fresh status read can say whether the slice
 /// started, stopped or needs recovery.
@@ -563,16 +565,12 @@ impl Drop for LifecycleGuard {
     }
 }
 
-// The tests drive the LAN surface over a scripted `nft` seam, which exists only
-// in a build with the escape hatch compiled in. A default build has no lifecycle
-// seam to script, so its LAN surface tests are the ones above (config/plan/error
-// projection); the seam-backed ones are the escape hatch's own evidence.
-#[cfg(all(test, feature = "nat-netfilter"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use loimi_core::{
         config::{DnsConfig, LanConfig, ManagementConfig, NetworkConfig},
-        lan::{NatController, leases::BindingView},
+        lan::leases::BindingView,
     };
     use std::sync::Mutex;
 
@@ -590,9 +588,12 @@ mod tests {
             dns: DnsConfig {
                 upstreams: vec!["127.0.0.1:9".parse().unwrap()],
                 timeout_ms: 500,
+                ..Default::default()
             },
             network: NetworkConfig::default(),
             lan,
+            wan: None,
+            uplinks: Vec::new(),
         }
     }
 
@@ -617,7 +618,7 @@ mod tests {
     }
 
     /// A distinct absolute lease path per call, so two fixtures never share an
-    /// identity (the lock and the table owner comment are keyed by the spelling).
+    /// identity (the lock is keyed by the spelling).
     fn unique_lease_path() -> std::path::PathBuf {
         static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let unique = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -650,201 +651,9 @@ mod tests {
         std::path::PathBuf::from(name)
     }
 
-    /// A LAN config whose lease file lives under a temp dir, so a test that
-    /// actually opens the book does not drop a lease file in the repo.
-    fn enabled_lan_in(dir: &std::path::Path) -> Config {
-        let mut lan = enabled_lan();
-        lan.lease_path = dir.join("leases.toml");
-        lan.forwarding_state_path = Some(dir.join("forwarding.toml"));
-        config(lan)
-    }
+    use loimi_core::lan::{NatAvailability, NatBackend, NatBackendKind, NatStatus};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    /// `nft` seam with no kernel behind it: the LAN slice's NAT ownership is a
-    /// scripted listing, so `start`/`stop` transition for real without root.
-    struct ScriptedRunner {
-        state: Mutex<RunnerState>,
-    }
-
-    struct RunnerState {
-        /// Whether the owned table (with our chain) exists.
-        table: bool,
-        /// When set, `add rule` reports failure, which makes `apply` unwind.
-        fail_apply: bool,
-        /// When set, every ownership read fails the way an unprivileged `nft`
-        /// does, instead of returning a listing.
-        forbidden: bool,
-        /// The table-level owner comment the scripted table carries, as the
-        /// `create table` call that made it stamped it. The runner is the
-        /// *machine*, not a slice: it reports back the identity it was actually
-        /// created with, so a fixture with a hard-coded comment would only model
-        /// one lease path's slice (v0.3.0 B4 + B5: the identity names the subnet
-        /// *and* the lease file).
-        owner: Option<String>,
-        /// Whether the owned chain currently carries a masquerade rule.
-        ///
-        /// This is **machine state, not a fixture constant**, because whether a
-        /// rule is wanted is a property of the *plan*: `[lan].masquerade` defaults
-        /// to `false`, so the default slice installs no rule and its readback
-        /// requires the rule's absence. A hard-coded `true` made the seam agree
-        /// with a plan that no longer exists and reported "rule present although
-        /// lan.masquerade = false" on a healthy start. `add rule` sets it,
-        /// `create`/`delete table` clear it, exactly as the kernel would.
-        rule: bool,
-    }
-
-    /// The `ip loimi` listing for a table carrying `owner`, `cidr`'s rule and our
-    /// chain. Core requires the table-level owner comment before it will adopt,
-    /// delete or report `运行中` over the table; a listing without one models an
-    /// operator's table, not this slice's.
-    fn table_listing(owner: Option<&str>, cidr: &str, rule: bool) -> String {
-        let mut text = String::from("table ip loimi # handle 1\n");
-        if let Some(owner) = owner {
-            text.push_str(&format!("\tcomment \"{owner}\"\n"));
-        }
-        text.push_str(
-            "\tchain lan_postrouting {\n\t\ttype nat hook postrouting priority 100; policy accept;\n",
-        );
-        if rule {
-            text.push_str(&format!(
-                "\t\tip saddr {cidr} oifname != \"eth1\" masquerade comment \"loimi-lan\"\n"
-            ));
-        }
-        text.push_str("\t}\n");
-        text
-    }
-
-    /// The `comment "…"` token of a `create table` vector, unquoted.
-    fn comment_argument(args: &[&str]) -> Option<String> {
-        let at = args.iter().position(|item| *item == "comment")?;
-        Some(args.get(at + 1)?.trim_matches('"').to_owned())
-    }
-
-    impl ScriptedRunner {
-        fn new(table: bool, fail_apply: bool) -> Arc<Self> {
-            Self::scripted(table, fail_apply, false)
-        }
-
-        fn scripted(table: bool, fail_apply: bool, forbidden: bool) -> Arc<Self> {
-            Arc::new(Self {
-                state: Mutex::new(RunnerState {
-                    table,
-                    fail_apply,
-                    forbidden,
-                    owner: None,
-                    // A table that already exists is one an earlier run created,
-                    // and that run installed whatever its own plan wanted. These
-                    // fixtures never start from a pre-existing table with a rule,
-                    // so the honest default is "no rule" and `add rule` is what
-                    // turns it on.
-                    rule: false,
-                }),
-            })
-        }
-
-        /// Every ownership read is refused, exactly as an unprivileged host
-        /// answers: `nft` cannot initialise its netlink cache and exits non-zero
-        /// without saying the table is absent.
-        fn unreadable() -> Arc<Self> {
-            Self::scripted(false, false, true)
-        }
-
-        /// A home for the healthy lifecycle cases: `start` creates the table.
-        fn owning_table() -> Arc<Self> {
-            Self::new(false, false)
-        }
-
-        /// `apply` fails at `nft add table`, before any resource is owned.
-        fn failing_apply() -> Arc<Self> {
-            Self::new(false, true)
-        }
-
-        /// Simulates external drift: the owned table vanishes under a running
-        /// slice, which core reports as `nat_drift:`.
-        fn drop_table(&self) {
-            let mut state = self.state.lock().unwrap();
-            state.table = false;
-            state.owner = None;
-            state.rule = false;
-        }
-    }
-
-    impl loimi_core::lan::CommandRunner for ScriptedRunner {
-        fn run(
-            &self,
-            program: &str,
-            args: &[&str],
-        ) -> Result<loimi_core::lan::CommandOutput, Error> {
-            assert_eq!(program, "nft", "the seam must not run anything else");
-            let ok = |stdout: &str| loimi_core::lan::CommandOutput {
-                status: 0,
-                stdout: stdout.into(),
-                stderr: String::new(),
-            };
-            let bad = || loimi_core::lan::CommandOutput {
-                status: 1,
-                stdout: String::new(),
-                stderr: "Error: No such file or directory".into(),
-            };
-            // The real unprivileged answer: the table's existence is unknowable,
-            // and the message says nothing about a missing table.
-            let forbidden = || loimi_core::lan::CommandOutput {
-                status: 1,
-                stdout: String::new(),
-                stderr: "netlink: Error: cache initialization failed: Operation not permitted"
-                    .into(),
-            };
-            let mut state = self.state.lock().unwrap();
-            match args {
-                ["--version", ..] => Ok(ok("nftables v1.0.9")),
-                ["list", "table", _, _] if state.forbidden => Ok(forbidden()),
-                ["list", "table", _, _] => Ok(if state.table {
-                    ok(&table_listing(
-                        state.owner.as_deref(),
-                        "10.9.0.0/24",
-                        state.rule,
-                    ))
-                } else {
-                    bad()
-                }),
-                // `create`, not `add`: core creates the table with its owner
-                // comment, and `add` succeeding on an existing table is exactly the
-                // silent adoption the identity check exists to prevent.
-                ["create", "table", _, _, ..] => {
-                    if state.fail_apply {
-                        return Ok(bad());
-                    }
-                    state.table = true;
-                    // The machine keeps the identity the creation stamped, so a
-                    // later readback by this slice matches and one by another does
-                    // not -- exactly what the real table does.
-                    state.owner = comment_argument(args);
-                    // A fresh table carries no rule: the rule is installed by a
-                    // later `add rule`, and only if the plan wants one.
-                    state.rule = false;
-                    Ok(ok(""))
-                }
-                ["add", "chain", ..] => Ok(ok("")),
-                // The rule follows the *plan*, not the fixture: `apply` only adds it
-                // when `[lan].masquerade = true`, so recording it here is what lets
-                // the readback agree with either answer instead of always claiming
-                // the rule exists.
-                ["add", "rule", ..] => {
-                    state.rule = true;
-                    Ok(ok(""))
-                }
-                ["delete", "table", _, _] => {
-                    state.table = false;
-                    state.owner = None;
-                    state.rule = false;
-                    Ok(ok(""))
-                }
-                other => panic!("unscripted nft invocation: {other:?}"),
-            }
-        }
-    }
-
-    /// Runtime seam that binds nothing: `start`/`stop` report success so the
-    /// lifecycle reaches its terminal phase without a privileged socket.
     struct NoBindRuntime;
 
     impl loimi_core::lan::LanRuntime for NoBindRuntime {
@@ -863,73 +672,139 @@ mod tests {
         }
     }
 
-    /// A sysctl root with `ip_forward` writable, so forwarding readback is real
-    /// filesystem state instead of a stub returning a fixed value.
-    fn proc_root(value: &str) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        let ipv4 = dir.path().join("net/ipv4");
-        std::fs::create_dir_all(&ipv4).unwrap();
-        std::fs::write(ipv4.join("ip_forward"), format!("{value}\n")).unwrap();
-        dir
+    #[derive(Default)]
+    struct TestBackend {
+        fail_apply: bool,
+        running: AtomicBool,
     }
 
-    /// A `LanSurface` over injected seams, for tests that need a lifecycle that
-    /// really transitions without touching a kernel.
-    fn surface_with(runner: Arc<ScriptedRunner>) -> SurfaceFixture {
-        let dir = tempfile::tempdir().unwrap();
-        let config = enabled_lan_in(dir.path());
-        let mut fixture = surface_over(config, runner);
-        fixture._dir = Some(dir);
-        fixture
+    impl NatBackend for TestBackend {
+        fn kind(&self) -> NatBackendKind {
+            NatBackendKind::Ebpf
+        }
+        fn availability(&self) -> NatAvailability {
+            NatAvailability::Available
+        }
+        fn status(&self) -> NatStatus {
+            let running = self.running.load(Ordering::Relaxed);
+            let state = if running { "运行中" } else { "已停用" };
+            NatStatus::without_table(self.kind(), state, state.into(), false, None)
+        }
+        fn apply(&self) -> Result<NatStatus, Error> {
+            if self.fail_apply {
+                return Err(Error::new("nat_apply", "injected failure").with_kind("apply_failed"));
+            }
+            self.running.store(true, Ordering::Relaxed);
+            Ok(self.status())
+        }
+        fn remove(&self) -> Result<NatStatus, Error> {
+            self.running.store(false, Ordering::Relaxed);
+            Ok(self.status())
+        }
+        fn forwarding_restore_pending(&self) -> bool {
+            false
+        }
     }
 
-    /// A seam-backed surface over an explicit config.
-    ///
-    /// Every test that reads a state word goes through this: the state word is a
-    /// fact about the NAT ownership read, and on an unprivileged host the real
-    /// `nft` refuses that read (task-167). Letting these tests wire
-    /// `SystemCommandRunner` would make their word depend on whether the machine
-    /// running them has `CAP_NET_ADMIN`.
-    fn surface_over(config: Config, runner: Arc<ScriptedRunner>) -> SurfaceFixture {
+    fn test_surface(dir: &std::path::Path, nat: Arc<TestBackend>) -> LanSurface {
+        let mut lan = enabled_lan();
+        lan.lease_path = dir.join("leases.toml");
+        lan.forwarding_state_path = Some(dir.join("forwarding.toml"));
+        let config = config(lan);
         let plan = LanPlan::from_config(&config).unwrap().unwrap();
-        let proc = proc_root("0");
         let service = LanService::new(
             &config,
             LanDependencies {
                 runtime: Arc::new(NoBindRuntime),
-                nat: Arc::new(
-                    NatController::new(&plan, runner.clone())
-                        .with_proc_root(proc.path().to_owned()),
-                ),
+                nat,
                 leases: Arc::new(TomlLeaseStore::new(plan.lease_path())),
                 clock: Arc::new(loimi_core::lan::SystemClock),
             },
         )
         .unwrap();
-        SurfaceFixture {
-            surface: LanSurface {
-                plan: Some(plan),
-                service: Some(service),
-                gate: Arc::new(LifecycleGate::default()),
-                deadline: LAN_CALL_TIMEOUT,
-            },
-            _dir: None,
-            _proc: proc,
+
+        LanSurface {
+            plan: Some(plan),
+            service: Some(service),
+            gate: Arc::new(LifecycleGate::default()),
+            deadline: LAN_CALL_TIMEOUT,
         }
     }
 
-    /// Owns the temp directories a seam-backed surface points at.
-    struct SurfaceFixture {
-        surface: LanSurface,
-        _dir: Option<tempfile::TempDir>,
-        _proc: tempfile::TempDir,
+    #[test]
+    fn configured_slice_lists_as_a_component() {
+        let dir = tempfile::tempdir().unwrap();
+        let surface = test_surface(dir.path(), Arc::default());
+        let component = surface.component().unwrap().expect("a component");
+        assert_eq!(component.id, "lan");
+        assert_eq!(component.name, "LAN");
+        assert_eq!(component.state, "已停用");
+        assert_eq!(component.reason, "lan_disabled");
+
+        assert!(!component.observed_at.is_empty());
     }
 
-    impl std::ops::Deref for SurfaceFixture {
-        type Target = LanSurface;
-        fn deref(&self) -> &LanSurface {
-            &self.surface
-        }
+    #[tokio::test]
+    async fn failed_start_keeps_book_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let surface = test_surface(
+            dir.path(),
+            Arc::new(TestBackend {
+                fail_apply: true,
+                ..Default::default()
+            }),
+        );
+        let error = surface.start().unwrap_err();
+        assert_eq!(error.stage(), "lan_start");
+        assert_eq!(error.kind(), Some("apply_failed"));
+        let status = surface.status().unwrap();
+        assert_eq!(status.state, "需恢复", "{}", status.reason);
+        assert!(
+            !status.book_opened,
+            "the book was never published, so it is not owned"
+        );
+        let leases = surface.leases().unwrap();
+        assert_eq!(
+            leases["opened"], false,
+            "a closed book under `需恢复` must not claim to be open"
+        );
+        // Core's own placeholder: the configured pool, zeroed counts.
+        assert_eq!(leases["summary"]["capacity"], 11);
+        assert_eq!(leases["summary"]["bound"], 0);
+        assert_eq!(leases["summary"]["free"], 0);
+    }
+
+    #[tokio::test]
+    async fn drift_keeps_book_open_until_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Arc::new(TestBackend::default());
+        let surface = test_surface(dir.path(), backend.clone());
+        let started = surface.start().expect("a healthy slice starts");
+        assert_eq!(started.state, "运行中");
+        assert!(started.book_opened);
+        assert_eq!(surface.leases().unwrap()["opened"], true);
+        backend.running.store(false, Ordering::Relaxed);
+        let status = surface.status().unwrap();
+        assert_eq!(status.state, "需恢复", "{}", status.reason);
+        assert!(status.reason.starts_with("nat_drift:"), "{}", status.reason);
+        assert!(
+            status.book_opened,
+            "a running slice that drifted still owns its book"
+        );
+        let leases = surface.leases().unwrap();
+        assert_eq!(
+            leases["opened"], true,
+            "an owned book under `需恢复` is still open"
+        );
+        // An open book reports its real capacity, not a placeholder.
+        assert_eq!(leases["summary"]["capacity"], 11);
+        // Stopping releases the book and the surface falls back to the pool.
+        let stopped = surface.stop().expect("a stop succeeds");
+        assert!(!stopped.book_opened);
+        assert_eq!(stopped.state, "已停用");
+        let leases = surface.leases().unwrap();
+        assert_eq!(leases["opened"], false);
+        assert_eq!(leases["summary"]["capacity"], 11);
     }
 
     #[test]
@@ -961,18 +836,10 @@ mod tests {
     }
 
     #[test]
-    fn a_configured_slice_projects_the_plan_and_lists_as_a_component() {
-        // The component word is a fact about the NAT ownership read, so it is
-        // driven over a scripted seam: production wiring would make this test
-        // report `需恢复` on any host where `nft` cannot read the table, which is
-        // a property of the machine, not of the projection.
-        // The lease path is this slice's identity, so the projection reports the
-        // configured absolute spelling verbatim — no canonicalisation, no
-        // basename: an operator comparing the API, the config file and the table
-        // owner digest must see one string.
+    fn a_configured_slice_projects_the_plan() {
         let configured = config(enabled_lan());
         let lease_path = configured.lan.lease_path.clone();
-        let surface = surface_over(configured, ScriptedRunner::owning_table());
+        let surface = LanSurface::new(&configured).unwrap();
         assert!(surface.enabled());
         let projection = surface.config().unwrap();
         assert_eq!(projection["enabled"], true);
@@ -991,48 +858,6 @@ mod tests {
         );
         // Reading the projection is pure: it does not create the lease file.
         assert!(!lease_path.exists());
-
-        let component = surface.component().unwrap().expect("a component");
-        assert_eq!(component.id, "lan");
-        assert_eq!(component.name, "LAN");
-        assert_eq!(component.state, "已停用");
-        assert_eq!(component.reason, "lan_disabled");
-        assert!(!component.observed_at.is_empty());
-    }
-
-    /// A configured slice on a host where the NAT table cannot be read is
-    /// `需恢复`, not `已停用`.
-    ///
-    /// This is the contract task-167 fixed in core, asserted at the management
-    /// layer: an unprivileged `nft` exits non-zero without saying the table is
-    /// absent, so ownership is unknown, and a word claiming `已停用` would invite
-    /// a second `start` on top of a masquerade table this gateway cannot see. The
-    /// projection must pass core's word through instead of collapsing it.
-    #[test]
-    fn an_unreadable_nat_table_is_needs_recovery_not_stopped() {
-        let surface = surface_over(config(enabled_lan()), ScriptedRunner::unreadable());
-        let status = surface.status().unwrap();
-        assert_eq!(status.state, "需恢复", "{}", status.reason);
-        assert!(
-            status.reason.starts_with("nat_residual:"),
-            "the reason must name the observation: {}",
-            status.reason
-        );
-        assert!(
-            status.reason.contains("nat_unreadable:"),
-            "the reason must say the read failed rather than that the table is gone: {}",
-            status.reason
-        );
-        // The book was never opened, so the counts stay placeholders.
-        assert!(!status.book_opened);
-
-        let component = surface.component().unwrap().expect("a component");
-        assert_eq!(component.state, "需恢复");
-        assert!(
-            component.reason.starts_with("nat_residual:"),
-            "the component must carry core's reason: {}",
-            component.reason
-        );
     }
 
     #[test]
@@ -1075,77 +900,10 @@ mod tests {
         assert!(!lease_path.exists());
     }
 
-    /// M6: `opened` must be core's `book_opened`, not a re-derivation from the
-    /// lifecycle word.
-    ///
-    /// `需恢复` is reachable with the book **open** (a running slice whose
-    /// nftables table drifted) and with the book **closed** (a start that failed
-    /// before the book was published, e.g. NAT `apply`). Matching the state word
-    /// collapses both into `opened: true`, which publishes placeholder zeros as
-    /// if they were observed counts. Both branches are driven here through real
-    /// `LanService` transitions over injected seams.
-    #[tokio::test(flavor = "current_thread")]
-    async fn opened_follows_core_book_opened_in_both_recovery_branches() {
-        // Case 1: a failed NAT apply leaves `需恢复` with no book published.
-        let failed_nat = ScriptedRunner::failing_apply();
-        let surface = surface_with(failed_nat.clone());
-        let error = surface
-            .start()
-            .expect_err("a NAT apply that fails must not report a started slice");
-        // The surface reports the lifecycle stage; the kind names the seam.
-        assert_eq!(error.stage(), "lan_start");
-        assert_eq!(error.kind(), Some("nat_table"), "{}", error.message());
-        let status = surface.status().unwrap();
-        assert_eq!(status.state, "需恢复", "{}", status.reason);
-        assert!(
-            !status.book_opened,
-            "the book was never published, so it is not owned"
-        );
-        let leases = surface.leases().unwrap();
-        assert_eq!(
-            leases["opened"], false,
-            "a closed book under `需恢复` must not claim to be open"
-        );
-        // Core's own placeholder: the configured pool, zeroed counts.
-        assert_eq!(leases["summary"]["capacity"], 11);
-        assert_eq!(leases["summary"]["bound"], 0);
-        assert_eq!(leases["summary"]["free"], 0);
-
-        // Case 2: a running slice whose table disappears drifts to `需恢复`
-        // while it still owns the book.
-        let runner = ScriptedRunner::owning_table();
-        let surface = surface_with(runner.clone());
-        let started = surface.start().expect("a healthy slice starts");
-        assert_eq!(started.state, "运行中");
-        assert!(started.book_opened);
-        assert_eq!(surface.leases().unwrap()["opened"], true);
-        runner.drop_table();
-        let status = surface.status().unwrap();
-        assert_eq!(status.state, "需恢复", "{}", status.reason);
-        assert!(status.reason.starts_with("nat_drift:"), "{}", status.reason);
-        assert!(
-            status.book_opened,
-            "a running slice that drifted still owns its book"
-        );
-        let leases = surface.leases().unwrap();
-        assert_eq!(
-            leases["opened"], true,
-            "an owned book under `需恢复` is still open"
-        );
-        // An open book reports its real capacity, not a placeholder.
-        assert_eq!(leases["summary"]["capacity"], 11);
-        // Stopping releases the book and the surface falls back to the pool.
-        let stopped = surface.stop().expect("a stop succeeds");
-        assert_eq!(stopped.state, "已停用");
-        let leases = surface.leases().unwrap();
-        assert_eq!(leases["opened"], false);
-        assert_eq!(leases["summary"]["capacity"], 11);
-    }
-
     /// M5: a lifecycle call that outlives its deadline is an **unknown
     /// outcome**, not a failure, and it names the status endpoint.
     ///
-    /// `spawn_blocking` work is not cancelled by the timeout: the `nft` calls,
+    /// `spawn_blocking` work is not cancelled by the timeout: pending
     /// socket binds and lease writes inside it keep going. Answering `failed`
     /// here would invite a retry of a mutation that may already have applied.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

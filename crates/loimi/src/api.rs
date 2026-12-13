@@ -20,6 +20,10 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) weighted_enabled: Option<Arc<std::sync::RwLock<Vec<crate::wan_api::LinkState>>>>,
+    managed_ppp: bool,
+    pub(crate) waiting: bool,
+    pub(crate) wan: Arc<Config>,
     token: Arc<String>,
     dns: Arc<DnsResolver>,
     status: Arc<StatusService>,
@@ -227,7 +231,7 @@ impl ApiError {
             // Every phase refusal on a lifecycle verb is the same class as
             // `already_started`: `LanService` found the slice `Running`,
             // `Starting` or `Stopping` in this process, refused before touching
-            // the lease book, nftables or a port, and owns nothing. `Starting`
+            // the lease book, ownct or a port, and owns nothing. `Starting`
             // and `Stopping` used to fall through to the generic `500`, which
             // told an operator the gateway was broken while it was healthy and
             // merely busy — and the same `already_stopping` answered `409` on
@@ -376,7 +380,27 @@ pub fn build_router_with_owners(
     network: Arc<NetworkService>,
     lan: Arc<LanSurface>,
 ) -> Result<Router, ApiError> {
+    management_router(config, network, lan, false, false, &[], None)
+}
+
+fn management_router(
+    config: &Config,
+    network: Arc<NetworkService>,
+    lan: Arc<LanSurface>,
+    waiting: bool,
+    managed_ppp: bool,
+    links: &[loimi_core::uplinks::Uplink],
+    weighted_enabled: Option<Arc<std::sync::RwLock<Vec<crate::wan_api::LinkState>>>>,
+) -> Result<Router, ApiError> {
+    let mut runtime = config.clone();
+    if !links.is_empty() {
+        runtime.uplinks = links.to_vec();
+    }
     let state = AppState {
+        weighted_enabled,
+        managed_ppp,
+        waiting,
+        wan: Arc::new(runtime),
         token: Arc::new(config.management.token.clone()),
         dns: Arc::new(DnsResolver::new(config).map_err(ApiError::from_error)?),
         status: Arc::new(StatusService::new(config).map_err(ApiError::from_error)?),
@@ -385,6 +409,11 @@ pub fn build_router_with_owners(
     };
     let api = Router::new()
         .route("/api/v1/status", get(status))
+        .route("/api/v1/wan/status", get(crate::wan_api::status))
+        .route(
+            "/api/v1/wan/config",
+            get(crate::wan_api::config).put(crate::wan_api::put_config),
+        )
         .route("/api/v1/network/interfaces", get(interfaces))
         .route(
             "/api/v1/network/interfaces/{id}/config",
@@ -404,12 +433,16 @@ pub fn build_router_with_owners(
         .route("/api/v1/lan/leases", get(lan_leases))
         .route("/api/v1/lan/start", post(lan_start))
         .route("/api/v1/lan/stop", post(lan_stop))
+        .merge(crate::maintenance_api::routes(
+            config.network.state_path.with_file_name("governance"),
+        ))
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(64 * 1024))
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .with_state(state.clone());
     Ok(Router::new()
         .route("/healthz", get(health))
+        .merge(crate::embedded_ui::routes())
         .merge(api)
         .layer(middleware::from_fn(request_tracing))
         .fallback(
@@ -469,6 +502,17 @@ async fn authenticate(
         )
         .into_response();
     }
+    if state.waiting
+        && request.method() != axum::http::Method::GET
+        && request.method() != axum::http::Method::HEAD
+    {
+        return ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "wan_waiting",
+            "waiting for WAN readiness",
+        )
+        .into_response();
+    }
     next.run(request).await
 }
 
@@ -518,7 +562,7 @@ async fn status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> 
     ))
 }
 
-/// None of the LAN reads may run on a reactor thread: they exec `nft`, stat the
+/// None of the LAN reads may run on a reactor thread: they inspect ownct, stat the
 /// lease file or join socket threads. Writes run through the same seam.
 async fn lan_status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let lan = state.lan.clone();
@@ -552,10 +596,22 @@ async fn lan_start(
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
     empty_body(&body)?;
+    active::allow_manual_lan(&state.wan)?;
     let lan = state.lan.clone();
     let gate = lan.gate();
     let status = lifecycle(lan, gate, "start", |surface| surface.start()).await?;
     Ok(Json(json!(status)))
+}
+
+fn allow_lan_stop(managed_ppp: bool) -> Result<(), ApiError> {
+    if managed_ppp {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "pppoe",
+            "managed PPP requires LAN forwarding; stop the gateway with SIGTERM",
+        ));
+    }
+    Ok(())
 }
 
 async fn lan_stop(
@@ -565,6 +621,8 @@ async fn lan_stop(
     empty_body(&body)?;
     let lan = state.lan.clone();
     let gate = lan.gate();
+    active::allow_manual_lan(&state.wan)?;
+    allow_lan_stop(state.managed_ppp)?;
     let status = lifecycle(lan, gate, "stop", |surface| surface.stop()).await?;
     Ok(Json(json!(status)))
 }
@@ -852,31 +910,461 @@ async fn reconcile(
 
 /// Serve until SIGINT/SIGTERM. The listener is already bound before this call.
 pub async fn serve(listener: tokio::net::TcpListener, config: &Config) -> Result<(), Error> {
-    let app = build_router(config).map_err(|error| Error::new("api_router", error.message))?;
-    let shutdown = async {
-        let mut terminate =
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(signal) => signal,
-                Err(error) => {
-                    tracing::error!(%error, "cannot install SIGTERM handler");
-                    return;
-                }
-            };
+    serve_with_lan(listener, config, false).await
+}
+
+fn supervised_ppp(wan: Option<&loimi_core::config::WanConfig>, start_lan: bool) -> Option<&str> {
+    wan.filter(|w| start_lan && w.mode == loimi_core::config::WanMode::Pppoe)
+        .map(|w| w.interface.as_str())
+}
+
+fn ready_ppp(
+    interface: &str,
+    session: Option<&mut loimi_core::pppoe::Session>,
+) -> Result<Option<Value>, Error> {
+    if let Some(session) = session {
+        session.check()?;
+        return Ok(observe_ppp(interface)
+            .filter(|state| ppp_ready(state, true) && session.owns_link(state)));
+    }
+    Ok(observe_ppp(interface).filter(|state| ppp_ready(state, false)))
+}
+
+fn ppp_ready(state: &Value, managed: bool) -> bool {
+    state["reason"]
+        == if managed {
+            "default_missing"
+        } else {
+            "configured"
+        }
+}
+
+fn observe_ppp(interface: &str) -> Option<Value> {
+    loimi_core::pppoe::status(interface)
+        .map_err(|error| {
+            tracing::warn!(%error, "PPP observation failed; waiting for WAN");
+        })
+        .ok()
+}
+
+fn same_ppp_link(previous: &Value, current: &Value) -> bool {
+    current["reason"] == "configured"
+        && current["address"] == previous["address"]
+        && current["ifindex"] == previous["ifindex"]
+}
+
+async fn serve_waiting(
+    listener: tokio::net::TcpListener,
+    config: &Config,
+    links: &[loimi_core::uplinks::Uplink],
+    ready: impl Future<Output = Result<(), Error>>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<bool, Error> {
+    let app = management_router(
+        config,
+        Arc::new(NetworkService::new(config)?),
+        Arc::new(LanSurface::new(config)?),
+        true,
+        false,
+        links,
+        None,
+    )
+    .map_err(|e| Error::new("api_router", e.message))?;
+    let (drain, drained) = tokio::sync::oneshot::channel::<()>();
+    let serving = async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = drained.await;
+            })
+            .await
+            .map_err(|e| Error::new("serve", e.to_string()))
+    };
+    tokio::pin!(serving);
+    let outcome = tokio::select! {
+    result = &mut serving => return result.map(|_|false),
+    _ = shutdown => Ok(false),
+    result = ready => result.map(|_|true),
+    };
+    let _ = drain.send(());
+    serving.await?;
+    outcome
+}
+
+pub async fn serve_with_lan(
+    listener: tokio::net::TcpListener,
+    config: &Config,
+    start_lan: bool,
+) -> Result<(), Error> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    // Register both signals before taking ownership, including during startup.
+    let install = |kind| signal(kind).map_err(|error| Error::new("signal", error.to_string()));
+    let mut interrupt = install(SignalKind::interrupt())?;
+    let mut terminate = install(SignalKind::terminate())?;
+    let shutdown = async move {
         tokio::select! {
-            result = tokio::signal::ctrl_c() => { if let Err(error) = result { tracing::error!(%error, "SIGINT handler failed"); } }
+            _ = interrupt.recv() => {}
             _ = terminate.recv() => {}
         }
         tracing::info!("shutdown requested");
     };
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await
-        .map_err(|error| Error::new("serve", error.to_string()))
+
+    let mut effective = config.clone();
+    crate::wan_api::load_override(&mut effective)?;
+    if start_lan {
+        // Keep the same authoritative snapshot across uplink changes.
+        loimi_core::zone_serial::advance(&mut effective)?;
+    }
+    if !effective.uplinks.is_empty() && start_lan {
+        return uplinks::supervise(listener, &effective, shutdown).await;
+    }
+    serve_access(listener, effective, start_lan, shutdown, None, &[]).await
+}
+
+#[path = "active.rs"]
+mod active;
+#[path = "uplinks.rs"]
+mod uplinks;
+
+fn negotiated_dns(
+    upstreams: &mut Vec<std::net::SocketAddr>,
+    explicit: bool,
+    servers: &[std::net::Ipv4Addr],
+) {
+    if !explicit && !servers.is_empty() {
+        *upstreams = servers.iter().map(|ip| (*ip, 53).into()).collect();
+    }
+}
+
+#[test]
+fn negotiated_dns_precedence() {
+    let configured = "192.0.2.1:5353".parse().unwrap();
+    let learned = [std::net::Ipv4Addr::LOCALHOST];
+    let mut upstreams = vec![configured];
+    negotiated_dns(&mut upstreams, true, &learned);
+    assert_eq!(upstreams, [configured]);
+    negotiated_dns(&mut upstreams, false, &[]);
+    assert_eq!(upstreams, [configured]);
+    negotiated_dns(&mut upstreams, false, &learned);
+    assert_eq!(upstreams, [std::net::SocketAddr::from((learned[0], 53))]);
+}
+
+async fn serve_access(
+    listener: tokio::net::TcpListener,
+    mut effective: Config,
+    start_lan: bool,
+    shutdown: impl Future<Output = ()>,
+    progress: Option<&uplinks::Progress>,
+    links: &[loimi_core::uplinks::Uplink],
+) -> Result<(), Error> {
+    let ppp_interface = supervised_ppp(effective.wan.as_ref(), start_lan).map(str::to_owned);
+    let mut ppp = None;
+    if let Some(w) = effective.wan.as_ref().filter(|_| start_lan)
+        && let Some(peer) = &w.peer
+    {
+        ppp = Some(loimi_core::pppoe::Session::start(&w.interface, peer)?);
+    }
+    let _ipv6 = if let Some(w) = effective
+        .wan
+        .as_ref()
+        .filter(|w| start_lan && w.ipv6 && ppp_interface.is_none())
+    {
+        let lan = effective
+            .lan
+            .interface
+            .as_deref()
+            .ok_or_else(|| Error::new("ipv6", "missing LAN interface"))?;
+        Some(
+            loimi_core::ipv6::Ipv6Service::start(&w.interface, lan)
+                .map_err(|err| Error::new("ipv6", err.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let config = &effective;
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let (lease_tx, mut lease_rx) = tokio::sync::watch::channel(None);
+    let mut worker = None;
+    let mut shutdown = Box::pin(shutdown);
+    if let Some(w) = config
+        .wan
+        .as_ref()
+        .filter(|w| start_lan && w.mode == loimi_core::config::WanMode::Dhcp)
+    {
+        let interface = w.interface.clone();
+        worker = Some(tokio::spawn(async move {
+            loimi_core::dhcp_client::run(&interface, stop_rx, lease_tx).await
+        }));
+    }
+    let supervisor_listener = listener
+        .into_std()
+        .map_err(|e| Error::new("listen", e.to_string()))?;
+    let baseline_dns = effective.dns.clone();
+    let explicit_dns = links.iter().any(|link| {
+        link.dns_upstreams.is_some()
+            && effective
+                .wan
+                .as_ref()
+                .is_some_and(|wan| wan.interface == link.wan.interface)
+    });
+    let result = async {
+        loop {
+            effective.dns = baseline_dns.clone();
+            let listener = tokio::net::TcpListener::from_std(
+                supervisor_listener
+                    .try_clone()
+                    .map_err(|e| Error::new("listen", e.to_string()))?,
+            )
+            .map_err(|e| Error::new("listen", e.to_string()))?;
+            let ppp_state = match &ppp_interface {
+                Some(interface) => ready_ppp(interface, ppp.as_mut())?,
+                None => None,
+            };
+            if let Some(session) = &ppp && ppp_state.is_some() {
+                let dns = session.dns()?;
+                negotiated_dns(&mut effective.dns.upstreams, explicit_dns, &dns);
+            }
+            if worker.is_some() && lease_rx.has_changed().is_err() {
+                return Err(Error::new("wan_dhcp", "client exited"));
+            }
+            let active = lease_rx.borrow_and_update().clone();
+            if (worker.is_some() && active.is_none()) || (ppp_interface.is_some() && ppp_state.is_none()) {
+                if let Some(progress)=progress {progress.waiting();}
+                let ready = async {
+                    if let Some(interface) = &ppp_interface {
+                        loop {
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            if ready_ppp(interface, ppp.as_mut())?.is_some() {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    lease_rx
+                        .wait_for(Option::is_some)
+                        .await
+                        .map(|_| ())
+                        .map_err(|_| Error::new("wan_dhcp", "client exited before lease"))
+                };
+                if !serve_waiting(listener, &effective, links,ready, &mut shutdown).await? {
+                    return Ok(());
+                }
+
+                // Re-read readiness after HTTP drains. A lease can disappear during the transition.
+                continue;
+            }
+            if let Some(lease) = &active {
+                effective.check_wan_subnet(lease.address, lease.prefix)?;
+                if lease.gateway.is_none() {
+                    return Err(Error::new("wan_dhcp", "missing router option"));
+                }
+                negotiated_dns(&mut effective.dns.upstreams, explicit_dns, &lease.dns);
+            }
+            let config = &effective;
+            let network = Arc::new(NetworkService::new(config)?);
+            let lan = Arc::new(LanSurface::new(config)?);
+            let app = management_router(config, network, lan.clone(), false, ppp.is_some(),links,None)
+                .map_err(|error| Error::new("api_router", error.message))?;
+            let mut wan = None;
+            let mut ppp_identity = None;
+            if start_lan {
+                // Core owns rollback. A second stop on a refused start could remove
+                // pre-existing state that this attempt never acquired.
+                let owner = lan.clone();
+                let plan = match &config.wan {
+                    Some(wan) if wan.mode == loimi_core::config::WanMode::Dhcp => None,
+                    Some(wan) if wan.mode == loimi_core::config::WanMode::Pppoe => {
+                        let invalid = || Error::new("pppoe", "invalid observed PPP state");
+                        let state = ppp_state.as_ref().ok_or_else(invalid)?;
+                        let address = state["address"]
+                            .as_str()
+                            .ok_or_else(invalid)?
+                            .parse()
+                            .map_err(|_| invalid())?;
+                        let prefix = state["prefix_len"].as_u64().ok_or_else(invalid)?;
+                        config.check_wan_subnet(address, prefix as u8)?;
+                        ppp_identity = Some((state["ifindex"].as_u64().ok_or_else(invalid)?, address));
+                        None
+                    }
+                    Some(wan) => Some(wan.plan()?),
+                    None => None,
+                };
+                wan = tokio::task::spawn_blocking(move || {
+                    let mut wan = plan
+                        .as_ref()
+                        .map(loimi_core::wan::WanSession::start)
+                        .transpose()?;
+                    if let Err(start) = owner.start() {
+                        if let Some(wan) = &mut wan
+                            && let Err(cleanup) = wan.stop()
+                        {
+                            return Err(Error::new("wan_cleanup", format!("{start}; {cleanup}")));
+                        }
+                        return Err(start);
+                    }
+                    Ok::<_, Error>(wan)
+                })
+                .await
+                .map_err(|error| Error::new("lan_worker", error.to_string()))??;
+            }
+            let (drain, drained) = tokio::sync::oneshot::channel::<()>();
+            let result = axum::serve(listener, app).with_graceful_shutdown(async {
+                let _ = drained.await;
+            });
+            let serving = async { result.await };
+            tokio::pin!(serving);
+            let mut reload = false;
+            // Make the managed default visible only after LAN forwarding and ownct are ready.
+            // A failed publish must follow the same rollback path as a serving failure.
+            let publish = match (&mut ppp, ppp_identity) {
+                (Some(session), Some((index, address))) => session.publish_route(index, address),
+                _ => Ok(()),
+            };
+            let retry_publish = publish.is_err();
+            if let Some(progress)=progress {if retry_publish {progress.waiting()} else {progress.ready()}}
+            let result = if let Err(error) = publish {
+                tracing::warn!(%error, "PPP route publication failed; rechecking link");
+                reload = true;
+                Ok(())
+            } else {
+                loop {
+                    tokio::select! {
+                        result = &mut serving => break result,
+                        _ = &mut shutdown => { let _ = drain.send(()); break serving.await; },
+                        changed = lease_rx.changed(), if active.is_some() => {
+                            let next = lease_rx.borrow_and_update().clone();
+                            if changed.is_ok() && active.as_ref().zip(next.as_ref()).is_some_and(|(a,b)| {
+                                (a.address,a.prefix,a.gateway,&a.dns) == (b.address,b.prefix,b.gateway,&b.dns)
+                            }) { continue; }
+                            reload = true;
+                            let _ = drain.send(()); break serving.await;
+                        }
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(250)), if ppp_state.is_some() => {
+                            if let (Some(interface), Some(previous)) = (&ppp_interface, &ppp_state)
+                                && !observe_ppp(interface).is_some_and(|s| same_ppp_link(previous, &s)) {
+                                reload = true; let _ = drain.send(()); break serving.await;
+                            }
+                        }
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(1)), if wan.is_some() => {
+                            if let Some(s) = &mut wan && let Err(e) = s.reconcile() { tracing::warn!(%e,"WAN recovery failed");
+                            }
+                        }
+                    }
+                }.map_err(|e|Error::new("serve",e.to_string()))
+            };
+            let withdrawal = ppp.as_mut().map(|session| {
+                if let Err(error) = session.withdraw_route() {
+                    // Stop the owned link before removing NAT if route withdrawal failed.
+                    session.stop().map_err(|stop| Error::new("wan_cleanup", format!("{error}; {stop}")))?;
+                    return Err(error);
+                }
+                Ok(())
+            }).transpose();
+            if start_lan {
+                // HTTP has drained, but a timed-out lifecycle worker can outlive its
+                // request. Wait for it before issuing the final stop.
+                let gate = lan.gate();
+                while gate.in_flight().is_some() {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                let supervised = !links.is_empty();
+                tokio::task::spawn_blocking(move || {
+                    let lan_result = lan.stop();
+                    let wan_result = wan.as_mut().map(|wan| wan.stop()).transpose();
+                    match (lan_result, wan_result) {
+                        (Err(lan), Err(wan)) => Err(Error::new("wan_cleanup", format!("{lan}; {wan}"))),
+                        (Err(error), _) | (_, Err(error)) if supervised => Err(Error::new("wan_cleanup",error.to_string())),
+                        (Err(error), _) | (_, Err(error)) => Err(error),
+                        _ => Ok(()),
+                    }
+                })
+                .await
+                .map_err(|error| Error::new("lan_worker", error.to_string()))??;
+            }
+            withdrawal?;
+            result?;
+            if !reload {
+                return Ok(());
+            }
+            if retry_publish {
+                let retry = async {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    Ok(())
+                };
+                let retry_listener = tokio::net::TcpListener::from_std(
+                    supervisor_listener.try_clone().map_err(|e| Error::new("listen", e.to_string()))?,
+                ).map_err(|e| Error::new("listen", e.to_string()))?;
+                if !serve_waiting(retry_listener, config, links,retry, &mut shutdown).await? {
+                    return Ok(());
+                }
+            }
+        }
+    }.await;
+    if let Some(worker) = worker {
+        stop_tx.send_replace(true);
+        let stopped = worker
+            .await
+            .map_err(|e| Error::new("wan_dhcp", e.to_string()))
+            .and_then(|result| result);
+        if let Err(error) = stopped {
+            return match result {
+                Err(first) => Err(Error::new("wan_cleanup", format!("{first}; {error}"))),
+                Ok(()) => Err(error),
+            };
+        }
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ppp_supervision_includes_external_links_only_when_starting_lan() {
+        let mut wan: loimi_core::config::WanConfig = serde_json::from_value(json!({
+            "interface":"ppp0", "mode":"pppoe"
+        }))
+        .unwrap();
+        for peer in [None, Some("isp".to_owned())] {
+            wan.peer = peer;
+            assert_eq!(supervised_ppp(Some(&wan), true), Some("ppp0"));
+            assert_eq!(supervised_ppp(Some(&wan), false), None);
+        }
+    }
+
+    #[test]
+    fn ppp_only_managed_links_can_start_before_default_route() {
+        for (reason, managed, external) in [
+            ("default_missing", true, false),
+            ("configured", false, true),
+            ("interface_missing", false, false),
+        ] {
+            let state = json!({"reason":reason});
+            assert_eq!(ppp_ready(&state, true), managed);
+            assert_eq!(ppp_ready(&state, false), external);
+        }
+    }
+
+    #[test]
+    fn ppp_managed_stop_requires_gateway_shutdown() {
+        assert!(allow_lan_stop(false).is_ok());
+        let error = allow_lan_stop(true).unwrap_err();
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert!(error.message.contains("SIGTERM"));
+    }
+
+    #[test]
+    fn ppp_replacement_with_same_address_requires_reload() {
+        let first = json!({"reason":"configured","address":"192.0.2.1","ifindex":4});
+        assert!(same_ppp_link(&first, &first));
+        let mut next = first.clone();
+        next["ifindex"] = json!(5);
+        assert!(!same_ppp_link(&first, &next));
+        assert!(!same_ppp_link(
+            &first,
+            &json!({"reason":"interface_missing"})
+        ));
+    }
 
     fn lan_error(stage: &'static str, kind: &'static str) -> ApiError {
         ApiError::from_error(Error::new(stage, "injected").with_kind(kind))
@@ -1027,7 +1515,7 @@ mod tests {
 
     /// Every phase refusal on `lan_start` is one class: the slice is `Running`,
     /// `Starting` or `Stopping` in this process, so the call is refused before
-    /// the lease book, nftables or a port is touched and this attempt owns
+    /// the lease book, ownct or a port is touched and this attempt owns
     /// nothing.
     ///
     /// `Starting`/`Stopping` used to answer `500`, which told an operator the

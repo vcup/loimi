@@ -1,0 +1,240 @@
+use super::{serve_access, serve_waiting};
+use loimi_core::{
+    Config, Error,
+    uplinks::{Uplink, select},
+};
+use std::{
+    collections::HashMap,
+    future::Future,
+    time::{Duration, Instant},
+};
+use tokio::{net::TcpListener, sync::watch, time::sleep};
+
+// A managed PPP interface may not exist until the peer starts. Bound
+// acquisition by session readiness rather than physical carrier alone.
+fn eligible(link: &Uplink) -> bool {
+    link.wan.peer.is_some()
+        || std::fs::read_to_string(format!("/sys/class/net/{}/carrier", link.wan.interface))
+            .is_ok_and(|s| s.trim() == "1")
+}
+
+pub(super) struct Progress(watch::Sender<Option<Instant>>);
+impl Progress {
+    pub(super) fn waiting(&self) {
+        self.0.send_if_modified(|deadline| {
+            if deadline.is_none() {
+                *deadline = Some(Instant::now());
+                true
+            } else {
+                false
+            }
+        });
+    }
+    pub(super) fn ready(&self) {
+        self.0.send_replace(None);
+    }
+}
+
+#[test]
+fn withdrawal_triggers_failover_without_acquisition_grace() {
+    let (tx, rx) = watch::channel(Some(Instant::now() + Duration::from_secs(30)));
+    let progress = Progress(tx);
+    progress.waiting();
+    assert!(rx.borrow().unwrap() > Instant::now());
+    progress.ready();
+    progress.waiting();
+    assert!(rx.borrow().unwrap() <= Instant::now());
+}
+
+pub(super) async fn check_tcp(
+    interface: &str,
+    endpoint: std::net::SocketAddrV4,
+) -> std::io::Result<()> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.bind_device(Some(interface.as_bytes()))?;
+    tokio::time::timeout(Duration::from_secs(1), socket.connect(endpoint.into())).await??;
+    Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct Health {
+    misses: u8,
+    retries: u32,
+}
+impl Health {
+    pub(super) fn observe(&mut self, success: bool, threshold: u8) -> bool {
+        if success {
+            *self = Self::default();
+        } else {
+            self.misses = self.misses.saturating_add(1);
+        }
+        self.misses >= threshold
+    }
+    fn backoff(&mut self) -> Duration {
+        let delay = (30u64 << self.retries).min(300);
+        self.retries = (self.retries + 1).min(4);
+        Duration::from_secs(delay)
+    }
+}
+
+#[test]
+fn consecutive_failures_and_retry_limit() {
+    let mut state = Health::default();
+    for delay in [30, 60, 120, 240, 300, 300] {
+        state.misses = 0;
+        assert!(!state.observe(false, 2));
+        assert!(state.observe(false, 2));
+        assert_eq!(state.backoff().as_secs(), delay);
+    }
+    assert!(!state.observe(true, 2));
+    assert!(!state.observe(false, 2));
+    assert_eq!(state.backoff().as_secs(), 30);
+}
+
+pub(super) async fn supervise(
+    listener: TcpListener,
+    config: &Config,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), Error> {
+    config.validate()?;
+    if super::active::configured(config) {
+        return super::active::serve(listener, config, shutdown).await;
+    }
+    let socket = listener.into_std()?;
+    tokio::pin!(shutdown);
+    let mut retry = HashMap::new();
+    let mut health = HashMap::<String, Health>::new();
+    loop {
+        let listener = TcpListener::from_std(socket.try_clone()?)?;
+        let preferred = |retry: &HashMap<String, Instant>| {
+            select(&config.uplinks, |link| {
+                retry
+                    .get(&link.id)
+                    .is_none_or(|until| Instant::now() >= *until)
+                    && eligible(link)
+            })
+        };
+        let Some(active) = preferred(&retry) else {
+            let ready = async {
+                while preferred(&retry).is_none() {
+                    sleep(Duration::from_millis(500)).await;
+                }
+                Ok(())
+            };
+            if !serve_waiting(listener, config, &[], ready, &mut shutdown).await? {
+                return Ok(());
+            }
+            continue;
+        };
+        tracing::info!(uplink=%active.id,"activating uplink");
+        let (tx, rx) = watch::channel(Some(Instant::now() + Duration::from_secs(30)));
+        let mut finished = false;
+        let mut failed = false;
+        let mut delay = Duration::from_secs(60);
+        let state = health.entry(active.id.clone()).or_default();
+        state.misses = 0;
+        let mut next = Instant::now();
+        let stop = async {
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown => { finished = true; break; }
+                    _ = sleep(Duration::from_millis(500)) => {}
+                }
+                if !eligible(active) {
+                    failed = true;
+                    break;
+                }
+                if rx.borrow().is_some() {
+                    state.misses = 0;
+                } else if let Some(probe) = active.probe
+                    && Instant::now() >= next
+                {
+                    let result = tokio::select! {
+                        _ = &mut shutdown => { finished = true; break; }
+                        result = check_tcp(&active.wan.interface,probe.tcp) => result,
+                    };
+                    next = Instant::now() + Duration::from_secs(2);
+                    if rx.borrow().is_some() {
+                        state.misses = 0;
+                        continue;
+                    }
+                    state.observe(result.is_ok(), probe.failures);
+                    if let Err(error) = result {
+                        tracing::warn!(uplink=%active.id,%error,misses=state.misses,"uplink TCP probe failed");
+                    }
+                }
+                let deadline = *rx.borrow();
+                let unhealthy = deadline.is_none()
+                    && active
+                        .probe
+                        .is_some_and(|probe| state.misses >= probe.failures);
+                if (unhealthy || deadline.is_some_and(|deadline| Instant::now() >= deadline))
+                    && config.uplinks.iter().any(|link| {
+                        link != active
+                            && retry
+                                .get(&link.id)
+                                .is_none_or(|until| Instant::now() >= *until)
+                            && eligible(link)
+                    })
+                {
+                    if unhealthy {
+                        delay = state.backoff();
+                    }
+                    failed = true;
+                    break;
+                }
+                let Some(candidate) = preferred(&retry).filter(|link| *link != active) else {
+                    continue;
+                };
+                if candidate.wan.mode == loimi_core::config::WanMode::Dhcp {
+                    // Keep serving the backup while checking for a responsive server.
+                    let offered = tokio::select! {
+                        _ = &mut shutdown => { finished = true; break; }
+                        result = loimi_core::dhcp_client::probe(&candidate.wan.interface) => result,
+                    };
+                    if !matches!(offered, Ok(true)) {
+                        retry.insert(
+                            candidate.id.clone(),
+                            Instant::now() + Duration::from_secs(10),
+                        );
+                        continue;
+                    }
+                    if preferred(&retry) != Some(candidate) {
+                        continue;
+                    }
+                }
+                break;
+            }
+        };
+        // Never cancel an owning future. Drain HTTP and release WAN/LAN
+        // ownership before another access mode can publish its route.
+        let result = serve_access(
+            listener,
+            active.project(config),
+            true,
+            stop,
+            Some(&Progress(tx)),
+            &config.uplinks,
+        )
+        .await;
+        if let Err(error) = result {
+            if finished
+                || !matches!(
+                    error.stage(),
+                    "wan" | "pppoe" | "wan_dhcp" | "dhcp_client" | "ipv6" | "config_wan"
+                )
+                || error.message().contains("rollback failed")
+            {
+                return Err(error);
+            }
+            tracing::warn!(uplink=%active.id,%error,"activation failed");
+            failed = true;
+        }
+        if finished {
+            return Ok(());
+        }
+        if failed {
+            retry.insert(active.id.clone(), Instant::now() + delay);
+        }
+    }
+}

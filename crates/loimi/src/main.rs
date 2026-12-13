@@ -1,17 +1,33 @@
+mod bootstrap;
+mod local;
+mod wan;
+mod watch;
+
 use clap::Parser;
 use loimi::{
     api,
     cli::{Cli, Command, InterfaceConfigAction, LanAction, PlanAction},
-    client,
+    client, policy, quota,
 };
 use loimi_core::{Error, config::Config, network_config::Ipv4Address};
 use serde_json::{Value, json};
 use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
 
+fn main() -> ExitCode {
+    if let Some(result) = loimi_core::pppoe::weighted_hook() {
+        return if result.is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    run_cli()
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
-    let cli = Cli::parse();
+async fn run_cli() -> ExitCode {
+    let cli = (std::env::args_os().len() > 1).then(Cli::parse);
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -19,7 +35,11 @@ async fn main() -> ExitCode {
         .with_target(false)
         .with_ansi(false)
         .init();
-    match run(cli).await {
+    let result = match cli {
+        Some(cli) => run(cli).await,
+        None => bootstrap::serve().await.map(|()| Outcome::Success),
+    };
+    match result {
         Ok(Outcome::Success) => ExitCode::SUCCESS,
         Ok(Outcome::Unresolved(operation)) => {
             // The request reached the gateway, but the operation is not known to
@@ -42,7 +62,7 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(error) => {
-            // A lifecycle call that timed out is not a failure: `nft`, `bind` and
+            // A timeout leaves the outcome unknown. Socket binds and
             // the lease file are past the point of no return and the gateway may
             // still be settling the slice. Reporting `failed` would make a script
             // retry a mutation that may already have applied, so it is reported
@@ -179,17 +199,86 @@ fn unresolved_in_report(value: &Value) -> Option<OperationView> {
         .find(|operation| unresolved_phase(&operation.phase))
 }
 
+fn observe_wan(wan: &loimi_core::config::WanConfig) -> Result<Value, Error> {
+    use loimi_core::config::WanMode;
+    match wan.mode {
+        WanMode::Static => wan.plan()?.status(),
+        WanMode::Dhcp => loimi_core::wan_dhcp::status(&wan.interface),
+        WanMode::Pppoe => loimi_core::pppoe::status(&wan.interface),
+    }
+}
+
 async fn run(cli: Cli) -> Result<Outcome, Error> {
-    let config = Config::load(&cli.config.config)?;
+    if let Command::WatchRoute { state_dir, seconds } = &cli.command {
+        watch::run(state_dir, *seconds).await?;
+        return Ok(Outcome::Success);
+    }
+    if let Command::Local { action, state_dir } = &cli.command {
+        println!("{}", local::execute(*action, state_dir)?);
+        return Ok(Outcome::Success);
+    }
+    let mut config = Config::load(&cli.config.config)?;
+    if matches!(cli.command, Command::WanStatus | Command::CheckConfig) {
+        loimi::wan_api::load_override(&mut config)?;
+    }
     match cli.command {
-        Command::Serve => {
+        Command::WanStatus if !config.uplinks.is_empty() => {
+            let uplinks: Vec<_> = config
+                .uplinks
+                .iter()
+                .map(|link| {
+                    let (observation, error) = match observe_wan(&link.wan) {
+                        Ok(value) => (value, Value::Null),
+                        Err(e) => (Value::Null, json!(e.stage())),
+                    };
+                    json!({
+                        "id": link.id, "priority": link.priority,
+                        "interface": link.wan.interface, "mode": link.wan.mode,
+                        "dns_upstreams": link.dns_upstreams,
+                        "observation": observation, "error": error,
+                    })
+                })
+                .collect();
+            // Local observations cannot identify the daemon’s applied config or selection.
+            println!(
+                "{}",
+                json!({
+                    "schema_version": 1, "source": "desired", "uplinks": uplinks,
+                    "running": null, "active": null,
+                })
+            );
+            Ok(Outcome::Success)
+        }
+        Command::WanStatus => {
+            let wan = config
+                .wan
+                .as_ref()
+                .ok_or_else(|| Error::new("config_wan", "no [wan] configured"))?;
+            let status = observe_wan(wan)?;
+            println!("{status}");
+            Ok(Outcome::Success)
+        }
+        Command::CheckConfig => {
+            loimi_core::DnsResolver::new(&config)?;
+            println!(
+                "{}",
+                json!({
+                    "schema_version": 1,
+                    "status": "valid",
+                    "listen": config.management.listen,
+                    "lan_enabled": config.lan.enabled,
+                })
+            );
+            Ok(Outcome::Success)
+        }
+        Command::Serve { start_lan } => {
             let listener = tokio::net::TcpListener::bind(config.management.listen)
                 .await
                 .map_err(|error| {
                     Error::new("listen", format!("{}: {error}", config.management.listen))
                 })?;
             tracing::info!(listen = %config.management.listen, version = env!("CARGO_PKG_VERSION"), "starting Loimi management API");
-            api::serve(listener, &config)
+            api::serve_with_lan(listener, &config, start_lan)
                 .await
                 .map(|()| Outcome::Success)
         }
@@ -340,7 +429,13 @@ fn execute_command(
                 client::request(address, token, "POST", "/api/v1/lan/stop", Some(json!({})))
             }
         },
-        Command::Serve => unreachable!("handled before command execution"),
+        Command::Local { .. }
+        | Command::WatchRoute { .. }
+        | Command::Serve { .. }
+        | Command::CheckConfig
+        | Command::WanStatus => {
+            unreachable!("handled before command execution")
+        }
     }
 }
 

@@ -76,11 +76,22 @@ pub async fn serve() -> Result<(), Error> {
     let router = loimi::api::build_router(&config)
         .map_err(|_| Error::new("bootstrap", "cannot initialize local management"))?;
     let addr = config.management.listen;
+    // Install handlers before accepting the first connection. This mode must
+    // not enter serve_with_lan: it deliberately ignores stored WAN overrides.
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| Error::new("bootstrap", format!("{addr}: {e}")))?;
     eprintln!("Open http://{addr}/ — management token in ./{PATH}");
     axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => {}
+            }
+        })
         .await
         .map_err(|e| Error::new("bootstrap", e.to_string()))
 }

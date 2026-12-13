@@ -10,6 +10,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from browser_test import By, DIST, Keys, ROOT, WebDriverWait, start_driver
+from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.support.ui import Select
 
 TOKEN = "temporary-isolated-wan-browser-test"
@@ -44,7 +45,8 @@ class Front(SimpleHTTPRequestHandler):
 
 
 def exercise(driver, url, restart):
-    wait = WebDriverWait(driver, 8)
+    # The live diagnostic node is replaced once the refreshed status arrives.
+    wait = WebDriverWait(driver, 8, ignored_exceptions=(StaleElementReferenceException,))
     def one(css):
         return wait.until(lambda d: d.find_element(By.CSS_SELECTOR, css))
 

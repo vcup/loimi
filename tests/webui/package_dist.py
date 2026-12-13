@@ -40,7 +40,8 @@ def assets(dist):
         if pattern == "index.html":
             links = IntegrityLinks(data.decode()).links
         else:
-            name_pattern = "[a-f0-9]{16}".join(map(re.escape, pattern.split("*")))
+            # Trunk emits unpadded hexadecimal u64 names. Integrity comes from SHA-384 below.
+            name_pattern = "[a-f0-9]{1,16}".join(map(re.escape, pattern.split("*")))
             if not re.fullmatch(name_pattern, path.name):
                 raise ValueError(f"unexpected asset name: {path}")
             digest = base64.b64encode(hashlib.sha384(data).digest()).decode()

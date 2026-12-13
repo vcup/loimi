@@ -41,12 +41,12 @@ class Front(SimpleHTTPRequestHandler):
         finally:
             conn.close()
 
-    do_PUT = do_GET
+    do_PUT = do_POST = do_GET
 
 
-def exercise(driver, url, restart):
+def exercise(driver, url, restart, *, live=False):
     # The live diagnostic node is replaced once the refreshed status arrives.
-    wait = WebDriverWait(driver, 8, ignored_exceptions=(StaleElementReferenceException,))
+    wait = WebDriverWait(driver, 55 if live else 8, ignored_exceptions=(StaleElementReferenceException,))
     def one(css):
         return wait.until(lambda d: d.find_element(By.CSS_SELECTOR, css))
 
@@ -57,13 +57,35 @@ def exercise(driver, url, restart):
         wait.until(lambda d: text in d.find_element(By.TAG_NAME, "body").text, text)
 
     driver.get(url + "/wan")
-    one("#credential").send_keys(TOKEN, Keys.ENTER)
+    if not live:
+        one("#credential").send_keys(TOKEN, Keys.ENTER)
     see("已读取网关配置")
     Select(one(".wan-fields select")).select_by_value("static")
     one(".wan-fields input").send_keys("wan0")
     one("[placeholder='192.0.2.2/24']").send_keys("192.0.2.2/24")
     gateway = "[placeholder='192.0.2.1']"
     one(gateway).send_keys("192.0.2.1")
+    if live:
+        def running():
+            route = subprocess.check_output(["ip", "-4", "route", "show", "default"], text=True)
+            assert "via 192.0.2.1 dev wan0" in route, route
+            wait.until(lambda d: d.find_element(By.XPATH, "//section[./h2='运行诊断']/p/code").text
+                       == "configured")
+        click("在线应用")
+        see("已在线应用并读回一致")
+        running()
+        iface = ".wan-fields input"
+        one(iface).send_keys(Keys.CONTROL, "a", Keys.NULL, "missing0")
+        click("在线应用")
+        see("已回滚并读回一致")
+        assert one(iface).get_property("value") == "wan0"
+        running()
+        restart()
+        driver.refresh()
+        see("已读取网关配置")
+        assert one(gateway).get_property("value") == "192.0.2.1"
+        running()
+        return
     click("保存配置")
     see("已保存并读回一致")
     see("有待生效")
@@ -111,8 +133,11 @@ def main():
         os.execvp("unshare", ["unshare", "-rn", sys.executable, __file__, parent])
     if parent == sys.argv[1] or socket.if_nameindex() != [(1, "lo")]:
         raise SystemExit("fresh network namespace required")
-    for args in ("set lo up", "add wan0 type dummy", "set wan0 up"):
+    for args in ("set lo up", "add wan0 type veth peer name upstream0", "set wan0 up",
+                 "set upstream0 up", "add lan0 type veth peer name client0",
+                 "set lan0 up", "set client0 up"):
         subprocess.run(["ip", "link", *args.split()], check=True)
+    subprocess.run(["ip", "address", "add", "10.14.0.1/24", "dev", "lan0"], check=True)
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Front) as httpd:
         config = Path(tmp) / "gateway.toml"
         config.write_text(f'''version = 1
@@ -123,8 +148,20 @@ token = "{TOKEN}"
 upstreams = ["192.0.2.1:53"]
 [network]
 state_path = "{tmp}/network.toml"
+[lan]
+enabled = true
+interface = "lan0"
+address = "10.14.0.1/24"
+pool_start = "10.14.0.100"
+pool_end = "10.14.0.110"
+lease_path = "{tmp}/leases.toml"
+forwarding_state_path = "{tmp}/forwarding.toml"
+dns_listen = "10.14.0.1:5353"
+masquerade = false
+nat_backend = "none"
 ''')
         service = None
+        live = False
 
         def stop():
             if service:
@@ -135,7 +172,8 @@ state_path = "{tmp}/network.toml"
             nonlocal service
             stop()
             binary = Path(os.environ.get("LOIMI_TEST_BINARY", ROOT / "target/debug/loimi"))
-            service = subprocess.Popen([binary, "serve", "--config", config])
+            service = subprocess.Popen([binary, "serve", "--config", config,
+                                        *(["--start-lan"] if live else [])])
             def ready(_):
                 if service.poll() is not None:
                     raise RuntimeError("gateway exited")
@@ -151,7 +189,11 @@ state_path = "{tmp}/network.toml"
             restart()
             with start_driver()[0] as driver:
                 try:
-                    exercise(driver, f"http://127.0.0.1:{httpd.server_port}", restart)
+                    url = f"http://127.0.0.1:{httpd.server_port}"
+                    exercise(driver, url, restart)
+                    live = True
+                    restart()
+                    exercise(driver, url, restart, live=True)
                 except Exception:
                     print(driver.find_element(By.TAG_NAME, "body").text[-600:])
                     raise

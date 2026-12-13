@@ -6,6 +6,7 @@ use crate::{
 use gloo_net::http::Request;
 use leptos::*;
 use serde_json::{Value, json};
+use std::time::Duration;
 
 #[derive(Clone, serde::Deserialize)]
 struct Status {
@@ -47,20 +48,114 @@ struct Access {
 }
 #[derive(serde::Deserialize)]
 struct Live {
-    schema_version: u32,
+    #[serde(flatten)]
+    status: Status,
     observation: Value,
     #[serde(default)]
     interface: Value,
 }
 impl api::Contract for Live {
     fn schema_version(&self) -> u32 {
-        self.schema_version
+        self.status.schema_version
     }
 }
 impl api::Contract for Status {
     fn schema_version(&self) -> u32 {
         self.schema_version
     }
+}
+
+#[derive(serde::Deserialize)]
+struct ApplyStatus {
+    schema_version: u32,
+    operation_id: Option<u64>,
+    status: ApplyPhase,
+    error: Option<String>,
+}
+
+#[derive(PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ApplyPhase {
+    Idle,
+    Applying,
+    Applied,
+    RolledBack,
+    RollbackFailed,
+}
+
+impl api::Contract for ApplyStatus {
+    fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+}
+
+enum Edit {
+    Refresh,
+    Save(Value),
+    Apply(Value),
+}
+
+fn readback_matches(status: &Status) -> bool {
+    !status.restart_required
+        && if status.uplinks.is_empty() {
+            status.active_uplinks.is_empty() && status.config == status.active
+        } else {
+            status.uplinks == status.active_uplinks
+        }
+}
+
+fn same_config(a: &Status, b: &Status) -> bool {
+    a.config == b.config && a.uplinks == b.uplinks
+}
+
+fn same_running(a: &Status, b: &Status) -> bool {
+    a.active_uplinks == b.active_uplinks && (!a.active_uplinks.is_empty() || a.active == b.active)
+}
+
+async fn application(token: &str, body: Option<Value>) -> Result<ApplyStatus, api::ApiFailure> {
+    let auth = format!("Bearer {token}");
+    let req = match body {
+        Some(body) => Request::post("/api/v1/wan/apply")
+            .header("Authorization", &auth)
+            .json(&body),
+        None => Request::get("/api/v1/wan/apply")
+            .header("Authorization", &auth)
+            .build(),
+    };
+    api::json(req.map_err(|_| api::missing_observation())?).await
+}
+
+async fn wait_for_apply(token: &str, mut op: ApplyStatus) -> Result<ApplyStatus, api::ApiFailure> {
+    let id = op.operation_id;
+    // The gateway may need to activate both the candidate and its predecessor.
+    let deadline = js_sys::Date::now() + 100_000.0;
+    while op.status == ApplyPhase::Applying {
+        if id.is_none() || js_sys::Date::now() >= deadline {
+            return Err(api::missing_observation());
+        }
+        gloo_timers::future::sleep(Duration::from_millis(350)).await;
+        op = match application(token, None).await {
+            Ok(read) => read,
+            Err(err) if err.network => continue,
+            Err(err) => return Err(err),
+        };
+        if op.operation_id != id || op.status == ApplyPhase::Idle {
+            return Err(api::missing_observation());
+        }
+    }
+    Ok(op)
+}
+
+fn reason(error: &api::ApiFailure) -> String {
+    error
+        .envelope
+        .as_ref()
+        .map(|e| format!("{} / {}", e.stage, e.error))
+        .unwrap_or_else(|| {
+            error
+                .status
+                .map_or_else(|| "连接失败或超时".into(), |s| format!("HTTP {s}"))
+        })
 }
 
 async fn request(token: &str, body: Option<Value>) -> Result<Status, api::ApiFailure> {
@@ -171,30 +266,34 @@ fn uplink_view(status: Status) -> impl IntoView {
 }
 
 fn editor(
-    status: &Status,
+    status: Status,
+    switching: bool,
     busy: RwSignal<bool>,
     note: RwSignal<String>,
-    sync: impl Fn(Option<Value>) + Copy + 'static,
+    sync: impl Fn(Edit) + Copy + 'static,
 ) -> impl IntoView {
-    let rows = RwSignal::new(
-        status
-            .uplinks
-            .iter()
-            .cloned()
-            .map(draft)
-            .collect::<Vec<_>>(),
-    );
+    let rows = RwSignal::new(if switching {
+        let wan = if status.config.is_null() {
+            json!({"interface":"","mode":"dhcp","address":null,"gateway":null,"ipv6":false})
+        } else {
+            status.config.clone()
+        };
+        vec![draft(json!({"id":"primary","priority":10,"wan":wan}))]
+    } else {
+        status.uplinks.iter().cloned().map(draft).collect()
+    });
     let active = store_value(json!(status.active_uplinks));
     let rollback = status.restart_required && !status.active_uplinks.is_empty();
     let save = move |e: ev::SubmitEvent| {
         e.prevent_default();
         match prepare(rows.get_untracked()) {
-            Ok(data) => sync(Some(data)),
+            Ok(data) if apply_submit(&e) || switching => sync(Edit::Apply(data)),
+            Ok(data) => sync(Edit::Save(data)),
             Err(msg) => note.set(msg.into()),
         }
     };
     view! {<form class="uplink-editor" on:submit=save><h2>"多线路配置"</h2>
-    <p>"刷新线路状态会重置未保存的修改。"{status.restart_required.then_some("已保存，待重启。")}"优先级数字越小越优先。保存后重启服务生效，可能中断远程管理。"</p>
+    <p>"刷新线路状态会重置未保存的修改。"{status.restart_required.then_some("已保存，待重启。")}"优先级数字越小越优先。在线应用可能中断远程管理，请先确认备用管理通道。"</p>
     <p>"为每条线路填写权重，按比例分配新连接。全部留空使用主备模式。"</p>
     <p>"仅在权重模式下可指定客户端。首选线路不可用时，新连接回退到其他可用线路，恢复后新连接重新使用首选线路。"</p>
     {move || {let list=rows.get();let last=list.len()==1;list.into_iter().enumerate().map(|(i,row)|{
@@ -213,15 +312,21 @@ fn editor(
     <button class="button secondary" type="button" disabled=last on:click=move |_|rows.update(|v|{v.remove(i);})>"删除线路"</button></fieldset></article>}
     }).collect_view()}}
     <div class="toolbar"><button class="button secondary" disabled=busy type="button" on:click=move |_|rows.update(|v|v.push(draft(json!({"id":"","priority":100,"wan":{"interface":"","mode":"dhcp","address":null,"gateway":null,"ipv6":false}}))))>"添加线路"</button>
-    <button class="button primary" disabled=busy type="submit">"保存多线路"</button>
-    <button class="button secondary" type="button" disabled=move ||busy.get()||!rollback on:click=move |_|sync(Some(active.get_value()))>"回滚至运行配置"</button></div></form>}
+    {(!switching).then(||view!{<button class="button secondary" disabled=busy type="submit">"保存多线路"</button>})}
+    <button class="button primary" disabled=busy type="submit" id="wan-apply">"在线应用"</button>
+    <button class="button secondary" type="button" disabled=move ||busy.get()||!rollback on:click=move |_|sync(Edit::Save(active.get_value()))>"回滚至运行配置"</button></div></form>}
 }
+fn apply_submit(event: &ev::SubmitEvent) -> bool {
+    event.submitter().is_some_and(|el| el.id() == "wan-apply")
+}
+
 #[component]
 pub(crate) fn WanView(app: AppContext) -> impl IntoView {
     let busy = RwSignal::new(false);
     let note = RwSignal::new(String::new());
     let observation = RwSignal::new(Value::Null);
     let current = RwSignal::new(None::<Status>);
+    let edit_multi = RwSignal::new(false);
     let previous = RwSignal::new(None::<Value>);
     let mode = RwSignal::new(String::new());
     let interface = RwSignal::new(String::new());
@@ -241,29 +346,37 @@ pub(crate) fn WanView(app: AppContext) -> impl IntoView {
         }
         ipv6.set(v["ipv6"].as_bool().unwrap_or(false));
     };
-    let sync = move |change: Option<Value>| {
+    let sync = move |change: Edit| {
         if busy.get_untracked() {
             return;
         }
         let Some(token) = app.token.get_untracked() else {
             return;
         };
-        let writing = change.is_some();
-        let body = if let Some(wan) = change {
-            let Some(old) = current.get_untracked() else {
-                return;
-            };
-            Some(if old.uplinks.is_empty() {
-                json!({"expected":old.config,"config":wan})
-            } else {
-                json!({"expected_uplinks":old.uplinks,"uplinks":wan})
-            })
-        } else {
-            None
+        let (writing, applying, body) = match change {
+            Edit::Refresh => (false, false, None),
+            Edit::Save(ref value) | Edit::Apply(ref value) => {
+                let Some(old) = current.get_untracked() else {
+                    return;
+                };
+                let mut payload = if old.uplinks.is_empty() {
+                    json!({"expected":old.config})
+                } else {
+                    json!({"expected_uplinks":old.uplinks})
+                };
+                payload[if value.is_array() {
+                    "uplinks"
+                } else {
+                    "config"
+                }] = value.clone();
+                (true, matches!(change, Edit::Apply(_)), Some(payload))
+            }
         };
         busy.set(true);
         note.set(
-            if writing {
+            if applying {
+                "正在在线应用，请勿重复提交…"
+            } else if writing {
                 "正在保存并读回配置…"
             } else {
                 "正在查询…"
@@ -272,19 +385,28 @@ pub(crate) fn WanView(app: AppContext) -> impl IntoView {
         );
         spawn_local(async move {
             let result = async {
-                let saved = if writing {
-                    let saved = request(&token, body).await?;
-                    // A rejected edit must not replace the last rollback point.
-                    if let Some(Some(old)) = current.try_get_untracked()
-                        && old.uplinks.is_empty()
-                        && old.config != saved.config
-                    {
-                        previous.try_set(Some(old.config));
+                let mut saved = None;
+                let mut operation = None;
+                if applying {
+                    let op = application(&token, body).await?;
+                    if op.status != ApplyPhase::Applying || op.operation_id.is_none() {
+                        return Err(api::missing_observation());
                     }
-                    Some(saved)
+                    operation = Some(wait_for_apply(&token, op).await?);
+                } else if writing {
+                    saved = Some(request(&token, body).await?);
                 } else {
-                    None
-                };
+                    match application(&token, None).await {
+                        Ok(op) if op.status != ApplyPhase::Idle => {
+                            if op.status == ApplyPhase::Applying {
+                                note.try_set("正在查询在线应用结果…".into());
+                            }
+                            operation = Some(wait_for_apply(&token, op).await?);
+                        }
+                        Err(err) if err.denied() => return Err(err),
+                        _ => {}
+                    }
+                }
                 let result = request(&token, None).await?;
                 let live = api::json::<Live>(
                     Request::get("/api/v1/wan/status")
@@ -293,14 +415,17 @@ pub(crate) fn WanView(app: AppContext) -> impl IntoView {
                         .unwrap(),
                 )
                 .await;
-                Ok::<_, api::ApiFailure>((saved, result, live))
+                Ok::<_, api::ApiFailure>((saved, operation, result, live))
             }
             .await;
             if busy.try_set(false).is_some() || app.token.get_untracked().as_ref() != Some(&token) {
                 return;
             }
             match result {
-                Ok((saved, status, live)) => {
+                Ok((saved, operation, status, live)) => {
+                    let diagnosed = live.as_ref().is_ok_and(|live| {
+                        same_config(&status, &live.status) && same_running(&status, &live.status)
+                    });
                     match live {
                         Ok(mut l) => {
                             if l.interface.is_object() {
@@ -326,7 +451,46 @@ pub(crate) fn WanView(app: AppContext) -> impl IntoView {
                             observation.set(json!({"reason":"运行诊断查询失败"}));
                         }
                     }
-                    note.set(
+                    if let Some(old) = current.get_untracked()
+                        && old.uplinks.is_empty()
+                        && status.uplinks.is_empty()
+                        && old.config != status.config
+                        && (saved.is_some()
+                            || applying
+                                && operation
+                                    .as_ref()
+                                    .is_some_and(|op| op.status == ApplyPhase::Applied))
+                    {
+                        previous.set(Some(old.config));
+                    }
+                    let feedback = operation.as_ref().and_then(|op| {
+                        let verified = diagnosed
+                            && (readback_matches(&status)
+                                || op.status == ApplyPhase::RolledBack
+                                    && current.get_untracked().is_some_and(|old| {
+                                        same_config(&old, &status) && same_running(&old, &status)
+                                    }));
+                        let detail = op.error.as_deref().unwrap_or("原因未提供");
+                        match op.status {
+                            ApplyPhase::Applied if applying && verified => {
+                                Some("已在线应用并读回一致。".into())
+                            }
+                            ApplyPhase::Applied if applying => {
+                                Some("应用完成，但无法确认运行读回，请重新查询。".into())
+                            }
+                            ApplyPhase::RolledBack if verified => {
+                                Some(format!("在线应用失败：{detail}。已回滚并读回一致。"))
+                            }
+                            ApplyPhase::RolledBack => Some(format!(
+                                "在线应用失败：{detail}。网关报告已回滚，但无法确认运行读回。"
+                            )),
+                            ApplyPhase::RollbackFailed => Some(format!(
+                                "在线应用失败且回滚失败：{detail}。请使用备用管理通道检查网关。"
+                            )),
+                            _ => None,
+                        }
+                    });
+                    note.set(feedback.unwrap_or_else(|| {
                         match saved {
                             None => "已读取网关配置。",
                             Some(v) if v.config == status.config && v.uplinks == status.uplinks => {
@@ -334,9 +498,10 @@ pub(crate) fn WanView(app: AppContext) -> impl IntoView {
                             }
                             Some(_) => "读回与保存响应不一致，请核对当前配置。",
                         }
-                        .into(),
-                    );
+                        .into()
+                    }));
                     fill(status.config.clone());
+                    edit_multi.set(!status.uplinks.is_empty());
                     current.set(Some(status));
                 }
                 Err(err) => {
@@ -344,17 +509,14 @@ pub(crate) fn WanView(app: AppContext) -> impl IntoView {
                     if !writing || !matches!(err.status, Some(400 | 422)) {
                         current.set(None);
                     }
-                    let reason = err
-                        .envelope
-                        .as_ref()
-                        .map(|e| format!("{} / {}", e.stage, e.error))
-                        .unwrap_or_else(|| {
-                            err.status
-                                .map_or_else(|| "连接失败或超时".into(), |s| format!("HTTP {s}"))
-                        });
+                    let reason = reason(&err);
                     note.set(format!(
                         "{reason}。{}",
-                        if writing && matches!(err.status, Some(400 | 422)) {
+                        if applying && matches!(err.status, Some(400 | 422)) {
+                            "请核对输入后重新应用。"
+                        } else if applying {
+                            "未确认在线应用结果，请重新查询；不要重复提交。"
+                        } else if writing && matches!(err.status, Some(400 | 422)) {
                             "请核对输入后重新保存。"
                         } else if writing {
                             "保存结果未确认，请重新查询。"
@@ -367,7 +529,7 @@ pub(crate) fn WanView(app: AppContext) -> impl IntoView {
             }
         });
     };
-    sync(None);
+    sync(Edit::Refresh);
     let submit = move |event: ev::SubmitEvent| {
         event.prevent_default();
         let m = mode.get_untracked();
@@ -385,12 +547,29 @@ pub(crate) fn WanView(app: AppContext) -> impl IntoView {
             next["address"] = json!(address.get_untracked().trim());
             next["gateway"] = json!(gateway.get_untracked().trim());
         }
-        sync(Some(next));
+        if apply_submit(&event)
+            || current.with(|s| s.as_ref().is_some_and(|s| !s.uplinks.is_empty()))
+        {
+            sync(Edit::Apply(next));
+        } else {
+            sync(Edit::Save(next));
+        }
     };
     view! {<div class="wan-view">
-        <div class="toolbar"><button class="button secondary" disabled=busy on:click=move |_|sync(None)>{move || if current.with(|s| s.as_ref().is_some_and(|s| !s.uplinks.is_empty())) {"刷新线路状态"} else {"重新查询并重置表单"}}</button><span id="uplink-message" role="status">{note}</span></div>
-        {move || current.get().map(|s| if s.uplinks.is_empty() { diagnosis(observation.get()).into_view() } else { let edit=editor(&s,busy,note,sync);view!{ {uplink_view(s.clone())}{edit} }.into_view() })}
-        <Show when=move ||current.with(|s| s.as_ref().is_some_and(|s| s.uplinks.is_empty()))>
+        <div class="toolbar"><button class="button secondary" disabled=busy on:click=move |_|sync(Edit::Refresh)>{move || if current.with(|s| s.as_ref().is_some_and(|s| !s.uplinks.is_empty())) {"刷新线路状态"} else {"重新查询并重置表单"}}</button><span id="uplink-message" role="status">{note}</span></div>
+        {move || current.get().map(|s| if s.active_uplinks.is_empty() { diagnosis(observation.get()).into_view() } else { uplink_view(s).into_view() })}
+        <Show when=move ||current.with(Option::is_some)>
+        <fieldset disabled=busy><legend>"编辑 WAN 配置模式"</legend>
+        <label><input type="radio" name="wan-layout" value="single" prop:checked=move ||!edit_multi.get() on:change=move |_| {
+            if let Some(s) = current.get_untracked() {
+                fill(if s.uplinks.is_empty() { s.config } else { s.active });
+            }
+            edit_multi.set(false);
+        }/>"单线路"</label>
+        <label><input type="radio" name="wan-layout" value="multi" prop:checked=edit_multi on:change=move |_|edit_multi.set(true)/>"多线路"</label>
+        </fieldset></Show>
+        {move || edit_multi.get().then(|| current.get().map(|s| { let switching=s.uplinks.is_empty(); editor(s,switching,busy,note,sync) }))}
+        <Show when=move ||current.with(Option::is_some) && !edit_multi.get()>
         <form class="card" on:submit=submit>
         <h2>"接入配置"</h2>
     <p>"当前运行："<code>{move ||current.get().map(|s|if s.active.is_null(){"未配置".into()}else{s.active.to_string()})}</code></p>
@@ -410,8 +589,10 @@ pub(crate) fn WanView(app: AppContext) -> impl IntoView {
         <label>"IPv4 网关"<input required placeholder="192.0.2.1" prop:value=gateway on:input=move |e|gateway.set(event_target_value(&e))/></label>
         </Show></fieldset>
         <Show when=move ||mode.get()=="pppoe"><p>"拨号凭据由网关主机保管，请在主机上配置 PPP 对端。"</p></Show>
-        <p>"重启服务后生效，可能中断远程管理。请先确认备用管理通道。"</p>
-        <div class="toolbar"><button class="button primary" disabled=busy type="submit">{move ||if mode.get().is_empty(){"确认移除 WAN"}else{"保存配置"}}</button>
+        <p>"仅保存需重启或在线应用才能生效。在线应用可能中断远程管理，请先确认备用管理通道。"</p>
+        <div class="toolbar"><Show when=move ||current.with(|s|s.as_ref().is_some_and(|s|s.uplinks.is_empty()))>
+        <button class="button secondary" disabled=busy type="submit">{move ||if mode.get().is_empty(){"确认移除 WAN"}else{"保存配置"}}</button>
+        </Show><button class="button primary" disabled=busy type="submit" id="wan-apply">"在线应用"</button>
         <button type="button" class="button secondary" disabled=move || busy.get() || !current.with(|s|s.as_ref().is_some_and(|s|s.restart_required))
             on:click=move |_|if let Some(status)=current.get_untracked().filter(|s|s.restart_required){
                 fill(status.active);

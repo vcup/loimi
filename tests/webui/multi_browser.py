@@ -1,4 +1,4 @@
-"""Verify offline multi-WAN configuration in an isolated network namespace."""
+"""Verify saved and live WAN settings against loimi in an isolated namespace."""
 import os
 import socket
 import subprocess
@@ -7,6 +7,8 @@ import tempfile
 from pathlib import Path
 
 from wan_browser import By, Keys, ROOT, TOKEN, WebDriverWait, start_driver
+from selenium.common.exceptions import StaleElementReferenceException
+from selenium.webdriver.support.ui import Select
 
 
 def exercise(driver, wait):
@@ -123,20 +125,76 @@ def exercise(driver, wait):
     assert field("failures").get_property("value") == "2"
 
 
+def exercise_live(driver):
+    wait = WebDriverWait(driver, 55, ignored_exceptions=(StaleElementReferenceException,))
+
+    def one(css):
+        return wait.until(lambda d: d.find_element(By.CSS_SELECTOR, css))
+
+    def click(label):
+        wait.until(lambda d: d.find_element(By.XPATH, f"//button[normalize-space()='{label}']")).click()
+
+    def feedback(text):
+        wait.until(lambda d: text in d.find_element(By.ID, "uplink-message").text, text)
+
+    def route(via, device):
+        routes = subprocess.check_output(["ip", "-4", "route", "show", "default"], text=True)
+        assert [f"{via} dev {device}" in r for r in routes.splitlines()] == [True], routes
+
+    def edit(css, value):
+        one(css).send_keys(Keys.CONTROL, "a", Keys.NULL, value, Keys.TAB)
+
+    feedback("已读取网关配置")
+    route("192.0.2.1", "wan0")
+    one("[name=wan-layout][value=multi]").click()
+    click("添加线路")
+    edit("#uplink-1-id", "backup")
+    edit("#uplink-1-interface", "wan1")
+    edit("#uplink-1-priority", "5")
+    Select(one(".uplink-editor article:nth-of-type(2) select[name=mode]")).select_by_value("static")
+    edit("#uplink-1-address", "198.51.100.2/24")
+    edit("#uplink-1-gateway", "198.51.100.1")
+    click("在线应用")
+    feedback("已在线应用并读回一致")
+    assert "当前出口：backup" in one(".wan-uplinks").text
+    route("198.51.100.1", "wan1")
+    driver.refresh()
+    feedback("已读取网关配置")
+    assert one("#uplink-1-priority").get_property("value") == "5"
+    edit("#uplink-1-priority", "50")
+    click("在线应用")
+    feedback("已在线应用并读回一致")
+    assert "当前出口：primary" in one(".wan-uplinks").text
+    route("192.0.2.1", "wan0")
+    one("[name=wan-layout][value=single]").click()
+    click("在线应用")
+    feedback("已在线应用并读回一致")
+    assert not driver.find_elements(By.CSS_SELECTOR, ".wan-uplinks")
+    assert one(".wan-fields input").get_property("value") == "wan0"
+    route("192.0.2.1", "wan0")
+
+
 def main():
     parent = os.readlink("/proc/self/ns/net")
     if len(sys.argv) == 1:
-        os.execvp("unshare", ["unshare", "-rn", sys.executable, "-B", __file__, parent])
+        # Carrier checks must observe the guest devices, not the inherited sysfs.
+        os.execvp("unshare", ["unshare", "-rnm", "sh", "-ec",
+                             'mount -t sysfs sysfs /sys; exec "$@"',
+                             "wan-test", sys.executable, "-B", __file__, parent])
     if parent == sys.argv[1] or socket.if_nameindex() != [(1, "lo")]:
         raise SystemExit("fresh network namespace required")
-    subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
+    for args in ("set lo up", "add lan0 type veth peer name client0", "set lan0 up", "set client0 up",
+                 "add wan0 type veth peer name upstream0", "set wan0 up", "set upstream0 up",
+                 "add wan1 type veth peer name upstream1", "set wan1 up", "set upstream1 up"):
+        subprocess.run(["ip", "link", *args.split()], check=True)
+    subprocess.run(["ip", "address", "add", "10.14.0.1/24", "dev", "lan0"], check=True)
     with tempfile.TemporaryDirectory() as tmp:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         config = Path(tmp) / "gateway.toml"
         config.touch(mode=0o600)
-        config.write_text(f'''version=1
+        common = f'''version=1
 [management]
 listen="127.0.0.1:{port}"
 token="{TOKEN}"
@@ -152,10 +210,13 @@ pool_start="10.14.0.100"
 pool_end="10.14.0.110"
 lease_path="{tmp}/leases.toml"
 forwarding_state_path="{tmp}/forwarding.toml"
+dns_listen="10.14.0.1:5353"
+'''
+        config.write_text(common + '''
 [[uplinks]]
 id="primary"
 priority=10
-probe={{tcp="192.0.2.1:8080", failures=2}}
+probe={tcp="192.0.2.1:8080", failures=2}
 dns_upstreams=["192.0.2.5:53"]
 [uplinks.wan]
 interface="wan0"
@@ -168,7 +229,9 @@ interface="wan1"
 mode="pppoe"
 peer="private-peer"
 ''')
-        service = subprocess.Popen([ROOT / "target/release/loimi", "serve", "--config", config])
+        binary = Path(os.environ.get("LOIMI_TEST_BINARY", ROOT / "target/release/loimi"))
+        command = [binary, "serve", "--config", config]
+        service = subprocess.Popen(command)
         try:
             def ready(_):
                 if service.poll() is not None:
@@ -185,6 +248,25 @@ peer="private-peer"
                 wait = WebDriverWait(driver, 8)
                 wait.until(lambda d: d.find_element(By.ID, "credential")).send_keys(TOKEN, Keys.ENTER)
                 exercise(driver, wait)
+                service.terminate()
+                assert service.wait(timeout=10) == 0
+                config.write_text(common + '''
+masquerade=false
+nat_backend="none"
+[wan]
+interface="wan0"
+mode="static"
+address="192.0.2.2/24"
+gateway="192.0.2.1"
+''')
+                service = subprocess.Popen([*command, "--start-lan"])
+                WebDriverWait(None, 5).until(ready)
+                driver.refresh()
+                try:
+                    exercise_live(driver)
+                except Exception:
+                    print(driver.find_element(By.TAG_NAME, "body").text[-1200:])
+                    raise
                 print(driver.capabilities["browserName"], "multi WAN acceptance passed")
         finally:
             service.terminate()

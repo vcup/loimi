@@ -65,6 +65,20 @@ def exercise(driver, url, restart):
     click("保存配置")
     see("已保存并读回一致")
     see("有待生效")
+    driver.refresh()
+    see("有待生效")
+    click("载入运行配置")
+    see("已载入运行配置")
+    assert one(".wan-fields select").get_property("value") == ""
+    click("确认移除 WAN")
+    see("已保存并读回一致")
+    assert "有待生效" not in one(".wan-view").text
+    click("载入上次配置")
+    see("已载入上次写入前的配置")
+    assert one(gateway).get_property("value") == "192.0.2.1"
+    click("保存配置")
+    see("已保存并读回一致")
+    see("有待生效")
     restart()
     click("重新查询并重置表单")
     wait.until(lambda d: d.find_element(By.XPATH, "//section[./h2='运行诊断']/p/code").text
@@ -118,7 +132,8 @@ state_path = "{tmp}/network.toml"
         def restart():
             nonlocal service
             stop()
-            service = subprocess.Popen([ROOT / "target/debug/loimi", "serve", "--config", config])
+            binary = Path(os.environ.get("LOIMI_TEST_BINARY", ROOT / "target/debug/loimi"))
+            service = subprocess.Popen([binary, "serve", "--config", config])
             def ready(_):
                 if service.poll() is not None:
                     raise RuntimeError("gateway exited")

@@ -139,6 +139,7 @@ fn uplink_view(status: Status) -> impl IntoView {
             Some("probe_failed") => "健康探测失败",
             Some("awaiting_lease") => "等待 DHCP 租约",
             Some("awaiting_session") => "等待 PPPoE 会话",
+            Some("waiting") => "等待接入",
             Some("starting") => "启动中",
             Some("unavailable") => "不可用",
             Some("standby") => "备用",
@@ -152,7 +153,7 @@ fn uplink_view(status: Status) -> impl IntoView {
             _ => "未知",
         };
         let dns = link.dns_upstreams.map(|servers| view! {
-            <div class="evidence-field"><dt>{if selected {"当前 DNS"} else {"配置 DNS"}}</dt><dd class="mono">{servers.join("、")}</dd></div>
+            <div class="evidence-field"><dt>"配置 DNS"</dt><dd class="mono">{servers.join("、")}</dd></div>
         });
         view! {
             <article class="card"><h3>{link.id}{selected.then_some(" · 当前出口")}</h3>
@@ -411,6 +412,11 @@ pub(crate) fn WanView(app: AppContext) -> impl IntoView {
         <Show when=move ||mode.get()=="pppoe"><p>"拨号凭据由网关主机保管，请在主机上配置 PPP 对端。"</p></Show>
         <p>"重启服务后生效，可能中断远程管理。请先确认备用管理通道。"</p>
         <div class="toolbar"><button class="button primary" disabled=busy type="submit">{move ||if mode.get().is_empty(){"确认移除 WAN"}else{"保存配置"}}</button>
+        <button type="button" class="button secondary" disabled=move || busy.get() || !current.with(|s|s.as_ref().is_some_and(|s|s.restart_required))
+            on:click=move |_|if let Some(status)=current.get_untracked().filter(|s|s.restart_required){
+                fill(status.active);
+                note.set("已载入运行配置，保存后撤销待生效的更改。".into());
+            }>"载入运行配置"</button>
         <button type="button" class="button secondary" disabled=move ||busy.get()||previous.with(Option::is_none) on:click=move |_|if let Some(v)=previous.get_untracked(){fill(v);note.set("已载入上次写入前的配置，保存后回滚。".into());}>"载入上次配置"</button></div>
         </form></Show></div>}
 }

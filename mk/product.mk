@@ -20,6 +20,7 @@ product-single-test: packaging-test webui-package product-vm-wan-test product-vm
 	$(PYTHON) -B tests/single_boot.py target/release/loimi
 	$(WEBUI_VENV_PYTHON) -B tests/webui/single_binary.py --binary target/release/loimi
 	$(WEBUI_VENV_PYTHON) -B tests/webui/package_browser.py
+	LOIMI_TEST_BINARY="$(CURDIR)/target/release/loimi" $(WEBUI_VENV_PYTHON) -B tests/webui/wan_browser.py
 	$(WEBUI_VENV_PYTHON) -B tests/webui/multi_browser.py
 	sha256sum -c target/loimi-single.sha256
 

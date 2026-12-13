@@ -18,6 +18,8 @@ libc.workspace = true
 loimi-core.workspace = true
 axum.workspace = true
 clap.workspace = true
+hyper = { version = "=1.13.0", features = ["http1", "server"] }
+hyper-util = { version = "=0.1.21", features = ["service", "tokio"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

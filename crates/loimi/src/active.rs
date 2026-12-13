@@ -475,14 +475,17 @@ async fn serve_snapshot(
     });
     tokio::pin!(runtime);
     let (drain, drained) = oneshot::channel();
-    let server = axum::serve(listener, app).with_graceful_shutdown(async {
+    let server = super::serve_management(listener, app, async {
         let _ = drained.await;
     });
     let serving = async { server.await.map_err(Error::from) };
     tokio::pin!(serving);
 
     let result = tokio::select! {
-        result = &mut runtime => return result,
+        result = &mut runtime => {
+            let _ = drain.send(());
+            return combine(serving.await, result);
+        }
         result = &mut serving => result,
         _ = shutdown => { let _ = drain.send(()); serving.await }
     };

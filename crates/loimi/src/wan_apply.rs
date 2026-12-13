@@ -217,6 +217,63 @@ fn result(join: Result<Result<(), Error>, tokio::task::JoinError>) -> Result<(),
     join.map_err(|e| Error::new("wan_worker", e.to_string()))?
 }
 
+fn check_candidate_link(config: &Config) -> Result<(), &'static str> {
+    use loimi_core::config::WanMode;
+
+    // Weighted generations have their own selected-link readiness. A single
+    // static generation can start without carrier, so check before publishing
+    // its settings, not during ordinary startup or restoration.
+    if config.uplinks.is_empty()
+        && let Some(wan) = &config.wan
+        && wan.mode == WanMode::Static
+    {
+        let status = wan
+            .plan()
+            .and_then(|plan| plan.status())
+            .map_err(|_| "could not verify candidate static WAN link")?;
+        if status["admin_up"].as_bool() != Some(true) {
+            return Err("candidate static WAN interface is not up");
+        }
+        if status["carrier"].as_bool() != Some(true) {
+            return Err("candidate static WAN has no carrier");
+        }
+        // Trigger neighbor resolution without requiring an ICMP echo responder.
+        // Only a confirmed neighbor on this interface is evidence of a live next hop.
+        let plan = wan.plan().map_err(|_| "invalid static WAN plan")?;
+        let socket =
+            std::net::UdpSocket::bind((plan.address, 0)).map_err(|_| "cannot bind WAN address")?;
+        socket
+            .send_to(&[], (plan.gateway, 9))
+            .map_err(|_| "cannot reach WAN gateway")?;
+        for _ in 0..30 {
+            let output = std::process::Command::new("ip")
+                .args([
+                    "-j",
+                    "-4",
+                    "neigh",
+                    "show",
+                    "to",
+                    &plan.gateway.to_string(),
+                    "dev",
+                    &plan.interface,
+                    "nud",
+                    "reachable",
+                ])
+                .output()
+                .map_err(|_| "cannot read gateway neighbor")?;
+            if output.status.success()
+                && serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout)
+                    .is_ok_and(|v| v.iter().any(|r| r["lladdr"].is_string()))
+            {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        return Err("static WAN gateway did not respond");
+    }
+    Ok(())
+}
+
 pub(super) async fn supervise(
     listener: TcpListener,
     effective: Config,
@@ -265,13 +322,20 @@ pub(super) async fn supervise(
                     ready = generation.establish() => ready,
                 };
                 let (error, disk_restored) = match ready {
-                    Ok(()) => match tokio::task::spawn_blocking(move || pending.commit()).await {
+                    Ok(()) => match tokio::task::spawn_blocking(move || {
+                        check_candidate_link(&pending.candidate).map_err(|error| (error, true))?;
+                        pending.commit().map_err(|restored| {
+                            ("could not save active WAN configuration", restored)
+                        })
+                    })
+                    .await
+                    {
                         Ok(Ok(())) => {
                             current = candidate;
                             control.finish("applied", None);
                             continue;
                         }
-                        Ok(Err(restored)) => ("could not save active WAN configuration", restored),
+                        Ok(Err(failed)) => failed,
                         Err(_) => ("WAN storage outcome is unknown", false),
                     },
                     Err(error) => {

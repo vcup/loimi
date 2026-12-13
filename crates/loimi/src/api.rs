@@ -1006,6 +1006,70 @@ fn reconcile_ppp_ipv6(
     }
 }
 
+// Own the connection tasks so a stalled HTTP body cannot hold a WAN generation
+// open indefinitely. Let normal requests finish before forcing outstanding ones
+// closed; only the HTTP tasks may be aborted, not the network owner.
+async fn serve_management(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    shutdown: impl Future<Output = ()>,
+) -> std::io::Result<()> {
+    use hyper_util::{
+        rt::{TokioIo, TokioTimer},
+        service::TowerToHyperService,
+    };
+    use std::time::Duration;
+    use tokio::{sync::watch, task::JoinSet, time};
+
+    const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+    let (drain, draining) = watch::channel(());
+    let mut connections = JoinSet::new();
+    tokio::pin!(shutdown);
+    loop {
+        let socket = tokio::select! {
+            biased;
+            _ = &mut shutdown => break,
+            _ = connections.join_next(), if !connections.is_empty() => continue,
+            incoming = listener.accept() => match incoming {
+                Ok((socket, _)) => socket,
+                Err(err) => {
+                    tracing::warn!(%err, "management listener accept failed");
+                    tokio::select! {
+                        _ = &mut shutdown => break,
+                        _ = time::sleep(Duration::from_secs(1)) => continue,
+                    }
+                }
+            },
+        };
+        let mut draining = draining.clone();
+        let service = TowerToHyperService::new(app.clone());
+        connections.spawn(async move {
+            let connection = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .serve_connection(TokioIo::new(socket), service);
+            tokio::pin!(connection);
+            let outcome = tokio::select! {
+                outcome = &mut connection => outcome,
+                _ = draining.changed() => {
+                    connection.as_mut().graceful_shutdown();
+                    connection.await
+                }
+            };
+            if let Err(error) = outcome {
+                tracing::trace!(%error, "management connection closed");
+            }
+        });
+    }
+    drop(listener);
+    drop(drain);
+    let drained = async { while connections.join_next().await.is_some() {} };
+    if time::timeout(DRAIN_TIMEOUT, drained).await.is_err() {
+        tracing::warn!(connections = connections.len(), "management HTTP drain deadline exceeded; closing old connections");
+        connections.shutdown().await;
+    }
+    Ok(())
+}
+
 async fn serve_waiting(
     listener: tokio::net::TcpListener,
     config: &Config,
@@ -1026,12 +1090,11 @@ async fn serve_waiting(
     .map_err(|e| Error::new("api_router", e.message))?;
     let (drain, drained) = tokio::sync::oneshot::channel::<()>();
     let serving = async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async {
-                let _ = drained.await;
-            })
-            .await
-            .map_err(|e| Error::new("serve", e.to_string()))
+        serve_management(listener, app, async {
+            let _ = drained.await;
+        })
+        .await
+        .map_err(|e| Error::new("serve", e.to_string()))
     };
     tokio::pin!(serving);
     let outcome = tokio::select! {
@@ -1278,10 +1341,9 @@ async fn serve_access(
                 .map_err(|error| Error::new("lan_worker", error.to_string()))??;
             }
             let (drain, drained) = tokio::sync::oneshot::channel::<()>();
-            let result = axum::serve(listener, app).with_graceful_shutdown(async {
+            let serving = serve_management(listener, app, async {
                 let _ = drained.await;
             });
-            let serving = async { result.await };
             tokio::pin!(serving);
             let mut reload = false;
             // Make the managed default visible only after LAN forwarding and ownct are ready.

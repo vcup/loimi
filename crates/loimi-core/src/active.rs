@@ -80,11 +80,16 @@ pub(crate) fn validate(config: &Config) -> Result<(), Error> {
     for u in &config.uplinks {
         if !matches!(u.weight, Some(1..=256))
             || (u.wan.mode == WanMode::Pppoe && u.wan.peer.is_none())
-            || u.wan.ipv6
         {
             return Err(Error::new(
                 "config_wan",
                 "weighted uplinks require weight 1..256 and static, DHCP or managed PPPoE IPv4",
+            ));
+        }
+        if u.wan.ipv6 && !config.lan.enabled {
+            return Err(Error::new(
+                "config_wan",
+                "weighted IPv6 requires an enabled LAN for prefix delegation",
             ));
         }
         // Lease projection reruns validation with the assigned subnet.
@@ -117,7 +122,7 @@ pub(crate) fn validate(config: &Config) -> Result<(), Error> {
             {
                 continue;
             }
-            if p.prefix_len != q.prefix_len || p.address == q.address || p.gateway != q.gateway {
+            if p.prefix_len != q.prefix_len || p.gateway != q.gateway {
                 return Err(Error::new("config_wan", "weighted WAN subnets overlap"));
             }
         }
@@ -203,6 +208,7 @@ impl HostRoute {
 #[must_use]
 #[derive(Debug)]
 pub struct Active {
+    v6: crate::ipv6::MultiWan,
     preferences: preference::Preferences,
     probe_routes: Vec<HostRoute>,
     leased_interfaces: Vec<String>,
@@ -237,17 +243,10 @@ impl Active {
         for u in &config.uplinks {
             let plan = weighted_plan(&u.wan)?;
             let index = plan.link(&mut Linux)?.ifindex;
-            links.push((
-                WanSession {
-                    plan,
-                    index,
-                    added_address: false,
-                    added_route: false,
-                },
-                u.weight.unwrap(),
-            ));
+            links.push((WanSession::unmanaged(plan, index), u.weight.unwrap()));
         }
         let mut a = Self {
+            v6: crate::ipv6::MultiWan::new(config),
             preferences: preference::Preferences::new(config, slots)?,
             probe_routes: Vec::new(),
             leased_interfaces: leased_interfaces.to_vec(),
@@ -298,6 +297,16 @@ impl Active {
                 .into_iter()
                 .chain(dns)
                 .chain(leased)
+                // Equal local addresses cannot disambiguate the connected route.
+                // Keep every gateway reachable via device-bound sockets during failover.
+                .chain(
+                    (peers
+                        .iter()
+                        .filter(|(s, _)| s.plan.address == plan.address)
+                        .count()
+                        > 1)
+                    .then_some(plan.gateway),
+                )
             {
                 if !seen.insert(target) {
                     continue;
@@ -599,6 +608,9 @@ impl Active {
             .enumerate()
             .filter_map(|(i, &on)| (on && available[i]).then_some(i))
             .collect();
+        self.v6
+            .reconcile(&selected)
+            .map_err(|e| error(format!("weighted IPv6: {e}")))?;
         if selected.is_empty() {
             self.preferences.reconcile(&selected)?;
             if !self.owned.is_empty() {
@@ -639,7 +651,11 @@ impl Active {
     }
 
     pub fn remove_route(&mut self) -> Result<(), Error> {
-        let preference_cleanup = self.preferences.cleanup();
+        let preference_cleanup = self
+            .v6
+            .reconcile(&[])
+            .map_err(|e| error(format!("weighted IPv6 cleanup: {e}")))
+            .and(self.preferences.cleanup());
         if !self.owned.is_empty() {
             if self.routes()?.iter().any(|r| self.matches(r)) {
                 self.change("del", &self.owned)?;
@@ -848,14 +864,46 @@ wan={interface="wan1",address="198.51.100.2/24",gateway="198.51.100.1"}
             .replace("198.51.100.2", "192.0.2.3")
             .replace("198.51.100.1", "192.0.2.1");
         Config::parse(&shared).unwrap();
+        let same = shared.replace(".3/24", ".2/24");
+        Config::parse(&same).unwrap();
+        let dual = same.replace("interface=", "ipv6=true, interface=");
+        Config::parse(&format!("{dual}\n[lan]\nenabled=true\ninterface='lan0'\naddress='192.168.1.1/25'\npool_start='192.168.1.10'\npool_end='192.168.1.20'\nlease_path='/tmp/leases'" )).unwrap();
         for text in [
-            shared.replace(".3/24", ".2/24"),
             shared.replace(".3/24", ".3/25"),
             shared.replace(".2/24", ".2/25"),
             shared.replacen(r#"gateway="192.0.2.1""#, r#"gateway="192.0.2.4""#, 1),
         ] {
             assert!(Config::parse(&text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    #[ignore = "requires unshare -Urn and iproute2"]
+    fn isolated_same_address() {
+        if !crate::ipv6::isolated("isolated_same_address") {
+            return;
+        }
+        for dev in ["wan0", "wan1"] {
+            Linux.run(&["link", "add", dev, "type", "dummy"]).unwrap();
+            Linux.run(&["link", "set", dev, "up"]).unwrap();
+        }
+        let config = Config::parse(&CONFIG.replace("198.51.100", "192.0.2")).unwrap();
+        let mut active = Active::prepare(&config).unwrap();
+        active.reconcile().unwrap();
+        for dev in ["wan0", "wan1"] {
+            let route = Linux
+                .run(&["-4", "route", "get", "192.0.2.1", "oif", dev])
+                .unwrap();
+            assert!(
+                String::from_utf8(route)
+                    .unwrap()
+                    .contains(&format!("dev {dev} src 192.0.2.2"))
+            );
+        }
+        active.reconcile_enabled(&[false, true]).unwrap();
+        assert_eq!(active.selected(), &[1]);
+        active.cleanup().unwrap();
+        assert!(Linux.run(&["-4", "route"]).unwrap().is_empty());
     }
 
     #[test]
@@ -968,7 +1016,6 @@ wan={interface="wan1",address="198.51.100.2/24",gateway="198.51.100.1"}
             ("weight=256", ""),
             ("weight=256", "weight=257"),
             ("weight=1", "weight=0"),
-            ("198.51.100", "192.0.2"),
             ("interface=", "ipv6=true, interface="),
             (
                 "weight=256",
@@ -987,17 +1034,13 @@ probe={tcp='192.0.2.1:80',failures=1}",
             .iter()
             .map(|u| {
                 (
-                    WanSession {
-                        plan: u.wan.plan().unwrap(),
-                        index: 1,
-                        added_address: false,
-                        added_route: false,
-                    },
+                    WanSession::unmanaged(u.wan.plan().unwrap(), 1),
                     u.weight.unwrap(),
                 )
             })
             .collect();
         let mut a = Active {
+            v6: crate::ipv6::MultiWan::new(&config),
             preferences: preference::Preferences::new(&config, &[0, 1]).unwrap(),
             probe_routes: Vec::new(),
             leased_interfaces: Vec::new(),

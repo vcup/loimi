@@ -301,15 +301,43 @@ fn parse(
         rebind,
     })
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Device {
+    name: String,
+    index: u32,
+}
+impl Device {
+    fn current(name: &str) -> io::Result<Self> {
+        let c = CString::new(name)?;
+        // SAFETY: c is a live NUL-terminated interface name.
+        let index = unsafe { libc::if_nametoindex(c.as_ptr()) };
+        if index == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            name: name.into(),
+            index,
+        })
+    }
+    fn owned(&self) -> io::Result<bool> {
+        match Self::current(&self.name) {
+            Ok(now) => Ok(now == *self),
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENXIO | libc::ENODEV)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+}
+
 #[derive(Default)]
-struct Settings(Vec<(String, String, String)>);
+struct Settings(Vec<(Device, String, String, String)>);
 impl Settings {
     fn set(&mut self, iface: &str, key: &str, value: &str) -> io::Result<()> {
         let path = format!("/proc/sys/net/ipv6/conf/{iface}/{key}");
         let old = fs::read_to_string(&path)?;
         if old.trim() != value {
+            let device = Device::current(iface)?;
             fs::write(&path, value)?;
-            self.0.push((path, old, value.to_owned()))
+            self.0.push((device, path, old, value.to_owned()))
         }
         Ok(())
     }
@@ -317,7 +345,15 @@ impl Settings {
 impl Settings {
     fn restore(&mut self) -> io::Result<()> {
         let mut result = Ok(());
-        while let Some((path, old, value)) = self.0.pop() {
+        while let Some((device, path, old, value)) = self.0.pop() {
+            match device.owned() {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    result = Err(e);
+                    continue;
+                }
+            }
             match fs::read_to_string(&path) {
                 Ok(v) if v.trim() != value => continue, // another owner changed it
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
@@ -376,16 +412,300 @@ struct State {
     cleanup_failed: AtomicBool,
     current: Mutex<Option<(Delegation, Instant)>>,
 }
-struct Policy(String);
+fn dhcp_socket(dev: &str) -> io::Result<(UdpSocket, u32)> {
+    // Bind the device before the wildcard port: one client per link, no SO_REUSEPORT.
+    let sock = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::DGRAM, None)?;
+    sock.set_only_v6(true)?;
+    let sock: UdpSocket = sock.into();
+    let index = bind(&sock, dev)?;
+    socket2::SockRef::from(&sock)
+        .bind(&SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 546, 0, 0).into())?;
+    Ok((sock, index))
+}
+
+fn defaults() -> io::Result<Vec<serde_json::Value>> {
+    let out = Command::new("ip")
+        .args(["-j", "-6", "route", "show", "default"])
+        .output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ));
+    }
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
+fn upstream_gateway(routes: &[serde_json::Value], dev: &str) -> Option<Ipv6Addr> {
+    // Equal-metric defaults can be reported as one multipath route. Never feed
+    // our own weighted default back into discovery after its RA expires.
+    routes
+        .iter()
+        .filter(|r| r.get("from").is_none() && r["metric"] != 42 && r["type"] != "unreachable")
+        .flat_map(|r| std::iter::once(r).chain(r["nexthops"].as_array().into_iter().flatten()))
+        .filter(|hop| hop["dev"] == dev)
+        .find_map(|hop| hop["gateway"].as_str()?.parse().ok())
+}
+
+// An ISP prefix must never follow a different ISP’s default. Preserve kernel RA routes.
+#[derive(Default, Debug)]
+struct SourceRoute(Option<(Ipv6Addr, Ipv6Addr)>);
+impl SourceRoute {
+    fn sync(&mut self, dev: &str, prefix: Option<Ipv6Addr>) -> io::Result<()> {
+        if prefix.is_none() && self.0.is_none() {
+            return Ok(());
+        }
+        let routes = defaults()?;
+        let next = prefix.zip(upstream_gateway(&routes, dev));
+        let change = |op: &str, (p, g): (Ipv6Addr, Ipv6Addr)| -> io::Result<()> {
+            let out = Command::new("ip")
+                .args([
+                    "-6",
+                    "route",
+                    op,
+                    "default",
+                    "from",
+                    &format!("{p}/64"),
+                    "via",
+                    &g.to_string(),
+                    "dev",
+                    dev,
+                    "proto",
+                    "196",
+                    "metric",
+                    "4242",
+                ])
+                .output()?;
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(
+                    String::from_utf8_lossy(&out.stderr).into_owned(),
+                ))
+            }
+        };
+        if let Some((p, g)) = self.0 {
+            if routes.iter().any(|r| {
+                r["dev"] == dev
+                    && r["gateway"] == g.to_string()
+                    && r["from"] == format!("{p}/64")
+                    && r["metric"] == 4242
+                    && r["protocol"] == "196"
+            }) {
+                if self.0 == next {
+                    return Ok(());
+                }
+                change("del", (p, g))?;
+            }
+            self.0 = None;
+        }
+        if let Some(path) = next {
+            change("add", path)?;
+            self.0 = Some(path);
+        } else if prefix.is_some() {
+            return Err(io::Error::other("missing upstream IPv6 gateway"));
+        }
+        Ok(())
+    }
+}
+
+// Unbound traffic uses weights; delegated sources use the more specific /64 above.
+#[derive(Default)]
+struct WeightedDefault(Vec<(Device, Ipv6Addr, u16)>);
+impl WeightedDefault {
+    fn matches(&self, r: &serde_json::Value) -> bool {
+        if r["protocol"] != "196" || r["metric"] != 42 || r.get("from").is_some() {
+            return false;
+        }
+        if let [(dev, gw, _)] = self.0.as_slice() {
+            return r["dev"] == dev.name && r["gateway"] == gw.to_string();
+        }
+        !self.0.is_empty()
+            && r["nexthops"].as_array().is_some_and(|h| {
+                h.len() == self.0.len()
+                    && h.iter().zip(&self.0).all(|(hop, (dev, gw, w))| {
+                        hop["dev"] == dev.name
+                            && hop["gateway"] == gw.to_string()
+                            && hop["weight"] == *w
+                    })
+            })
+    }
+    fn sync(&mut self, links: &[(&str, u16)]) -> io::Result<()> {
+        if links.is_empty() && self.0.is_empty() {
+            return Ok(());
+        }
+        let routes = defaults()?;
+        // Linux prunes a vanished nexthop. Never transfer ownership to a reused name.
+        self.0.retain(|(dev, _, _)| dev.owned().unwrap_or(false));
+        let present = routes.iter().any(|r| self.matches(r));
+        if !present {
+            self.0.clear();
+        }
+        if !links.is_empty()
+            && routes
+                .iter()
+                .any(|r| r["metric"] == 42 && r.get("from").is_none() && !self.matches(r))
+        {
+            return Err(io::Error::other("conflicting IPv6 default metric 42"));
+        }
+        let next: Vec<_> = links
+            .iter()
+            .filter_map(|&(dev, w)| {
+                Some((
+                    Device::current(dev).ok()?,
+                    upstream_gateway(&routes, dev)?,
+                    w,
+                ))
+            })
+            .collect();
+        if self.0 == next {
+            return Ok(());
+        }
+        let op = if next.is_empty() {
+            "del"
+        } else if present {
+            "replace"
+        } else {
+            "add"
+        };
+        let mut cmd = Command::new("ip");
+        cmd.args(["-6", "route", op, "default", "metric", "42", "proto", "196"]);
+        for (dev, gw, w) in if next.is_empty() { &self.0 } else { &next } {
+            cmd.args([
+                "nexthop",
+                "via",
+                &gw.to_string(),
+                "dev",
+                &dev.name,
+                "weight",
+                &w.to_string(),
+            ]);
+        }
+        let output = cmd.output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            ));
+        }
+        self.0 = next;
+        if !self.0.is_empty() && !defaults()?.iter().any(|r| self.matches(r)) {
+            return Err(io::Error::other("weighted IPv6 default readback mismatch"));
+        }
+        Ok(())
+    }
+}
+
+struct Policy(Device);
+impl Policy {
+    fn remove(&self) -> io::Result<()> {
+        if self.0.owned()? {
+            crate::ownct::remove_v6(&self.0.name)?;
+        }
+        Ok(())
+    }
+}
 impl Drop for Policy {
     fn drop(&mut self) {
-        if !self.0.is_empty()
-            && let Err(e) = crate::ownct::remove_v6(&self.0)
+        if self.0.index != 0
+            && let Err(e) = self.remove()
         {
             tracing::warn!(%e,"IPv6 policy cleanup failed")
         }
     }
 }
+type Prefixes = Arc<Mutex<std::collections::BTreeSet<Ipv6Addr>>>;
+#[derive(Default)]
+pub(crate) struct MultiWan {
+    prefixes: Prefixes,
+    lan: String,
+    links: Vec<Option<(String, u16)>>,
+    weighted: WeightedDefault,
+    ppp: Vec<bool>,
+    services: std::collections::BTreeMap<usize, Ipv6Service>,
+    downstream: Settings,
+}
+impl std::fmt::Debug for MultiWan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.services.keys()).finish()
+    }
+}
+impl MultiWan {
+    pub(crate) fn new(config: &crate::Config) -> Self {
+        Self {
+            lan: config.lan.interface.clone().unwrap_or_default(),
+            ppp: config
+                .uplinks
+                .iter()
+                .map(|u| u.wan.mode == crate::config::WanMode::Pppoe)
+                .collect(),
+            links: config
+                .uplinks
+                .iter()
+                .map(|u| {
+                    u.wan
+                        .ipv6
+                        .then(|| (u.wan.interface.clone(), u.weight.unwrap()))
+                })
+                .collect(),
+            ..Self::default()
+        }
+    }
+    pub(crate) fn reconcile(&mut self, selected: &[usize]) -> io::Result<()> {
+        let selected: Vec<_> = selected
+            .iter()
+            .copied()
+            .filter(|&i| {
+                self.links[i].as_ref().is_some_and(|(dev, _)| {
+                    !self.ppp[i]
+                        || crate::pppoe::status(dev)
+                            .is_ok_and(|state| state["ipv6"]["reason"] == "negotiated")
+                })
+            })
+            .collect();
+        let mut result = Ok(());
+        self.services.retain(|i, s| {
+            if selected.contains(i) {
+                return true;
+            }
+            result = std::mem::replace(&mut result, Ok(())).and(s.stop());
+            false
+        });
+        if self.services.is_empty() {
+            result = result.and(self.downstream.restore());
+        }
+        let links: Vec<_> = selected
+            .iter()
+            .filter_map(|&i| self.links[i].as_ref().map(|(d, w)| (d.as_str(), *w)))
+            .collect();
+        result.and(self.weighted.sync(&links))?;
+        for i in selected {
+            let Some((dev, _)) = &self.links[i] else {
+                continue;
+            };
+            if self.services.contains_key(&i) {
+                continue;
+            }
+            let service = Ipv6Service::start_on(dev, &self.lan, Some(self.prefixes.clone()))?;
+            if self.services.is_empty() {
+                self.downstream.set(&self.lan, "accept_ra", "0")?;
+                forwarding(&mut self.downstream, &self.lan)?;
+            }
+            self.services.insert(i, service);
+        }
+        Ok(())
+    }
+}
+
+fn forwarding(settings: &mut Settings, iface: &str) -> io::Result<()> {
+    if fs::read_to_string("/proc/sys/net/ipv6/conf/all/forwarding")?.trim() != "1" {
+        settings.set(iface, "force_forwarding", "1").map_err(|e| {
+            io::Error::other(format!(
+                "IPv6 routing disabled and {iface} force_forwarding unavailable: {e}"
+            ))
+        })?;
+    }
+    settings.set(iface, "forwarding", "1")
+}
+
 pub struct Ipv6Service {
     state: Arc<State>,
     worker: Option<thread::JoinHandle<()>>,
@@ -411,9 +731,9 @@ impl Ipv6Service {
         let settings = self.settings.restore();
         let filters = match self.policy.take() {
             Some(mut policy) => {
-                let result = crate::ownct::remove_v6(&policy.0);
+                let result = policy.remove();
                 if result.is_ok() {
-                    policy.0.clear();
+                    policy.0.index = 0;
                 }
                 result
             }
@@ -434,11 +754,15 @@ impl Ipv6Service {
             .filter(|pd| pd.valid_secs > 0)
     }
     pub fn start(wan: &str, lan: &str) -> io::Result<Self> {
+        Self::start_on(wan, lan, None)
+    }
+    fn start_on(wan: &str, lan: &str, prefixes: Option<Prefixes>) -> io::Result<Self> {
+        let multi = prefixes.is_some();
         if wan == lan {
             return Err(io::Error::other("distinct WAN and LAN required"));
         }
-        let dhcp = UdpSocket::bind("[::]:546")?;
-        let upstream = SocketAddrV6::new("ff02::1:2".parse().unwrap(), 547, 0, bind(&dhcp, wan)?);
+        let (dhcp, index) = dhcp_socket(wan)?;
+        let upstream = SocketAddrV6::new("ff02::1:2".parse().unwrap(), 547, 0, index);
         dhcp.set_read_timeout(Some(Duration::from_millis(250)))?;
         // SAFETY: socket returns a fresh owned descriptor on success.
         let raw = unsafe {
@@ -470,6 +794,9 @@ impl Ipv6Service {
         let mut client = vec![0, 4];
         let mut digest = Sha256::new();
         digest.update(b"loimi-pd");
+        if multi {
+            digest.update(wan.as_bytes());
+        }
         digest.update(
             fs::read("/etc/machine-id")
                 .or_else(|_| fs::read(format!("/sys/class/net/{lan}/address")))?,
@@ -477,25 +804,22 @@ impl Ipv6Service {
         client.extend(&digest.finalize()[..16]);
         client[8] = (client[8] & 15) | 80;
         client[10] = (client[10] & 63) | 128;
+        let device = Device {
+            name: wan.to_owned(),
+            index,
+        };
+        if !device.owned()? {
+            return Err(io::Error::other("WAN interface replaced"));
+        }
         crate::ownct::quarantine_v6(wan)?;
-        let policy = Policy(wan.to_owned());
+        let policy = Policy(device.clone());
         let mut settings = Settings::default();
         settings.set(wan, "accept_ra", "2")?;
         settings.set(wan, "autoconf", "1")?;
-        settings.set(lan, "accept_ra", "0")?;
-        // Global forwarding affects unrelated interfaces. On kernels with per-link
-        // force_forwarding use that when global forwarding is off. Older kernels
-        // require the operator to enable IPv6 routing in the gateway namespace.
-        let global = fs::read_to_string("/proc/sys/net/ipv6/conf/all/forwarding")?;
-        for iface in [wan, lan] {
-            if global.trim() != "1" {
-                settings.set(iface, "force_forwarding", "1").map_err(|e| {
-                    io::Error::other(format!(
-                        "IPv6 routing disabled and {iface} force_forwarding unavailable: {e}"
-                    ))
-                })?;
-            }
-            settings.set(iface, "forwarding", "1")?
+        forwarding(&mut settings, wan)?;
+        if !multi {
+            settings.set(lan, "accept_ra", "0")?;
+            forwarding(&mut settings, lan)?;
         }
         let state = Arc::new(State::default());
         let worker_state = state.clone();
@@ -511,22 +835,51 @@ impl Ipv6Service {
                         tracing::warn!(%e,"LAN RA failed")
                     }
                 };
-                let withdraw = |pd: Delegation| {
+                let mut route = SourceRoute::default();
+                let withdraw = |pd: Delegation, route: &mut SourceRoute| {
+                    let owned = device.owned().unwrap_or_else(|e| {
+                        tracing::error!(%e,%wan,"WAN identity unknown");
+                        state.cleanup_failed.store(true, Ordering::Release);
+                        false
+                    });
                     if pd.prefix_len == 128 {
+                        if !owned {
+                            return;
+                        }
                         if let Err(e) = pd.address(&wan, false) {
                             state.cleanup_failed.store(true, Ordering::Release);
                             tracing::error!(%e, %wan, "WAN address cleanup failed");
                         }
                         return;
                     }
-                    if let Err(e) = crate::ownct::quarantine_v6(&wan) {
+                    if owned
+                        && let Err(e) = crate::ownct::quarantine_v6(&wan)
+                        && !matches!(e.raw_os_error(), Some(libc::ENODEV | libc::ENXIO))
+                    {
                         state.cleanup_failed.store(true, Ordering::Release);
                         tracing::error!(%e,"IPv6 quarantine failed")
                     }
-                    advertise(pd.aged(u32::MAX));
+                    if owned && let Err(e) = route.sync(&wan, None) {
+                        state.cleanup_failed.store(true, Ordering::Release);
+                        tracing::error!(%e,%wan,"IPv6 route withdrawal failed");
+                    }
+                    let mut packet = pd.aged(u32::MAX).ra();
+                    // All uplinks share this router. Deprecate only this PIO.
+                    let mut claimed = prefixes.as_ref().map(|p| p.lock().unwrap());
+                    if let Some(set) = &mut claimed
+                        && set.iter().any(|p| *p != pd.prefix)
+                    {
+                        packet[6..8].copy_from_slice(&90u16.to_be_bytes());
+                    }
+                    if let Err(e) = ra.send_to(&packet, downstream) {
+                        tracing::warn!(%e,"LAN RA withdrawal failed");
+                    }
                     if let Err(e) = pd.address(&lan, false) {
                         state.cleanup_failed.store(true, Ordering::Release);
                         tracing::error!(%e, %lan, "LAN address cleanup failed");
+                    }
+                    if let Some(set) = &mut claimed {
+                        set.remove(&pd.prefix);
                     }
                     *state.current.lock().unwrap() = None;
                 };
@@ -540,13 +893,13 @@ impl Ipv6Service {
                 let mut xid = [0; 3];
                 let mut delay = 1;
                 let mut buf = [0; 8192];
-                while !state.stop.load(Ordering::Acquire) {
+                while !state.stop.load(Ordering::Acquire) && device.owned().unwrap_or(false) {
                     let now = Instant::now();
                     let age = since.elapsed().as_secs() as u32;
                     if let Some(o) = &mut leased {
                         for slot in [&mut o.pd, &mut o.na] {
                             if slot.is_some_and(|v| v.valid_secs <= age) {
-                                withdraw(slot.take().unwrap());
+                                withdraw(slot.take().unwrap(), &mut route);
                             }
                         }
                         if o.pd.is_none() && o.na.is_none() {
@@ -554,7 +907,13 @@ impl Ipv6Service {
                         } else if let Some(pd) = o.pd
                             && now >= next_ra
                         {
-                            advertise(pd.aged(age));
+                            if multi && let Err(e) = route.sync(&wan, Some(pd.prefix)) {
+                                tracing::warn!(%e,%wan,"IPv6 route lost");
+                                withdraw(pd, &mut route);
+                                o.pd = None;
+                            } else {
+                                advertise(pd.aged(age));
+                            }
                             next_ra = now + Duration::from_secs(15)
                         }
                     }
@@ -595,6 +954,9 @@ impl Ipv6Service {
                     let Ok((n, src)) = dhcp.recv_from(&mut buf) else {
                         continue;
                     };
+                    if !device.owned().unwrap_or(false) {
+                        break;
+                    }
                     if kind == 0 || src.port() != 547 || n == buf.len() {
                         continue;
                     }
@@ -623,21 +985,41 @@ impl Ipv6Service {
                         if let Some(v) = old
                             && slot.is_none_or(|new| new.prefix != v.prefix)
                         {
-                            withdraw(v);
+                            withdraw(v, &mut route);
                         }
                         if let Some(v) = *slot
                             && v.prefix_len != 128
                             && old.is_none_or(|p| p.prefix != v.prefix)
-                            && let Err(e) = crate::ownct::install_v6(&wan, v.prefix)
+                            && let Some(prefixes) = &prefixes
+                            && !prefixes.lock().unwrap().insert(v.prefix)
+                        {
+                            tracing::warn!(%wan,"duplicate LAN prefix on another uplink");
+                            *slot = None;
+                        }
+                        if let Some(v) = *slot
+                            && v.prefix_len != 128
+                            && old.is_none_or(|p| p.prefix != v.prefix)
+                            && let Err(e) = (if multi {
+                                route.sync(&wan, Some(v.prefix))
+                            } else {
+                                Ok(())
+                            })
+                            .and_then(|()| crate::ownct::install_v6(&wan, v.prefix))
                         {
                             tracing::error!(%e,"IPv6 policy install failed");
+                            if let Some(prefixes) = &prefixes {
+                                prefixes.lock().unwrap().remove(&v.prefix);
+                            }
+                            if route.sync(&wan, None).is_err() {
+                                state.cleanup_failed.store(true, Ordering::Release);
+                            }
                             *slot = None;
                         }
                         if let Some(v) = *slot
                             && let Err(e) = v.address(dev, true)
                         {
                             tracing::warn!(%e,%dev,"IPv6 lease install failed");
-                            withdraw(v);
+                            withdraw(v, &mut route);
                             *slot = None;
                         }
                     }
@@ -650,7 +1032,7 @@ impl Ipv6Service {
                 }
                 if let Some(old) = leased {
                     for v in old.pd.into_iter().chain(old.na) {
-                        withdraw(v)
+                        withdraw(v, &mut route)
                     }
                 }
             })?;
@@ -663,8 +1045,151 @@ impl Ipv6Service {
     }
 }
 #[cfg(test)]
+pub(crate) fn isolated(name: &str) -> bool {
+    if std::env::var_os("LOIMI_CHILD_NETNS").is_none() {
+        assert!(
+            Command::new("unshare")
+                .arg("-Urn")
+                .arg(std::env::current_exe().unwrap())
+                .args(["--ignored", name])
+                .env("LOIMI_CHILD_NETNS", "1")
+                .status()
+                .unwrap()
+                .success()
+        );
+        return false;
+    }
+    // SAFETY: create a new network namespace for this thread even if the marker was inherited.
+    assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+    true
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires unshare -Urn and iproute2"]
+    fn isolated_pd_routes() {
+        if !isolated("isolated_pd_routes") {
+            return;
+        }
+        let mut paths = [SourceRoute::default(), SourceRoute::default()];
+        let mut sockets = Vec::new();
+        for (i, path) in paths.iter_mut().enumerate() {
+            let dev = format!("wan{i}");
+            for args in [
+                format!("link add {dev} type dummy"),
+                format!("link set {dev} up"),
+                format!("-6 route append default via fe80::1 dev {dev} proto ra"),
+            ] {
+                assert!(
+                    Command::new("ip")
+                        .args(args.split_whitespace())
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+            sockets.push(dhcp_socket(&dev).unwrap());
+            path.sync(&dev, Some(format!("2001:db8:{i}::").parse().unwrap()))
+                .unwrap();
+        }
+        let mut weighted = WeightedDefault::default();
+        weighted.sync(&[("wan0", 1), ("wan1", 256)]).unwrap();
+        assert!(
+            defaults()
+                .unwrap()
+                .iter()
+                .any(|r| r["nexthops"][1]["weight"] == 256)
+        );
+        for args in ["link add lan0 type dummy", "link set lan0 up"] {
+            assert!(
+                Command::new("ip")
+                    .args(args.split_whitespace())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        for i in 0..2 {
+            let out = Command::new("ip")
+                .args([
+                    "-6",
+                    "-j",
+                    "route",
+                    "get",
+                    "2001:db8:ff::1",
+                    "from",
+                    &format!("2001:db8:{i}::3"),
+                    "iif",
+                    "lan0",
+                ])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            let routes: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(routes[0]["dev"], format!("wan{i}"));
+        }
+        weighted.sync(&[("wan1", 256)]).unwrap();
+        assert!(
+            defaults()
+                .unwrap()
+                .iter()
+                .any(|r| r["metric"] == 42 && r["dev"] == "wan1")
+        );
+        weighted.sync(&[]).unwrap();
+        paths[0]
+            .sync("wan0", Some("2001:db8:2::".parse().unwrap()))
+            .unwrap();
+        paths[1].sync("wan1", None).unwrap();
+        let routes = defaults().unwrap();
+        let active: Vec<_> = routes.iter().filter(|r| r.get("from").is_some()).collect();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0]["from"], "2001:db8:2::/64");
+        assert_eq!(active[0]["dev"], "wan0");
+        paths[0].sync("wan0", None).unwrap();
+        assert!(defaults().unwrap().iter().all(|r| r["protocol"] == "ra"));
+        let mut settings = Settings::default();
+        let path = "/proc/sys/net/ipv6/conf/wan0/accept_ra";
+        let value = if fs::read_to_string(path).unwrap().trim() == "2" {
+            "0"
+        } else {
+            "2"
+        };
+        settings.set("wan0", "accept_ra", value).unwrap();
+        weighted.sync(&[("wan0", 1)]).unwrap();
+        for args in ["link del wan0", "link add wan0 type dummy"] {
+            assert!(
+                Command::new("ip")
+                    .args(args.split_whitespace())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        for args in [
+            "link set wan0 up",
+            "-6 route add default via fe80::1 dev wan0 proto 196 metric 42",
+        ] {
+            assert!(
+                Command::new("ip")
+                    .args(args.split_whitespace())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        weighted.sync(&[]).unwrap();
+        assert!(
+            defaults()
+                .unwrap()
+                .iter()
+                .any(|r| r["metric"] == 42 && r["dev"] == "wan0")
+        );
+        fs::write(path, value).unwrap();
+        settings.restore().unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap().trim(), value);
+    }
     fn reply() -> Vec<u8> {
         let mut b = vec![2, 1, 2, 3];
         put(&mut b, 1, b"test");

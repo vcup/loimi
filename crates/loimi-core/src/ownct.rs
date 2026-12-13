@@ -1,9 +1,12 @@
 //! WAN clsact ownership: reserve priority 42420 (IPv4), 42421 (IPv6) / handle 0x10ad in each direction.
 //! Both filters retain the same maps after the loader closes the ELF.
+mod journal;
+use journal::{Program, Record, Slot};
 use std::{
     ffi::{CString, c_char, c_void},
     io,
     net::Ipv4Addr,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     ptr,
 };
 type Ptr = *mut c_void;
@@ -103,51 +106,112 @@ fn tc_padding_is_initialized() {
     assert_eq!(std::mem::offset_of!(Hook, reserved) + 4, size_of::<Hook>());
 }
 type Filter = unsafe extern "C" fn(*const Hook, *mut Options) -> i32;
-// Only this process’s successful attaches convey ownership. A fresh daemon
-// must not adopt a filter left behind by an earlier process.
-type Owners = std::collections::BTreeMap<(i32, bool, u32), u32>;
+type Owners = std::collections::BTreeMap<(String, i32, bool), Slot>;
 static OWNERS: std::sync::Mutex<Owners> = std::sync::Mutex::new(Owners::new());
 fn owners() -> io::Result<std::sync::MutexGuard<'static, Owners>> {
     OWNERS
         .lock()
         .map_err(|_| io::Error::other("tc ownership unavailable"))
 }
-fn owned(owners: &mut Owners, key: (i32, bool, u32), id: Option<u32>) -> io::Result<bool> {
-    if id.is_some() && owners.get(&key).copied() == id {
-        return Ok(true);
-    }
-    owners.remove(&key);
-    if let Some(id) = id {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!(
-                "foreign tc program {id} at ifindex {}, priority {}, point {}",
-                key.0,
-                Options::new(key.1).priority,
-                key.2
-            ),
-        ));
-    }
-    Ok(false)
+fn reap_removed_interfaces(registry: &mut Owners, scope: &str) {
+    registry.retain(|(owner_scope, index, _), slot| {
+        if owner_scope != scope {
+            return true;
+        }
+        let mut name = [0 as c_char; libc::IF_NAMESIZE];
+        let found = unsafe { libc::if_indextoname(*index as u32, name.as_mut_ptr()) };
+        if found.is_null()
+            && matches!(
+                io::Error::last_os_error().raw_os_error(),
+                Some(libc::ENODEV | libc::ENXIO)
+            )
+        {
+            // TC filters disappeared with the link. Drop its live lock too,
+            // so repeated PPP creation/removal cannot leak descriptors.
+            return slot.clear().is_err();
+        }
+        true
+    });
 }
-fn present(owners: &mut Owners, lib: &Library, h: &Hook, v6: bool) -> io::Result<bool> {
+// Stable prefix of Linux UAPI struct bpf_prog_info, through load_time.
+#[repr(C, align(8))]
+#[derive(Default)]
+struct ProgInfo {
+    kind: u32,
+    id: u32,
+    tag: [u8; 8],
+    jited_len: u32,
+    xlated_len: u32,
+    jited: u64,
+    xlated: u64,
+    loaded_ns: u64,
+}
+fn program_info(lib: &Library, fd: i32) -> io::Result<Program> {
+    let mut info = ProgInfo::default();
+    let mut len = size_of::<ProgInfo>() as u32;
+    check(unsafe {
+        symbol!(
+            lib,
+            "bpf_obj_get_info_by_fd",
+            unsafe extern "C" fn(i32, *mut ProgInfo, *mut u32) -> i32
+        )(fd, &mut info, &mut len)
+    })?;
+    if len != size_of::<ProgInfo>() as u32 || info.kind != 3 || info.id == 0 || info.loaded_ns == 0
+    {
+        return Err(io::Error::other("missing TC program identity"));
+    }
+    Ok(Program {
+        id: info.id,
+        tag: info.tag,
+        loaded_ns: info.loaded_ns,
+    })
+}
+fn present(lib: &Library, h: &Hook, v6: bool, record: &Record) -> io::Result<Option<Program>> {
     let mut opts = Options::new(v6);
     let rc = unsafe { symbol!(lib, "bpf_tc_query", Filter)(h, &mut opts) };
-    let id = if rc == -libc::ENOENT || rc == -libc::EINVAL {
-        None
-    } else {
-        check(rc)?;
-        Some(opts.id)
+    if rc == -libc::ENOENT || rc == -libc::EINVAL {
+        return Ok(None);
+    }
+    check(rc)?;
+    let foreign = || {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "foreign tc program {} at ifindex {}, priority {}, point {}",
+                opts.id, h.index, opts.priority, h.point
+            ),
+        )
     };
-    owned(owners, (h.index, v6, h.point), id)
+    let fd = unsafe {
+        symbol!(
+            lib,
+            "bpf_prog_get_fd_by_id",
+            unsafe extern "C" fn(u32) -> i32
+        )(opts.id)
+    };
+    if fd == -libc::ENOENT {
+        return Err(foreign());
+    }
+    check(fd)?;
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let program = program_info(lib, fd.as_raw_fd())?;
+    if program.id != opts.id || !record.contains(h.point, program) {
+        return Err(foreign());
+    }
+    Ok(Some(program))
 }
-fn check_pair(owners: &mut Owners, lib: &Library, h: &mut Hook, v6: bool) -> io::Result<bool> {
+fn check_pair(
+    lib: &Library,
+    h: &mut Hook,
+    v6: bool,
+    record: &Record,
+) -> io::Result<[Option<Program>; 2]> {
     h.point = 1;
-    let ingress = present(owners, lib, h, v6)?;
+    let ingress = present(lib, h, v6, record)?;
     h.point = 2;
-    let egress = present(owners, lib, h, v6);
+    let egress = present(lib, h, v6, record);
     h.point = 1;
-    Ok(egress? && ingress)
+    Ok([ingress, egress?])
 }
 pub fn installed(wan: &str) -> io::Result<bool> {
     pair_present(wan, false)
@@ -158,7 +222,16 @@ pub fn installed_v6(wan: &str) -> io::Result<bool> {
 fn pair_present(wan: &str, v6: bool) -> io::Result<bool> {
     let mut h = interface(wan)?;
     let lib = Library::open()?;
-    check_pair(&mut *owners()?, &lib, &mut h, v6)
+    let registry = owners()?;
+    let key = (Slot::scope()?, h.index, v6);
+    let mut read = |slot: &Slot| check_pair(&lib, &mut h, v6, &slot.read()?);
+    if let Some(slot) = registry.get(&key) {
+        return Ok(read(slot)?.iter().all(Option::is_some));
+    }
+    // Validate stale hooks, but don't report them active: installation must
+    // apply the requested settings, even after a crash before forwarding setup.
+    read(&Slot::lock(&key)?)?;
+    Ok(false)
 }
 pub fn remove(wan: &str) -> io::Result<()> {
     detach(wan, false)
@@ -167,28 +240,32 @@ pub fn remove_v6(wan: &str) -> io::Result<()> {
     detach(wan, true)
 }
 fn detach(wan: &str, v6: bool) -> io::Result<()> {
+    let scope = Slot::scope()?;
+    let mut registry = owners()?;
+    reap_removed_interfaces(&mut registry, &scope);
     let mut h = match interface(wan) {
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENODEV | libc::ENXIO)) => return Ok(()),
         r => r?,
     };
     let lib = Library::open()?;
-    let mut registry = owners()?;
+    let key = (scope, h.index, v6);
+    let Some(slot) = registry.get(&key) else {
+        return Ok(());
+    };
+    let record = slot.read()?;
     for point in [2, 1] {
         h.point = point;
-        let key = (h.index, v6, point);
-        if !registry.contains_key(&key) {
-            continue;
-        }
-        match present(&mut registry, &lib, &h, v6) {
+        match present(&lib, &h, v6, &record) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Ok(false) => continue,
+            Ok(None) => continue,
             Err(e) => return Err(e),
-            Ok(true) => {
+            Ok(Some(_)) => {
                 check(unsafe { symbol!(lib, "bpf_tc_detach", Filter)(&h, &mut Options::new(v6)) })?;
-                registry.remove(&key);
             }
         }
     }
+    slot.clear()?;
+    registry.remove(&key);
     Ok(())
 }
 fn settings(lan: Ipv4Addr, prefix: u8, public: Ipv4Addr, l2: u32) -> io::Result<[u32; 4]> {
@@ -276,7 +353,22 @@ fn attach_pair(wan: &str, mut config: [u32; 4], v6: bool) -> io::Result<()> {
                 check(create)?;
             }
             let mut registry = owners()?;
-            check_pair(&mut registry, &lib, &mut hook, v6)?;
+            let scope = Slot::scope()?;
+            reap_removed_interfaces(&mut registry, &scope);
+            let key = (scope, hook.index, v6);
+            let pending = if registry.contains_key(&key) {
+                None
+            } else {
+                Some(Slot::lock(&key)?)
+            };
+            let slot = pending.as_ref().unwrap_or_else(|| &registry[&key]);
+            let mut record = slot.read()?;
+            check_pair(&lib, &mut hook, v6, &record)?;
+            let slot = if let Some(pending) = pending {
+                registry.entry(key).or_insert(pending)
+            } else {
+                registry.get_mut(&key).unwrap()
+            };
             let attach = symbol!(lib, "bpf_tc_attach", Filter);
             for (point, name) in if v6 {
                 [(1, c"ownct6_in"), (2, c"ownct6_out")]
@@ -295,37 +387,27 @@ fn attach_pair(wan: &str, mut config: [u32; 4], v6: bool) -> io::Result<()> {
                 let mut opts = Options::new(v6);
                 opts.fd =
                     symbol!(lib, "bpf_program__fd", unsafe extern "C" fn(Ptr) -> i32)(program);
-                opts.flags = present(&mut registry, &lib, &hook, v6)? as u32;
-                check(attach(&hook, &mut opts))?;
-                if opts.id == 0 {
-                    return Err(io::Error::other("tc attach returned no program ID"));
+                let next = program_info(&lib, opts.fd)?;
+                let current = present(&lib, &hook, v6, &record)?;
+                record.stage(point, current, Some(next));
+                slot.write(&record)?;
+                // Recheck after publishing the stage; classic TC has no ID CAS.
+                if present(&lib, &hook, v6, &record)? != current {
+                    return Err(io::Error::other("TC filter changed before attach"));
                 }
-                registry.insert((hook.index, v6, point), opts.id);
+                opts.flags = u32::from(current.is_some());
+                check(attach(&hook, &mut opts))?;
+                if opts.id != next.id {
+                    return Err(io::Error::other("TC attach returned unexpected program ID"));
+                }
+                record.stage(point, Some(next), None);
+                slot.write(&record)?;
             }
             Ok(())
         })();
         close(obj);
         // Keep IPv6 ingress protection; IPv4 rollback must release forwarding first.
         result
-    }
-}
-#[test]
-fn tc_ownership_is_bound_to_program_interface_protocol_and_direction() {
-    for v6 in [false, true] {
-        let key = (7, v6, 1);
-        let mut registry = Owners::from([(key, 52)]);
-        for other in [(8, v6, 1), (7, !v6, 1), (7, v6, 2)] {
-            assert_eq!(
-                owned(&mut registry, other, Some(52)).unwrap_err().kind(),
-                io::ErrorKind::AlreadyExists
-            );
-        }
-        assert!(owned(&mut registry, key, Some(52)).unwrap());
-        assert!(owned(&mut registry, key, Some(53)).is_err());
-        assert!(registry.is_empty());
-        registry.insert(key, 54);
-        assert!(!owned(&mut registry, key, None).unwrap());
-        assert!(owned(&mut registry, key, Some(54)).is_err());
     }
 }
 #[test]

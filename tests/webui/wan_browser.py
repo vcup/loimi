@@ -130,7 +130,9 @@ def exercise(driver, url, restart, *, live=False):
 def main():
     parent = os.readlink("/proc/self/ns/net")
     if len(sys.argv) == 1:
-        os.execvp("unshare", ["unshare", "-rn", sys.executable, __file__, parent])
+        os.execvp("unshare", ["unshare", "-rnm", "sh", "-ec",
+                             'mount -t tmpfs -o mode=755 tmpfs /run; mount -t sysfs sysfs /sys; exec "$@"',
+                             "wan-test", sys.executable, "-B", __file__, parent])
     if parent == sys.argv[1] or socket.if_nameindex() != [(1, "lo")]:
         raise SystemExit("fresh network namespace required")
     for args in ("set lo up", "add wan0 type veth peer name upstream0", "set wan0 up",

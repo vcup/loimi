@@ -179,7 +179,7 @@ def main():
     if len(sys.argv) == 1:
         # Carrier checks must observe the guest devices, not the inherited sysfs.
         os.execvp("unshare", ["unshare", "-rnm", "sh", "-ec",
-                             'mount -t sysfs sysfs /sys; exec "$@"',
+                             'mount -t tmpfs -o mode=755 tmpfs /run; mount -t sysfs sysfs /sys; exec "$@"',
                              "wan-test", sys.executable, "-B", __file__, parent])
     if parent == sys.argv[1] or socket.if_nameindex() != [(1, "lo")]:
         raise SystemExit("fresh network namespace required")

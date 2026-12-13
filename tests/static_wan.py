@@ -11,7 +11,9 @@ def ip(*args):
 
 if "LOIMI_PARENT_NET" not in os.environ:
     os.environ["LOIMI_PARENT_NET"] = os.readlink("/proc/self/ns/net")
-    os.execvp("unshare", ["unshare", "-rn", "python3", __file__])
+    os.execvp("unshare", ["unshare", "-rnm", "sh", "-ec",
+                         'mount -t tmpfs -o mode=755 tmpfs /run; mount -t sysfs sysfs /sys; exec "$@"',
+                         "wan-test", "python3", __file__])
 if os.readlink("/proc/self/ns/net") == os.environ["LOIMI_PARENT_NET"] or len(json.loads(ip("-j", "link"))) != 1:
     raise SystemExit("fresh isolated network namespace required")
 ip("link", "set", "lo", "up")

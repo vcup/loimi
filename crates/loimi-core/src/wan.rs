@@ -2,7 +2,15 @@
 //! network writers: ip(8) cannot atomically compare ifindex and mutate by name.
 use crate::Error;
 use serde::Deserialize;
-use std::{net::Ipv4Addr, process::Command};
+use std::{
+    io,
+    net::Ipv4Addr,
+    os::{fd::AsRawFd, unix::process::CommandExt},
+    process::Command,
+};
+
+mod journal;
+use journal::{Claim, Journal};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WanPlan {
@@ -21,21 +29,69 @@ pub mod active;
 trait Ip {
     fn run(&mut self, args: &[&str]) -> Result<Vec<u8>, Error>;
 }
+trait StaticIp: Ip {
+    fn read_claim(&mut self) -> Result<Option<Claim>, Error>;
+    fn stage_claim(&mut self, plan: &WanPlan, index: u32) -> Result<Claim, Error>;
+    fn clear_claim(&mut self) -> Result<(), Error>;
+}
 struct Linux;
 impl Ip for Linux {
     fn run(&mut self, args: &[&str]) -> Result<Vec<u8>, Error> {
-        let output = Command::new("ip")
-            .args(args)
-            .output()
-            .map_err(|e| error(format!("cannot execute ip: {e}")))?;
-        if !output.status.success() {
-            return Err(error(format!(
-                "ip {} failed ({})",
-                args.join(" "),
-                output.status
-            )));
+        run_ip(args, None)
+    }
+}
+struct StaticLinux<'a>(&'a Journal);
+impl Ip for StaticLinux<'_> {
+    fn run(&mut self, args: &[&str]) -> Result<Vec<u8>, Error> {
+        if args.starts_with(&["-j", "-4", "route", "show"]) {
+            let numeric: Vec<_> = ["-N"].into_iter().chain(args.iter().copied()).collect();
+            return run_ip(&numeric, Some(self.0));
         }
-        Ok(output.stdout)
+        run_ip(args, Some(self.0))
+    }
+}
+fn run_ip(args: &[&str], journal: Option<&Journal>) -> Result<Vec<u8>, Error> {
+    let mut command = Command::new("ip");
+    command.args(args);
+    if let (Some(journal), ["-4", "address" | "route", "add" | "del", ..]) = (journal, args) {
+        // A SIGKILL may leave ip executing. Inherit the same flock on
+        // mutation so the next loader cannot read before its completion.
+        let fd = journal.lock.as_raw_fd();
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let output = command
+        .output()
+        .map_err(|e| error(format!("cannot execute ip: {e}")))?;
+    if !output.status.success() {
+        return Err(error(format!(
+            "ip {} failed ({})",
+            args.join(" "),
+            output.status
+        )));
+    }
+    Ok(output.stdout)
+}
+
+impl StaticIp for StaticLinux<'_> {
+    fn read_claim(&mut self) -> Result<Option<Claim>, Error> {
+        self.0.read()
+    }
+
+    fn stage_claim(&mut self, plan: &WanPlan, index: u32) -> Result<Claim, Error> {
+        let claim = Claim::new(plan, index, journal::metric()?);
+        self.0.stage(&claim)?;
+        Ok(claim)
+    }
+
+    fn clear_claim(&mut self) -> Result<(), Error> {
+        self.0.clear()
     }
 }
 
@@ -68,7 +124,7 @@ struct Route {
     nexthops: Option<serde_json::Value>,
 }
 
-// Use a nonzero metric so delete has an explicit priority selector.
+// Metric used by active multi-WAN routes managed outside WanSession::start.
 const METRIC: u32 = 4242;
 impl WanPlan {
     /// Inspect this network namespace only; no connectivity probe or writes.
@@ -206,7 +262,7 @@ impl WanPlan {
         ])?;
         Ok(())
     }
-    fn route_change(&self, ip: &mut impl Ip, op: &str) -> Result<(), Error> {
+    fn route_change(&self, ip: &mut impl Ip, op: &str, claim: &Claim) -> Result<(), Error> {
         ip.run(&[
             "-4",
             "route",
@@ -219,9 +275,9 @@ impl WanPlan {
             "table",
             "main",
             "proto",
-            "static",
+            journal::PROTOCOL,
             "metric",
-            &METRIC.to_string(),
+            &claim.metric.to_string(),
         ])?;
         Ok(())
     }
@@ -234,16 +290,36 @@ pub struct WanSession {
     plan: WanPlan,
     index: u32,
     added_address: bool,
-    added_route: bool,
+    added_route: Option<Claim>,
+    journal: Option<std::sync::Arc<Journal>>,
 }
 impl WanSession {
+    fn unmanaged(plan: WanPlan, index: u32) -> Self {
+        Self {
+            plan,
+            index,
+            added_address: false,
+            added_route: None,
+            journal: None,
+        }
+    }
     pub fn start(plan: &WanPlan) -> Result<Self, Error> {
-        Self::begin(plan, &mut Linux)
+        plan.validate()?;
+        let journal = std::sync::Arc::new(Journal::open()?);
+        let mut session = Self::begin(plan, &mut StaticLinux(&journal))?;
+        session.journal = Some(journal);
+        Ok(session)
     }
     /// Call periodically while active. Keep successful repairs tracked for stop
     /// even if a later step fails. Never replace conflicting configuration.
     pub fn reconcile(&mut self) -> Result<(), Error> {
-        let ip = &mut Linux;
+        let journal = self
+            .journal
+            .clone()
+            .ok_or_else(|| error("WAN session already stopped"))?;
+        self.reconcile_with(&mut StaticLinux(&journal))
+    }
+    fn reconcile_with(&mut self, ip: &mut impl StaticIp) -> Result<(), Error> {
         let link = self.checked_link(ip)?;
         if !link.flags.iter().any(|f| f == "UP") {
             return Err(error("WAN interface must be up"));
@@ -259,11 +335,14 @@ impl WanSession {
         }
         let addressed = self.plan.addressed(&link)?;
         let routes = self.plan.routes(ip)?;
-        self.added_route &= routes.iter().any(|r| {
-            self.plan.matches(r)
-                && r.protocol.as_deref() == Some("static")
-                && r.metric == Some(METRIC)
-        });
+        if let Some(claim) = &self.added_route
+            && !routes
+                .iter()
+                .any(|r| claim.matches(&self.plan, self.index, r))
+        {
+            ip.clear_claim()?;
+            self.added_route = None;
+        }
         match routes.as_slice() {
             [r] if self.plan.matches(r) && addressed => Ok(()),
             [] => self.apply(ip, addressed),
@@ -272,21 +351,38 @@ impl WanSession {
         }
     }
     pub fn stop(&mut self) -> Result<(), Error> {
-        self.undo(&mut Linux)
+        if let Some(journal) = self.journal.clone() {
+            self.undo(&mut StaticLinux(&journal))?;
+            self.journal = None;
+            return Ok(());
+        }
+        self.undo_address(&mut Linux)
     }
-    fn begin(plan: &WanPlan, ip: &mut impl Ip) -> Result<Self, Error> {
+    fn begin(plan: &WanPlan, ip: &mut impl StaticIp) -> Result<Self, Error> {
         plan.validate()?;
         let link = plan.link(ip)?;
         if !link.flags.iter().any(|f| f == "UP") {
             return Err(error("WAN interface must be up"));
         }
         let addressed = plan.addressed(&link)?;
-        plan.default_present(ip)?;
+        let routes = plan.routes(ip)?;
+        if !matches!(routes.as_slice(), [] | [_])
+            || routes.first().is_some_and(|route| !plan.matches(route))
+        {
+            return Err(error("conflicting main IPv4 default route"));
+        }
+        let added_route = ip
+            .read_claim()?
+            .filter(|claim| routes.iter().any(|r| claim.matches(plan, link.ifindex, r)));
+        if added_route.is_none() {
+            ip.clear_claim()?;
+        }
         let mut session = Self {
             plan: plan.clone(),
             index: link.ifindex,
             added_address: false,
-            added_route: false,
+            added_route,
+            journal: None,
         };
         if let Err(e) = session.apply(ip, addressed) {
             if let Err(rollback) = session.undo(ip) {
@@ -303,7 +399,7 @@ impl WanSession {
         }
         Ok(link)
     }
-    fn apply(&mut self, ip: &mut impl Ip, addressed: bool) -> Result<(), Error> {
+    fn apply(&mut self, ip: &mut impl StaticIp, addressed: bool) -> Result<(), Error> {
         let p = &self.plan;
         if !addressed {
             self.checked_link(ip)?;
@@ -315,28 +411,35 @@ impl WanSession {
         }
         if !p.default_present(ip)? {
             self.checked_link(ip)?;
-            p.route_change(ip, "add")?;
-            self.added_route = true;
+            let claim = ip.stage_claim(p, self.index)?;
+            if let Err(e) = p.route_change(ip, "add", &claim) {
+                ip.clear_claim()?;
+                return Err(e);
+            }
+            self.added_route = Some(claim);
         }
         let routes = p.routes(ip)?;
-        let valid = matches!(routes.as_slice(), [r] if p.matches(r) && (!self.added_route || (r.protocol.as_deref()==Some("static") && r.metric==Some(METRIC))));
+        let valid = matches!(routes.as_slice(), [r] if p.matches(r) && self.added_route.as_ref().is_none_or(|claim| claim.matches(p, self.index, r)));
         if !valid || !p.addressed(&self.checked_link(ip)?)? {
             return Err(error("WAN readback mismatch"));
         }
         Ok(())
     }
-    fn undo(&mut self, ip: &mut impl Ip) -> Result<(), Error> {
+    fn undo(&mut self, ip: &mut impl StaticIp) -> Result<(), Error> {
         let p = &self.plan;
-        if self.added_route {
+        if let Some(claim) = &self.added_route {
             let routes = p.routes(ip)?;
             self.checked_link(ip)?;
-            if routes.iter().any(|r| {
-                p.matches(r) && r.protocol.as_deref() == Some("static") && r.metric == Some(METRIC)
-            }) {
-                p.route_change(ip, "del")?;
+            if routes.iter().any(|r| claim.matches(p, self.index, r)) {
+                p.route_change(ip, "del", claim)?;
             }
-            self.added_route = false;
+            ip.clear_claim()?;
+            self.added_route = None;
         }
+        self.undo_address(ip)
+    }
+    fn undo_address(&mut self, ip: &mut impl Ip) -> Result<(), Error> {
+        let p = &self.plan;
         if self.added_address {
             // Removing a primary IPv4 can also drop secondary addresses. Refuse drift.
             if p.addressed(&self.checked_link(ip)?)? {
@@ -377,9 +480,27 @@ mod tests {
         index: u32,
         address: bool,
         route: bool,
+        tagged_metric: Option<u32>,
+        claim: Option<Claim>,
+        next_metric: u32,
         conflict: bool,
         fail: bool,
         writes: Vec<String>,
+    }
+    impl StaticIp for Fake {
+        fn read_claim(&mut self) -> Result<Option<Claim>, Error> {
+            Ok(self.claim.clone())
+        }
+        fn stage_claim(&mut self, plan: &WanPlan, index: u32) -> Result<Claim, Error> {
+            self.next_metric += 1;
+            let claim = Claim::new(plan, index, (1 << 31) | self.next_metric);
+            self.claim = Some(claim.clone());
+            Ok(claim)
+        }
+        fn clear_claim(&mut self) -> Result<(), Error> {
+            self.claim = None;
+            Ok(())
+        }
     }
     impl Ip for Fake {
         fn run(&mut self, args: &[&str]) -> Result<Vec<u8>, Error> {
@@ -400,7 +521,9 @@ mod tests {
                     if self.conflict {
                         json!([{"dst":"default","dev":"other"}])
                     } else if self.route {
-                        json!([{"dst":"default","dev":"wan0","gateway":"192.0.2.1","protocol":"static","metric":4242}])
+                        json!([{"dst":"default","dev":"wan0","gateway":"192.0.2.1",
+                            "protocol":if self.tagged_metric.is_some() { journal::PROTOCOL } else { "4" },
+                            "metric":self.tagged_metric.unwrap_or(4242)}])
                     } else {
                         json!([])
                     }
@@ -410,7 +533,16 @@ mod tests {
                     match *kind {
                         "address" => self.address = *op == "add",
                         "route" if self.fail => return Err(error("route failed")),
-                        "route" => self.route = *op == "add",
+                        "route" => {
+                            assert_eq!(args[11], journal::PROTOCOL);
+                            let metric = args[13].parse().unwrap();
+                            self.route = *op == "add";
+                            if self.route {
+                                assert!(self.tagged_metric.replace(metric).is_none());
+                            } else {
+                                assert_eq!(self.tagged_metric.take(), Some(metric));
+                            }
+                        }
                         _ => panic!(),
                     };
                     json!(null)
@@ -449,6 +581,51 @@ mod tests {
         };
         assert!(WanSession::begin(&plan(), &mut ip).is_err());
         assert!(ip.writes.is_empty());
+    }
+    #[test]
+    fn restarted_session_cleans_its_default() {
+        let mut ip = Fake::default();
+        drop(WanSession::begin(&plan(), &mut ip).unwrap());
+        assert!(ip.route);
+        WanSession::begin(&plan(), &mut ip)
+            .unwrap()
+            .undo(&mut ip)
+            .unwrap();
+        assert!(!ip.route);
+        assert!(ip.claim.is_none());
+    }
+    #[test]
+    fn restarted_session_preserves_external_replacement() {
+        for replacement in [None, Some((1 << 31) + 42)] {
+            let mut ip = Fake::default();
+            drop(WanSession::begin(&plan(), &mut ip).unwrap());
+            ip.tagged_metric = replacement;
+            let written = ip.writes.clone();
+            WanSession::begin(&plan(), &mut ip)
+                .unwrap()
+                .undo(&mut ip)
+                .unwrap();
+            assert!(ip.route);
+            assert_eq!(ip.tagged_metric, replacement);
+            assert_eq!(ip.writes, written);
+            assert!(ip.claim.is_none());
+        }
+    }
+    #[test]
+    fn reconcile_rekeys_missing_route_and_releases_after_restart() {
+        let mut ip = Fake::default();
+        let mut session = WanSession::begin(&plan(), &mut ip).unwrap();
+        let first = ip.tagged_metric.take();
+        ip.route = false;
+        session.reconcile_with(&mut ip).unwrap();
+        assert!(ip.route);
+        assert_ne!(ip.tagged_metric, first);
+        drop(session);
+        WanSession::begin(&plan(), &mut ip)
+            .unwrap()
+            .undo(&mut ip)
+            .unwrap();
+        assert!(!ip.route);
     }
     #[test]
     fn route_failure_unwinds_new_address() {

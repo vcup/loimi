@@ -141,7 +141,8 @@ pub(super) async fn supervise(
                     _ = sleep(Duration::from_millis(500)) => {}
                 }
                 if !eligible(active) {
-                    failed = true;
+                    // Carrier already excludes this link. Do not penalize it for
+                    // another minute once the physical connection returns.
                     break;
                 }
                 if rx.borrow().is_some() {

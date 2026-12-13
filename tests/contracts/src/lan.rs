@@ -528,15 +528,37 @@ pub fn check() -> Result<Value, String> {
             .filter(|&e| exercises(m, e))
             .collect();
         let mut missing: HashSet<_> = seam.iter().map(|e| e.name()).collect();
+        let mut quick = None;
+        let mut quick_pairs = 0;
+        let mut quick_mismatches = 0;
+        'quick: for (s, trace) in &states {
+            for &e in &seam {
+                quick_pairs += 1;
+                missing.remove(e.name());
+                let expected = oracle(*s, e);
+                let actual = step(*s, e, m);
+                let failures = violations(*s, e, actual);
+                let first = if actual != expected {
+                    quick_mismatches += 1;
+                    Some("model_matches_independent_oracle")
+                } else {
+                    failures.into_iter().next()
+                };
+                if let Some(rule) = first {
+                    quick.get_or_insert_with(|| lease_witness(rule, trace, e, expected, actual));
+                }
+                if quick.is_some() && missing.is_empty() {
+                    break 'quick;
+                }
+            }
+        }
         let mut checked = 0;
         let mut mismatches = 0;
         let mut witnesses = vec![];
         let mut event_checks = BTreeMap::new();
-        let mut early = None;
         for (s, trace) in &states {
             for &e in &seam {
                 checked += 1;
-                missing.remove(e.name());
                 *event_checks.entry(e.name()).or_insert(0) += 1;
                 let expected = oracle(*s, e);
                 let actual = step(*s, e, m);
@@ -546,24 +568,37 @@ pub fn check() -> Result<Value, String> {
                     failures.insert(0, "model_matches_independent_oracle");
                 }
                 for rule in failures.into_iter().take(40 - witnesses.len()) {
-                    witnesses.push(json!({"invariant":rule,"event":e.value(),"trace":trace.iter().copied().map(Event::value).collect::<Vec<_>>(),"expected":value(expected),"actual":value(actual)}));
-                }
-                if !witnesses.is_empty() && missing.is_empty() {
-                    early.get_or_insert((checked, mismatches > 0));
+                    witnesses.push(lease_witness(rule, trace, e, expected, actual));
                 }
             }
         }
         assert_eq!(checked, states.len() * seam.len());
-        assert_eq!(early.map(|(_, killed)| killed), Some(mismatches > 0), "{m}");
-        if !missing.is_empty() || witnesses.is_empty() {
+        crate::same_mutant_verdict(
+            m,
+            quick_mismatches,
+            quick.as_slice(),
+            mismatches,
+            &witnesses,
+        );
+        if !missing.is_empty() || mismatches == 0 {
             return Err(format!("lease mutant survived or incomplete: {m}"));
         }
-        mutants.push(json!({"mutant":m,"status":"passed","pairs":checked,"early_pairs":early.unwrap().0,"mismatches":mismatches,"counterexamples":witnesses,"event_checks":event_checks}));
+        mutants.push(json!({"mutant":m,"status":"passed","pairs":checked,"early_pairs":quick_pairs,"mismatches":mismatches,"counterexamples":witnesses,"event_checks":event_checks}));
     }
     Ok(
         json!({"model":"lease_book","status":"passed","coverage":{"declared_state_event_pairs":states.len()*events.len(),"counterexamples_retained":0,"matrix":{"walked":true,"reason":"every reachable pair visited"},"max_depth":7,"state_event_pairs":pairs,"reachable_states":states.len(),"event_payloads":events.len(),"event_checks":counts,"differential":{"enabled":true,"pairs":pairs,"mismatches":0,"mutants":[]}},"invariants":RULES.into_iter().chain(["differential_disabled"]).map(|r|(r,true)).collect::<BTreeMap<_,_>>(),"counterexamples":[],"mutants":mutants}),
     )
 }
+fn lease_witness(
+    rule: &str,
+    trace: &[Event],
+    event: Event,
+    expected: State,
+    actual: State,
+) -> Value {
+    json!({"invariant":rule,"event":event.value(),"trace":trace.iter().copied().map(Event::value).collect::<Vec<_>>(),"expected":value(expected),"actual":value(actual)})
+}
+
 #[test]
 fn lan_lease_reference() {
     let r = check().unwrap();

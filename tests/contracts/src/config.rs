@@ -300,7 +300,8 @@ struct Matrix {
     invariants: BTreeMap<Label, bool>,
     examples: Vec<Value>,
 }
-fn walk(nodes: &[Node], events: &[Event], mutant: Option<Mutant>) -> Matrix {
+fn walk(nodes: &[Node], events: &[Event], mutant: Option<Mutant>, early_stop: bool) -> Matrix {
+    let kinds: std::collections::BTreeSet<_> = events.iter().map(|event| event.kind()).collect();
     let mut report = Matrix::default();
     for (state, trace) in nodes {
         for &event in events {
@@ -323,6 +324,9 @@ fn walk(nodes: &[Node], events: &[Event], mutant: Option<Mutant>) -> Matrix {
                     retain(name);
                 }
             }
+            if early_stop && !report.examples.is_empty() && report.counts.len() == kinds.len() {
+                return report;
+            }
         }
     }
     report.invariants.insert(
@@ -335,7 +339,7 @@ fn walk(nodes: &[Node], events: &[Event], mutant: Option<Mutant>) -> Matrix {
 pub fn check() -> Result<Value, String> {
     let events = events();
     let nodes = reachable(&events);
-    let base = walk(&nodes, &events, None);
+    let base = walk(&nodes, &events, None, false);
     let declared = nodes.len() * events.len();
     let walked = base.pairs == declared && declared > 0;
     let mut passed = walked && base.examples.is_empty();
@@ -346,7 +350,16 @@ pub fn check() -> Result<Value, String> {
             .copied()
             .filter(|&e| mutant.exercises(e))
             .collect();
-        let run = walk(&nodes, &triggers, Some(mutant));
+        let quick = walk(&nodes, &triggers, Some(mutant), true);
+        let run = walk(&nodes, &triggers, Some(mutant), false);
+        assert!(quick.counts.keys().eq(run.counts.keys()), "{name}");
+        crate::same_mutant_verdict(
+            name,
+            quick.mismatches,
+            &quick.examples,
+            run.mismatches,
+            &run.examples,
+        );
         let kinds: std::collections::BTreeSet<_> = triggers.iter().map(|e| e.kind()).collect();
         let exercised = !kinds.is_empty() && kinds.iter().all(|k| run.counts.contains_key(k));
         let killed = run.mismatches > 0 && exercised && run.pairs == nodes.len() * triggers.len();

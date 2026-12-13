@@ -430,7 +430,7 @@ fn reachable(events: &[Event]) -> Vec<(State, Vec<Event>)> {
     states
 }
 
-fn walk(states: &[(State, Vec<Event>)], events: &[Event], fault: Fault) -> Value {
+fn walk(states: &[(State, Vec<Event>)], events: &[Event], fault: Fault, early_stop: bool) -> Value {
     let inputs: Vec<_> = events
         .iter()
         .copied()
@@ -442,7 +442,7 @@ fn walk(states: &[(State, Vec<Event>)], events: &[Event], fault: Fault) -> Value
     let mut examples = Vec::new();
     let mut mismatches = 0;
     let mut pairs = 0;
-    for (s, trace) in states {
+    'states: for (s, trace) in states {
         for &e in &inputs {
             pairs += 1;
             *counts.entry(e.kind()).or_default() += 1;
@@ -459,6 +459,9 @@ fn walk(states: &[(State, Vec<Event>)], events: &[Event], fault: Fault) -> Value
                 fail("model_matches_independent_oracle");
             }
             invariants(*s, e, actual, fail);
+            if early_stop && !examples.is_empty() && counts.len() == kinds.len() {
+                break 'states;
+            }
         }
     }
     let declared = states.len() * inputs.len();
@@ -467,7 +470,7 @@ fn walk(states: &[(State, Vec<Event>)], events: &[Event], fault: Fault) -> Value
     if fault != Normal {
         examples.truncate(2);
         return json!({
-        "model":"forwarding_owner","status":if walked&&exercised&&mismatches>0{"passed"}else{"failed"},
+        "model":"forwarding_owner","status":if (early_stop||walked)&&exercised&&mismatches>0{"passed"}else{"failed"},
         "mismatches":mismatches,"pairs":pairs,"declared_pairs":declared,"reachable_states":states.len(),
         "event_payloads":inputs.len(),"event_checks":counts,"seam_kinds":kinds,"seam_kinds_exercised":exercised,"counterexamples":examples
         });
@@ -488,10 +491,17 @@ fn walk(states: &[(State, Vec<Event>)], events: &[Event], fault: Fault) -> Value
 pub fn check() -> Result<Value, String> {
     let events = events();
     let states = reachable(&events);
-    let mut report = walk(&states, &events, Normal);
+    let mut report = walk(&states, &events, Normal, false);
     let mut mutants = Vec::new();
     for (fault, name) in MUTANTS {
-        let model = walk(&states, &events, fault);
+        let quick = walk(&states, &events, fault, true);
+        let model = walk(&states, &events, fault, false);
+        assert_eq!(quick["seam_kinds_exercised"], true, "{name}");
+        assert_eq!(quick["status"], model["status"], "{name}: verdict");
+        assert_eq!(
+            quick["counterexamples"][0], model["counterexamples"][0],
+            "{name}: first counterexample"
+        );
         if model["status"] != "passed" {
             report["status"] = json!("failed");
         }

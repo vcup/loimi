@@ -460,7 +460,13 @@ struct Walk {
     violated: HashSet<Word>,
     examples: Vec<Value>,
 }
-fn walk(states: &[(State, Vec<Event>)], events: &[Event], fault: Option<Fault>) -> Walk {
+fn walk(
+    states: &[(State, Vec<Event>)],
+    events: &[Event],
+    fault: Option<Fault>,
+    early_stop: bool,
+) -> Walk {
+    let kinds: HashSet<_> = events.iter().map(|event| event.kind()).collect();
     let mut w = Walk::default();
     for (s, trace) in states {
         for &event in events {
@@ -479,6 +485,9 @@ fn walk(states: &[(State, Vec<Event>)], events: &[Event], fault: Option<Fault>) 
                 record("model_matches_independent_oracle");
             }
             invariants(*s, event, actual, record);
+            if early_stop && !w.examples.is_empty() && w.counts.len() == kinds.len() {
+                return w;
+            }
         }
     }
     w
@@ -487,7 +496,7 @@ fn walk(states: &[(State, Vec<Event>)], events: &[Event], fault: Option<Fault>) 
 pub fn check() -> Result<Value, String> {
     let states = reachable();
     let n = states.len();
-    let base = walk(&states, &EVENTS, None);
+    let base = walk(&states, &EVENTS, None, false);
     let invariants: BTreeMap<_, _> = RULES
         .into_iter()
         .chain(["differential_disabled"])
@@ -502,7 +511,16 @@ pub fn check() -> Result<Value, String> {
             "discover"
         };
         let events: Vec<_> = EVENTS.into_iter().filter(|e| e.kind() == kind).collect();
-        let mut run = walk(&states, &events, Some(fault));
+        let quick = walk(&states, &events, Some(fault), true);
+        let mut run = walk(&states, &events, Some(fault), false);
+        assert!(quick.counts.contains_key(kind), "{name}");
+        crate::same_mutant_verdict(
+            name,
+            quick.mismatches,
+            &quick.examples,
+            run.mismatches,
+            &run.examples,
+        );
         let exercised = run.counts.contains_key(kind);
         let killed = run.mismatches > 0 && exercised && run.pairs == n * events.len();
         passed &= killed;

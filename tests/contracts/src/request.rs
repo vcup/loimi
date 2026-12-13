@@ -1055,19 +1055,32 @@ fn mutant(nodes: &[Node], events: &[Frame], m: Mutation, name: Text) -> Value {
         .filter(|&f| exercises(m, f))
         .collect();
     let kinds: BTreeSet<_> = seam.iter().map(|f| f.kind).collect();
-    let mut result = Matrix::default();
-    // Stop only once a witness exists and all event kinds for this mutation ran.
-    let mut early = None;
-    for node in nodes {
-        for &f in &seam {
-            result.visit(node, f, m);
-            if !result.errors.is_empty() && result.counts.len() == kinds.len() {
-                early.get_or_insert(result.mismatches > 0);
+    let walk = |early_stop| {
+        let mut result = Matrix::default();
+        for node in nodes {
+            for &f in &seam {
+                result.visit(node, f, m);
+                if early_stop && !result.errors.is_empty() && result.counts.len() == kinds.len() {
+                    return result;
+                }
             }
         }
-    }
+        result
+    };
+    let quick = walk(true);
+    let mut result = walk(false);
     assert_eq!(result.pairs, nodes.len() * seam.len());
-    assert_eq!(early, Some(result.mismatches > 0));
+    assert_eq!(
+        quick.counts.keys().collect::<BTreeSet<_>>(),
+        result.counts.keys().collect()
+    );
+    crate::same_mutant_verdict(
+        name,
+        quick.mismatches,
+        &quick.errors,
+        result.mismatches,
+        &result.errors,
+    );
     result.errors.truncate(2);
     json!({
         "mutant": name,

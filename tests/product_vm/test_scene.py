@@ -1172,57 +1172,29 @@ class LeaseRestartStateTests(unittest.TestCase):
     """m1: the restart check must observe 已停用 before it observes 运行中."""
 
     def setUp(self):
-        self.source = (HARNESS / "roles" / "client_checks.py").read_text(
-            encoding="utf-8")
+        import os
+        self.source = (HARNESS / "roles/client_checks.py").read_text()
+        with mock.patch.dict(os.environ, ClientCheckContractTests.ENVIRONMENT):
+            self.checks = load_module("restart_client", HARNESS / "roles/client_checks.py")
+        self.stopped = {"state": "已停用", "reason": "lan_disabled", "nat": {"owned": False}}
 
     def test_restart_requires_a_stopped_observation_before_the_restart_start(self):
-        # Without it, a restart that never happened (the old process kept
-        # serving) satisfies "same lease, restored>=1" trivially: nothing was
-        # reloaded, so nothing could disagree.
-        self.assertIn('restart_word == "已停用" and restart_reason == "lan_disabled"',
-                      self.source)
-        self.assertIn('restart_word == "需恢复" and restart_reason.startswith("nat_residual:")',
-                      self.source)
+        self.assertTrue(self.checks.restart_clean(self.stopped, "clean"))
+        self.assertFalse(self.checks.restart_clean(dict(self.stopped, state="运行中"), "clean"))
         self.assertIn("pre-start-state=", self.source)
 
-    def test_restart_accepts_the_residual_nat_word_core_reports(self):
-        """Regression for the v030-release6 defect in this check itself.
+    def test_restart_rejects_residual_hooks_even_if_status_claims_clean(self):
+        for filters in ("dirty", "", "unknown"):
+            self.assertFalse(self.checks.restart_clean(self.stopped, filters))
+        for nat in ({}, {"owned": True}):
+            self.assertFalse(self.checks.restart_clean(dict(self.stopped, nat=nat), "clean"))
 
-        The assertion required exactly `已停用`/`lan_disabled` after the restart.
-        Measured in v030-release6: `restart` is SIGTERM + respawn, graceful
-        shutdown does not call `lan stop`, and the owned `ip loimi` table plus
-        the durable forwarding baseline therefore survive. Core refuses to answer
-        `已停用` over a live masquerade rule (design §6.5), so the fresh process
-        reports `需恢复` with a `nat_residual:` reason — an honest word the check
-        did not accept, failing a run whose restart evidence was otherwise exact
-        (`book_opened=false`, `capacity=10`, `free=0`, counters zeroed).
-        """
-        self.assertIn('startswith("nat_residual:")', self.source)
-
-    def test_restart_rejects_a_recovery_word_that_names_this_slices_own_failure(self):
-        """The residual branch must not swallow every `需恢复` word.
-
-        `需恢复` also covers failures of *this* slice (`nat_unreadable`,
-        `nat_drift`, `stop_incomplete`, `lan_starting`, `bind_failed_*`). If the
-        check accepted any `需恢复`, a real start/stop failure would be counted as
-        restart evidence. Pinning the whole-word form is what separates them.
-        """
-        self.assertNotIn('restart_word == "需恢复" and True', self.source)
-        self.assertIn('restart_reason.startswith("nat_residual:")', self.source)
-        # The prefix must be checked, not the substring: `nat_unreadable: …` and
-        # `lan_starting` must not pass. `startswith` is the only form used, so
-        # assert the substring form is absent from the restart assertion.
-        self.assertNotIn('"nat_residual:" in restart_reason', self.source)
+    def test_restart_rejects_recovery_including_residual_nat(self):
+        for reason in ("nat_residual: ownct", "nat_drift", "nat_unreadable", "stop_incomplete"):
+            state = dict(self.stopped, state="需恢复", reason=reason)
+            self.assertFalse(self.checks.restart_clean(state, "clean"))
 
     def test_restart_records_which_word_it_observed(self):
-        """A passing run must say which branch it proved, not just `True`.
-
-        The marker is a boolean, so without this observation line a green run
-        could not be told apart between "the kernel was clean" and "the
-        predecessor's table survived" — two different observable worlds the
-        check now accepts. Measured in v030-release6: the first passing run left
-        no record of which one it had seen.
-        """
         self.assertIn("LOIMI_LAN_RESTART_OBSERVATION=", self.source)
         # It must stay out of the marker namespace the orchestrator enforces: an
         # unexpected `LOIMI_PRODUCT_*` key aborts the whole run with a generic
@@ -1230,21 +1202,9 @@ class LeaseRestartStateTests(unittest.TestCase):
         self.assertNotIn("LOIMI_PRODUCT_LAN_RESTART_OBSERVATION", self.source)
         self.assertNotIn("LOIMI_PRODUCT_RESTART_OBSERVATION", self.source)
 
-    def test_restart_does_not_demand_kernel_nat_release_on_shutdown(self):
-        """Regression for the v030-release2 defect in this check itself.
-
-        The first version of this assertion also required `nat.owned is False`
-        after the restart. Measured in the real KVM round: `restart` is SIGTERM +
-        respawn, loimi's graceful shutdown does not call `lan stop`, and
-        `NatStatus` is read back from the kernel — so a correct fresh process
-        reports state=已停用 with the owned table still present. The clause was an
-        assertion about the kernel, not about the restart, and it failed a run
-        whose actual restart evidence was sound (restored=1, same address).
-        """
-        self.assertNotIn('(after_stop_like.get("nat") or {}).get("owned") is False',
-                         self.source)
-        # The service-owned facts the check may assert instead: the book is not
-        # open in the new process, and this process's own counters are zero.
+    def test_restart_checks_filters_and_closed_book_before_start(self):
+        self.assertIn('restart_clean(after_stop_like or {}, gateway_control("clean"))', self.source)
+        # The new process owns no book and starts with fresh counters.
         self.assertIn('after_stop_like.get("book_opened") is False', self.source)
         self.assertIn('after_leases.get("capacity") == LAN_POOL_CAPACITY', self.source)
         self.assertIn('after_leases.get("free") == 0', self.source)

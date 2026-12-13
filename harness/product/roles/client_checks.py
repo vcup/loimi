@@ -616,6 +616,11 @@ def source_validation_check() -> dict:
     }
 
 
+def restart_clean(status, filters):
+    return (status.get("state") == "已停用" and status.get("reason") == "lan_disabled"
+            and (status.get("nat") or {}).get("owned") is False and filters == "clean")
+
+
 def main() -> int:
     # 1. upstream HTTP fixture is reachable directly from the client (shared mgmt L2).
     status, body = http("GET", UPSTREAM, HTTP_PORT, "/hello", token=None)
@@ -932,10 +937,7 @@ def main() -> int:
     # could only pass if the pool size were also unreadable.
     # A graceful restart must release the old TC hooks and forwarding baseline.
     after_leases = (after_stop_like or {}).get("leases") or {}
-    restart_word = (after_stop_like or {}).get("state")
-    restart_reason = (after_stop_like or {}).get("reason") or ""
-    restart_word_ok = (restart_word == "已停用" and restart_reason == "lan_disabled"
-                       and ((after_stop_like or {}).get("nat") or {}).get("owned") is False)
+    restart_word_ok = restart_clean(after_stop_like or {}, gateway_control("clean"))
     restart_state_ok = (restart_reply == "restarted" and status == 200
                         and after_stop_like is not None
                         and restart_word_ok

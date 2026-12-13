@@ -105,6 +105,7 @@ product-vm-wan-test: loimi-single
 	$(PYTHON) -B harness/product/lease_smoke.py
 	$(PYTHON) -B harness/product/pppoe_smoke.py --managed
 	$(PYTHON) -B harness/product/pppoe_smoke.py --managed --reject-first
+	$(PYTHON) -B harness/product/pppoe_smoke.py --managed --ipv6 --reject-first
 	$(PYTHON) -B harness/product/ipv6_smoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	$(PYTHON) -B harness/product/multi_wan.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	$(PYTHON) -B harness/product/mixed_wan.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
@@ -138,6 +139,7 @@ product-vm-wan-test: loimi-single
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/prefer_dhcp.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/prefer_pppoe.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/weighted_carrier.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
+	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/weighted_policy.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/views_smoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/edns_privacy.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dns_ad.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
@@ -150,6 +152,7 @@ product-vm-wan-test: loimi-single
 
 .PHONY: product-vm-ownct-load product-wan-isolation
 product-vm-ownct-load: loimi-single
+	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/ownct_recovery.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/ownct_load.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 
 product-wan-isolation: loimi-single

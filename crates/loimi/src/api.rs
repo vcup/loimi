@@ -1064,7 +1064,10 @@ async fn serve_management(
     drop(drain);
     let drained = async { while connections.join_next().await.is_some() {} };
     if time::timeout(DRAIN_TIMEOUT, drained).await.is_err() {
-        tracing::warn!(connections = connections.len(), "management HTTP drain deadline exceeded; closing old connections");
+        tracing::warn!(
+            connections = connections.len(),
+            "management HTTP drain deadline exceeded; closing old connections"
+        );
         connections.shutdown().await;
     }
     Ok(())

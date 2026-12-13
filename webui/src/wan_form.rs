@@ -31,7 +31,7 @@ pub(crate) fn draft(mut row: Value) -> Value {
     }
     row
 }
-pub(crate) fn prepare(mut rows: Vec<Value>) -> Result<Value, &'static str> {
+pub(crate) fn prepare(mut rows: Vec<Value>) -> Result<Value, (usize, &'static str, &'static str)> {
     use std::{collections::HashSet, net::SocketAddr};
     let mut ids = HashSet::new();
     let mut interfaces = HashSet::new();
@@ -39,7 +39,7 @@ pub(crate) fn prepare(mut rows: Vec<Value>) -> Result<Value, &'static str> {
     let weighted = rows
         .iter()
         .any(|row| !row["weight"].as_str().unwrap_or_default().trim().is_empty());
-    for row in &mut rows {
+    for (index, row) in rows.iter_mut().enumerate() {
         let id = row["id"].as_str().unwrap_or_default();
         if id.is_empty()
             || id.len() > 64
@@ -48,7 +48,11 @@ pub(crate) fn prepare(mut rows: Vec<Value>) -> Result<Value, &'static str> {
                 .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
             || !ids.insert(id.to_owned())
         {
-            return Err("线路标识须唯一，仅限字母、数字、下划线和连字符。");
+            return Err((
+                index,
+                "id",
+                "线路标识须唯一，仅限字母、数字、下划线和连字符。",
+            ));
         }
         let iface = row["wan"]["interface"].as_str().unwrap_or_default();
         if iface.is_empty()
@@ -56,13 +60,13 @@ pub(crate) fn prepare(mut rows: Vec<Value>) -> Result<Value, &'static str> {
             || iface.contains(char::is_whitespace)
             || !interfaces.insert(iface.to_owned())
         {
-            return Err("接口不能为空或重复。");
+            return Err((index, "interface", "接口不能为空或重复。"));
         }
         let priority = row["priority"]
             .as_str()
             .unwrap_or_default()
             .parse::<u32>()
-            .map_err(|_| "优先级须为 0 至 4294967295 的整数。")?;
+            .map_err(|_| (index, "priority", "优先级须为 0 至 4294967295 的整数。"))?;
         row["priority"] = json!(priority);
         if weighted {
             let weight = row["weight"]
@@ -72,7 +76,11 @@ pub(crate) fn prepare(mut rows: Vec<Value>) -> Result<Value, &'static str> {
                 .parse::<u16>()
                 .ok()
                 .filter(|w| (1..=256).contains(w))
-                .ok_or("请为每条线路填写 1 至 256 的整数权重，或全部留空以使用主备模式。")?;
+                .ok_or((
+                    index,
+                    "weight",
+                    "请为每条线路填写 1 至 256 的整数权重，或全部留空以使用主备模式。",
+                ))?;
             row["weight"] = json!(weight);
         } else {
             row.as_object_mut().unwrap().remove("weight");
@@ -82,16 +90,23 @@ pub(crate) fn prepare(mut rows: Vec<Value>) -> Result<Value, &'static str> {
             row.as_object_mut().unwrap().remove("prefer_clients");
         } else {
             if !weighted {
-                return Err("指定首选客户端需要为每条线路填写权重。");
+                return Err((index, "clients", "指定首选客户端需要为每条线路填写权重。"));
             }
             let mut addresses = Vec::new();
             for item in text.split(',') {
-                let ip = item
-                    .trim()
-                    .parse::<std::net::Ipv4Addr>()
-                    .map_err(|_| "客户端请填写内网 IPv4 地址，多个地址用逗号分隔。")?;
+                let ip = item.trim().parse::<std::net::Ipv4Addr>().map_err(|_| {
+                    (
+                        index,
+                        "clients",
+                        "客户端请填写内网 IPv4 地址，多个地址用逗号分隔。",
+                    )
+                })?;
                 if !clients.insert(ip) {
-                    return Err("客户端地址不能在同一线路或不同线路中重复。");
+                    return Err((
+                        index,
+                        "clients",
+                        "客户端地址不能在同一线路或不同线路中重复。",
+                    ));
                 }
                 addresses.push(ip);
             }
@@ -109,12 +124,16 @@ pub(crate) fn prepare(mut rows: Vec<Value>) -> Result<Value, &'static str> {
                     let ip = addr.ip();
                     addr.port() != 0 && !ip.is_loopback() && (1..224).contains(&ip.octets()[0])
                 })
-                .ok_or("探测目标须为非回环 IPv4 单播地址和非零端口。")?;
+                .ok_or((
+                    index,
+                    "probe",
+                    "探测目标须为非回环 IPv4 单播地址和非零端口。",
+                ))?;
             let failures = failures
                 .parse::<u8>()
                 .ok()
                 .filter(|n| (1..=10).contains(n))
-                .ok_or("探测连续失败次数须为 1 至 10 的整数。")?;
+                .ok_or((index, "failures", "探测连续失败次数须为 1 至 10 的整数。"))?;
             row["probe"]["tcp"] = json!(tcp);
             row["probe"]["failures"] = json!(failures);
         }
@@ -132,13 +151,13 @@ pub(crate) fn prepare(mut rows: Vec<Value>) -> Result<Value, &'static str> {
                 let addr = item
                     .trim()
                     .parse::<SocketAddr>()
-                    .map_err(|_| "DNS 请填写 IP:端口，多个地址用逗号分隔。")?;
+                    .map_err(|_| (index, "dns", "DNS 请填写 IP:端口，多个地址用逗号分隔。"))?;
                 if addr.port() == 0
                     || addr.ip().is_unspecified()
                     || addr.ip().is_multicast()
                     || servers.contains(&addr)
                 {
-                    return Err("DNS 地址无效或重复。");
+                    return Err((index, "dns", "DNS 地址无效或重复。"));
                 };
                 servers.push(addr);
             }
@@ -245,12 +264,12 @@ fn probe_edit_disable_and_validation() {
         "192.0.2.1:0",
     ] {
         row["probe"] = json!({"tcp":tcp,"failures":"1"});
-        assert!(prepare(vec![row.clone()]).unwrap_err().contains("探测"));
+        assert!(prepare(vec![row.clone()]).unwrap_err().2.contains("探测"));
     }
     row["probe"]["tcp"] = json!("192.0.2.1:443");
     for n in ["", "0", "11", "1.5"] {
         row["probe"]["failures"] = json!(n);
-        assert!(prepare(vec![row.clone()]).unwrap_err().contains("探测"));
+        assert!(prepare(vec![row.clone()]).unwrap_err().2.contains("探测"));
     }
     for n in [1, 10] {
         row["probe"]["failures"] = json!(n.to_string());

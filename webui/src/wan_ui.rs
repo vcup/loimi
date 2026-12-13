@@ -287,9 +287,22 @@ fn editor(
     let save = move |e: ev::SubmitEvent| {
         e.prevent_default();
         match prepare(rows.get_untracked()) {
-            Ok(data) if apply_submit(&e) || switching => sync(Edit::Apply(data)),
+            Ok(data) if apply_submit(&e) || switching => {
+                if confirm_apply() {
+                    sync(Edit::Apply(data));
+                }
+            }
             Ok(data) => sync(Edit::Save(data)),
-            Err(msg) => note.set(msg.into()),
+            Err((index, field, msg)) => {
+                note.set(format!("线路 {}：{msg}", index + 1));
+                if let Some(el) = document().get_element_by_id(&format!("uplink-{index}-{field}")) {
+                    use wasm_bindgen::JsCast;
+                    if let Some(input) = el.dyn_ref::<web_sys::HtmlInputElement>() {
+                        let _ = input.set_attribute("aria-describedby", "uplink-message");
+                        let _ = input.focus();
+                    }
+                }
+            }
         }
     };
     view! {<form class="uplink-editor" on:submit=save><h2>"多线路配置"</h2>
@@ -309,12 +322,17 @@ fn editor(
     <label>"IPv6"<select prop:value=row["wan"]["ipv6"].to_string() on:change=move |e|set("/wan/ipv6",json!(event_target_value(&e)=="true"))><option value="false">"关闭"</option><option value="true">"开启"</option></select></label>
     <div hidden=move ||mode.get()!="pppoe"><label>"PPP 对端配置名（可选，不填密码）"<input type="text" autocomplete="off" id=format!("uplink-{i}-peer") prop:value=row["wan"]["peer"].as_str().unwrap_or_default().to_owned() on:input=move |e|set("/wan/peer",json!(event_target_value(&e)))/></label></div>
     <div hidden=move ||mode.get()!="static">{field("address","IPv4 地址 / 前缀长度","/wan/address")}{field("gateway","IPv4 网关","/wan/gateway")}</div>
-    <button class="button secondary" type="button" disabled=last on:click=move |_|rows.update(|v|{v.remove(i);})>"删除线路"</button></fieldset></article>}
+    <button class="button secondary" type="button" disabled=last aria-label=format!("删除线路 {}",i+1) on:click=move |_|rows.update(|v|{v.remove(i);})>"删除线路"</button></fieldset></article>}
     }).collect_view()}}
     <div class="toolbar"><button class="button secondary" disabled=busy type="button" on:click=move |_|rows.update(|v|v.push(draft(json!({"id":"","priority":100,"wan":{"interface":"","mode":"dhcp","address":null,"gateway":null,"ipv6":false}}))))>"添加线路"</button>
     {(!switching).then(||view!{<button class="button secondary" disabled=busy type="submit">"保存多线路"</button>})}
     <button class="button primary" disabled=busy type="submit" id="wan-apply">"在线应用"</button>
     <button class="button secondary" type="button" disabled=move ||busy.get()||!rollback on:click=move |_|sync(Edit::Save(active.get_value()))>"回滚至运行配置"</button></div></form>}
+}
+fn confirm_apply() -> bool {
+    window()
+        .confirm_with_message("在线应用可能中断管理连接。请确认已有备用管理通道。继续应用吗？")
+        .unwrap_or(false)
 }
 fn apply_submit(event: &ev::SubmitEvent) -> bool {
     event.submitter().is_some_and(|el| el.id() == "wan-apply")
@@ -550,7 +568,9 @@ pub(crate) fn WanView(app: AppContext) -> impl IntoView {
         if apply_submit(&event)
             || current.with(|s| s.as_ref().is_some_and(|s| !s.uplinks.is_empty()))
         {
-            sync(Edit::Apply(next));
+            if confirm_apply() {
+                sync(Edit::Apply(next));
+            }
         } else {
             sync(Edit::Save(next));
         }

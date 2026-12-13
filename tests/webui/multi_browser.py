@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from wan_browser import By, Keys, ROOT, TOKEN, WebDriverWait, start_driver
+from wan_browser import connect_gateway, By, Keys, ROOT, TOKEN, WebDriverWait, start_driver
 from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.support.ui import Select
 
@@ -58,6 +58,8 @@ def exercise(driver, wait):
         change(name, invalid)
         click("保存多线路")
         feedback(message)
+        assert driver.switch_to.active_element == field(name)
+        assert field(name).get_attribute("aria-describedby") == "uplink-message"
         reload_and_check("10", "192.0.2.5:53", False)
 
     change("priority", "15")
@@ -154,7 +156,12 @@ def exercise_live(driver):
     Select(one(".uplink-editor article:nth-of-type(2) select[name=mode]")).select_by_value("static")
     edit("#uplink-1-address", "198.51.100.2/24")
     edit("#uplink-1-gateway", "198.51.100.1")
+    one("#uplink-1-gateway").send_keys(Keys.ENTER)
+    driver.switch_to.alert.dismiss()
+    route("192.0.2.1", "wan0")
     click("在线应用")
+    assert "备用管理通道" in driver.switch_to.alert.text
+    driver.switch_to.alert.accept()
     feedback("已在线应用并读回一致")
     assert "当前出口：backup" in one(".wan-uplinks").text
     route("198.51.100.1", "wan1")
@@ -163,11 +170,15 @@ def exercise_live(driver):
     assert one("#uplink-1-priority").get_property("value") == "5"
     edit("#uplink-1-priority", "50")
     click("在线应用")
+    assert "备用管理通道" in driver.switch_to.alert.text
+    driver.switch_to.alert.accept()
     feedback("已在线应用并读回一致")
     assert "当前出口：primary" in one(".wan-uplinks").text
     route("192.0.2.1", "wan0")
     one("[name=wan-layout][value=single]").click()
     click("在线应用")
+    assert "备用管理通道" in driver.switch_to.alert.text
+    driver.switch_to.alert.accept()
     feedback("已在线应用并读回一致")
     assert not driver.find_elements(By.CSS_SELECTOR, ".wan-uplinks")
     assert one(".wan-fields input").get_property("value") == "wan0"
@@ -188,6 +199,7 @@ def main():
                  "add wan1 type veth peer name upstream1", "set wan1 up", "set upstream1 up"):
         subprocess.run(["ip", "link", *args.split()], check=True)
     subprocess.run(["ip", "address", "add", "10.14.0.1/24", "dev", "lan0"], check=True)
+    connect_gateway()
     with tempfile.TemporaryDirectory() as tmp:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))

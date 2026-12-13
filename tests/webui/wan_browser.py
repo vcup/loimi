@@ -44,7 +44,7 @@ class Front(SimpleHTTPRequestHandler):
     do_PUT = do_POST = do_GET
 
 
-def exercise(driver, url, restart, *, live=False):
+def exercise(driver, url, restart, *, settings, live=False):
     # The live diagnostic node is replaced once the refreshed status arrives.
     wait = WebDriverWait(driver, 55 if live else 8, ignored_exceptions=(StaleElementReferenceException,))
     def one(css):
@@ -66,25 +66,76 @@ def exercise(driver, url, restart, *, live=False):
     gateway = "[placeholder='192.0.2.1']"
     one(gateway).send_keys("192.0.2.1")
     if live:
+        diagnostic = "//section[./h2='运行诊断']/p/code"
+
         def running():
             route = subprocess.check_output(["ip", "-4", "route", "show", "default"], text=True)
             assert "via 192.0.2.1 dev wan0" in route, route
-            wait.until(lambda d: d.find_element(By.XPATH, "//section[./h2='运行诊断']/p/code").text
-                       == "configured")
-        click("在线应用")
+            assert "dev candidate0" not in route, route
+            wait.until(lambda d: d.find_element(By.XPATH, diagnostic).text == "configured")
+        # Keep an accepted request open in the old generation while the browser applies.
+        with socket.create_connection(("127.0.0.1", 8787), timeout=8) as stalled:
+            stalled.sendall((
+                "POST /api/v1/wan/apply HTTP/1.1\r\n"
+                "Host: 127.0.0.1:8787\r\n"
+                f"Authorization: Bearer {TOKEN}\r\n"
+                "Content-Type: application/json\r\n"
+                "Content-Length: 200\r\nExpect: 100-continue\r\n\r\n"
+            ).encode())
+            with stalled.makefile("rb") as response:
+                assert response.readline().startswith(b"HTTP/1.1 100 ")
+                assert response.readline() == b"\r\n"
+                stalled.sendall(b"{")
+                click("在线应用")
+                assert "备用管理通道" in driver.switch_to.alert.text
+                driver.switch_to.alert.accept()
+                assert response.read(1) == b"", "old generation retained the stalled request"
         see("已在线应用并读回一致")
         running()
+        saved = settings.read_bytes()
         iface = ".wan-fields input"
         one(iface).send_keys(Keys.CONTROL, "a", Keys.NULL, "missing0")
         click("在线应用")
+        assert "备用管理通道" in driver.switch_to.alert.text
+        driver.switch_to.alert.accept()
         see("已回滚并读回一致")
         assert one(iface).get_property("value") == "wan0"
+        running()
+        one(iface).send_keys(Keys.CONTROL, "a", Keys.NULL, "candidate0")
+        click("在线应用")
+        driver.switch_to.alert.accept()
+        see("已回滚并读回一致")
+        assert settings.read_bytes() == saved
+        running()
+        subprocess.run(["ip", "link", "set", "candidatepeer", "down"], check=True)
+        WebDriverWait(None, 5).until(
+            lambda _: Path("/sys/class/net/candidate0/carrier").read_text().strip() == "0"
+        )
+        one(iface).send_keys(Keys.CONTROL, "a", Keys.NULL, "candidate0")
+        click("在线应用")
+        assert "备用管理通道" in driver.switch_to.alert.text
+        driver.switch_to.alert.accept()
+        # Stop on either outcome so a regression fails without waiting out the UI timeout.
+        wait.until(lambda _: any(text in one(".wan-view").text for text in (
+            "已在线应用并读回一致", "已回滚并读回一致"
+        )))
+        assert "已回滚并读回一致" in one(".wan-view").text, one(".wan-view").text
+        assert one(iface).get_property("value") == "wan0"
+        assert settings.read_bytes() == saved, "offline candidate changed the persisted configuration"
         running()
         restart()
         driver.refresh()
         see("已读取网关配置")
+        assert one(iface).get_property("value") == "wan0"
         assert one(gateway).get_property("value") == "192.0.2.1"
         running()
+        # Ordinary startup must still serve diagnostics with the saved WAN offline.
+        subprocess.run(["nsenter", "-t", str(uplink_peer.pid), "-n", "ip", "link", "set", "upstream0", "down"], check=True)
+        restart()
+        driver.refresh()
+        see("已读取网关配置")
+        assert one(iface).get_property("value") == "wan0"
+        wait.until(lambda d: d.find_element(By.XPATH, diagnostic).text == "no_carrier")
         return
     click("保存配置")
     see("已保存并读回一致")
@@ -127,21 +178,38 @@ def exercise(driver, url, restart, *, live=False):
     assert "有待生效" not in one(".wan-view").text
 
 
+def connect_gateway():
+    # A separate network stack must answer ARP, not a local address.
+    peer = subprocess.Popen(["unshare", "-n", "sleep", "120"])
+    import atexit
+    atexit.register(peer.terminate)
+    ns = f"/proc/{peer.pid}/ns/net"
+    WebDriverWait(None, 4).until(lambda _: os.readlink(ns) != os.readlink("/proc/self/ns/net"))
+    subprocess.run(["ip", "link", "set", "upstream0", "netns", str(peer.pid)], check=True)
+    for args in ("link set upstream0 up", "address add 192.0.2.1/24 dev upstream0"):
+        subprocess.run(["nsenter", "-t", str(peer.pid), "-n", "ip", *args.split()], check=True)
+    return peer
+
+
 def main():
     parent = os.readlink("/proc/self/ns/net")
     if len(sys.argv) == 1:
-        os.execvp("unshare", ["unshare", "-rnm", "sh", "-ec",
+        os.execvp("unshare", ["unshare", "-Urnm", "sh", "-ec",
                              'mount -t tmpfs -o mode=755 tmpfs /run; mount -t sysfs sysfs /sys; exec "$@"',
                              "wan-test", sys.executable, "-B", __file__, parent])
     if parent == sys.argv[1] or socket.if_nameindex() != [(1, "lo")]:
         raise SystemExit("fresh network namespace required")
     for args in ("set lo up", "add wan0 type veth peer name upstream0", "set wan0 up",
-                 "set upstream0 up", "add lan0 type veth peer name client0",
+                 "set upstream0 up", "add candidate0 type veth peer name candidatepeer",
+                 "set candidate0 up", "set candidatepeer up", "add lan0 type veth peer name client0",
                  "set lan0 up", "set client0 up"):
         subprocess.run(["ip", "link", *args.split()], check=True)
     subprocess.run(["ip", "address", "add", "10.14.0.1/24", "dev", "lan0"], check=True)
+    global uplink_peer
+    uplink_peer = connect_gateway()
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Front) as httpd:
         config = Path(tmp) / "gateway.toml"
+        settings = Path(tmp) / "network.toml.wan-settings.json"
         config.write_text(f'''version = 1
 [management]
 listen = "127.0.0.1:8787"
@@ -192,10 +260,10 @@ nat_backend = "none"
             with start_driver()[0] as driver:
                 try:
                     url = f"http://127.0.0.1:{httpd.server_port}"
-                    exercise(driver, url, restart)
+                    exercise(driver, url, restart, settings=settings)
                     live = True
                     restart()
-                    exercise(driver, url, restart, live=True)
+                    exercise(driver, url, restart, settings=settings, live=True)
                 except Exception:
                     print(driver.find_element(By.TAG_NAME, "body").text[-600:])
                     raise

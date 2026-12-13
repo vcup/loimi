@@ -24,7 +24,15 @@ class CleanEvidenceTests(unittest.TestCase):
 
     def test_external_path_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
-            result = self.run_clean(Path(temporary))
+            # TMPDIR itself may be inside the checkout. Use sibling paths.
+            root = Path(temporary) / "repo"
+            root.mkdir()
+            outside = Path(temporary) / "outside"
+            outside.mkdir()
+            result = subprocess.run([sys.executable, str(CLEAN), "--root", str(root),
+                                     "--path", str(outside)], cwd=ROOT, text=True,
+                                    capture_output=True, check=False)
+            self.assertTrue(outside.is_dir())
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("outside", result.stderr)
 

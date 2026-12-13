@@ -158,9 +158,13 @@ class MakePolicyTests(unittest.TestCase):
     def test_clean_preserves_evidence_when_vm_down_is_unavailable(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
+            # Never run a destructive recipe in the real checkout. Exercise the
+            # actual receipt discovery path even with a repo-local TMPDIR.
+            for name in ("Makefile", "mk", "tools"):
+                (directory / name).symlink_to(ROOT / name)
             evidence = directory / "evidence"
             evidence.mkdir()
-            state = directory / "state"
+            state = evidence / "loimi-test-vm-state"
             state.mkdir()
             (evidence / "keep.txt").write_text("keep", encoding="utf-8")
             (state / "loimi-test.json").write_text(json.dumps({
@@ -176,9 +180,10 @@ class MakePolicyTests(unittest.TestCase):
             result = subprocess.run(
                 ["make", "clean", "VERIFY_VM_NAME=loimi-test", "VERIFY_VM_STATE_DIR=" + str(state),
                  "VERIFY_EVIDENCE_DIR=" + str(evidence)],
-                cwd=ROOT, env=env, text=True, capture_output=True, check=False,
+                cwd=directory, env=env, text=True, capture_output=True, check=False,
             )
             self.assertNotEqual(result.returncode, 0)
+            self.assertIn("receipt cleanup failed", result.stderr)
             self.assertTrue((evidence / "keep.txt").exists())
             self.assertTrue((state / "loimi-test.json").exists())
 

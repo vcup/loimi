@@ -54,7 +54,9 @@ def main(argv=None):
                 continue
             link_path = Path(unquote(parsed.path))
             if link_path.is_absolute():
-                if str(link_path) == REPO_PREFIX or str(link_path).startswith(REPO_PREFIX + "/"):
+                if link_path.is_relative_to(root):
+                    destination = link_path.resolve()
+                elif str(link_path) == REPO_PREFIX or str(link_path).startswith(REPO_PREFIX + "/"):
                     destination = (root / str(link_path.relative_to(REPO_PREFIX))).resolve()
                 else:
                     destination = link_path.resolve()

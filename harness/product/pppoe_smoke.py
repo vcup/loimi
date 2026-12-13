@@ -1,0 +1,407 @@
+"""Offline Arch KVM PPPoE check. Build target/debug/loimi and run from repo root."""
+
+import argparse
+import json
+import os
+import platform
+import select
+import time
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+from pathlib import Path
+
+from systemd_smoke import populate
+from wan_smoke import HARNESS, TOKEN
+
+ACCOUNT = "pap-smoke-user"
+PASSWORD = "pap-smoke-secret"
+REJECT_SID = 99
+
+CHECK = r"""set -eu
+finish() {
+    if [[ $? != 0 && -f /tmp/serve.log ]]; then
+        sleep 1
+        while IFS= read -r line; do echo "$line"; done < /tmp/serve.log
+    fi
+    systemctl reboot --force --force
+}
+trap finish EXIT
+for module in e1000 slhc ppp_generic pppox pppoe; do insmod /$module.ko.zst; done
+ip link set eth0 name eth1
+ip link set eth1 up
+[[ ! -e /sys/class/net/ppp0 && -z $(ip -4 route show default) ]]
+if [[ -e /managed ]]; then
+    ip link set lo up
+    for module in veth sch_ingress cls_bpf; do insmod /$module.ko.zst; done
+    ip netns add client
+    ip link add lan0 type veth peer name eth1 netns client
+    ip addr add 10.77.0.1/24 dev lan0
+    ip link set lan0 up
+    ip route add 255.255.255.255/32 dev lan0
+    ip -n client link set eth1 address 02:00:00:00:14:64 up
+    [[ -z $(tc filter show dev lan0 ingress) ]]
+    if [[ -e /reject-first ]]; then
+        ip -color=never -4 monitor route &
+        monitor=$!
+    fi
+    /loimi --config /wan.toml serve --start-lan >/tmp/serve.log 2>&1 &
+else
+    pppd call loimi-wan nodetach logfd 1 &
+fi
+pid=$!
+check_session() {
+    for i in {1..250}; do
+        kill -0 "$pid"
+        route=$(ip -4 route show default dev ppp0 2>/dev/null || true)
+        [[ -n $route ]] && break
+        sleep 0.1
+    done
+    echo "$route"
+    [[ $route == default* ]]
+    addr=$(ip -4 -o addr show dev ppp0)
+    echo "$addr"
+    [[ $addr == *"inet 192.0.2.$1 peer 192.0.2.1/32"* ]]
+    [[ $(ip link show ppp0) == *"mtu 1492 "* ]]
+}
+if [[ -e /managed ]]; then
+    if [[ -e /reject-first ]]; then check_session 2; fi
+    ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
+    probe() {
+        ip netns exec client python3 - "$1" <<'PY'
+import socket, sys
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.settimeout(0.25)
+    sock.connect(("198.51.100.9", 9000))
+    payload = b"ppp-session-" + sys.argv[1].encode()
+    for attempt in range(24):
+        sock.send(payload)
+        try:
+            response = sock.recv(256)
+        except TimeoutError:
+            continue
+        assert response == b"reply:" + payload
+        break
+    else:
+        raise TimeoutError(payload)
+    local = sock.getsockname()
+    print("LAN_UDP_OK", local, payload)
+
+# Inspect the live binding only after the client receives its reply.
+import ctypes as ct
+import struct
+from socket import inet_aton
+
+bpf = ct.CDLL("libbpf.so.1")
+maps = {}
+mid = ct.c_uint()
+while bpf.bpf_map_get_next_id(mid, ct.byref(mid)) == 0:
+    fd = bpf.bpf_map_get_fd_by_id(mid)
+    info = ct.create_string_buffer(256)
+    size = ct.c_uint(len(info))
+    assert bpf.bpf_obj_get_info_by_fd(fd, info, ct.byref(size)) == 0
+    name = info.raw[24:40].rstrip(b"\0")
+    if name in (b"forward", b"reverse"):
+        assert struct.unpack_from("=II", info.raw, 8) == (16, 2 if name == b"forward" else 24)
+        maps[name] = fd
+
+client, port = local
+key = inet_aton(client) + inet_aton("198.51.100.9") + struct.pack("!HH", port, 9000) + struct.pack("=I", 17)
+translated = ct.create_string_buffer(2)
+assert bpf.bpf_map_lookup_elem(maps[b"forward"], key, translated) == 0
+wan = f"192.0.2.{int(sys.argv[1]) + 1}"
+wire = inet_aton(wan) + key[4:8] + translated.raw + key[10:]
+binding = ct.create_string_buffer(24)
+assert bpf.bpf_map_lookup_elem(maps[b"reverse"], wire, binding) == 0
+assert binding.raw[:16] == key
+print("OWNCT_UDP_OK", wan, int.from_bytes(translated.raw, "big"))
+PY
+    }
+    check_session 2
+    if [[ -e /reject-first ]]; then kill "$monitor"; fi
+    probe 1
+else
+    check_session 2
+fi
+if [[ -e /wan.toml ]]; then /loimi --config /wan.toml wan-status; fi
+if [[ -e /managed ]]; then
+    base=http://127.0.0.1:8443
+    report_wan() {
+        status=$(curl -fsS --max-time 3 -H "Authorization: Bearer @TOKEN@" "$base/api/v1/wan/status")
+        echo "WAN_API $status"
+    }
+    report_wan
+    echo SEND_PADT
+    for i in {1..100}; do
+        kill -0 "$pid"
+        [[ -z $(ip -4 route show default) ]] && break
+        sleep 0.1
+    done
+    [[ -z $(ip -4 route show default) ]]
+    curl -fsS --max-time 3 "$base/healthz" >/dev/null
+    echo HEALTH_DURING_PADT_OK
+    echo ROUTE_WITHDRAWN
+    check_session 3
+    probe 2
+    report_wan
+    echo REDIAL_OK
+    kill -TERM "$pid"
+    wait "$pid"
+    while IFS= read -r line; do echo "$line"; done < /tmp/serve.log
+    [[ ! -e /sys/class/net/ppp0 && -z $(ip -4 route show default) ]]
+    for direction in ingress egress; do
+        filters=$(tc filter show dev lan0 "$direction")
+        [[ -z $filters ]]
+    done
+    python3 -c 'import glob; assert not glob.glob("/run/loimi-ppp-*")'
+    echo MANAGED_STOP_OK
+fi
+echo PPPOE_OK
+"""
+
+
+def prepare(root, wan_status, managed):
+    populate(root)
+    if managed:
+        (root / "managed").touch()
+        shutil.copy(HARNESS / "roles/dhcp_client.py", root)
+        stdlib = Path(os.__file__).parent
+        shutil.copytree(stdlib, root / "usr/lib" / stdlib.name,
+                        ignore=shutil.ignore_patterns("site-packages", "test", "__pycache__"))
+    if wan_status or managed:
+        (root / "wan.toml").write_text(f"""version = 1
+[management]
+listen = "127.0.0.1:8443"
+token = "{TOKEN}"
+[dns]
+upstreams = ["192.0.2.53:53"]
+[wan]
+mode = "pppoe"
+interface = "ppp0"
+{'peer = "loimi-wan"' if managed else ""}
+[lan]
+masquerade = {str(managed).lower()}
+enabled = true
+interface = "{'lan0' if managed else 'lo'}"
+address = "10.77.0.1/24"
+pool_start = "10.77.0.100"
+pool_end = "10.77.0.120"
+lease_path = "/tmp/leases.toml"
+forwarding_state_path = "/tmp/forwarding.toml"
+wan_interface = ["ppp0"]
+""")
+    (root / "check").write_text(CHECK.replace("@TOKEN@", TOKEN))
+    (root / "usr/sbin").symlink_to("bin")
+    (root / "etc/ppp/peers").mkdir(parents=True)
+    peer = root / "etc/ppp/peers/loimi-wan"
+    peer.write_text(f"plugin pppoe.so\nnic-eth1\nifname ppp0\nuser {ACCOUNT}\nnoauth\nnoipdefault\ndefaultroute\nmtu 1492\nmru 1492\n")
+    peer.chmod(0o600)
+    secrets = root / "etc/ppp/pap-secrets"
+    secrets.write_text(f"{ACCOUNT} * {PASSWORD}\n")
+    secrets.chmod(0o600)
+    (root / "var/run").symlink_to("../run")
+    modules = "e1000 slhc ppp_generic pppox pppoe"
+    if managed:
+        modules += " veth sch_ingress cls_bpf"
+    for name in modules.split():
+        module = subprocess.check_output(["modinfo", "-n", name], text=True).strip()
+        shutil.copy(module, root / f"{name}.ko.zst")
+    plugin, = Path("/usr/lib/pppd").glob("*/pppoe.so")
+    extras = ["/usr/bin/tc", "/usr/bin/python3", "/usr/lib/libffi.so.8"] if managed else []
+    for source in (*extras, "/usr/bin/curl", "/usr/bin/insmod", "/usr/bin/pppd", "/usr/lib/ossl-modules/legacy.so", str(plugin)):
+        libs = subprocess.check_output(["ldd", source], text=True)
+        for path in [source, *re.findall(r"(/[^ ]+) [(]", libs)]:
+            dest = root / path[1:].replace("usr/lib64/", "usr/lib/")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(path, dest)
+
+
+def checksum(data):
+    data += bytes(len(data) % 2)
+    total = sum(struct.unpack(f"!{len(data) // 2}H", data))
+    while total >> 16:
+        total = (total & 65535) + (total >> 16)
+    return ~total & 65535
+
+
+def udp_reply(ip, sid, observed):
+    if ip[12:15] == bytes([10, 77, 0]):
+        raise ValueError(f"LAN source leaked on PPP session {sid}: {socket.inet_ntoa(ip[12:16])}")
+    if len(ip) < 28 or ip[9] != 17 or ip[16:20] != socket.inet_aton("198.51.100.9"):
+        return None
+    src, dst = ip[12:16], ip[16:20]
+    port, service, length, check = struct.unpack_from("!HHHH", ip, 20)
+    payload = ip[28:]
+    print(f"PPP_UDP sid={sid} source={socket.inet_ntoa(src)}:{port} payload={payload!r}")
+    if src != socket.inet_aton(f"192.0.2.{sid + 1}") or service != 9000 or payload != f"ppp-session-{sid}".encode():
+        raise ValueError("unexpected PPPoE UDP source or probe")
+    pseudo = src + dst + struct.pack("!HH", 17, length)
+    if checksum(ip[:20]) or length != len(ip) - 20 or (check and checksum(pseudo + ip[20:])):
+        raise ValueError("invalid outbound UDP or IPv4 checksum/length")
+    observed.add(sid)
+    data = b"reply:" + payload
+    udp = struct.pack("!HHHH", service, port, len(data) + 8, 0) + data
+    check = checksum(dst + src + struct.pack("!HH", 17, len(udp)) + udp) or 0xffff
+    udp = udp[:6] + struct.pack("!H", check) + data
+    header = struct.pack("!BBHHHBBH", 0x45, 0, 20 + len(udp), sid, 0, 64, 17, 0) + dst + src
+    return header[:10] + struct.pack("!H", checksum(header)) + header[12:] + udp
+
+
+def reply(frame, sid, observed):
+    """Echo discovery tags and negotiate PAP and IPv4."""
+    if frame[12:14] not in (bytes.fromhex("8863"), bytes.fromhex("8864")):
+        return []
+    header = frame[6:12] + bytes.fromhex("020000000001") + frame[12:15]
+    payload = frame[20:20 + int.from_bytes(frame[18:20], "big")]
+
+    def packet(code, session, data):
+        return header + struct.pack("!BHH", code, session, len(data)) + data
+
+    if frame[15] == 0x09:  # PADI -> PADO
+        return [packet(7, 0, bytes.fromhex("01020002") + b"AC" + payload)]
+    if frame[15] == 0x19:  # PADR -> PADS
+        return [packet(0x65, sid, payload)]
+    if int.from_bytes(frame[16:18], "big") != sid or frame[15] or len(payload) < 6:
+        return []
+    protocol, code, ident, length = struct.unpack_from("!HBBH", payload)
+    if protocol == 0x0021:
+        response = udp_reply(payload[2:], sid, observed)
+        return [packet(0, sid, payload[:2] + response)] if response else []
+    options = payload[6:length + 2]
+
+    def control(kind, seq, data):
+        return packet(0, sid, struct.pack("!HBBH", protocol, kind, seq, len(data) + 4) + data)
+
+    if protocol == 0xC021 and code == 5:  # Terminate-Ack after PAP rejection
+        return [control(6, ident, b"")]
+    if code != 1:
+        return []
+    if protocol == 0xC021:  # LCP Configure-Ack and request PAP
+        return [control(2, ident, options), control(1, 1, bytes.fromhex("0304c023"))]
+    if protocol == 0xC023:
+        if options != b"".join(bytes([len(s)]) + s.encode() for s in (ACCOUNT, PASSWORD)):
+            raise ValueError("Unexpected PAP credentials")
+        return [control(3 if sid == REJECT_SID else 2, ident, bytes([0]))]
+    if protocol == 0x8021:  # IPCP: NAK the initial address and offer ours
+        local = bytes.fromhex("0306c00002") + bytes([sid + 1])
+        if local not in options:
+            return [control(3, ident, local), control(1, 2, bytes.fromhex("0306c0000201"))]
+        return [control(2, ident, options)]
+    return []
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--wan-status", action="store_true", help="also verify Loimi reports configured PPPoE")
+    parser.add_argument("--managed", action="store_true", help="start, redial and stop PPPoE via Loimi serve --start-lan")
+    parser.add_argument("--reject-first", action="store_true", help="require managed recovery after PAP rejection")
+    args = parser.parse_args()
+    if args.reject_first and not args.managed:
+        parser.error("--reject-first requires --managed")
+    kernel = Path("/usr/lib/modules") / platform.release() / "vmlinuz"
+    with tempfile.TemporaryDirectory(dir="target", prefix="loimi-systemd-") as tmp:
+        root = Path(tmp) / "root"
+        root.mkdir()
+        prepare(root, args.wan_status, args.managed)
+        if args.reject_first:
+            (root / "reject-first").touch()
+        image = Path(tmp) / "guest.cpio"
+        names = sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+        with image.open("wb") as out:
+            subprocess.run(["cpio", "-oH", "newc", "--owner=0:0"], cwd=root,
+                           input="\n".join(names).encode() + b"\n", stdout=out, check=True)
+        command = [
+            "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "1024",
+            "-name", Path(tmp).name, "-nodefaults",  "-display", "none",
+            "-serial", "stdio", "-no-reboot", "-kernel", kernel, "-initrd", image,
+            "-append", "net.ifnames=0 console=ttyS0 quiet panic=1 systemd.unit=check.service systemd.log_target=console",
+        ]
+
+        peer, nic = socket.socketpair()
+        with peer, nic, tempfile.TemporaryFile() as serial:
+            command += ["-nic", f"socket,model=e1000,fd={nic.fileno()}"]
+            with subprocess.Popen(command, pass_fds=(nic.fileno(),), stdout=serial) as vm:
+                nic.close()
+                peer.settimeout(30)
+                sid = REJECT_SID if args.reject_first else 1
+                rejected = False
+                authenticated = set()
+                observed = set()
+                deadline = time.monotonic() + 45
+                try:
+                    while time.monotonic() < deadline:
+                        if args.managed and sid == 1 and 1 in authenticated:
+                            # Read console progress without moving QEMU’s file offset.
+                            if b"SEND_PADT" in os.pread(serial.fileno(), 1 << 20, 0).splitlines():
+                                padt = client + bytes.fromhex("020000000001886311a700010000")
+                                peer.sendall(struct.pack("!I", len(padt)) + padt)
+                                sid = 2
+                                print("Sent PADT for session 1")
+                                # Hold the next discovery until the guest observes teardown.
+                                while time.monotonic() < deadline and vm.poll() is None:
+                                    if b"ROUTE_WITHDRAWN" in os.pread(serial.fileno(), 1 << 20, 0).splitlines():
+                                        break
+                                    time.sleep(0.05)
+                                if vm.poll() is not None:
+                                    break
+                        if not select.select([peer], [], [], 0.05)[0]:
+                            continue
+                        header = peer.recv(4, socket.MSG_WAITALL)
+                        if not header:
+                            break
+                        size = int.from_bytes(header, "big")
+                        frame = peer.recv(size, socket.MSG_WAITALL)
+                        if rejected and sid == REJECT_SID and frame[12:16] == bytes.fromhex("88631109"):
+                            sid = 1  # Require fresh discovery before accepting PAP.
+                        for packet in reply(frame, sid, observed):
+                            if packet[20:23] == bytes.fromhex("c02303"):
+                                rejected = True
+                                print("PAP_REJECTED")
+                            if args.reject_first and not authenticated and packet[20:23] == bytes.fromhex("c02302"):
+                                if re.search(rb"(?m)^default ", os.pread(serial.fileno(), 1 << 20, 0)):
+                                    raise ValueError("Default route before successful PAP")
+                            peer.sendall(struct.pack("!I", len(packet)) + packet)
+                            if packet[20:23] == bytes.fromhex("c02302"):
+                                client = frame[6:12]
+                                authenticated.add(sid)
+                    else:
+                        raise TimeoutError("PPPoE guest timed out")
+                    vm.wait(timeout=5)
+                finally:
+                    vm.kill()
+                    serial.seek(0)
+                    output = serial.read()
+                    if any(value.encode() in output for value in (ACCOUNT, PASSWORD, TOKEN)):
+                        raise SystemExit("Credential exposed in guest output")
+                    print(output.decode(errors="replace"))
+            if args.reject_first and (not rejected or b"default dev ppp0" not in output):
+                raise SystemExit("Missing rejection or route evidence")
+            if args.managed and authenticated != {1, 2}:
+                raise SystemExit(f"Expected two PAP sessions, got {authenticated}")
+            if vm.returncode or b"PPPOE_OK" not in output.splitlines():
+                raise SystemExit("PPPoE smoke failed")
+            if args.managed:
+                if observed != {1, 2}:
+                    raise SystemExit(f"Missing PPPoE UDP probes, observed sessions {observed}")
+                snapshots = [json.loads(line[8:]) for line in output.splitlines() if line.startswith(b"WAN_API ")]
+                for api, address in zip(snapshots, ("192.0.2.2", "192.0.2.3"), strict=True):
+                    active = {"mode": "pppoe", "interface": "ppp0", "address": address,
+                              "carrier": True, "main_default_matches": True, "reason": "configured"}
+                    if not active.items() <= api["observation"].items():
+                        raise SystemExit("WAN API did not report the expected PPP session")
+                    interface = api["interface"]
+                    ipv4 = [a["address"] for a in interface["addresses"] if a["family"] == "inet"]
+                    if interface["name"] != "ppp0" or ipv4 != [active["address"]]:
+                        raise SystemExit(f"Expected local PPP address in inventory, got {interface}")
+            if args.wan_status or args.managed:
+                expected = {"mode": "pppoe", "interface": "ppp0", "reason": "configured"}
+                reports = [json.loads(line) for line in output.splitlines() if line.startswith(b"{")]
+                if len(reports) != 1 or not expected.items() <= reports[0].items():
+                    raise SystemExit(f"Unexpected wan-status: {reports}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,13 +1,4 @@
-"""Unit + dry-run tests for the v0.3.0 DHCP/DNS/LAN multi-VM product scene.
-
-The suite runs under the **default profile** (`PRODUCT_NAT_BACKEND=none`) and
-asserts the escape hatch's parallel facts by loading `constants.py` under the
-other profile in a subprocess. Both profiles ship the same code and the same
-scene; what differs is a small set of facts that decide what counts as proof
-(baked config, compiled backends, expected LAN peer, upstream return route,
-which HTTP marker a run declares). Testing one profile and *assuming* the other
-would leave exactly the branch that has no KVM evidence unexamined.
-"""
+"""Offline tests for the eBPF three-VM scene."""
 import contextlib
 import importlib.util
 import io
@@ -136,63 +127,28 @@ class ConstantsTests(unittest.TestCase):
         expected_masquerade = "masquerade = true" if constants.MASQUERADE else "masquerade = false"
         self.assertIn(expected_masquerade, toml)
         self.assertIn(f'nat_backend = "{constants.NAT_BACKEND}"', toml)
-        self.assertEqual(constants.MASQUERADE, constants.NAT_BACKEND == "netfilter")
+        self.assertTrue(constants.MASQUERADE)
 
-    def test_default_profile_is_the_released_forwarding_configuration(self):
-        # The default must be the released one: forwarding only, no NAT
-        # implementation compiled, no nftables dependency. A default that
-        # silently required the escape hatch would make the released binary
-        # unable to start its own LAN slice.
-        if constants.NAT_BACKEND != "none":
-            self.skipTest("this process runs the escape-hatch profile")
-        self.assertEqual(constants.DEFAULT_PROFILE, "none")
-        self.assertFalse(constants.MASQUERADE)
-        self.assertEqual(constants.COMPILED_BACKENDS, ("none",))
-        self.assertEqual(constants.NAT_FEATURES, ())
-        self.assertEqual(constants.NETFILTER_MODULES, ())
-        self.assertFalse(constants.REQUIRES_NFT)
-
-    def test_both_profiles_are_internally_consistent(self):
-        # Pin the *other* profile's facts too: the branch that is not this
-        # process's profile has no KVM evidence (v0.3.0 §8), so a wrong value
-        # there could otherwise only be found by paying a full run.
-        none = profile_facts("none")
-        netfilter = profile_facts("netfilter")
-        self.assertEqual(none["masquerade"], False)
-        self.assertEqual(none["features"], [])
-        self.assertEqual(none["compiled_backends"], ["none"])
-        self.assertEqual(none["netfilter_modules"], [])
-        self.assertFalse(none["requires_nft"])
-        # Forwarding: nothing rewrites the source, so the upstream must observe
-        # the client's own lease — and needs a return route to answer it.
-        self.assertEqual(none["expected_lan_peer"], constants.CLIENT_LAN_IP)
-        self.assertNotEqual(none["expected_lan_peer"], constants.GATEWAY_IP)
-        self.assertEqual(none["upstream_return_route"],
-                         [str(constants.LAN_SUBNET), constants.GATEWAY_IP])
-        self.assertFalse(none["config_masquerade"])
-        self.assertEqual(none["config_backend"], "none")
-        self.assertIn("LOIMI_PRODUCT_LAN_FORWARD_HTTP", none["client_markers"])
-        self.assertNotIn("LOIMI_PRODUCT_LAN_NAT_HTTP", none["client_markers"])
-
-        self.assertEqual(netfilter["masquerade"], True)
-        self.assertEqual(netfilter["features"], ["nat-netfilter"])
-        self.assertEqual(netfilter["compiled_backends"], ["none", "netfilter"])
-        self.assertEqual(netfilter["netfilter_modules"],
-                         list(constants.NETFILTER_MODULES_ESCAPE_HATCH))
-        self.assertTrue(netfilter["requires_nft"])
-        # Masquerade: the source is rewritten to the gateway, which is on-link
-        # at the upstream, so a static return route would only mask a break.
-        self.assertEqual(netfilter["expected_lan_peer"], constants.GATEWAY_IP)
-        self.assertIsNone(netfilter["upstream_return_route"])
-        self.assertTrue(netfilter["config_masquerade"])
-        self.assertEqual(netfilter["config_backend"], "netfilter")
-        self.assertIn("LOIMI_PRODUCT_LAN_NAT_HTTP", netfilter["client_markers"])
-        self.assertNotIn("LOIMI_PRODUCT_LAN_FORWARD_HTTP", netfilter["client_markers"])
+    def test_default_profile_requires_ownct(self):
+        self.assertEqual(constants.DEFAULT_PROFILE, "ebpf")
+        facts = profile_facts("ebpf")
+        self.assertEqual(facts["compiled_backends"], ["none", "ebpf"])
+        self.assertEqual(facts["features"], [])
+        self.assertEqual(facts["netfilter_modules"], [])
+        self.assertFalse(facts["requires_nft"])
+        self.assertTrue(facts["masquerade"])
+        self.assertEqual(facts["expected_lan_peer"], constants.GATEWAY_IP)
+        self.assertIsNone(facts["upstream_return_route"])
+        self.assertTrue(facts["config_masquerade"])
+        self.assertEqual(facts["config_backend"], "ebpf")
+        self.assertIn("LOIMI_PRODUCT_LAN_NAT_HTTP", facts["client_markers"])
+        self.assertNotIn("LOIMI_PRODUCT_LAN_FORWARD_HTTP", facts["client_markers"])
 
     def test_unknown_profile_is_refused_by_name(self):
-        with self.assertRaises(AssertionError) as raised:
-            profile_facts("ebpf")
-        self.assertIn("ebpf", str(raised.exception))
+        for name in ("none", "netfilter", "unknown"):
+            with self.assertRaises(AssertionError) as raised:
+                profile_facts(name)
+            self.assertIn(name, str(raised.exception))
         self.assertIn("PRODUCT_NAT_BACKEND", str(raised.exception))
 
     def test_expected_lease_is_inside_the_pool(self):
@@ -228,20 +184,11 @@ class ConstantsTests(unittest.TestCase):
         # exactly one, because the two names state different claims. Without this
         # pin, a profile could leave both in the active contract, which
         # `parse_serial_markers` could never satisfy.
-        for backend in ("none", "netfilter"):
-            with self.subTest(backend=backend):
-                facts = profile_facts(backend)
-                active = facts["active_markers"]
-                http = [marker for marker in active
-                        if marker in ("LOIMI_PRODUCT_LAN_NAT_HTTP",
-                                      "LOIMI_PRODUCT_LAN_FORWARD_HTTP")]
-                self.assertEqual(len(http), 1, http)
-                expected = ("LOIMI_PRODUCT_LAN_NAT_HTTP" if backend == "netfilter"
-                            else "LOIMI_PRODUCT_LAN_FORWARD_HTTP")
-                self.assertEqual(http, [expected])
-                # The HTTP marker keeps its position in the sequence, so the
-                # substitution cannot reorder the contract.
-                self.assertEqual(len(active), len(facts["all_markers"]) - 1)
+        facts = profile_facts("ebpf")
+        active = facts["active_markers"]
+        self.assertEqual([m for m in active if m in ("LOIMI_PRODUCT_LAN_NAT_HTTP",
+                          "LOIMI_PRODUCT_LAN_FORWARD_HTTP")], ["LOIMI_PRODUCT_LAN_NAT_HTTP"])
+        self.assertEqual(len(active), len(facts["all_markers"]) - 1)
         self.assertEqual(
             [m for m in constants.active_markers() if "HTTP" in m and "LAN" in m],
             ["LOIMI_PRODUCT_LAN_NAT_HTTP" if constants.MASQUERADE
@@ -641,20 +588,10 @@ class ClientCheckContractTests(unittest.TestCase):
                       "client_lan=", "gateway_mgmt="):
             self.assertIn(field, source)
         # Forwarding runs must be able to show the `ip_forward` observation; the
-        # default backend owns no table, so the sysctl is the only kernel fact it
-        # has to report.
         self.assertIn("forwarding={nat_observed.get('forwarding')}", source)
 
     def test_nat_owned_follows_the_profile_not_a_constant(self):
-        """`nat.owned` is a backend property, not a universal expectation.
-
-        Core reports `owned = true` only for a backend that proves it holds an
-        exclusive resource: the escape hatch owns its `ip loimi` table, while
-        `none` owns no exclusive object at all (`net.ipv4.ip_forward` is shared
-        machine state). Asserting `true` unconditionally makes the default
-        profile unprovable; asserting `false` unconditionally stops the escape
-        hatch from proving ownership.
-        """
+        """The active eBPF NAT instance must report ownership."""
         source = (HARNESS / "roles" / "client_checks.py").read_text(encoding="utf-8")
         self.assertIn('(started.get("nat") or {}).get("owned") is MASQUERADE', source)
         self.assertIn('nat_observed.get("owned") is MASQUERADE', source)
@@ -663,7 +600,9 @@ class ClientCheckContractTests(unittest.TestCase):
     def test_stop_check_requires_the_paths_to_fail(self):
         source = (HARNESS / "roles" / "client_checks.py").read_text(encoding="utf-8")
         self.assertIn("post_dns is None", source)
-        self.assertIn("post_peer_status != 200", source)
+        self.assertIn("post_peer_status is None", source)
+        self.assertIn('gateway_control("clean") == "clean"', source)
+        self.assertIn("control_status == 200 and control_peer == CLIENT_IP", source)
 
     def test_pre_start_state_must_be_stopped_before_running(self):
         # Without this, "start returned 运行中" could be satisfied by a slice
@@ -1014,14 +953,8 @@ class SourceValidationContractTests(unittest.TestCase):
         self.assertNotEqual(prefix, str(constants.LAN_SUBNET))
         self.assertEqual(nexthop, constants.GATEWAY_IP)
 
-    def test_the_injection_route_is_installed_under_both_profiles(self):
-        # Unlike the return route, this one is not profile data: the raw send
-        # needs a next hop either way, and its absence would show up as "nothing
-        # arrived" — a false pass.
-        for backend in ("none", "netfilter"):
-            with self.subTest(backend=backend):
-                facts = profile_facts(backend)
-                self.assertIsNotNone(facts.get("source_validation"))
+    def test_injection_route_is_required(self):
+        self.assertIsNotNone(profile_facts("ebpf").get("source_validation"))
 
     def test_the_probe_window_is_bounded(self):
         # A window too short would report a false "nothing arrived" on a slow
@@ -1173,40 +1106,18 @@ class ClientAddresslessPremiseTests(unittest.TestCase):
 
 
 class GatewayPrerequisiteTests(unittest.TestCase):
-    """m4/m5: the LAN slice's boot prerequisites fail closed.
-
-    `nft` needs the netfilter module closure and DHCP replies need a route for
-    the limited broadcast address. Both used to be best-effort: the module loop
-    `continue`d past a missing file and the route step swallowed failure with
-    `|| echo`. A guest that missed either still printed its readiness markers
-    and only failed later, inside the LAN slice, where the symptom (an nft
-    error, or a client-side DHCP timeout) points away from the cause.
-    """
 
     def setUp(self):
         self.gateway = (HARNESS / "roles" / "gateway.sh").read_text(encoding="utf-8")
         self.client = (HARNESS / "roles" / "client.sh").read_text(encoding="utf-8")
 
-    def test_module_loop_does_not_skip_a_missing_module(self):
-        self.assertNotIn('[ -e "$module" ] || continue', self.gateway)
-        self.assertIn('required netfilter module $name is not in the image',
-                      self.gateway)
+    def test_gateway_does_not_load_netfilter(self):
+        self.assertNotIn("LOIMI_NETFILTER_MODULES", self.gateway)
+        self.assertNotIn("nft --version", self.gateway)
 
-    def test_module_loop_exits_when_a_module_neither_loads_nor_is_loaded(self):
-        loop = self.gateway.split("for name in $LOIMI_NETFILTER_MODULES", 1)[1]
-        body = loop.split("done", 1)[0]
-        self.assertIn("insmod", body)
-        self.assertIn("exit 1", body)
-        # The tolerated case is a module the kernel already loaded, not one that
-        # is simply absent.
-        self.assertIn("/proc/modules", body)
-
-    def test_module_list_comes_from_the_baked_environment(self):
-        # Baked from constants.NETFILTER_MODULES, so the closure the manifest
-        # binds and the closure the guest loads cannot drift apart.
-        self.assertIn("for name in $LOIMI_NETFILTER_MODULES", self.gateway)
-        builder = (HARNESS / "build_initramfs.py").read_text(encoding="utf-8")
-        self.assertIn("LOIMI_NETFILTER_MODULES", builder)
+    def test_nat_http_requires_ownct_readback(self):
+        source = (HARNESS / "roles/client_checks.py").read_text()
+        self.assertIn('nat_ok = (both_ok and gateway_control("ownct") == "matched"', source)
 
     def test_broadcast_route_failure_is_fatal(self):
         self.assertNotIn("could not pin the broadcast route (DHCP replies will fail)",
@@ -1220,9 +1131,8 @@ class GatewayPrerequisiteTests(unittest.TestCase):
 
     def test_gateway_sources_its_baked_environment_before_prerequisites(self):
         self.assertIn(". /roles/gateway_env.sh", self.gateway)
-        # The env must be sourced before the module loop that consumes it.
         self.assertLess(self.gateway.index(". /roles/gateway_env.sh"),
-                        self.gateway.index("for name in $LOIMI_NETFILTER_MODULES"))
+                        self.gateway.index("ip route replace 255.255.255.255/32"))
 
     def test_diagnostic_lines_are_not_marker_shaped(self):
         # The orchestrator's parser rejects an unexpected LOIMI_PRODUCT_* key; a
@@ -1238,131 +1148,24 @@ class GatewayPrerequisiteTests(unittest.TestCase):
 
 
 class GatewayProfileTests(unittest.TestCase):
-    """The gateway's prerequisites are profile data, and the guard is the data.
+    def test_builder_requires_embedded_ownct(self):
+        builder = (HARNESS / "build_initramfs.py").read_text()
+        self.assertNotIn('"install", f"DESTDIR={rootfs}"', builder)
+        self.assertIn('sha256(scene.embedded_ownct(ROOT, gateway_binary))', builder)
+        self.assertNotIn("export LOIMI_NETFILTER_MODULES=", builder)
 
-    The default `none` image contains no `nft` binary and no netfilter module:
-    its binary cannot masquerade, so there is no table to own. An unguarded
-    module loop would fail such a guest at boot (`netfilter_module_missing`),
-    turning a correct default run into a confusing failure. Keying the branch on
-    the *baked set* (rather than a build name) is what keeps the two profiles
-    from having to share a payload shape they do not share.
-    """
-
-    def setUp(self):
-        self.source = (HARNESS / "roles" / "gateway.sh").read_text(encoding="utf-8")
-
-    def test_module_block_is_guarded_by_the_baked_set(self):
-        self.assertIn('if [ -n "${LOIMI_NETFILTER_MODULES:-}" ]; then', self.source)
-        guard = self.source.index('if [ -n "${LOIMI_NETFILTER_MODULES:-}" ]; then')
-        loop = self.source.index("for name in $LOIMI_NETFILTER_MODULES")
-        self.assertLess(guard, loop)
-
-    def test_nft_check_lives_inside_the_guard(self):
-        # `nft --version` on a default image would fail: the binary is not baked.
-        self.assertIn("nft --version", self.source)
-        else_branch = self.source.index("else\n    # `none` profile")
-        guard = self.source.index('if [ -n "${LOIMI_NETFILTER_MODULES:-}" ]; then')
-        self.assertLess(guard, self.source.index("nft --version"))
-        self.assertLess(self.source.index("nft --version"), else_branch)
-
-    def test_default_branch_states_the_absence_with_the_baked_backend(self):
-        # Silence would make "the escape hatch's modules were skipped" and "this
-        # image never carried them" indistinguishable in the serial log.
-        self.assertIn("no netfilter modules to load", self.source)
-        self.assertIn("$LOIMI_NAT_BACKEND", self.source)
-
-    def test_gateway_env_bakes_the_backend_and_the_profile_set(self):
-        builder = (HARNESS / "build_initramfs.py").read_text(encoding="utf-8")
-        self.assertIn("export LOIMI_NAT_BACKEND=", builder)
-        self.assertIn("export LOIMI_NETFILTER_MODULES=", builder)
-
-
-class UpstreamReturnRouteTests(unittest.TestCase):
-    """Forwarding needs a return route; masquerade must not have one.
-
-    Under `none` the fixture answers packets whose source is `10.14.0.100`, a
-    prefix it does not share, so the reply can only arrive through the gateway.
-    Under `netfilter` the reply is addressed to the gateway's management address;
-    a static route there would mask a broken NAT instead of proving it.
-    """
-
-    def setUp(self):
-        self.source = (HARNESS / "roles" / "upstream.sh").read_text(encoding="utf-8")
-        self.builder = (HARNESS / "build_initramfs.py").read_text(encoding="utf-8")
-
-    def test_route_is_installed_only_when_the_profile_names_one(self):
-        self.assertIn('if [ -n "${LOIMI_UPSTREAM_RETURN_PREFIX:-}" ]; then', self.source)
-        self.assertIn('ip route replace "$LOIMI_UPSTREAM_RETURN_PREFIX" via '
-                      '"$LOIMI_UPSTREAM_RETURN_NEXTHOP"', self.source)
-
-    def test_route_installation_fails_closed(self):
-        # A route that silently did not install leaves the HTTP check failing
-        # with a symptom that points at the gateway, not at this guest.
-        self.assertIn("return_route_failed", self.source)
-        self.assertIn('ip route show "$LOIMI_UPSTREAM_RETURN_PREFIX" | grep -q "via '
-                      '$LOIMI_UPSTREAM_RETURN_NEXTHOP"', self.source)
-        route_block = self.source.split(
-            'if [ -n "${LOIMI_UPSTREAM_RETURN_PREFIX:-}" ]; then', 1)[1].split("fi", 1)[0]
-        self.assertIn("exit 1", route_block)
-
-    def test_upstream_env_is_baked_from_the_single_source_of_truth(self):
-        self.assertIn(". /roles/upstream_env.sh", self.source)
-        self.assertIn("export LOIMI_UPSTREAM_RETURN_PREFIX=", self.builder)
-        self.assertIn("export LOIMI_UPSTREAM_RETURN_NEXTHOP=", self.builder)
-        self.assertIn("scene.UPSTREAM_RETURN_ROUTE", self.builder)
-
-    def test_the_profile_value_matches_the_route_the_guest_installs(self):
-        if constants.UPSTREAM_RETURN_ROUTE is None:
-            self.assertTrue(constants.MASQUERADE)
-            self.assertIn("no return route needed", self.source)
-        else:
-            prefix, nexthop = constants.UPSTREAM_RETURN_ROUTE
-            self.assertEqual(prefix, str(constants.LAN_SUBNET))
-            self.assertEqual(nexthop, constants.GATEWAY_IP)
-            self.assertFalse(constants.MASQUERADE)
+    def test_upstream_refuses_lan_return_route(self):
+        source = (HARNESS / "roles/upstream.sh").read_text()
+        self.assertIsNone(constants.UPSTREAM_RETURN_ROUTE)
+        self.assertNotIn("LOIMI_UPSTREAM_RETURN_PREFIX", source)
+        self.assertIn('ip route get "$LOIMI_CLIENT_LAN" 2>&1); then exit 1; fi', source)
+        self.assertIn('test "$route_error" = "RTNETLINK answers: Network is unreachable"', source)
 
 
 class BuilderFailClosedTests(unittest.TestCase):
-    """m5: the module lookup is profile-dependent and still fails closed.
-
-    The escape hatch bakes a netfilter module closure; the default profile bakes
-    none and must build anyway. Both directions are pinned, because "no modules
-    requested" and "the lookup silently found nothing" are the same return value
-    and must not be confused.
-    """
-
-    def setUp(self):
-        self.builder = load_module("build_initramfs_required",
-                                   HARNESS / "build_initramfs.py")
-
-    def test_missing_module_directory_fails_the_build_only_when_modules_are_required(self):
-        # Exercise the documented contract of the module lookup directly: a
-        # patch over the module root proves the builder refuses to emit an image
-        # that cannot own its nftables table — under the profile that claims one.
-        if not constants.NETFILTER_MODULES:
-            # Default profile: nothing is requested, so the lookup must succeed
-            # with an empty mapping rather than abort a correct build.
-            self.assertEqual(self.builder.required_module_files(), {})
-            return
-        with mock.patch.object(self.builder.os, "uname",
-                               return_value=type("U", (), {"release": "no-such-kernel"})()):
-            with self.assertRaises(SystemExit) as raised:
-                self.builder.required_module_files()
-        self.assertIn("netfilter module", str(raised.exception))
-
-    def test_default_profile_requests_no_netfilter_modules(self):
-        # A forwarding image with the escape hatch's module set would claim a
-        # capability its binary does not contain; an escape-hatch image without it
-        # could not start at all.
-        self.assertEqual(bool(constants.NETFILTER_MODULES), constants.REQUIRES_NFT)
-
-    def test_required_module_lookup_returns_exactly_one_file_per_name(self):
-        found = self.builder.required_module_files()
-        self.assertEqual(sorted(found), sorted(constants.NETFILTER_MODULES))
-        for name, path in found.items():
-            with self.subTest(module=name):
-                self.assertEqual(path.name, name)
-                self.assertTrue(path.is_file())
+    def test_no_netfilter_modules(self):
+        self.assertEqual(constants.NETFILTER_MODULES, ())
+        self.assertFalse(constants.REQUIRES_NFT)
 
 
 class LeaseRestartStateTests(unittest.TestCase):

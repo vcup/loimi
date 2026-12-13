@@ -1,37 +1,8 @@
-# harness/product — v0.3.0 DHCP/DNS/LAN 三 VM 产品场景
+# harness/product — 三 VM 网关验收
 
-本目录是 **gateway/client/upstream 三 VM libvirt 场景** 的一级源码：三个角色化
-initramfs + 一个编排器，用真实 KVM 证明 v0.3.0 LAN 切片（DHCPv4 + 透明 DNS 转发 +
-**按 profile 选择的地址改写**）的最小闭环。它**不修改**任何生产 Rust 代码。
+在仓库根目录运行 `make product-vm-verify`，用隔离的 gateway、client 和 upstream 验证 DHCPv4、透明 DNS 转发与 eBPF NAT。`PRODUCT_NAT_BACKEND` 只接受默认值 `ebpf`。网关使用内嵌 WebUI 和 ownct eBPF 对象的单个 `loimi`，无需部署外置 UI 或对象文件。
 
-## 两个 profile，一个场景
-
-同一个场景由 `PRODUCT_NAT_BACKEND` 选择一个 profile；**默认是 `none`**，也就是发布
-配置本身：
-
-| profile | 二进制 | `[lan]` | 上游 `/peer` 观测到 | 证明什么 |
-| --- | --- | --- | --- | --- |
-| `none`（默认） | 不含任何 NAT 实现 | `masquerade = false`、`nat_backend = "none"` | client 自己的租约地址 `10.14.0.100` | 网关**转发**且**没有改写**源地址；上游因此需要 `10.14.0.0/24 via 10.13.0.1` 回程路由 |
-| `netfilter`（逃生舱/对照档） | `--features nat-netfilter` | `masquerade = true`、`nat_backend = "netfilter"` | 网关管理面地址 `10.13.0.1` | masquerade 真的改写了源地址；上游不需要回程路由 |
-
-两侧必须一致，且**双向失败关闭**：
-- 配置写 `netfilter` 而二进制没编译它 → `lan start` 以 `nat_backend_not_compiled`
-  具名失败（`config_lan` 阶段就拒绝，不静默换后端）；
-- 二进制报的 `nat.backend`/`available_backends` 与 profile 不符 → 客户端
-  `LOIMI_PRODUCT_LAN_NAT_BACKEND` 标记失败；
-- gateway manifest 的 `nat_backend`/`masquerade`/`nat_features`/模块闭包与
-  `orchestrator.environment_binding` 期望不符 → **定义任何 domain 之前**就
-  `SceneError`，不会烧掉一轮 KVM。
-
-「默认档只转发」的合同也仍由 `make product-test` 覆盖：它按顺序跑**两种构建**
-（先默认、后 `--features nat-netfilter`），两种都必须全绿。
-
-v0.1.0 证明了只读闭环，v0.2.0 证明了双 NIC 网络写入（管理 API 配置 gateway eth1，
-CAS/operation/持久化）。**v0.3.0 把 client 的 LAN 地址从静态改成真实 DHCP 租约**：
-client eth1 启动时**无地址**，由运行中的 LAN 切片分配地址/默认网关/DNS；每次 LAN
-DNS 查询都打到网关的透明转发器；每次 LAN HTTP 请求都经网关到达上游 fixture，而
-**源地址是否被改写就是 profile 的判据**；租约跨 loimi 进程重启仍有效；`stop` 之后
-两条路径都必须真的失效。
+客户端通过 DHCP 取址后经网关访问上游。上游 `/peer` 应看到 `10.13.0.1`。禁止预装转换程序或添加 LAN 回程路由。静态路由结果单独报告。完整单文件验收还须在干净 VM 中用同一二进制验证页面、API 和 NAT，见[发布验收清单](../../docs/product/v0.4.0-acceptance.md)。
 
 ## 场景拓扑
 
@@ -65,14 +36,9 @@ DNS 查询都打到网关的透明转发器；每次 LAN HTTP 请求都经网关
   租约账本落在 `/run/loimi/leases.toml`（tmpfs）。
 - **LAN 切片生命周期由 API 驱动**：`GET /api/v1/lan/status` 在 `start` 前必须报
   `已停用/lan_disabled`（配置已存在但**未服务**），`POST /api/v1/lan/start` 才取得
-  转发所有权（逃生舱档还建立 nft 表）并绑定 67/53，`POST /api/v1/lan/stop` 先解绑
-  再释放。（`nat.owned` 是后端属性，不是通用期望：逃生舱档证明它拥有 `ip loimi`
-  表，默认档不拥有任何独占对象——`ip_forward` 是共享的内核状态。）
+  转发所有权、启用 eBPF NAT 并绑定 67/53。`POST /api/v1/lan/stop` 先解绑再清理转发和 NAT 状态。
 - **上游服务**：合成权威 DNS（UDP 53，答 `loimi.test`）与 HTTP fixture
-  （TCP 8080，`GET /hello` 与 `GET /peer`），均为 stdlib-only Python。**默认档还会
-  装一条回程路由** `10.14.0.0/24 via 10.13.0.1`：没有改写时它必须能回一个它不
-  直连的前缀，否则"转发成功"就无从证明。逃生舱档**不**装这条路由——masquerade 已经
-  让回包指向网关上，静态路由只会掩盖 NAT 故障。
+  （TCP 8080，`GET /hello` 与 `GET /peer`），均为 stdlib-only Python。
 - **管理 API 验证**：client 经 Bearer token 调 `/healthz`、`/api/v1/status`、
   `/api/v1/network/interfaces`、`/api/v1/dns/resolve`，以及 v0.3 的
   `/api/v1/lan/{status,leases,start,stop}`。
@@ -91,13 +57,13 @@ DNS 查询都打到网关的透明转发器；每次 LAN HTTP 请求都经网关
 | `constants.py` | 场景常量（两平面地址/端口/token/mcast/串口标记/**NAT profile**）；单一事实来源。 |
 | `poweroff.c` | 静态 `/init`：挂载 proc/sys/dev，`sh /init.sh`，打印 `LOIMI_VM_RESULT=<rc>`，`reboot(RB_POWER_OFF)`。 |
 | `init.sh` | 按内核命令行 `loimi.role=` 分发。 |
-| `roles/gateway.sh` | eth0 静态 + LAN eth1 `10.14.0.1/24` + 广播路由 fail-closed + **仅当 profile 面包了 netfilter 闭包时**加载模块并检查 `nft` + supervisor + 本地 `/healthz` 就绪。 |
+| `roles/gateway.sh` | eth0 静态 + LAN eth1 `10.14.0.1/24` + 广播路由 fail-closed + 启动单文件网关 + supervisor + 本地 `/healthz` 就绪。 |
 | `roles/client.sh` | eth0 静态 + **eth1 只 up、无地址**（就地断言并打印 `LOIMI_CLIENT_LAN_ADDRESSLESS=True`）+ 等待 L2 就绪 + 调用 `client_checks.py`。 |
-| `roles/client_checks.py` | 跨 VM 证据检查（L2、上游 HTTP、loimi 管理 API、LAN start/stop、DHCP 租约/账本、透明 DNS、**按 profile 判定的转发/改写**、**源地址校验三段观测**、进程重启后的租约恢复）。 |
+| `roles/client_checks.py` | 跨 VM 证据检查（L2、上游 HTTP、loimi 管理 API、LAN start/stop、DHCP 租约/账本、透明 DNS、**eBPF NAT 源地址改写**、**源地址校验三段观测**、进程重启后的租约恢复）。 |
 | `roles/dhcp_client.py` | **测试用**手写 DHCPv4 客户端（DISCOVER/OFFER/REQUEST/ACK + `ip` 装租约）；不是产品组件。 |
-| `roles/upstream.sh` | eth0 静态 + **默认档的回程路由**（fail-closed）+ **两档都装的注入路由**（fail-closed）+ 启动 DNS/HTTP/注入三个 fixture。 |
+| `roles/upstream.sh` | eth0 静态 + 确认无 LAN 回程 + 启动 DNS/HTTP/注入三个 fixture。 |
 | `roles/dns_server.py` / `http_server.py` / `wait_http.py` | 上游 fixture（DNS + HTTP，含 `/peer` 源地址观测）与就绪探测。 |
-| `roles/forge_probe.py` | **测试夹具**：`POST /forge` 用 `IP_HDRINCL` 原始套接字发源地址伪造成 LAN 地址的包（加同数量的真实源控制包），供源地址校验证据使用；自述实际发出的数量，缺注入路由即拒绝启动。 |
+| `roles/forge_probe.py` | 源地址校验夹具，直接使用网关下一跳，不安装 LAN 路由。 |
 | `roles/gateway_supervisor.py` | **仅测试夹具**：按控制端口请求重启 loimi 进程（证明持久化恢复）；非生产路径。 |
 | `build_initramfs.py` | 按 `--role` 构建角色化 initramfs（复用 `harness/vm/build_initramfs.py`）。 |
 | `orchestrator.py` | 三 domain 双 NIC 生命周期编排、串口标记核对、清理与证据。 |
@@ -128,12 +94,11 @@ LOIMI_PRODUCT_API_STATUS=True              (client)
 LOIMI_PRODUCT_API_INTERFACES=True          (client)
 LOIMI_PRODUCT_API_RESOLVE=True             (client)
 LOIMI_PRODUCT_LAN_SERVICE_RUNNING=True     (client; 已停用 -> 运行中，nat 回读)
-LOIMI_PRODUCT_LAN_NAT_BACKEND=True         (client; nat.backend/available_backends/nft_available 与 profile 一致)
+LOIMI_PRODUCT_LAN_NAT_BACKEND=True         (client; ebpf)
 LOIMI_PRODUCT_LAN_DHCP_LEASE=True          (client; 内核 ip addr/route + wire ACK 交叉校验)
 LOIMI_PRODUCT_LAN_DHCP_BOOK=True           (client; 网关持久账本 bound 条目与本客户端匹配)
 LOIMI_PRODUCT_LAN_DNS_RESOLVE=True         (client; 向租约 resolver 10.14.0.1:53 真发 UDP 查询)
-LOIMI_PRODUCT_LAN_NAT_HTTP=True            (client; 仅逃生舱档：上游 /peer 观测的两个源地址必须不同)
-LOIMI_PRODUCT_LAN_FORWARD_HTTP=True        (client; 仅默认档：上游 /peer 观测到 client 自己的租约地址，源地址未被改写)
+LOIMI_PRODUCT_LAN_NAT_HTTP=True            (client; 上游 /peer 看到网关源地址)
 LOIMI_PRODUCT_LAN_SOURCE_VALIDATION=True   (client; 源校验三段：status strict=true + reason 是 source_validation_strict 词 + 上游伪造的 LAN 源包 0 到达 + 同数量控制包全部到达 + 窗口内合法 LAN HTTP 仍 200)
 LOIMI_PRODUCT_LAN_LEASE_RESTART=True       (client; 重启后先观测到 已停用/lan_disabled 或 需恢复/nat_residual:，再 start 得 restored>=1 且地址不变)
 LOIMI_PRODUCT_LAN_STOP_DENIES=True         (client; stop 后同一 DNS/HTTP 路径必须失败)
@@ -141,12 +106,7 @@ LOIMI_PRODUCT_ALL_CHECKS_PASSED=True       (client)
 LOIMI_VM_RESULT=0                          (client-only)
 ```
 
-**HTTP 标记是两选一，不是两个都要。** 声明里同时存在 `LAN_NAT_HTTP` 与
-`LAN_FORWARD_HTTP`（它们是同一位置上的两种**主张**），而**一次 run 的合同只含其中
-一个**：`constants.markers_for(role)` 按 profile 剔除另一个，编排器按那份序列解析。
-名称来自被证明的主张本身——masquerade 的证据是"两个观测源地址不同"，转发的证据是
-"源地址就是 client 自己的租约、且回包只能经网关回来"。因此默认档的串口不可能被当作
-逃生舱档的 masquerade 证据，反之亦然；证据门也按 profile 的 active 集合精确比对。
+HTTP 检查要求 `LAN_NAT_HTTP`，仅证明转发成功的结果不能用于 NAT 验收。
 
 **`LAN_SOURCE_VALIDATION` 是三段观测的合取，不是一个布尔断言。** (a) `POST /lan/start`
 返回的 `nat.source_validation_strict` 必须为 `true`、`plan.source_validation_resolved`
@@ -235,19 +195,7 @@ client/upstream 不嵌入 `loimi` binary，因此不绑定 Rust 源——给它�
   `LOIMI_VM_RESULT=0` 都由证据门逐份重解析原始串口并要求**恰好一次**；一个仍带静态
   LAN 地址的旧镜像过不了这道门，即使它打印了全部标记。
 - 若宿主缺 KVM/libvirt/内核/模块/内存，编排器精确报 `unavailable`，不伪报。
-- **netfilter 闭包是构建期契约，且只属于逃生舱档**：`build_initramfs.py` 的
-  `required_module_files()` 对 `constants.NETFILTER_MODULES` 的每个名字要求**恰好
-  命中一个文件**，否则构建失败；默认档的该集合为空，因此它**成功返回空映射**而不是
-  中止一次正确的构建（否则发布档根本构建不出来）。`gateway.sh` 以"面包是否给了模块"
-  为分支：非空则逐个 `insmod` 并对 `nft` 可用性 fail-closed，空则如实说明"该后端
-  只转发、没有模块要加载"——静默跳过会让"跳过"与"从未包含"在串口里无法区分。
-- **NAT profile 是 manifest 事实**：gateway manifest 记 `nat_backend`、`masquerade`、
-  `nat_features` 与模块闭包，编排器在**绑定阶段**（定义任何 domain 之前）校验它们与
-  环境一致；不符即 `SceneError`，不允许用另一 profile 的二进制冒充本轮证据。三份
-  manifest 的 `sources` 都不含 `docs/**`，所以文档回填不会使 KVM 证据漂移。
-- **默认档的 KVM 证据只覆盖"转发不改写"**：它证明网关确实按路由把
-  `10.14.0.100 ↔ 10.13.0.3` 双向送达且源地址未被改写；它**不**证明 NAT、也不证明
-  任何 eBPF 数据面。
+- 三 VM 的 HTTP 观测只覆盖该拓扑。另运行 `make product-vm-wan-test` 检查 WAN 场景。
 - **源地址校验只覆盖一个方向、一个地址族、一个对称拓扑**：`rp_filter=1` strict 只丢
   "反向路径不从来路接口出去"的包，所以本场景证明的是"从 WAN 入口进来、源地址伪装成
   LAN 的包被丢"，**不**证明 LAN 主机伪造 WAN 源地址（那需要源前缀检查，属 v0.3.1

@@ -89,13 +89,11 @@ def send_one(source: str, destination: str, port: int, payload: str,
     sock = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
     try:
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_HDRINCL, 1)
-        # Bind the device: the guest must not be able to "succeed" by emitting
-        # the forgery on some other NIC, and the send has to leave through the
-        # interface whose L2 the next hop is on.
+        # IP_HDRINCL keeps the LAN destination in the header. Route only to the gateway.
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE,
                         (INGRESS + "\0").encode())
         try:
-            sock.sendto(packet, (destination, 0))
+            sock.sendto(packet, (FORGE_NEXTHOP, 0))
         except OSError as error:
             return {"source": source, "sent": False, "error": str(error)}
     finally:

@@ -167,36 +167,9 @@ MCAST_LAN_ADDRESS = "239.255.42.43"                     # LAN plane (site-local 
 # without an external secret channel.  Length >= 32, ASCII, no whitespace.
 TOKEN = "loimi-product-vm-token-0123456789abcdef0123456789"
 
-# --- NAT backend profiles ----------------------------------------------------
-# One scene, two profiles, selected by `PRODUCT_NAT_BACKEND`:
-#
-#   * `none` (**default**) — the released configuration: a binary built without
-#     any NAT implementation. The gateway forwards (`net.ipv4.ip_forward`) and
-#     rewrites nothing (`[lan].masquerade = false`), so the upstream fixture must
-#     still observe the client's own LAN address. That observation is the proof
-#     that the path is *forwarding*, not NAT: the gateway is the router, and the
-#     upstream needs a return route through it (`10.14.0.0/24 via 10.13.0.1`)
-#     exactly because no address was rewritten.
-#   * `netfilter` — the escape hatch and comparison profile: built with
-#     `--features nat-netfilter`, names `nat_backend = "netfilter"` with
-#     `masquerade = true`, and the same fixture observes the *gateway's*
-#     management address instead.
-#
-# The profile decides the config, the build feature set, the gateway payload
-# (netfilter modules and `nft` are baked only for the escape hatch), the
-# upstream's return route and what the client asserts. Everything is derived
-# from this one table so the two sides of the evidence cannot disagree.
-#
-# A mismatch fails closed in both directions:
-#   * config names `netfilter` but the binary has no feature -> the gateway
-#     refuses `start` with `nat_backend_not_compiled`, so the scene fails at the
-#     `lan start` step instead of silently routing un-NATed traffic;
-#   * the binary reports a backend other than the profile's name -> the client's
-#     `LOIMI_PRODUCT_LAN_NAT_BACKEND` marker fails, and `environment_binding`
-#     refuses the gateway manifest before the run starts.
-PROFILES = ("none", "netfilter")
+PROFILES = ("ebpf",)
 PROFILE_FROM_ENV = "PRODUCT_NAT_BACKEND"
-DEFAULT_PROFILE = "none"
+DEFAULT_PROFILE = "ebpf"
 
 
 class NatProfile:
@@ -223,56 +196,11 @@ class NatProfile:
 
 def profile_for(backend):
     """The fixed facts of one profile, or a named refusal for an unknown one."""
-    if backend == "none":
-        return NatProfile(
-            backend="none",
-            masquerade=False,
-            features=(),
-            compiled_backends=("none",),
-            netfilter_modules=(),
-            requires_nft=False,
-            # No rewriting: the upstream sees the client's leased LAN address,
-            # which only a forwarding gateway can have routed to it.
-            expected_lan_peer=CLIENT_LAN_IP,
-        )
-    if backend == "netfilter":
-        return NatProfile(
-            backend="netfilter",
-            masquerade=True,
-            features=("nat-netfilter",),
-            compiled_backends=("none", "netfilter"),
-            netfilter_modules=NETFILTER_MODULES_ESCAPE_HATCH,
-            requires_nft=True,
-            # Masquerade rewrites the source to the gateway's egress address.
-            expected_lan_peer=GATEWAY_IP,
-        )
+    if backend == "ebpf":
+        return NatProfile("ebpf", True, (), ("none", "ebpf"), (), False, GATEWAY_IP)
     raise AssertionError(
         f"{PROFILE_FROM_ENV}={backend!r} is not a scene profile; expected one of "
         f"{PROFILES}")
-
-
-# Kernel modules the LAN slice needs beyond the e1000 NIC driver. The gateway's
-# nftables ownership code shells out to `nft`, which loads netfilter modules on
-# demand *only if they are reachable*; in a direct-boot guest there is no
-# /lib/modules tree and no udev, so the gateway role must insmod them itself,
-# in dependency order. `nft` loads `nf_tables` (built as a module here) for any
-# command, so the whole chain is required before the first API call, not just
-# before the first rule. Order comes from `modprobe --show-depends nft_masq`.
-#
-# The set is a **profile fact** (`NETFILTER_MODULES` above is the profile's
-# value): a `none` build contains no NAT implementation, so its image bakes no
-# netfilter module at all and must still start the slice. Keeping the escape
-# hatch's closure here as the named expectation lets the builder assert the
-# per-profile set instead of discovering it at `lan start`.
-NETFILTER_MODULES_ESCAPE_HATCH = (
-    "nf_defrag_ipv4.ko.zst",
-    "nf_defrag_ipv6.ko.zst",
-    "nf_conntrack.ko.zst",
-    "nf_tables.ko.zst",
-    "nf_nat.ko.zst",
-    "nft_chain_nat.ko.zst",
-    "nft_masq.ko.zst",
-)
 
 PROFILE = profile_for(os.environ.get(PROFILE_FROM_ENV) or DEFAULT_PROFILE)
 
@@ -283,21 +211,8 @@ NAT_FEATURES = PROFILE.features
 NETFILTER_MODULES = PROFILE.netfilter_modules
 REQUIRES_NFT = PROFILE.requires_nft
 # The peer the upstream fixture must observe for the LAN-routed request: the
-# client's leased address under `none` (forwarding), the gateway's management
-# address under `netfilter` (masquerade).
-EXPECTED_LAN_PEER = PROFILE.expected_lan_peer
-
-# The upstream's return route, `(prefix, nexthop)` or `None`.
-#
-# Forwarding has a consequence NAT hides: the upstream fixture receives packets
-# whose *source* is still `10.14.0.100`, and it is single-homed on the management
-# plane (`10.13.0.3/24`). Without a route back to the LAN prefix it can only
-# answer to `10.13.0.0/24`, so the reply is dropped by the gateway and the scene
-# would look like a broken forwarder. The nexthop is the gateway's *management*
-# address, because that is the L2 the upstream shares with it. The escape hatch
-# needs no such route — masquerade makes the reply address the gateway's own
-# management address.
-UPSTREAM_RETURN_ROUTE = (None if MASQUERADE else (str(LAN_SUBNET), GATEWAY_IP))
+EXPECTED_LAN_PEER = GATEWAY_IP
+UPSTREAM_RETURN_ROUTE = None
 
 # Where the gateway binary for *this* profile lives.
 #
@@ -652,27 +567,8 @@ def validate() -> None:
     if not SOURCE_VALIDATION_STRICT_REASON.startswith("source_validation_"):
         raise AssertionError(
             "the strict reason prefix must belong to the closed reason vocabulary")
-    # Profile facts must stay mutually consistent, or the two profiles could
-    # describe each other's evidence. A rewriting backend without masquerade is
-    # the pair core's own config validation refuses; a forwarding profile that
-    # still baked the escape hatch's modules would be an image claiming a
-    # capability it does not have.
-    if MASQUERADE != (NAT_BACKEND == "netfilter"):
-        raise AssertionError(
-            f"profile {NAT_BACKEND!r} masquerade={MASQUERADE} is inconsistent")
-    if NAT_BACKEND not in COMPILED_BACKENDS or COMPILED_BACKENDS[0] != "none":
-        raise AssertionError(
-            f"profile {NAT_BACKEND!r} compiled_backends={COMPILED_BACKENDS} must "
-            "contain its own backend and start with 'none'")
-    if list(NETFILTER_MODULES) != (list(NETFILTER_MODULES_ESCAPE_HATCH)
-                                   if NAT_BACKEND == "netfilter" else []):
-        raise AssertionError(
-            f"profile {NAT_BACKEND!r} netfilter module set {NETFILTER_MODULES} does "
-            "not match its backend")
-    if REQUIRES_NFT != bool(NETFILTER_MODULES):
-        raise AssertionError("requires_nft must agree with the baked module set")
-    if NAT_FEATURES != (("nat-netfilter",) if NAT_BACKEND == "netfilter" else ()):
-        raise AssertionError(f"profile {NAT_BACKEND!r} feature set {NAT_FEATURES} is inconsistent")
+    if NAT_BACKEND != "ebpf" or not MASQUERADE or NETFILTER_MODULES or REQUIRES_NFT or NAT_FEATURES:
+        raise AssertionError("expected default eBPF build")
     lan_peers = {GATEWAY_LAN_IP, CLIENT_LAN_IP, GATEWAY_IP, CLIENT_IP}
     if EXPECTED_LAN_PEER not in lan_peers:
         raise AssertionError(
@@ -681,22 +577,8 @@ def validate() -> None:
     if EXPECTED_LAN_PEER != expected_peer:
         raise AssertionError(
             f"profile {NAT_BACKEND!r} LAN peer {EXPECTED_LAN_PEER} != {expected_peer}")
-    # The upstream's return route is what makes forwarding (no NAT) work: it
-    # must point at the gateway, be the LAN prefix, and exist only when nothing
-    # rewrites the source address.
     if UPSTREAM_RETURN_ROUTE is not None:
-        if MASQUERADE:
-            raise AssertionError(
-                "the escape-hatch profile must not install an upstream return route: "
-                "masquerade rewrites the source, so a static route would mask a NAT break")
-        if UPSTREAM_RETURN_ROUTE != (str(LAN_SUBNET), GATEWAY_IP):
-            raise AssertionError(
-                f"upstream return route {UPSTREAM_RETURN_ROUTE} must be "
-                f"({LAN_SUBNET}, {GATEWAY_IP})")
-    elif not MASQUERADE:
-        raise AssertionError(
-            "the forwarding profile needs an upstream return route, or the reply to "
-            "the un-rewritten LAN source address has nowhere to go")
+        raise AssertionError("upstream LAN return route would mask NAT errors")
     for role in ("gateway", "client"):
         if not set(markers_for(role)) <= set(MARKERS):
             raise AssertionError(f"profile markers for {role} are not in MARKERS")
@@ -705,3 +587,12 @@ def validate() -> None:
 if __name__ == "__main__":
     validate()
     print("scenario constants valid")
+
+def embedded_ownct(root, binary):
+    """Only accept a complete Cargo object found inside the deployed binary."""
+    program = binary.read_bytes()
+    for path in (root / "target/release/build").glob("loimi-core*/**/out/ownct.bpf.o"):
+        data = path.read_bytes()
+        if data.startswith(b"\x7fELF") and data in program:
+            return data
+    raise ValueError(f"missing embedded ownct object in {binary}")

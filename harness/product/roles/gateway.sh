@@ -15,15 +15,6 @@
 #        which is why the client's LAN_STOP_DENIES check can attribute the
 #        failure to "the gateway stopped serving" rather than "the address moved".
 #
-# Every prerequisite below fails closed: under the escape-hatch profile the LAN
-# slice cannot own its nftables table without the netfilter module closure, and
-# under either profile it cannot answer a DHCP DISCOVER without a route for the
-# limited broadcast address. Warning about either and continuing would surface
-# the defect later, inside the slice or as a client-side timeout, where the
-# symptom points away from the cause.
-#
-# Cross-VM evidence markers are printed by the client; this guest prints only
-# its own local readiness so evidence attribution stays unambiguous per serial.
 set -eu
 
 echo "gateway: loading network driver and bringing up eth0/eth1"
@@ -61,50 +52,12 @@ fi
 echo "LOIMI_PRODUCT_GATEWAY_IFACE_UP=True"
 echo "LOIMI_PRODUCT_GATEWAY_LAN_IFACE_UP=True"
 
-# The LAN slice runs nftables only under the escape-hatch profile. The default
-# profile's binary contains no NAT implementation (it forwards without rewriting
-# addresses), so there is no nftables table to own, no `nft` binary in the image
-# and no netfilter module set to load. The closure is profile data
-# (`LOIMI_NETFILTER_MODULES` is empty for that profile), so this script must key
-# on the *baked set*, not on a build name: a non-empty set means "this image
-# claims the escape hatch, so every module must load".
-#
-# Fail-closed when the set is non-empty: a module that is neither already loaded
-# nor loadable here means the LAN slice cannot own its table, so the guest
-# reports a named failure and exits instead of carrying on to a "started" API
-# call that must fail later (`nft` would fail on the first command, after the
-# scene had already marked readiness). An already-loaded module (the kernel may
-# have autoloaded it for another consumer) is the only benign duplicate.
-if [ -n "${LOIMI_NETFILTER_MODULES:-}" ]; then
-    echo "gateway: loading netfilter prerequisites for the LAN slice"
-    for name in $LOIMI_NETFILTER_MODULES; do
-        module="/$name"
-        if [ ! -e "$module" ]; then
-            echo "gateway: FAIL netfilter_module_missing"
-            echo "gateway: required netfilter module $name is not in the image"
-            exit 1
-        fi
-        if ! insmod "$module" 2>/dev/null; then
-            stem=$(basename "$name" | cut -d. -f1)
-            if ! grep -q "^${stem} " /proc/modules; then
-                echo "gateway: FAIL netfilter_module_failed"
-                echo "gateway: netfilter module $name did not load and is not already loaded"
-                exit 1
-            fi
-        fi
-    done
-    if ! nft --version >/dev/null 2>&1; then
-        echo "gateway: FAIL nft_unusable"
-        echo "gateway: nft is unusable; the LAN slice cannot start"
-        exit 1
-    fi
-    echo "gateway: netfilter prerequisites ready ($(nft --version))"
-else
-    # `none` profile: forwarding only. There is nothing to load and nothing to
-    # prove — but silence would hide a profile mismatch where the image *should*
-    # have carried the closure. State the absence with its reason instead.
-    echo "gateway: nat backend '$LOIMI_NAT_BACKEND' forwards without rewriting; no netfilter modules to load"
-fi
+while read -r module; do insmod "$module"; done < /modules.list
+for direction in ingress egress; do
+    filters=$(tc filter show dev eth0 "$direction")
+    test -z "$filters"
+done
+if grep -Eq "^(nf_tables|nf_conntrack|ip_tables) " /proc/modules; then exit 1; fi
 
 # The DHCP responder answers a client that has no address yet, so RFC 2131 §4.1
 # requires the reply to be broadcast to 255.255.255.255:68. This guest holds two

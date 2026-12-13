@@ -3,7 +3,6 @@ import hashlib
 import importlib.util
 import io
 import json
-import shutil
 import sys
 import tempfile
 import unittest
@@ -23,28 +22,19 @@ evidence_check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(evidence_check)
 
 
-def gateway_manifest(binary=b"gateway", backend=None, nft_sha256=None,
+def gateway_manifest(binary=b"gateway\x7fELFownct", backend=None, nft_sha256=None,
                      netfilter_modules=None, features=None):
-    """A gateway manifest shaped exactly like the current profile's builder output.
-
-    The binding refuses a manifest whose profile fields disagree with the
-    environment *before* any domain is defined, so a fixture that hardcoded the
-    escape hatch's fields would model an image no build of the default profile
-    could produce. Every caller here therefore derives the shape from
-    `constants`, and the negative tests perturb one field at a time.
-    """
     backend = orchestrator.constants.NAT_BACKEND if backend is None else backend
     masquerade = orchestrator.constants.MASQUERADE
     if features is None:
         features = list(orchestrator.constants.NAT_FEATURES)
     if netfilter_modules is None:
         netfilter_modules = list(orchestrator.constants.NETFILTER_MODULES)
-    if nft_sha256 is None and orchestrator.constants.REQUIRES_NFT:
-        nft = Path(shutil.which("nft") or "/usr/bin/nft")
-        nft_sha256 = hashlib.sha256(nft.read_bytes()).hexdigest()
     return {
         "binary_sha256": hashlib.sha256(binary).hexdigest(),
         "binary_bytes": len(binary),
+        "ownct_embedded": True,
+        "ownct_sha256": hashlib.sha256(b"\x7fELFownct").hexdigest(),
         "nft_sha256": nft_sha256,
         "netfilter_modules": netfilter_modules,
         "nat_backend": backend,
@@ -315,7 +305,10 @@ class EnvironmentBindingTests(unittest.TestCase):
             kernel.write_bytes(b"kernel")
             gateway_binary = root / orchestrator.constants.GATEWAY_BINARY
             gateway_binary.parent.mkdir(parents=True)
-            gateway_binary.write_bytes(b"gateway")
+            gateway_binary.write_bytes(b"gateway\x7fELFownct")
+            ownct = root / "target/release/build/loimi-core-test/out/ownct.bpf.o"
+            ownct.parent.mkdir(parents=True)
+            ownct.write_bytes(b"\x7fELFownct")
             images = []
             for role in orchestrator.constants.ROLES:
                 image = root / f"{role}.img"
@@ -325,11 +318,6 @@ class EnvironmentBindingTests(unittest.TestCase):
                     "bytes": image.stat().st_size,
                 }
                 if role == "gateway":
-                    # The gateway manifest binds the profile the image was built
-                    # for (backend, masquerade, feature set) and, under the escape
-                    # hatch only, the tool and module closure the LAN slice cannot
-                    # run without. A manifest that disagreed with the environment
-                    # would claim a run it cannot have produced.
                     manifest["gateway"] = gateway_manifest()
                 else:
                     manifest["gateway"] = {}
@@ -349,7 +337,7 @@ class EnvironmentBindingTests(unittest.TestCase):
                                                     "qemu_version": "QEMU 2"})
             self.assertEqual(bound["artifacts"]["kernel"]["bytes"], 6)
             self.assertEqual(bound["artifacts"]["gateway_binary"]["sha256"],
-                             hashlib.sha256(b"gateway").hexdigest())
+                             hashlib.sha256(b"gateway\x7fELFownct").hexdigest())
             for role, image in zip(orchestrator.constants.ROLES, images):
                 item = bound["artifacts"]["initramfs"][role]
                 self.assertEqual(item["sha256"], hashlib.sha256(image.read_bytes()).hexdigest())
@@ -701,7 +689,10 @@ class LanPlanBindingTests(unittest.TestCase):
             kernel.write_bytes(b"kernel")
             gateway_binary = root / orchestrator.constants.GATEWAY_BINARY
             gateway_binary.parent.mkdir(parents=True)
-            gateway_binary.write_bytes(b"gateway")
+            gateway_binary.write_bytes(b"gateway\x7fELFownct")
+            ownct = root / "target/release/build/loimi-core-test/out/ownct.bpf.o"
+            ownct.parent.mkdir(parents=True)
+            ownct.write_bytes(b"\x7fELFownct")
             images = []
             for role in orchestrator.constants.ROLES:
                 image = root / f"{role}.img"
@@ -765,7 +756,10 @@ class LanPlanBindingTests(unittest.TestCase):
             kernel.write_bytes(b"kernel")
             gateway_binary = root / orchestrator.constants.GATEWAY_BINARY
             gateway_binary.parent.mkdir(parents=True)
-            gateway_binary.write_bytes(b"gateway")
+            gateway_binary.write_bytes(b"gateway\x7fELFownct")
+            ownct = root / "target/release/build/loimi-core-test/out/ownct.bpf.o"
+            ownct.parent.mkdir(parents=True)
+            ownct.write_bytes(b"\x7fELFownct")
             gateway = gateway_manifest()
             gateway.update(gateway_changes)
             images = []
@@ -820,30 +814,22 @@ class LanPlanBindingTests(unittest.TestCase):
         self.assertIn("masquerade", str(raised.exception))
 
     def test_gateway_manifest_module_closure_must_equal_the_profiles_set(self):
-        # Both directions: an escape-hatch image missing a module did not run the
-        # slice; a forwarding image that binds modules claims a capability its
-        # binary does not contain.
-        if orchestrator.constants.REQUIRES_NFT:
-            changed = list(orchestrator.constants.NETFILTER_MODULES[:-1])
-        else:
-            changed = list(orchestrator.constants.NETFILTER_MODULES_ESCAPE_HATCH)
+        changed = ["nf_conntrack.ko"]
         with self.assertRaises(orchestrator.SceneError) as raised:
             self.binding_with(netfilter_modules=changed)
         self.assertIn("netfilter module", str(raised.exception))
 
-    def test_gateway_manifest_nft_digest_is_profile_dependent(self):
-        if orchestrator.constants.REQUIRES_NFT:
-            # A stale digest is as fatal as no digest at all: it would claim the
-            # image contains a different `nft` than the one it ran.
-            with self.assertRaises(orchestrator.SceneError) as raised:
-                self.binding_with(nft_sha256="0" * 64)
-            self.assertIn("nft binding mismatch", str(raised.exception))
-        else:
-            # The default profile has no nftables path, so binding a digest would
-            # be a false claim about what the image contains.
-            with self.assertRaises(orchestrator.SceneError) as raised:
-                self.binding_with(nft_sha256="0" * 64)
-            self.assertIn("no nftables path", str(raised.exception))
-            # No digest at all is the correct, accepted shape here.
-            bound = self.binding_with(nft_sha256=None)
-            self.assertIsNone(bound["artifacts"]["initramfs"]["gateway"].get("nft"))
+    def test_gateway_manifest_rejects_nft(self):
+        with self.assertRaisesRegex(orchestrator.SceneError, "nft"):
+            self.binding_with(nft_sha256="0" * 64)
+
+    def test_gateway_manifest_requires_matching_ownct(self):
+        for flag in (None, False, "true"):
+            with self.assertRaisesRegex(orchestrator.SceneError, "embedded ownct"):
+                self.binding_with(ownct_embedded=flag)
+        for digest in (None, "0" * 64):
+            with self.assertRaisesRegex(orchestrator.SceneError, "ownct"):
+                self.binding_with(ownct_sha256=digest)
+        image = self.binding_with()["artifacts"]["initramfs"]["gateway"]
+        self.assertEqual(image["ownct"]["sha256"], hashlib.sha256(b"\x7fELFownct").hexdigest())
+        self.assertIsNone(image.get("nft"))

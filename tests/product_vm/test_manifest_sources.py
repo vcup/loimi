@@ -65,7 +65,8 @@ def scene_inputs(root):
 
 def build_worktree(root):
     """Materialize a miniature worktree with every required source present."""
-    files = ["Cargo.toml", "Cargo.lock", "Makefile", "mk/common.mk",
+    files = ["crates/loimi-core/build.rs", "bpf/ownct/ownct.bpf.c",
+             "Cargo.toml", "Cargo.lock", "Makefile", "mk/common.mk",
              "mk/product-vm.mk", "harness/vm/build_initramfs.py",
              "harness/vm/init.c", "harness/product/build_initramfs.py",
              "harness/product/constants.py", "harness/product/init.sh",
@@ -156,7 +157,8 @@ class ManifestSourceTests(unittest.TestCase):
         for role in ("gateway", "client", "upstream"):
             image = self.root / f"{role}.img"
             image.write_bytes(role.encode())
-            values = compiled_inputs(self.root) if role == "gateway" else []
+            values = (compiled_inputs(self.root) + ["crates/loimi-core/build.rs", "bpf/ownct/ownct.bpf.c"]
+                      if role == "gateway" else [])
             values = sorted(set(values) | set(scene_inputs(self.root)))
             self.digests[role] = {relative: sha256((self.root / relative).read_bytes())
                                   for relative in values}
@@ -185,6 +187,14 @@ class ManifestSourceTests(unittest.TestCase):
                 evidence_check.validate_manifest_sources()
         self.assertEqual(raised.exception.code, 1)
         return json.loads(stream.getvalue())["reason"]
+
+    def test_gateway_requires_ownct_sources(self):
+        sources = self.manifests["gateway"][1]["sources"]
+        for name in ("crates/loimi-core/build.rs", "bpf/ownct/ownct.bpf.c"):
+            digest = sources.pop(name)
+            self.write("gateway")
+            self.assertIn(name, self.failure_reason())
+            sources[name] = digest
 
     def test_accepts_matching_sources_in_all_three_manifests(self):
         expected = sum(len(sources) for sources in self.digests.values())
@@ -264,18 +274,10 @@ class ManifestSourceTests(unittest.TestCase):
         self.validate()
 
     def bound_environment(self):
-        """A binding whose profile matches the interpreting process.
-
-        The gate refuses a binding whose NAT profile differs from its own before
-        it looks at sources, so a fixture that hardcoded one profile (the escape
-        hatch's `nft` digest, say) would fail the default profile for the wrong
-        reason and hide what this test is actually checking.
-        """
         binary = self.root / evidence_check.constants.GATEWAY_BINARY
         binary.parent.mkdir(parents=True, exist_ok=True)
         binary.write_bytes(b"gateway")
-        gateway_image = {} if not evidence_check.constants.REQUIRES_NFT else {
-            "nft": {"sha256": "deadbeef"}}
+        gateway_image = {"ownct": {"embedded": True, "sha256": "a" * 64}}
         return {
             "run_id": "run-1",
             "source_revision": {"commit": "abc"},
@@ -285,8 +287,6 @@ class ManifestSourceTests(unittest.TestCase):
             },
             "artifacts": {
                 "gateway_binary": {"path": str(binary)},
-                # The escape hatch's image must bind `nft` (the LAN slice cannot
-                # own its table without it); the default profile must bind none.
                 "initramfs": {"gateway": dict(gateway_image)},
             },
         }
@@ -333,40 +333,26 @@ class MakeWiringTests(unittest.TestCase):
         self.assertIn("product-vm-test:\n\t@$(PYTHON) -m unittest discover",
                       self.makefile)
 
-    def test_default_nat_profile_is_none_and_selects_no_feature(self):
-        """The released profile must be the default of the make entry.
+    def test_default_build_requires_ownct(self):
+        self.assertIn("PRODUCT_NAT_BACKEND ?= ebpf", self.makefile)
+        build = self.makefile.split("product-build:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("$(MAKE) loimi-single", build)
+        self.assertNotIn("nat-netfilter", build)
 
-        `PRODUCT_NAT_BACKEND ?= none` plus an empty `PRODUCT_FEATURES` is what
-        makes `make product-vm-verify` prove the shipped configuration; a default
-        that quietly required `--features nat-netfilter` would prove the escape
-        hatch under the default's name.
-        """
-        self.assertIn("PRODUCT_NAT_BACKEND ?= none", self.makefile)
-        none_branch = self.makefile.split("ifeq ($(PRODUCT_NAT_BACKEND),none)", 1)[1]
-        self.assertIn("PRODUCT_FEATURES ?=", none_branch.split("else", 1)[0])
-        # The empty assignment must not carry the feature.
-        self.assertNotIn("nat-netfilter", none_branch.split("else", 1)[0])
-
-    def test_netfilter_profile_selects_the_escape_hatch_feature(self):
-        self.assertIn("else ifeq ($(PRODUCT_NAT_BACKEND),netfilter)", self.makefile)
-        branch = self.makefile.split("else ifeq ($(PRODUCT_NAT_BACKEND),netfilter)", 1)[1]
-        self.assertIn("PRODUCT_FEATURES ?= --features nat-netfilter",
-                      branch.split("else", 1)[0])
-
-    def test_unknown_nat_profile_is_refused_at_make_time(self):
-        self.assertIn("$(error PRODUCT_NAT_BACKEND must be none or netfilter", self.makefile)
-        result = subprocess.run(
-            ["make", "-n", "product-build", "PRODUCT_NAT_BACKEND=ebpf"],
-            cwd=ROOT, capture_output=True, text=True, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("PRODUCT_NAT_BACKEND must be none or netfilter", result.stderr)
+    def test_unsupported_profiles_are_refused_at_make_time(self):
+        for name in ("none", "netfilter", "unknown"):
+            result = subprocess.run(
+                ["make", "-n", "product-build", f"PRODUCT_NAT_BACKEND={name}"],
+                cwd=ROOT, capture_output=True, text=True, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("PRODUCT_NAT_BACKEND must be ebpf", result.stderr)
 
     def test_profile_reaches_the_build_images_and_run_by_export(self):
         # One exported variable keeps the build, the images, the orchestrator and
         # the evidence gate on the same profile; a per-target variable would let
         # them disagree silently.
         self.assertIn("export PRODUCT_NAT_BACKEND", self.makefile)
-        self.assertIn("$(PRODUCT_FEATURES)", self.makefile)
+        self.assertNotIn("$(PRODUCT_FEATURES)", self.makefile)
 
     def test_run_paths_do_not_collide_between_profiles(self):
         """Two profiles must not share a state dir, a serial dir or an image name.

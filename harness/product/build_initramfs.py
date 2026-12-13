@@ -38,48 +38,6 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def module_root():
-    """Kernel module tree of the *running* kernel (the guest boots the same one)."""
-    return Path(f"/usr/lib/modules/{os.uname().release}/kernel")
-
-
-def required_module_files():
-    """Resolve every module in `constants.NETFILTER_MODULES` to exactly one file.
-
-    Fail-closed by construction: a name that matches zero files, or more than
-    one, is a build failure. Returning a partial mapping (the old behaviour for
-    a `len(matches) != 1` case was to abort, but the *caller* iterated a list
-    that could silently be shorter if the constant and the tree disagreed)
-    would let an image claim it runs the LAN slice while missing a module the
-    slice needs.
-
-    The set is profile-dependent: the default `none` profile has no NAT
-    implementation, so its gateway image must bake **no** netfilter module and
-    must still start the LAN slice. An empty request therefore returns an empty
-    mapping instead of failing — baking the escape hatch's modules into a
-    forwarding image would claim a capability that build does not contain.
-    """
-    sys.path.insert(0, str(HARNESS))
-    import constants as scene  # noqa: E402
-    root = module_root()
-    resolved = {}
-    for name in scene.NETFILTER_MODULES:
-        matches = sorted(root.glob(f"**/{name}"))
-        if len(matches) != 1:
-            raise SystemExit(
-                f"netfilter module {name} not found exactly once under "
-                f"{root}: {[str(p) for p in matches]}")
-        resolved[name] = matches[0]
-    missing = sorted(set(scene.NETFILTER_MODULES) - set(resolved))
-    if missing:
-        raise SystemExit(f"netfilter module closure is incomplete: {missing}")
-    if not resolved and scene.REQUIRES_NFT:
-        raise SystemExit(
-            f"profile {scene.NAT_BACKEND!r} requires nft but declares no netfilter "
-            "module closure")
-    return resolved
-
-
 def lan_pool_capacity(scene):
     """Number of addresses the configured DHCP pool can hand out.
 
@@ -133,7 +91,7 @@ def collect_sources(role):
     if role == "gateway":
         # Only the gateway initramfs embeds the loimi binary and its library
         # closure, so only that manifest binds the Rust crate sources.
-        sources += crate_sources()
+        sources += crate_sources() + [ROOT / "crates/loimi-core/build.rs", ROOT / "bpf/ownct/ownct.bpf.c"]
     missing = [path for path in sources if not path.is_file()]
     if missing:
         raise SystemExit("manifest source missing: " + ", ".join(str(p) for p in missing))
@@ -206,6 +164,8 @@ def main(argv=None):
     subprocess.run([sys.executable, str(VM_BUILDER), "--root", str(ROOT),
                     "--output", str(base), "--keep-rootfs"], check=True)
     rootfs = work / "rootfs"
+    # The generic VM includes the working tree, including standalone assets.
+    shutil.rmtree(rootfs / "repo")
 
     # /init: static C dispatcher.
     init_c = HARNESS / "poweroff.c"
@@ -253,14 +213,9 @@ def main(argv=None):
         f'export LOIMI_LAN_ZONE="{scene.LAN_ZONE}"',
         # The backend the scene's gateway config names, so the client asserts the
         # NAT observation against the same single source of truth the config was
-        # generated from. The *profile* is the contract here: a `none` binary
-        # reports `none` and an empty (or `none`-only) available set, a
-        # `netfilter` binary reports the escape hatch. A mismatch is a named
-        # client failure rather than un-NATed traffic nobody checked.
+        # generated from. Require active, owned eBPF NAT.
         f'export LOIMI_NAT_BACKEND="{scene.NAT_BACKEND}"',
-        # What the profile predicts the upstream fixture will observe for a
-        # LAN-routed request: the client's own lease under `none` (forwarding),
-        # the gateway's management address under `netfilter` (masquerade).
+        # Upstream must see the gateway WAN address after masquerade.
         f'export LOIMI_EXPECTED_LAN_PEER="{scene.EXPECTED_LAN_PEER}"',
         f'export LOIMI_MASQUERADE="{"true" if scene.MASQUERADE else "false"}"',
         f'export LOIMI_DHCP_MAC="{scene.CLIENT_DHCP_MAC}"',
@@ -281,18 +236,10 @@ def main(argv=None):
     ]
     (rootfs / "roles" / "client_env.sh").write_text("\n".join(env_lines) + "\n", encoding="utf-8")
 
-    # Gateway environment: the supervisor needs the LAN address to inject drift;
-    # bake it from the same single source of truth. The netfilter module closure
-    # is baked as an ordered list (empty for the default profile) so gateway.sh
-    # can load the escape hatch's modules — or provably skip a step that its
-    # build has nothing for — instead of discovering the difference when the
-    # first API call needs an nftables table.
     gateway_env_lines = [
         f'export LOIMI_GATEWAY_LAN="{scene.GATEWAY_LAN_IP}"',
         f'export LOIMI_LAN_PREFIXLEN="{scene.LAN_SUBNET.prefixlen}"',
         f'export LOIMI_CONTROL_PORT="{scene.CONTROL_PORT}"',
-        'export LOIMI_NETFILTER_MODULES="'
-        + " ".join(scene.NETFILTER_MODULES) + '"',
         f'export LOIMI_NAT_BACKEND="{scene.NAT_BACKEND}"',
         # The gateway guest also needs the source-validation policy it is
         # supposed to have applied: `gateway.sh` reads the effective kernel value
@@ -317,48 +264,26 @@ def main(argv=None):
     module = module_dir / "e1000.ko.zst" if (module_dir / "e1000.ko.zst").is_file() else module_dir / "e1000.ko"
     packed_module = copy_module(rootfs, module, "e1000.ko.zst" if module.name.endswith(".zst") else "e1000.ko")
 
-    # Gateway-only extras: the loimi binary, and (escape hatch only) the nftables
-    # tool with its library closure and the netfilter module set.
-    # The binary is the *profile-scoped* copy (`constants.GATEWAY_BINARY`), not
-    # `target/release/loimi`: both profiles build the same package, so a rebuild
-    # of the other profile would otherwise replace the binary this image embeds.
     gateway_binary = ROOT / scene.GATEWAY_BINARY
     gateway_sha256 = None
     gateway_bytes = None
-    netfilter_modules = []
-    nft_sha256 = None
+    ownct_sha256 = None
     if args.role == "gateway":
-        if scene.REQUIRES_NFT:
-            # `nft` is what `NatController` shells out to (argument vectors, never
-            # a shell). The direct-boot guest has no package manager, so the
-            # binary and every shared library it needs must be baked in.
-            nft = Path(shutil.which("nft") or "/usr/bin/nft")
-            if not nft.is_file():
-                raise SystemExit("missing `nft`; the LAN slice cannot own its table without it")
-            copy_extras(rootfs, [nft], builder)
-            nft_sha256 = sha256(nft)
-            # The kernel builds nf_tables/netfilter as modules and there is no
-            # udev or /lib/modules tree in the guest, so nothing can load them on
-            # demand. Bake the exact dependency closure
-            # `modprobe --show-depends nft_masq` reports and let gateway.sh insmod
-            # them in order. The lookup is a separate function so its fail-closed
-            # contract is unit-testable without building an image.
-            resolved = required_module_files()
-            if sorted(resolved) != sorted(scene.NETFILTER_MODULES):
-                raise SystemExit(
-                    "netfilter module closure mismatch: "
-                    f"{sorted(resolved)} != {sorted(scene.NETFILTER_MODULES)}")
-            for name in scene.NETFILTER_MODULES:
-                shutil.copy2(resolved[name], rootfs / name)
-                netfilter_modules.append(name)
-        elif scene.NETFILTER_MODULES:
-            raise SystemExit(
-                f"profile {scene.NAT_BACKEND!r} bakes netfilter modules but declares "
-                "no nft requirement")
+        copy_extras(rootfs, [Path(shutil.which("tc"))], builder)
+        modules = subprocess.check_output(["modprobe", "--show-depends", "--ignore-install",
+                                           "-a", "sch_ingress", "cls_bpf"], text=True)
+        with (rootfs / "modules.list").open("w") as manifest:
+            for line in modules.splitlines():
+                if line.startswith("insmod "):
+                    path = Path(line.split()[1])
+                    shutil.copy2(path, rootfs / path.name)
+                    print("/" + path.name, file=manifest)
         if not gateway_binary.is_file():
             raise SystemExit(f"missing {gateway_binary}; run make product-build first")
         copy_extras(rootfs, [gateway_binary], builder)
         write_gateway_config(rootfs)
+        gateway_binary = rootfs / "usr/bin" / gateway_binary.name
+        ownct_sha256 = hashlib.sha256(scene.embedded_ownct(ROOT, gateway_binary)).hexdigest()
         gateway_sha256 = sha256(gateway_binary)
         gateway_bytes = gateway_binary.stat().st_size
 
@@ -388,6 +313,9 @@ def main(argv=None):
         (rootfs / "roles" / "upstream_env.sh").write_text(
             "\n".join(upstream_env_lines) + "\n", encoding="utf-8")
 
+    for path in rootfs.rglob("*"):
+        if path.suffix == ".o" or path.name in {"webui", "index.html"}:
+            raise SystemExit(f"unexpected external gateway asset: {path}")
     pack(rootfs, output)
 
     sys.path.insert(0, str(HARNESS))
@@ -412,17 +340,10 @@ def main(argv=None):
         "sources": {str(path.relative_to(ROOT)): sha256(path) for path in sorted(set(sources))},
         "bitwise_deterministic": False,
         "bitwise_note": "gzip embeds a timestamp; identical sources may produce different bytes.",
-        # The profile the image was built for is part of the evidence: "which
-        # backend was proved" cannot be re-derived from the image, and a manifest
-        # that omitted it would let a `none` forwarding run be compared against an
-        # escape-hatch masquerade run without the difference being visible.
-        # `nat_backend`/`masquerade` are what the baked config names;
-        # `nat_features` is what the build asked cargo for; `nft_sha256` and
-        # `netfilter_modules` are what the image actually contains (all empty for
-        # the default profile, which needs neither).
         "gateway": {"binary_sha256": gateway_sha256, "binary_bytes": gateway_bytes,
-                    "nft_sha256": nft_sha256,
-                    "netfilter_modules": netfilter_modules,
+                    "ownct_sha256": ownct_sha256,
+                    "ownct_embedded": True,
+                    "netfilter_modules": [], "nft_sha256": None,
                     "nat_backend": scene.NAT_BACKEND,
                     "masquerade": scene.MASQUERADE,
                     "nat_features": list(scene.NAT_FEATURES)},

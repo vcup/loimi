@@ -1,31 +1,32 @@
 # Rust production backend: public core, HTTP API, and CLI seams.
 CARGO ?= cargo
-# The LAN lifecycle product test re-executes itself inside `unshare -rn` (its own
-# loopback, ports 67/53, and — in the escape-hatch build — an owned nftables
-# table). `--test-threads=1` keeps the management-port lifecycle guard and that
-# namespace re-exec serialized.
-# A host without `unshare -rn` reports `LAN_NAMESPACE_SKIP`, never a silent pass.
+# Run isolated LAN port tests sequentially.
 PRODUCT_TEST_ARGS ?= --test-threads=1
-# No NAT feature is a default. `NAT_NETFILTER_FEATURES` is the escape-hatch
-# build: it is exercised **in addition** to the default one, never instead of it,
-# because the default binary's contract (forward, rewrite nothing, contain no
-# `nft` call) is what a released build must satisfy.
-NAT_NETFILTER_FEATURES ?= --features nat-netfilter
-.PHONY: product-test product-test-default product-test-netfilter product-help
-# The gate runs both worlds, in order: the default build first, so a regression
-# in the released configuration cannot be hidden behind the escape hatch.
-product-test: product-test-default product-test-netfilter
+.PHONY: product-test product-test-default product-help packaging-test
+packaging-test: loimi-single
+	TMPDIR="$(CURDIR)/target" sh packaging/test-install.sh target/release/loimi
+
+product-test: product-test-default
 product-test-default:
 	$(CARGO) test --locked -p loimi-core -- $(PRODUCT_TEST_ARGS)
 	$(CARGO) test --locked -p loimi -- $(PRODUCT_TEST_ARGS)
-# `--features nat-netfilter` is forwarded to every crate under test: the core
-# tests compile the nftables fixtures only when it is on, and the product test
-# reads `cfg!(feature = "nat-netfilter")` to assert the escape-hatch contract.
-product-test-netfilter:
-	$(CARGO) test --locked -p loimi-core $(NAT_NETFILTER_FEATURES) -- $(PRODUCT_TEST_ARGS)
-	$(CARGO) test --locked -p loimi $(NAT_NETFILTER_FEATURES) -- $(PRODUCT_TEST_ARGS)
+.PHONY: loimi-single
+loimi-single: webui-build
+	$(CARGO) build --locked --release -p loimi
+	sha256sum target/release/loimi >target/loimi-single.sha256
+
+.PHONY: product-single-test
+product-single-test: packaging-test webui-package product-vm-wan-test product-vm-deployment-test product-vm-ownct-load product-wan-isolation
+	$(PYTHON) -B tests/single_boot.py target/release/loimi
+	$(WEBUI_VENV_PYTHON) -B tests/webui/single_binary.py --binary target/release/loimi
+	$(WEBUI_VENV_PYTHON) -B tests/webui/package_browser.py
+	$(WEBUI_VENV_PYTHON) -B tests/webui/multi_browser.py
+	sha256sum -c target/loimi-single.sha256
+
 product-help:
 	@printf '%s\n' \
-	  '  make product-test            Run core and public HTTP/CLI tests in BOTH NAT builds' \
-	  '  make product-test-default    Default build: nat-none, forwarding only, no nft' \
-	  '  make product-test-netfilter  Escape hatch build: --features nat-netfilter'
+	  '  make loimi-single          Build release loimi with embedded WebUI and ownct' \
+	  '  make product-single-test   Verify the release payload across installation, KVM and Chrome' \
+	  '  make product-test            Run core and public HTTP/CLI tests for the shipped binary' \
+	  '  make product-vm-wan-test    Exercise ownct NAT and WAN protocols in KVM' \
+	  '  make packaging-test           Check staged installation and failed upgrades'

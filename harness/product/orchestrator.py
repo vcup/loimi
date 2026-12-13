@@ -21,13 +21,8 @@ evidence channel. The LAN plane is what the scene is about:
   * every LAN DNS query goes to the gateway's transparent forwarder, which
     forwards to the upstream fixture on the management plane;
   * every LAN HTTP request is routed through the gateway to the upstream
-    fixture, which reports the peer address it observed. **That observation is
-    the profile's proof** (`constants.PROFILES`): under the default `none`
-    profile the peer is still the client's lease — the gateway forwarded and
-    rewrote nothing — while under the `netfilter` escape hatch it is the
-    gateway's own management address. The upstream therefore installs a return
-    route for the LAN prefix only under `none`, because that is the profile in
-    which the fixture has to answer an address it cannot reach directly;
+    fixture. It must see the gateway WAN address, and ownct must
+    report the matching mapping. Upstream has no LAN return route.
   * the lease survives a loimi *process* restart (the durable lease book is the
     proof), and `POST /api/v1/lan/stop` makes both LAN paths fail while the
     management plane stays reachable.
@@ -129,16 +124,7 @@ def environment_binding(arguments):
                 if (gateway.get("binary_sha256") != gateway_binding["sha256"] or
                         gateway.get("binary_bytes") != gateway_binding["bytes"]):
                     raise SceneError(f"manifest gateway binary mismatch: {manifest_path}")
-                # The image must have been built for the profile this run is
-                # configured with. Both mismatches are refused *before* the
-                # scene starts, because each would otherwise surface as a
-                # confusing downstream failure:
-                #
-                # * a `netfilter` config baked into a `none` binary refuses
-                #   `lan start` with `nat_backend_not_compiled`;
-                # * a `none` config baked into an escape-hatch binary forwards
-                #   without rewriting while the image still claims the escape
-                #   hatch is available.
+                # Reject a profile mismatch before starting the guests.
                 if gateway.get("nat_backend") != constants.NAT_BACKEND:
                     raise SceneError(
                         "manifest gateway nat_backend "
@@ -160,25 +146,18 @@ def environment_binding(arguments):
                     raise SceneError(
                         "manifest netfilter module set does not match the profile's "
                         f"required closure: {modules} != {list(constants.NETFILTER_MODULES)}")
-                if constants.REQUIRES_NFT:
-                    # The LAN slice shells out to `nft` and cannot own its table
-                    # without the netfilter modules. Binding both makes "the image
-                    # that ran the LAN slice" an auditable claim rather than a
-                    # rebuild-dependent assumption. The default profile needs
-                    # neither, and must not be asked to prove it has them.
-                    nft = Path(shutil.which("nft") or "/usr/bin/nft")
-                    if not nft.is_file():
-                        raise SceneError("nft is unavailable; the LAN slice cannot start",
-                                         "unavailable")
-                    nft_binding = artifact_binding(nft)
-                    nft_binding["path"] = str(nft)
-                    image["nft"] = nft_binding
-                    if gateway.get("nft_sha256") != nft_binding["sha256"]:
-                        raise SceneError(f"manifest nft binding mismatch: {manifest_path}")
-                elif gateway.get("nft_sha256") is not None:
-                    raise SceneError(
-                        "manifest binds an nft digest for the forwarding profile: "
-                        f"{gateway.get('nft_sha256')!r}; this build has no nftables path")
+                if gateway.get("ownct_embedded") is not True:
+                    raise SceneError("manifest requires embedded ownct")
+                try:
+                    data = constants.embedded_ownct(ROOT, ROOT / constants.GATEWAY_BINARY)
+                except (ValueError, OSError) as exc:
+                    raise SceneError(f"ownct binding failed: {exc}") from exc
+                image["ownct"] = {"embedded": True, "bytes": len(data),
+                                  "sha256": hashlib.sha256(data).hexdigest()}
+                if gateway.get("ownct_sha256") != image["ownct"]["sha256"]:
+                    raise SceneError(f"manifest ownct binding mismatch: {manifest_path}")
+                if gateway.get("nft_sha256") is not None:
+                    raise SceneError("unexpected nft digest")
             initramfs[role] = image
         gateway_binary = ROOT / constants.GATEWAY_BINARY
         return {

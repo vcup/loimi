@@ -24,7 +24,7 @@ ACTIVE_MARKERS = constants.active_markers()
 # proves forwarding by the unchanged source. Exactly one is in the contract of a
 # run, and which one is bound to the profile in the environment.
 PROFILE_HTTP_MARKERS = {
-    "netfilter": "LOIMI_PRODUCT_LAN_NAT_HTTP",
+    "ebpf": "LOIMI_PRODUCT_LAN_NAT_HTTP",
     "none": "LOIMI_PRODUCT_LAN_FORWARD_HTTP",
 }
 ENVIRONMENT_KEYS = (
@@ -81,6 +81,7 @@ def required_scene_sources(role):
     required = {relative for relative in candidates if (root / relative).is_file()}
     if role == "gateway":
         required |= compiled_crate_sources()
+        required.update({"crates/loimi-core/build.rs", "bpf/ownct/ownct.bpf.c"})
     return required
 
 
@@ -156,25 +157,19 @@ def expected_environment():
     if binary != expected_binary:
         fail(f"PRODUCT_VM_GATEWAY_BINARY {binary} is not this profile's "
              f"binary {expected_binary}")
-    # The gateway image must prove it was built for the run's NAT profile. The
-    # default `none` profile needs no `nft` and bakes no netfilter module, so
-    # requiring an nft digest there would reject a correct default run; the
-    # escape hatch needs both, because the LAN slice cannot own its nftables
-    # table without them. Demanding the profile's own shape (and refusing the
-    # other profile's shape) is what keeps one run's summary from being read as
-    # the other's evidence.
     gateway_image = bound["artifacts"]["initramfs"]["gateway"]
     profile = bound["lan_plan"]
     if profile["nat_backend"] != constants.NAT_BACKEND:
         fail("bound LAN plan names a different NAT backend than this gate's profile")
     if profile["masquerade"] is not constants.MASQUERADE:
         fail("bound LAN plan masquerade flag disagrees with this gate's profile")
-    if constants.REQUIRES_NFT:
-        nft_image = gateway_image.get("nft") or {}
-        if not nft_image.get("sha256"):
-            fail("the gateway manifest binds no nft digest for the escape-hatch profile")
-    elif gateway_image.get("nft"):
-        fail("the gateway manifest binds an nft digest for the forwarding profile")
+    if gateway_image.get("nft") is not None:
+        fail("unexpected nft binding")
+    ownct = gateway_image.get("ownct") or {}
+    if ownct.get("embedded") is not True:
+        fail("missing embedded ownct evidence")
+    if not re.fullmatch(r"[0-9a-f]{64}", ownct.get("sha256") or ""):
+        fail("missing or invalid ownct digest")
     validate_manifest_sources()
     return bound
 

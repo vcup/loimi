@@ -35,7 +35,7 @@ tested; none is satisfied by trusting the component under test about itself.
 | marker | claim | anchor |
 | --- | --- | --- |
 | `LAN_SERVICE_RUNNING` | the slice went 已停用 -> 运行中 | the API's own post-state word plus the pre-start status proving it really was stopped first (`book_opened=false`, `free=0`) |
-| `LAN_NAT_BACKEND` | the run proves *this* profile's backend | the `start` response's `nat.backend`, its `available_backends` set and its `nft_available` flag, against the baked profile |
+| `LAN_NAT_BACKEND` | the run proves *this* profile's backend | the `start` response's `nat.backend`, its `available_backends` set and absence of `nft_available`, against the baked profile |
 | `LAN_DHCP_LEASE` | eth1 got 10.14.0.x, a router and a resolver over DHCPv4 | `ip -4 addr`/`ip route` in the client kernel, cross-checked against the raw `LOIMI_DHCP_*` lines the client script printed |
 | `LAN_DHCP_BOOK` | the lease is the gateway's durable record | `GET /api/v1/lan/leases` (bound entry with this client's key, matching the kernel address) |
 | `LAN_DNS_RESOLVE` | DNS works through the leased resolver | an actual UDP query to 10.14.0.1:53 answering the upstream fixture's A record |
@@ -91,7 +91,7 @@ NAT_BACKEND = os.environ["LOIMI_NAT_BACKEND"]
 MASQUERADE = os.environ["LOIMI_MASQUERADE"] == "true"
 EXPECTED_LAN_PEER = os.environ["LOIMI_EXPECTED_LAN_PEER"]
 # Every backend this profile's binary contains, in the report order core uses.
-EXPECTED_AVAILABLE_BACKENDS = (["none", "netfilter"] if MASQUERADE else ["none"])
+EXPECTED_AVAILABLE_BACKENDS = ["none", "ebpf"]
 DHCP_MAC = os.environ["LOIMI_DHCP_MAC"]
 # The gateway keys leases by "hw:<mac>"; this is that key for the fixed fixture
 # MAC, computed here so a change to the MAC cannot silently desynchronise it.
@@ -715,14 +715,6 @@ def main() -> int:
     # `false`: without both halves, "book_opened is false before start" could be
     # satisfied by a service that never reports true at all.
     #
-    # `nat.owned` is profile-specific and must not be asserted from taste. Core's
-    # contract (backend.rs): `owned` is true only when the backend can prove the
-    # *exclusive* resource is its own. The escape hatch owns the `ip loimi`
-    # nftables table, so it must be true; `none` owns no exclusive object at all —
-    # `net.ipv4.ip_forward` is machine-global shared state that proves nothing
-    # about who set it — so it must stay false in every branch. Asserting `true`
-    # unconditionally would make the default profile unprovable, and asserting
-    # `false` unconditionally would stop the escape hatch from proving ownership.
     start_ok = (start_status == 200 and started is not None
                 and started.get("state") == "运行中"
                 and started.get("reason") == "lan_running"
@@ -743,30 +735,19 @@ def main() -> int:
           f"pre-start status={status} body={pre_start} | "
           f"start status={start_status} body={started}")
 
-    # 7b. The NAT observation must name the backend this profile was *supposed*
-    #     to run, and list exactly the compiled set the profile's build has.
-    #     This is where a binary built for the other profile is caught: a
-    #     `netfilter` config on a `none` binary is refused by `start` with
-    #     `nat_backend_not_compiled` (so LAN_SERVICE_RUNNING fails first), while a
-    #     `none` config on an escape-hatch binary would report an extra available
-    #     backend and fail here. The `nft_available` flag is profile-specific:
-    #     true only for the backend that owns an nftables table, because a
-    #     forwarding gateway never runs `nft` and must not claim it could.
     nat_observed = (started or {}).get("nat") or {}
     available = nat_observed.get("available_backends") or []
-    # `owned` follows the same profile rule as `start_ok` above: the escape hatch
-    # proves it owns the nftables table, `none` owns no exclusive object.
     backend_ok = (nat_observed.get("backend") == NAT_BACKEND
                   and available == EXPECTED_AVAILABLE_BACKENDS
                   and nat_observed.get("owned") is MASQUERADE
-                  and nat_observed.get("nft_available") is MASQUERADE)
+                  and "nft_available" not in nat_observed)
     check("LAN_NAT_BACKEND", backend_ok,
           f"nat backend={nat_observed.get('backend')} "
           f"expected={NAT_BACKEND} available={available} "
           f"expected_available={EXPECTED_AVAILABLE_BACKENDS} "
           f"owned={nat_observed.get('owned')} "
-          f"nft_available={nat_observed.get('nft_available')} "
-          f"expected_nft_available={MASQUERADE}")
+          f"legacy_field_present={'nft_available' in nat_observed} "
+          "expected_legacy_field_present=False")
     # Recorded on success as well as failure. The marker is a boolean, so without
     # this line a *passing* run would not say which backend reported what: the
     # backend name, the compiled set, `owned` and the `ip_forward` observation are
@@ -775,7 +756,7 @@ def main() -> int:
     # marker contract the orchestrator enforces.
     print(f"LOIMI_LAN_BACKEND_OBSERVATION=backend={nat_observed.get('backend')} "
           f"available={','.join(available)} owned={nat_observed.get('owned')} "
-          f"nft_available={nat_observed.get('nft_available')} "
+          f"legacy_field_present={'nft_available' in nat_observed} "
           f"forwarding={nat_observed.get('forwarding')} "
           f"state={nat_observed.get('state')} reason={nat_observed.get('reason')}",
           flush=True)
@@ -865,7 +846,7 @@ def main() -> int:
     # runs per profile.
     both_ok = lan_status_code == 200 and mgmt_status_code == 200
     if MASQUERADE:
-        nat_ok = (both_ok
+        nat_ok = (both_ok and gateway_control("ownct") == "matched"
                   and lan_peer == EXPECTED_LAN_PEER
                   and lan_peer != CLIENT_LAN
                   and mgmt_peer == CLIENT_IP
@@ -1039,9 +1020,12 @@ def main() -> int:
                     and stopped_leases.get("free") == 0)
     post_dns, post_dns_detail = dns_query_via(GATEWAY_LAN, LAN_ZONE)
     post_peer, post_peer_status = http_peer_via_lan()
+    control_peer, control_status = http_peer_via_management()
     stop_denies_ok = (stop_word_ok
+                      and gateway_control("clean") == "clean"
+                      and control_status == 200 and control_peer == CLIENT_IP
                       and post_dns is None
-                      and post_peer_status != 200)
+                      and post_peer_status is None)
     check("LAN_STOP_DENIES", stop_denies_ok,
           f"stop status={stop_status} body={stopped} | "
           f"post-stop dns={post_dns} ({post_dns_detail}) | "

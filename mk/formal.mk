@@ -1,5 +1,12 @@
 # Exhaustive verification orchestration model
 .PHONY: verify-formal verify-formal-lan
+.PHONY: formal-rust-fast formal-rust-full formal-python-parallel
+formal-rust-fast:
+	cargo run --release --locked --manifest-path tools/formal-rs/Cargo.toml --bin loimi-formal
+formal-rust-full:
+	@cargo run --release --locked --manifest-path tools/formal-rs/Cargo.toml --bin native
+formal-python-parallel:
+	cargo run --release --locked --manifest-path tools/formal-rs/Cargo.toml --bin full
 # The v0.2.0 network-operation model and the v0.3.0 LAN model are independent
 # state machines with independent oracles; both must pass before the signature
 # oracle runs. Each suite is listed by file so no test file is silently skipped.

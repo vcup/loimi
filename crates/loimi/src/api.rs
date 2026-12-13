@@ -1064,7 +1064,7 @@ async fn serve_access(
     {
         ppp = Some(loimi_core::pppoe::Session::start(&w.interface, peer)?);
     }
-    let _ipv6 = if let Some(w) = effective
+    let mut ipv6 = if let Some(w) = effective
         .wan
         .as_ref()
         .filter(|w| start_lan && w.ipv6 && ppp_interface.is_none())
@@ -1259,7 +1259,9 @@ async fn serve_access(
                 }
                 Ok(())
             }).transpose();
-            if start_lan {
+            {
+                // POST /lan/start also establishes a live generation. SIGTERM
+                // must release its hooks even without --start-lan.
                 // HTTP has drained, but a timed-out lifecycle worker can outlive its
                 // request. Wait for it before issuing the final stop.
                 let gate = lan.gate();
@@ -1268,7 +1270,7 @@ async fn serve_access(
                 }
                 let supervised = !links.is_empty();
                 tokio::task::spawn_blocking(move || {
-                    let lan_result = lan.stop();
+                    let lan_result = lan.shutdown();
                     let wan_result = wan.as_mut().map(|wan| wan.stop()).transpose();
                     match (lan_result, wan_result) {
                         (Err(lan), Err(wan)) => Err(Error::new("wan_cleanup", format!("{lan}; {wan}"))),
@@ -1299,6 +1301,18 @@ async fn serve_access(
             }
         }
     }.await;
+    let mut result = result;
+    if let Some(service) = ipv6.as_mut()
+        && let Err(error) = service.stop()
+    {
+        result = Err(Error::new(
+            "wan_cleanup",
+            match result {
+                Err(first) => format!("{first}; IPv6: {error}"),
+                Ok(()) => format!("IPv6: {error}"),
+            },
+        ));
+    }
     if let Some(worker) = worker {
         stop_tx.send_replace(true);
         let stopped = worker

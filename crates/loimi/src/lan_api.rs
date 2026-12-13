@@ -242,6 +242,10 @@ impl LanSurface {
             .reload_dns(config)
     }
 
+    pub(crate) fn shutdown(&self) -> Result<(), Error> {
+        self.service.as_ref().map_or(Ok(()), LanService::shutdown)
+    }
+
     pub fn stop(&self) -> Result<LanStatus, Error> {
         match self.service.as_ref() {
             Some(service) => service.stop(),

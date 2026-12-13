@@ -930,31 +930,12 @@ def main() -> int:
     # `capacity=10`, `free=0`). The distinguishing evidence is `book_opened` plus
     # `free == 0`; asserting 0 capacity would contradict the core contract and
     # could only pass if the pool size were also unreadable.
-    #
-    # The lifecycle *word* has two honest values, because kernel state outlives
-    # the process that wrote it and v0.3.0 sharpened the wording for that fact:
-    #
-    # * `已停用`/`lan_disabled` — the kernel shows nothing of ours. Measured in
-    #   v030-release4.
-    # * `需恢复`/`nat_residual: …` — the predecessor's own `ip loimi` table (and
-    #   the durable forwarding baseline) survived the SIGTERM, because graceful
-    #   shutdown does not call `lan stop`. Core refuses to answer `已停用` over a
-    #   live masquerade rule, so the fresh process reports the residue instead.
-    #   Measured in v030-release6; the reason word is the design's `nat_residual`
-    #   (§6.5 of docs/product/v0.3.0-lan-design.md).
-    #
-    # Both words mean the same thing for this marker: nothing is served, no book
-    # is open. Only a `nat_residual:` reason is accepted in the second branch —
-    # `需恢复` also covers *this* slice's own failures (`nat_unreadable`,
-    # `nat_drift`, `stop_incomplete`, `lan_starting`, `bind_failed_*`), and a
-    # real failure must never be read as a restart proof. `nat.owned` is still
-    # deliberately not asserted false: it describes the kernel, not the restart.
+    # A graceful restart must release the old TC hooks and forwarding baseline.
     after_leases = (after_stop_like or {}).get("leases") or {}
     restart_word = (after_stop_like or {}).get("state")
     restart_reason = (after_stop_like or {}).get("reason") or ""
-    restart_word_ok = (
-        (restart_word == "已停用" and restart_reason == "lan_disabled")
-        or (restart_word == "需恢复" and restart_reason.startswith("nat_residual:")))
+    restart_word_ok = (restart_word == "已停用" and restart_reason == "lan_disabled"
+                       and ((after_stop_like or {}).get("nat") or {}).get("owned") is False)
     restart_state_ok = (restart_reply == "restarted" and status == 200
                         and after_stop_like is not None
                         and restart_word_ok
@@ -979,13 +960,7 @@ def main() -> int:
                         and before_status.get("state") == "运行中"
                         and after_address == before_address
                         and restored >= 1)
-    # Recorded on success as well as failure: the marker is a boolean, so without
-    # this line a passing run would not say *which* honest word the fresh process
-    # reported. `已停用` (clean kernel) and `需恢复`/`nat_residual:` (the
-    # predecessor's table survived) are different observable worlds, and a reader
-    # of the serial log must be able to tell which one this run proved. The shape
-    # is deliberately not `LOIMI_PRODUCT_*`, so it cannot enter the marker
-    # contract the orchestrator enforces.
+    # Keep the actual readback in the serial evidence, not only its verdict.
     print(f"LOIMI_LAN_RESTART_OBSERVATION=state={after_stop_like.get('state') if after_stop_like else None} "
           f"reason={after_stop_like.get('reason') if after_stop_like else None} "
           f"nat_owned={(after_stop_like.get('nat') or {}).get('owned') if after_stop_like else None} "

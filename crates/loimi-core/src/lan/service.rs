@@ -509,10 +509,24 @@ impl LanService {
     /// them. Such a stop must **release** that residue, not answer `已停用` over a
     /// live masquerade resource — which is what [`LanService::stop_stopped`] does.
     pub fn stop(&self) -> Result<LanStatus, Error> {
+        let _transaction = self.begin()?;
+        self.stop_locked()
+    }
+
+    /// Process shutdown may release only a lease acquired by this instance.
+    /// Unlike an explicit operator stop, it must never recover unrelated state.
+    pub fn shutdown(&self) -> Result<(), Error> {
+        let _transaction = self.begin()?;
+        if self.lease_slot().is_none() {
+            return Ok(());
+        }
+        self.stop_locked().map(|_| ())
+    }
+
+    fn stop_locked(&self) -> Result<LanStatus, Error> {
         // The phase guard is scoped so it is always released before `status()`
         // runs. `std::sync::Mutex` is not reentrant: holding it across a call
         // that re-locks `inner` deadlocks instead of stopping.
-        let _transaction = self.begin()?;
         let already_stopped = {
             let mut inner = self.lock_inner()?;
             match inner.phase {

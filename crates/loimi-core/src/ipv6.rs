@@ -314,15 +314,31 @@ impl Settings {
         Ok(())
     }
 }
-impl Drop for Settings {
-    fn drop(&mut self) {
+impl Settings {
+    fn restore(&mut self) -> io::Result<()> {
+        let mut result = Ok(());
         while let Some((path, old, value)) = self.0.pop() {
-            if !fs::read_to_string(&path).is_ok_and(|v| v.trim() == value) {
-                continue;
+            match fs::read_to_string(&path) {
+                Ok(v) if v.trim() != value => continue, // another owner changed it
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    result = Err(e);
+                    continue;
+                }
+                Ok(_) => {}
             }
             if let Err(e) = fs::write(&path, old) {
-                tracing::warn!(%path,%e,"IPv6 rollback failed")
+                tracing::warn!(%path,%e,"IPv6 rollback failed");
+                result = Err(e);
             }
+        }
+        result
+    }
+}
+impl Drop for Settings {
+    fn drop(&mut self) {
+        if let Err(e) = self.restore() {
+            tracing::error!(%e, "IPv6 settings cleanup failed");
         }
     }
 }
@@ -357,12 +373,15 @@ fn bind(sock: &UdpSocket, name: &str) -> io::Result<u32> {
 #[derive(Default)]
 struct State {
     stop: AtomicBool,
+    cleanup_failed: AtomicBool,
     current: Mutex<Option<(Delegation, Instant)>>,
 }
 struct Policy(String);
 impl Drop for Policy {
     fn drop(&mut self) {
-        if let Err(e) = crate::ownct::remove_v6(&self.0) {
+        if !self.0.is_empty()
+            && let Err(e) = crate::ownct::remove_v6(&self.0)
+        {
             tracing::warn!(%e,"IPv6 policy cleanup failed")
         }
     }
@@ -370,18 +389,42 @@ impl Drop for Policy {
 pub struct Ipv6Service {
     state: Arc<State>,
     worker: Option<thread::JoinHandle<()>>,
-    _settings: Settings,
-    _policy: Policy,
+    settings: Settings,
+    policy: Option<Policy>,
 }
 impl Drop for Ipv6Service {
     fn drop(&mut self) {
-        self.state.stop.store(true, Ordering::Release);
-        if let Some(w) = self.worker.take() {
-            let _ = w.join();
+        if let Err(e) = self.stop() {
+            tracing::error!(%e, "IPv6 service cleanup failed");
         }
     }
 }
 impl Ipv6Service {
+    pub fn stop(&mut self) -> io::Result<()> {
+        let Some(worker) = self.worker.take() else {
+            return Ok(());
+        };
+        self.state.stop.store(true, Ordering::Release);
+        let joined = worker
+            .join()
+            .map_err(|_| io::Error::other("IPv6 worker panicked"));
+        let settings = self.settings.restore();
+        let filters = match self.policy.take() {
+            Some(mut policy) => {
+                let result = crate::ownct::remove_v6(&policy.0);
+                if result.is_ok() {
+                    policy.0.clear();
+                }
+                result
+            }
+            None => Ok(()),
+        };
+        joined.and(settings).and(filters)?;
+        if self.state.cleanup_failed.load(Ordering::Acquire) {
+            return Err(io::Error::other("IPv6 lease withdrawal failed"));
+        }
+        Ok(())
+    }
     pub fn delegation(&self) -> Option<Delegation> {
         self.state
             .current
@@ -471,15 +514,18 @@ impl Ipv6Service {
                 let withdraw = |pd: Delegation| {
                     if pd.prefix_len == 128 {
                         if let Err(e) = pd.address(&wan, false) {
+                            state.cleanup_failed.store(true, Ordering::Release);
                             tracing::error!(%e, %wan, "WAN address cleanup failed");
                         }
                         return;
                     }
                     if let Err(e) = crate::ownct::quarantine_v6(&wan) {
+                        state.cleanup_failed.store(true, Ordering::Release);
                         tracing::error!(%e,"IPv6 quarantine failed")
                     }
                     advertise(pd.aged(u32::MAX));
                     if let Err(e) = pd.address(&lan, false) {
+                        state.cleanup_failed.store(true, Ordering::Release);
                         tracing::error!(%e, %lan, "LAN address cleanup failed");
                     }
                     *state.current.lock().unwrap() = None;
@@ -611,8 +657,8 @@ impl Ipv6Service {
         Ok(Self {
             state,
             worker: Some(worker),
-            _settings: settings,
-            _policy: policy,
+            settings,
+            policy: Some(policy),
         })
     }
 }

@@ -45,6 +45,8 @@ DESTDIR="$stage" sh packaging/install.sh target/release/loimi
 
 ## 升级与回滚
 
+从 v0.3.0 升级前，若 LAN 正在运行，先用已认证的 `POST /api/v1/lan/stop` 正常停止，确认成功再停止旧服务。不要直接杀进程：旧版可能留下缺少接口索引的转发记录，新版无法安全恢复。保留旧配置；回退时先完整停止新版，再恢复旧配置、程序和服务。v0.3.0 默认没有地址转换，不应期待回退后继续提供新版 NAT。
+
 从旧版回滚所需的外置资源也应随旧版保存。升级前保留当前二进制、systemd 单元和私有状态备份。安装器使用原配置预检候选二进制，成功后才替换文件；二进制和单元分别原子替换，不构成跨文件事务。安装后执行 `systemctl daemon-reload` 和 `systemctl restart loimi`（网关模式改用 `systemctl restart loimi-gateway`），再用 `loimi --config /etc/loimi/loimi.toml status` 确认 API 实际可用。失败时停止服务、恢复上一版二进制及单元，然后重新加载并启动；若升级改变了状态格式，需先确认兼容性或恢复对应备份。
 
 ## 数据面边界

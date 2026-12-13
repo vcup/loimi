@@ -140,6 +140,7 @@ product-vm-wan-test: loimi-single
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/prefer_pppoe.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/weighted_carrier.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/weighted_policy.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
+	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_pd.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/views_smoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/edns_privacy.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dns_ad.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
@@ -161,5 +162,6 @@ product-wan-isolation: loimi-single
 .PHONY: product-vm-deployment-test
 product-vm-deployment-test: loimi-single
 	$(PYTHON) -B harness/product/systemd_smoke.py
+	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/upgrade_gateway.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/cold_boot.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/lan_cold_boot.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"

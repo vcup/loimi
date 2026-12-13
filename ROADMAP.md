@@ -19,6 +19,14 @@
 
 ## 2. 交付范围与推进规则
 
+**当前交付目标是 v0.4.0 基础网关。** 以[发布验收清单](docs/product/v0.4.0-acceptance.md)为准。恢复非 modem WAN，落实 eBPF NAT 与 ownct、内建 DHCP 和动态 DNS、路由自愈、PPPoE、IPv6 与 PD、WebUI 配置诊断。旧功能分配撤销，v0.5.0 和 v0.6.0 留空。 透明转发只作过渡，交付完整 DNS 服务器。原生多 WAN 是所有接入方式共用的线路管理层，不以外部脚本重启替代。静态、DHCP、PPPoE 和将来的接入驱动复用该模型，本版不接入 modem。
+
+默认交付单个 `loimi` 可执行文件，嵌入 WebUI 和 ownct eBPF 对象，同时保留 WebUI 独立打包。尽量减少运行时依赖，包括内核模块。彻底移除旧 netfilter 实现、构建选项、部署和测试路径，不保留回退后端。旧版对照档仅作历史记录。v0.4.0 不恢复 modem 功能。不得依赖或调用 `mmcli`、ModemManager。USB 模式切换仅由 udev 规则触发 `usb_modeswitch`。
+
+基础验收：在干净 Linux 环境可重复安装；配置错误在启动前能定位；服务可启动并实际完成客户端取址、DNS、双向转发；重启后恢复，失败或停用时不残留本次写入，也不破坏原有网络。管理 API 在线本身不算网关可用。
+
+v0.4.0 发布后、启动 v0.5.0 前，单独将现有 formal 代码迁移为单元测试或集成测试，采用常见术语和标准测试报告；完成覆盖核对后再开始下一版本。
+
 最终交付包含固定参考版本的完整功能、默认关闭与可选模式、配置/CLI/UI/管理/诊断，以及新增的动态协议与应用能力。所有Loimi程序源码均为Rust，包含eBPF及UI；C/Go参考只能作为研究与隔离差分基准。第三方运行依赖、构建工具与派生代码分别审核，不用Rust包装器冒充全Rust实现。
 
 普通设备无需CA、VLAN分离或额外agent；明文与可见元数据处理不依赖TLS终结。应用身份、账号绑定、业务记账、保存和自动化归具名插件。可信native插件不等于沙箱；各模型不共享全局Client、Session、Policy或Generation。
@@ -35,7 +43,7 @@
 
 **`v1.0.0` 是完整设计兑现版本。** 只有 R1–R6 全部退出条件及第 6 节八项最终判据同时满足，所有固定参考功能、可选/默认关闭分支、新增协议与应用承诺、管理/迁移/恢复能力都有适用真实验证，并完成发布材料与独立审查后，才能创建 `v1.0.0` annotated tag。不得用范围豁免、未实现项改名 `unsupported`、降低验证门槛或只选取代表性场景来满足主版本条件。
 
-发布前须由 `deepseek-official/deepseek-flash` 在三个独立上下文分别复审集成与证据、WebUI 与无障碍、Rust/API 与形式化。三方对同一候选全部批准且无 blocker，方可提交批准清单，依次运行 `make review-candidate`、`make verify`、`make verify-all`、`make version-check`。在干净提交上重跑双档 KVM 和浏览器验证、绑定产物哈希后，才可创建 `vX.Y.Z` annotated tag。见[复审记录](docs/research/v0.3.0-review-record.md)。
+发布前须由 `deepseek-official/deepseek-flash` 在三个独立上下文分别复审集成与证据、WebUI 与无障碍、Rust/API 与形式化。三方对同一候选全部批准且无 blocker，方可提交批准清单，依次运行 `make review-candidate`、`make verify`、`make verify-all`、`make version-check`。在干净提交上重跑当前版本验收清单要求的 KVM 和浏览器验证、绑定产物哈希后，才可创建 `vX.Y.Z` annotated tag。见[复审记录](docs/research/v0.3.0-review-record.md)。
 
 ## 3. 阶段总览与依赖
 

@@ -1666,19 +1666,61 @@ mod tests {
     fn exhaustive_matrix_and_mutants() {
         let report = check().unwrap();
         let coverage = &report["coverage"];
+        assert_eq!(coverage["max_depth"], 10);
+        assert_eq!(coverage["event_payloads"], 788);
         assert_eq!(coverage["reachable_states"], 27225);
         assert_eq!(coverage["state_event_pairs"], 21453300);
+        assert_eq!(coverage["declared_state_event_pairs"], 21453300);
+        assert_eq!(coverage["reachable_phases"], coverage["phases"]);
+        assert_eq!(coverage["matrix"]["walked"], true);
+        assert_eq!(coverage["differential"]["enabled"], true);
+        assert_eq!(coverage["differential"]["mismatches"], 0);
         assert_eq!(coverage["lock_windows"]["schedules"], 24);
+        assert_eq!(coverage["lock_windows"]["max_accepted_operators"], 1);
         assert_eq!(report["counterexamples"], json!([]));
         assert_eq!(report["status"], "passed");
+        let invariants = report["invariants"].as_object().unwrap();
+        assert_eq!(invariants.len(), 38);
+        assert!(invariants.values().all(|result| result == true));
+
+        // Pin the old audit's full seam, not merely that one case killed each mutant.
+        let expected = [
+            ("ack-is-applied", 163350, 17952),
+            ("cas-after-write", 1306800, 69120),
+            ("auto-rollback", 163350, 17952),
+            ("lost-response-replay", 163350, 32688),
+            ("readback-failure-success", 27225, 27225),
+            ("persist-failure-success", 54450, 54450),
+            ("compensation-failure-success", 54450, 54450),
+            ("rollback-without-reconcile", 27225, 27225),
+            ("skip-lock-check", 1306800, 69120),
+            ("lock-without-cas", 1306800, 23040),
+            ("idempotency-plan-conflict-ignored", 1960200, 105912),
+            ("confirm-irreversible-ignored", 1306800, 25920),
+            ("reconcile-no-convergence", 653400, 653400),
+            ("self-lock-allowed", 54450, 5800),
+            ("action-mismatch-write", 136125, 11968),
+            ("ipv4-add-deletes", 27225, 748),
+            ("ack-unknown-as-success", 326700, 35904),
+            ("reconcile-partial-not-returned", 980100, 9900),
+            ("reconcile-key-reused", 1225125, 685080),
+            ("applied-without-observed-filter", 408375, 70268),
+            ("ipv4-admin-up-allowed", 980100, 52956),
+            ("reconcile-confirm-ignored", 81675, 9660),
+            ("plan-irreversibility-stale", 27225, 1440),
+            ("observe-failure-as-reversible", 54450, 2880),
+            ("reconcile-prescan-vouches-for-peer", 2450250, 9900),
+            ("unknown-effect-left-running", 54450, 2880),
+        ];
         let audit = report["mutants"].as_array().unwrap();
-        assert_eq!(audit.len(), 26);
-        assert!(
-            audit
-                .iter()
-                .all(|m| m["mismatches"].as_u64().unwrap() > 0
-                    && !m["first_counterexample"].is_null())
-        );
+        assert_eq!(audit.len(), expected.len());
+        for (result, (name, pairs, mismatches)) in audit.iter().zip(expected) {
+            assert_eq!(result["mutant"], name);
+            assert_eq!(result["status"], "failed", "{name}");
+            assert_eq!(result["pairs"], pairs, "{name}");
+            assert_eq!(result["mismatches"], mismatches, "{name}");
+            assert!(result["first_counterexample"]["trace"].is_array(), "{name}");
+        }
         if let Ok(path) = std::env::var("NET_FORMAL_BASELINE") {
             let expected: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             for field in ["coverage", "invariants", "counterexamples"] {

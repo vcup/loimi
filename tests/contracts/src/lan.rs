@@ -1,4 +1,4 @@
-//! Native lease_book half of lan_operation_formal. Slot order is client a,b,c.
+//! Lease persistence regression tests. Slot order is client a,b,c.
 //! Address 0 represents None, 3 is outside the two-address pool.
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};

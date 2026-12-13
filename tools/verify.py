@@ -21,19 +21,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-KINDS = ("static", "formal", "build", "vm")
+KINDS = ("static", "integration", "build", "vm")
 SCHEMA_VERSION = 1
 PRODUCTION_REVIEW_MANIFEST = "config/review-manifest.json"
 PRODUCTION_CANDIDATE_RECEIPT = "artifacts/review/candidate.json"
 PRODUCTION_VERSION_FILE = "VERSION"
 CANDIDATE_VERSION_PATTERN = re.compile(
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:[-+][0-9A-Za-z.-]+)?$")
-VERSION_LABEL_PREFIX = "v"
-CANDIDATE_DIFF_EXCLUDES = (
-    PRODUCTION_REVIEW_MANIFEST,
-    "docs/product/v0.1.0-release-record.md",
-    "docs/research/v0.1.0-review-record.md",
-)
+CANDIDATE_DIFF_EXCLUDES = ()  # Shared with the receipt writer; include every committed path.
+REVIEW_PERSPECTIVES = ("integration-evidence", "webui-accessibility", "runtime-api-tests")
+REVIEW_SIGNATURE_NAMESPACE = "loimi-release-review"
+REVIEW_TRUST_CONFIG = "loimi.reviewAllowedSignersFile"
+GIT_SHA = re.compile(r"[0-9a-f]{40}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+REVIEW_PRINCIPAL = re.compile(r"[a-z0-9][a-z0-9._+%-]*@[a-z0-9][a-z0-9.-]*")
 
 
 class ContractError(ValueError):
@@ -51,40 +52,11 @@ def load_contract(path, allow_manifest_override=False):
     return document
 
 
-def _model_name(model):
-    if isinstance(model, str):
-        return model
-    if isinstance(model, dict) and isinstance(model.get("provider"), str) and isinstance(model.get("model"), str):
-        return f"{model['provider']}/{model['model']}"
-    raise ContractError("models entries must be provider/model strings or {provider, model}")
-
-
 def validate_contract(document, allow_manifest_override=False):
     if not isinstance(document, dict):
         raise ContractError("verification config must be an object")
     if document.get("schema_version") != SCHEMA_VERSION:
         raise ContractError(f"schema_version must be {SCHEMA_VERSION}")
-    models = document.get("models")
-    if not isinstance(models, dict):
-        raise ContractError("models must be an object")
-    for role in ("frontend_design", "implementation"):
-        if role not in models:
-            raise ContractError(f"models.{role} is required")
-        _model_name(models[role])
-    reviews = models.get("independent_review")
-    if not isinstance(reviews, list) or not reviews:
-        raise ContractError("models.independent_review must be a non-empty array")
-    review_names = [_model_name(item) for item in reviews]
-    required_reviews = document.get("required_review_models")
-    if not isinstance(required_reviews, list) or not required_reviews:
-        raise ContractError("required_review_models must be a non-empty array")
-    if not all(isinstance(item, str) and "/" in item for item in required_reviews):
-        raise ContractError("required_review_models must contain provider/model strings")
-    if len(required_reviews) != len(set(required_reviews)):
-        raise ContractError("required_review_models must not contain duplicates")
-    if not set(required_reviews).issubset(review_names):
-        raise ContractError("required_review_models must be a non-empty subset of models.independent_review")
-
     checks = document.get("checks")
     if not isinstance(checks, dict):
         raise ContractError("checks must be an object keyed by domain")
@@ -128,15 +100,8 @@ def validate_contract(document, allow_manifest_override=False):
         raise ContractError("review_policy.manifest must be a path string")
     if review["manifest"] != PRODUCTION_REVIEW_MANIFEST and not allow_manifest_override:
         raise ContractError(f"review_policy.manifest must be {PRODUCTION_REVIEW_MANIFEST}")
-    if not isinstance(review.get("required_models"), list) or not all(
-            isinstance(model, str) for model in review["required_models"]):
-        raise ContractError("review_policy.required_models must be a string array")
     if review.get("require_approved") is not True:
         raise ContractError("review_policy.require_approved must be true")
-    if set(review["required_models"]) != set(required_reviews):
-        raise ContractError("review_policy.required_models must match required_review_models")
-    if len(review["required_models"]) != len(set(review["required_models"])):
-        raise ContractError("review_policy.required_models must not contain duplicates")
 
 
 def build_plan(document):
@@ -185,34 +150,6 @@ def _json_results(stdout):
             results.append(value)
         offset = start + length
     return results
-
-
-def _last_json_result(stdout):
-    results = _json_results(stdout)
-    return results[-1] if results else None
-
-
-def _formal_error(document):
-    if document.get("status") != "passed":
-        return "formal status is not passed"
-    if document.get("counterexamples") != []:
-        return "formal counterexamples are not empty"
-    if "independent priority-table oracle" not in str(document.get("method", "")):
-        return "formal method is not the independent priority-table oracle"
-    coverage = document.get("coverage")
-    if not isinstance(coverage, dict) or coverage.get("outcome_vectors") != 1296 or coverage.get("transitions") != 1296:
-        return "formal coverage is incomplete"
-    differential = coverage.get("differential")
-    if not isinstance(differential, dict) or differential.get("enabled") is not True:
-        return "formal differential is disabled"
-    if differential.get("vectors") != 1296 or differential.get("mismatches") != 0:
-        return "formal differential is incomplete"
-    expected = {"required_failure_stops_execution", "any_failure_fails_evidence",
-                "skip_not_allowed", "model_matches_real_runner", "differential_enabled"}
-    invariants = document.get("invariants")
-    if not isinstance(invariants, dict) or set(invariants) != expected or not all(value is True for value in invariants.values()):
-        return "formal invariants are not the fixed passing set"
-    return None
 
 
 def _vm_error(document):
@@ -306,7 +243,7 @@ def _vm_error(document):
         required = {"stages", "mask", "expected_mask", "valid", "errors", "marker", "marker_contract"}
         if not required.issubset(result):
             return "blocked"
-        names = [("LOIMI_STAGE_STATIC_EXIT", 1), ("LOIMI_STAGE_FORMAL_EXIT", 2), ("LOIMI_STAGE_BUILD_EXIT", 4)]
+        names = [("LOIMI_STAGE_STATIC_EXIT", 1), ("LOIMI_STAGE_INTEGRATION_EXIT", 2), ("LOIMI_STAGE_BUILD_EXIT", 4)]
         if not isinstance(result["stages"], list) or len(result["stages"]) != 3:
             return "blocked"
         computed_mask = 0
@@ -407,15 +344,6 @@ def execute_check(check):
                 result.update(status="blocked", reason="VM command has no complete signed lifecycle summary")
             else:
                 result.update(status="blocked", reason="VM command returned no signable lifecycle summary")
-    elif check["kind"] == "formal":
-        formal_result = _last_json_result(stdout)
-        error = _formal_error(formal_result) if formal_result else "formal result is missing"
-        if process.returncode != 0 or error == "formal status is not passed":
-            result.update(status="failed", reason=error or f"command exited with {process.returncode}")
-        elif error:
-            result.update(status="blocked", reason=error)
-        else:
-            result["status"] = "passed"
     elif process.returncode == 0:
         result["status"] = "passed"
     else:
@@ -453,230 +381,174 @@ def aggregate_checks(results, allow_skip=False):
     return "passed" if statuses == {"passed"} else "blocked"
 
 
-def _anchor_exists(text, anchor):
-    if re.search(rf"\b(?:id|name)=[\"']{re.escape(anchor)}[\"']", text, re.IGNORECASE):
-        return True
-    for heading in re.findall(r"^#{1,6}\s+(.+?)\s*#*\s*$", text, re.MULTILINE):
-        heading = re.sub(r"\{#([^}]+)\}\s*$", "", heading).strip()
-        slug = re.sub(r"[^\w\s-]", "", heading.lower()).strip().replace(" ", "-")
-        if slug == anchor:
-            return True
-    return False
+def _review_file(base, name):
+    if not isinstance(name, str) or not name or Path(name).is_absolute() or ".." in Path(name).parts:
+        raise ContractError(f"invalid review evidence path: {name!r}")
+    path = (base / name).resolve()
+    if not path.is_relative_to(base) or not path.is_file():
+        raise ContractError(f"review evidence is missing or escapes {base}: {name}")
+    return path
 
 
-def _version_core(candidate_version):
-    """Numeric core of a semver candidate version, e.g. 0.2.0-rc.1 -> 0.2.0."""
-    return candidate_version.split("-", 1)[0].split("+", 1)[0]
+def _unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ContractError(f"duplicate review JSON field: {key}")
+        fields[key] = value
+    return fields
 
 
-def _version_anchor_label(candidate_version):
-    """Short anchor label that names the approved release, e.g. 0.2.0 -> v020-."""
-    return VERSION_LABEL_PREFIX + _version_core(candidate_version).replace(".", "") + "-"
+def _review_json(raw, version):
+    value = json.loads(raw, object_pairs_hook=_unique_fields)
+    if not isinstance(value, dict) or type(value.get("schema_version")) is not int or value["schema_version"] != version:
+        raise ContractError(f"review schema_version must be {version}")
+    return value
 
 
-def _review_binding_error(report_value, candidate_version):
-    """Bind a production review report path and its anchor to the approved version.
-
-    Without this binding a manifest could bump candidate_version and keep pointing at
-    approvals that were written for an older release.
-    """
-    path_value, _, anchor = report_value.partition("#")
-    token = re.compile(rf"(?<![0-9A-Za-z.])v{re.escape(candidate_version)}(?![0-9A-Za-z.])")
-    if not token.search(path_value):
-        return (f"review report path must name the approved version "
-                f"v{candidate_version}: {path_value}")
-    label = _version_anchor_label(candidate_version)
-    if not anchor:
-        return (f"review report must carry a {label} anchor for v{candidate_version}: "
-                f"{path_value}")
-    if not anchor.startswith(label):
-        return (f"review report anchor must start with {label} for v{candidate_version}: "
-                f"{anchor}")
-    return None
+def _review_git(*args):
+    result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, timeout=30, check=False)
+    if result.returncode != 0:
+        raise ContractError(f"review Git {args[0]} failed: {result.stderr.decode(errors='replace').strip()}")
+    return result.stdout
 
 
-def _review_candidate_error(candidate):
-    """Bind a production review manifest to the exact committed diff under review."""
-    result = {"commit": candidate.get("commit"), "diff_sha256": candidate.get("diff_sha256"),
-              "head": None, "dirty": None, "actual_diff_sha256": None}
-    if not re.fullmatch(r"[0-9a-f]{40}", result["commit"] or ""):
-        return "review candidate.commit must be a full 40-character Git SHA", result
-    if not re.fullmatch(r"[0-9a-f]{64}", result["diff_sha256"] or ""):
-        return "review candidate.diff_sha256 must be a SHA-256 hex digest", result
-    try:
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True,
-                              timeout=10, check=False)
-        status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
+def _candidate_binding(summary, receipt):
+    version = summary["release_version"]
+    if not CANDIDATE_VERSION_PATTERN.fullmatch(version):
+        raise ContractError(f"release {PRODUCTION_VERSION_FILE} is not a valid semver version: {version!r}")
+    commit, digest = receipt.get("commit"), receipt.get("diff_sha256")
+    if not isinstance(commit, str) or not GIT_SHA.fullmatch(commit):
+        raise ContractError("review candidate.commit must be a full Git SHA")
+    if not isinstance(digest, str) or not SHA256.fullmatch(digest):
+        raise ContractError("review candidate.diff_sha256 must be a SHA-256 hex digest")
+    created = receipt.get("created_at")
+    if not isinstance(created, str) or datetime.fromisoformat(created).utcoffset() is None:
+        raise ContractError("review candidate receipt created_at must include a time zone")
+    binding = {"version": version, "commit": commit, "diff_sha256": digest}
+    summary["candidate"] = binding
+    head = _review_git("rev-parse", "HEAD").decode("ascii").strip()
+    if commit != head:
+        raise ContractError("review candidate commit is stale: HEAD does not match candidate.commit")
+    if _review_git("status", "--porcelain", "--untracked-files=all").strip():
+        raise ContractError("review candidate requires a clean worktree")
+    diff = _review_git("show", "--no-ext-diff", "--no-textconv", "--format=", "--binary", head, "--", ".")
+    if hashlib.sha256(diff).hexdigest() != digest:
+        raise ContractError("review candidate diff SHA-256 does not match candidate.diff_sha256")
+    return binding
+
+
+def _review_trust():
+    configured = subprocess.run(["git", "config", "--local", "--get", REVIEW_TRUST_CONFIG],
                                 cwd=ROOT, capture_output=True, timeout=10, check=False)
-        diff_command = ["git", "show", "--no-ext-diff", "--no-textconv", "--format=",
-                        "--binary", result["commit"], "--", ".",
-                        *(f":(exclude){path}" for path in CANDIDATE_DIFF_EXCLUDES)]
-        diff = subprocess.run(diff_command, cwd=ROOT,
-                              capture_output=True, timeout=10, check=False)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return f"review candidate Git validation is unavailable: {error}", result
-    if head.returncode != 0:
-        return "review candidate HEAD is unavailable: " + head.stderr.decode("utf-8", "replace").strip(), result
-    if status.returncode != 0:
-        return "review candidate worktree status is unavailable: " + status.stderr.decode("utf-8", "replace").strip(), result
-    if diff.returncode != 0:
-        return "review candidate commit diff is unavailable: " + diff.stderr.decode("utf-8", "replace").strip(), result
-    result["head"] = head.stdout.decode("ascii", "replace").strip()
-    result["dirty"] = bool(status.stdout.strip())
-    result["actual_diff_sha256"] = hashlib.sha256(diff.stdout).hexdigest()
-    if result["head"] != result["commit"]:
-        return "review candidate commit is stale: HEAD does not match candidate.commit", result
-    if result["dirty"]:
-        return "review candidate requires a clean worktree", result
-    if result["actual_diff_sha256"] != result["diff_sha256"]:
-        return "review candidate diff SHA-256 does not match candidate.diff_sha256", result
-    return None, result
+    if configured.returncode == 1 and not configured.stderr:
+        return None
+    if configured.returncode != 0:
+        raise ContractError(f"cannot read {REVIEW_TRUST_CONFIG}")
+    value = configured.stdout.decode().strip()
+    path = Path(value)
+    if not path.is_absolute():
+        raise ContractError(f"{REVIEW_TRUST_CONFIG} must be an absolute path outside the checkout")
+    path = path.resolve()
+    if path.is_relative_to(ROOT.resolve()) or not path.is_file():
+        raise ContractError(f"{REVIEW_TRUST_CONFIG} must name an existing file outside the checkout")
+    return path
 
 
-def _candidate_version_error(candidate_version, release_version):
-    """Reject approvals that were granted for a different release version."""
-    if not isinstance(release_version, str) or not CANDIDATE_VERSION_PATTERN.fullmatch(release_version):
-        return f"release {PRODUCTION_VERSION_FILE} is not a valid semver version: {release_version!r}"
-    if candidate_version is None:
-        return "production review manifest requires candidate_version"
-    if not isinstance(candidate_version, str) or not CANDIDATE_VERSION_PATTERN.fullmatch(candidate_version):
-        return "production review manifest candidate_version must be a semver string"
-    if candidate_version != release_version:
-        return ("production review manifest candidate_version is stale: reviews approve "
-                f"{candidate_version} but {PRODUCTION_VERSION_FILE} is {release_version}")
-    return None
+def _candidate_contributors(commit):
+    # Conservatively exclude contributors in the reachable history; a mutable tag
+    # must not let candidate authors declare themselves independent.
+    if _review_git("rev-parse", "--is-shallow-repository").strip() != b"false":
+        raise ContractError("review independence requires complete Git history")
+    identities = _review_git("--no-replace-objects", "log", "--format=%ae%n%aE%n%ce%n%cE%n%(trailers:key=Co-authored-by,valueonly)", commit)
+    text = identities.decode("utf-8", errors="replace").lower()
+    return set(text.splitlines()) | set(re.findall(r"<([^<>\r\n]+)>", text))
+
+
+def _review_signature(raw, signature, reviewer, trust):
+    verified = subprocess.run(
+        ["ssh-keygen", "-Y", "verify", "-f", str(trust), "-I", reviewer,
+         "-n", REVIEW_SIGNATURE_NAMESPACE, "-s", str(signature)],
+        input=raw, capture_output=True, timeout=10, check=False, env={**os.environ, "LC_ALL": "C"},
+    )
+    key = re.search(rb"\bkey (SHA256:[A-Za-z0-9+/]+)\s*$", verified.stdout)
+    if verified.returncode != 0 or not key:
+        raise ContractError(f"untrusted or invalid review signature: {reviewer}")
+    return key[1].decode("ascii")
+
+
+def _verify_attestation(base, perspective, binding, trust, contributors):
+    name = f"{perspective}.json"
+    raw = _review_file(base, name).read_bytes()
+    review = _review_json(raw, 1)
+    identity = review.get("reviewer")
+    if not isinstance(identity, str) or not REVIEW_PRINCIPAL.fullmatch(identity):
+        raise ContractError(f"invalid reviewer principal: {perspective}")
+    if identity in contributors:
+        raise ContractError(f"candidate contributor cannot approve their own work: {identity}")
+    key = _review_signature(raw, _review_file(base, name + ".sig"), identity, trust) if trust else None
+    if review.get("perspective") != perspective or review.get("candidate") != binding:
+        raise ContractError(f"stale or wrong-perspective review attestation: {perspective}")
+    blockers = review.get("blockers")
+    if review.get("status") != "approved" or type(blockers) is not int or blockers != 0:
+        raise ContractError(f"review is not approved with zero blockers: {perspective}")
+    evidence = review.get("evidence")
+    if not isinstance(evidence, list) or not evidence:
+        raise ContractError(f"review must reference evidence: {perspective}")
+    paths = set()
+    raw_digests = set()
+    for item in evidence:
+        if not isinstance(item, dict) or not isinstance(item.get("sha256"), str) or not SHA256.fullmatch(item["sha256"]):
+            raise ContractError(f"invalid review evidence digest: {perspective}")
+        path = _review_file(base, item.get("path"))
+        if not path.is_relative_to(base / "evidence") or path in paths or path.stat().st_size == 0:
+            raise ContractError(f"review evidence must be distinct, nonempty files under evidence/: {perspective}")
+        with path.open("rb") as data:
+            if hashlib.file_digest(data, "sha256").hexdigest() != item["sha256"]:
+                raise ContractError(f"review evidence SHA-256 does not match: {item['path']}")
+        paths.add(path)
+        raw_digests.add(item["sha256"])
+    return {**review, "signing_key": key, "attestation_sha256": hashlib.sha256(raw).hexdigest()}, raw_digests
 
 
 def evaluate_reviews(document):
-    policy = document.get("review_policy")
-    required = policy.get("required_models", []) if policy else []
-    summary = {"status": "blocked", "manifest": policy.get("manifest") if policy else None,
-               "required_models": required, "reviews": [], "candidate": None,
-               "candidate_version": None, "release_version": None,
-               "candidate_validation": None, "reason": None,
-               "version_anchor_label": None}
-    if not policy:
-        summary["reason"] = "review_policy is missing"
-        return summary
-    manifest = Path(policy["manifest"])
-    if not manifest.is_absolute():
-        manifest = ROOT / manifest
-    summary["manifest"] = str(manifest)
+    policy = document.get("review_policy", {})
+    summary = {"status": "blocked", "manifest": policy.get("manifest"),
+               "required_perspectives": list(REVIEW_PERSPECTIVES), "reviews": [],
+               "candidate": None, "release_version": None, "reason": None}
     try:
-        review_document = json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        summary["reason"] = f"review manifest is unavailable or invalid: {error}"
-        return summary
-    if not isinstance(review_document, dict) or review_document.get("schema_version") != 1 or not isinstance(review_document.get("reviews"), list):
-        summary["reason"] = "review manifest schema_version/reviews is invalid"
-        return summary
-    production_manifest = manifest.resolve() == (ROOT / PRODUCTION_REVIEW_MANIFEST).resolve()
-    if production_manifest:
-        version_path = ROOT / PRODUCTION_VERSION_FILE
-        try:
-            release_version = version_path.read_text(encoding="utf-8").strip()
-        except OSError as error:
-            summary["reason"] = f"release {PRODUCTION_VERSION_FILE} is unavailable: {error}"
-            return summary
-        summary["candidate_version"] = review_document.get("candidate_version")
-        summary["release_version"] = release_version
-        version_error = _candidate_version_error(summary["candidate_version"], release_version)
-        if version_error:
-            summary["reason"] = version_error
-            return summary
-        receipt_value = review_document.get("candidate_receipt")
-        summary["candidate_receipt"] = receipt_value
-        if receipt_value != PRODUCTION_CANDIDATE_RECEIPT:
-            summary["reason"] = f"production review manifest requires candidate_receipt={PRODUCTION_CANDIDATE_RECEIPT}"
-            return summary
-        receipt_path = ROOT / receipt_value
-        try:
-            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            summary["reason"] = f"review candidate receipt is unavailable or invalid: {error}"
-            return summary
-        if (not isinstance(receipt, dict) or receipt.get("schema_version") != 1
-                or not isinstance(receipt.get("created_at"), str) or not receipt["created_at"]):
-            summary["reason"] = "review candidate receipt schema_version/created_at is invalid"
-            return summary
-        candidate = {"commit": receipt.get("commit"), "diff_sha256": receipt.get("diff_sha256")}
-        summary["candidate"] = candidate
-        error, validation = _review_candidate_error(candidate)
-        summary["candidate_validation"] = validation
-        if error:
-            summary["reason"] = error
-            return summary
-        summary["version_anchor_label"] = _version_anchor_label(summary["candidate_version"])
-    reviews = review_document["reviews"]
-    summary["reviews"] = reviews
-    seen = set()
-    for review in reviews:
-        if not isinstance(review, dict):
-            summary["reason"] = "review manifest contains a non-object entry"
-            return summary
-        model = review.get("model")
-        if not isinstance(model, str) or not model:
-            summary["reason"] = "review manifest contains an invalid model"
-            return summary
-        if model in seen:
-            summary["reason"] = f"duplicate review model: {model}"
-            return summary
-        seen.add(model)
-        if review.get("status") not in ("approved", "rejected", "blocked"):
-            summary["reason"] = f"invalid review status: {model}"
-            return summary
-        if not isinstance(review.get("reviewer"), str) or review["reviewer"].strip().lower() in {
-                "", "pending", "todo", "tbd", "n/a", "none", "-"}:
-            summary["reason"] = f"invalid or placeholder reviewer: {model}"
-            return summary
-        blockers = review.get("blockers")
-        if isinstance(blockers, bool) or not isinstance(blockers, int) or blockers < 0:
-            summary["reason"] = f"invalid blocker count: {model}"
-            return summary
-        report_value = review.get("report")
-        if not isinstance(report_value, str) or not report_value:
-            summary["reason"] = f"invalid report path: {model}"
-            return summary
-        if production_manifest:
-            binding_error = _review_binding_error(report_value, summary["candidate_version"])
-            if binding_error:
-                summary["reason"] = f"{binding_error} ({model})"
-                return summary
-        report = Path(report_value.split("#", 1)[0])
-        if not report.is_absolute():
-            report = ROOT / report
-        try:
-            report.resolve().relative_to(ROOT)
-        except ValueError:
-            summary["reason"] = f"report path escapes repository: {model}"
-            return summary
-        if not report.is_file():
-            summary["reason"] = f"required review report is missing: {model}"
-            return summary
-        report_text = report.read_text(encoding="utf-8")
-        anchor = report_value.split("#", 1)[1] if "#" in report_value else None
-        if anchor and not _anchor_exists(report_text, anchor):
-            summary["reason"] = f"review report anchor is missing: {model}"
-            return summary
-    for model in required:
-        matches = [review for review in reviews if isinstance(review, dict) and review.get("model") == model]
-        if not matches:
-            summary["reason"] = f"required review model is missing: {model}"
-            return summary
-        review = matches[-1]
-        if policy.get("require_approved", True) and review.get("status") != "approved":
-            summary["reason"] = f"required review is not approved: {model}"
-            return summary
-        if review.get("blockers") != 0:
-            summary["reason"] = f"required review has blockers: {model}"
-            return summary
-        report = Path(str(review.get("report", "")).split("#", 1)[0])
-        if not report.is_absolute():
-            report = ROOT / report
-        if not report.is_file():
-            summary["reason"] = f"required review report is missing: {model}"
-            return summary
-    summary["status"] = "passed"
+        if policy.get("manifest") != PRODUCTION_REVIEW_MANIFEST or policy.get("require_approved") is not True:
+            raise ContractError("non-production review manifest or review policy cannot approve a candidate")
+        root = ROOT.resolve()
+        manifest = _review_json(_review_file(root, PRODUCTION_REVIEW_MANIFEST).read_bytes(), 2)
+        if manifest.get("candidate_receipt") != PRODUCTION_CANDIDATE_RECEIPT:
+            raise ContractError(f"review manifest requires candidate_receipt={PRODUCTION_CANDIDATE_RECEIPT}")
+        if manifest.get("required_perspectives") != list(REVIEW_PERSPECTIVES):
+            raise ContractError("review manifest must declare all three required perspectives")
+        summary["release_version"] = (root / PRODUCTION_VERSION_FILE).read_text(encoding="utf-8").strip()
+        receipt_path = _review_file(root, PRODUCTION_CANDIDATE_RECEIPT)
+        base = root / Path(PRODUCTION_CANDIDATE_RECEIPT).parent
+        if receipt_path != base / "candidate.json":
+            raise ContractError("candidate receipt must not be redirected")
+        binding = _candidate_binding(summary, _review_json(receipt_path.read_bytes(), 1))
+        trust = _review_trust()
+        contributors = _candidate_contributors(binding["commit"])
+        identities, keys, evidence_sets = set(), set(), set()
+        for perspective in REVIEW_PERSPECTIVES:
+            review, digests = _verify_attestation(base, perspective, binding, trust, contributors)
+            identity, key = review["reviewer"], review["signing_key"]
+            if identity in identities or (key is not None and key in keys):
+                raise ContractError(f"duplicate reviewer or signing key: {identity}")
+            if frozenset(digests) in evidence_sets:
+                raise ContractError(f"review perspectives cannot reuse an identical evidence set: {perspective}")
+            identities.add(identity)
+            if key is not None:
+                keys.add(key)
+            evidence_sets.add(frozenset(digests))
+            summary["reviews"].append(review)
+        summary["status"] = "passed"
+    except (ValueError, OSError, subprocess.TimeoutExpired, RuntimeError) as error:
+        summary["reason"] = str(error)
     return summary
 
 
@@ -744,8 +616,39 @@ def _evidence_freshness_error(evidence, config):
     return None
 
 
+def _production_config():
+    return ROOT / "config" / "verification.json"
+
+
+def _passing_report_error(evidence, config):
+    if config.resolve() != _production_config().resolve() or os.environ.get("LOIMI_TEST_REVIEW_MANIFEST") is not None:
+        return "passing evidence requires the production verification config and review policy"
+    document = load_contract(config)
+    review = evaluate_reviews(document)
+    if review["status"] != "passed" or evidence.get("review") != review:
+        return "passing evidence does not match the current independent reviews"
+    checks = evidence.get("checks")
+    plan = build_plan(document)["checks"]
+    if (evidence.get("schema_version") != SCHEMA_VERSION or evidence.get("counterexamples") != []
+            or evidence.get("policy") != _policy_summary(document)
+            or not isinstance(checks, list) or len(checks) != len(plan)):
+        return "passing evidence has an incomplete verification record"
+    for recorded, expected in zip(checks, plan):
+        if (not isinstance(recorded, dict) or recorded.get("kind") != expected["kind"]
+                or recorded.get("command") != expected["command"] or recorded.get("required") is not True
+                or recorded.get("status") != "passed" or type(recorded.get("exit_code")) is not int
+                or recorded["exit_code"] != 0):
+            return f"passing evidence has an invalid {expected['kind']} check"
+        if expected["kind"] == "vm":
+            summaries = [item for item in _json_results(recorded.get("stdout"))
+                         if "stages" in item and "boot_mode" in item]
+            if not summaries or _vm_error(summaries[-1]):
+                return "passing evidence has no valid VM lifecycle record"
+    return None
+
+
 def _add_common(parser):
-    parser.add_argument("--config", type=Path, default=ROOT / "config" / "verification.json")
+    parser.add_argument("--config", type=Path, default=_production_config())
 
 
 def main(argv=None):
@@ -767,6 +670,10 @@ def main(argv=None):
             freshness_error = _evidence_freshness_error(evidence, args.config)
             if freshness_error:
                 raise ContractError(freshness_error)
+            if evidence.get("status") == "passed":
+                error = _passing_report_error(evidence, args.config)
+                if error:
+                    raise ContractError(error)
             print(json.dumps(evidence, indent=2, ensure_ascii=False))
             return 0 if evidence.get("status") == "passed" else 1
         review_override = os.environ.get("LOIMI_TEST_REVIEW_MANIFEST")
@@ -779,17 +686,14 @@ def main(argv=None):
         clock = time.monotonic()
         checks = run_checks(document)
         review = evaluate_reviews(document)
+        if review["status"] == "passed" and review_override is not None:
+            review.update(status="blocked", reason="test review override cannot approve a candidate")
+        if review["status"] == "passed" and args.config.resolve() != _production_config().resolve():
+            review.update(status="blocked", reason="non-production verification config cannot approve a candidate")
         counterexamples = []
-        for check in checks:
-            if check["kind"] == "formal":
-                formal_result = _last_json_result(check.get("stdout"))
-                if formal_result and isinstance(formal_result.get("counterexamples"), list):
-                    counterexamples.extend(formal_result["counterexamples"])
         check_status = aggregate_checks(
             checks, allow_skip=document["evidence_policy"].get("allow_skip", False))
         status = "blocked" if check_status == "passed" and review["status"] == "blocked" else check_status
-        if review_override is not None and status == "passed":
-            status = "blocked"
         if status != "passed" and not counterexamples:
             counterexamples.append({"invariant": "verification_not_passed", "status": status,
                                     "failed_checks": [item["kind"] for item in checks if item["status"] != "passed"],
@@ -814,8 +718,6 @@ def main(argv=None):
                 **_git_environment(),
             },
             "policy": _policy_summary(document),
-            "models": document["models"],
-            "required_review_models": document["required_review_models"],
             "checks": checks,
             "counterexamples": counterexamples,
         }

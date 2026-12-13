@@ -52,11 +52,7 @@ class ReviewCandidateTests(unittest.TestCase):
         self.assertEqual(receipt["diff_sha256"], hashlib.sha256(diff).hexdigest())
         self.assertIn("+00:00", receipt["created_at"])
         command = next(command for command in self.commands if command[1] == "show")
-        self.assertEqual(command[7:], [
-            "--", ".", ":(exclude)config/review-manifest.json",
-            ":(exclude)docs/product/v0.1.0-release-record.md",
-            ":(exclude)docs/research/v0.1.0-review-record.md",
-        ])
+        self.assertEqual(command[7:], ["--", "."])
 
     def test_dirty_worktree_cannot_generate_or_replace_receipt(self):
         with self.assertRaisesRegex(review_candidate.CandidateError, "clean worktree"):
@@ -122,9 +118,7 @@ class ReviewCandidateTests(unittest.TestCase):
                 mock.patch.object(verify.subprocess, "run", side_effect=verify_run):
             summary = verify.evaluate_reviews(document)
         self.assertEqual(summary["status"], "blocked")
-        self.assertEqual(summary["candidate_version"], "0.1.0")
-        self.assertEqual(summary["release_version"], "0.2.0")
-        self.assertIn("candidate_version", summary["reason"])
+        self.assertIn("review schema_version must be 2", summary["reason"])
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-const ORDER: [&str; 4] = ["static", "formal", "build", "vm"];
+const ORDER: [&str; 4] = ["static", "integration", "build", "vm"];
 const OUTCOMES: [&str; 6] = [
     "passed",
     "failed",

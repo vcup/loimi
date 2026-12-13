@@ -24,7 +24,7 @@ class BuildToolTests(unittest.TestCase):
         (root / "Makefile").write_text("all:\n\t@true\n", encoding="utf-8")
         (root / "scripts" / "verify-all.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         (root / "host-cmdline").write_text("console=ttyS0\n", encoding="utf-8")
-        for name in ("verify.py", "formal_check.py", "libvirt_vm.py"):
+        for name in ("verify.py", "check_policy.py", "libvirt_vm.py"):
             (root / "tools" / name).write_text("pass\n", encoding="utf-8")
         if cargo:
             (root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")

@@ -22,7 +22,7 @@ make version-check                # 校验 VERSION、生产/probes Cargo workspa
 make version-bump VERSION_BUMP=patch  # 默认同步 VERSION/CHANGELOG/Cargo workspace/lock，并自动复检
 ```
 
-发布前须由 `deepseek-official/deepseek-flash` 在三个独立上下文分别复审集成与证据、WebUI 与无障碍、Rust/API 与形式化。三方对同一候选全部批准且无 blocker，方可提交批准清单，依次运行 `make review-candidate`、`make verify`、`make verify-all`、`make version-check`。在干净提交上重跑[eBPF 网关 KVM](./harness/product/README.md) 和浏览器验证、绑定产物哈希后，才可创建 `vX.Y.Z` annotated tag。见[复审记录](docs/research/v0.3.0-review-record.md)和[发布记录](docs/product/v0.3.0-release-record.md)。
+发布前在干净提交上运行 `make review-candidate`，由三位独立审查者分别核验集成与证据、WebUI 与无障碍、运行时与 API 测试。报告绑定同一版本、提交和差异摘要，必须全部批准且无阻断项。不限定模型。`make verify-all`、产品验收与版本检查均通过后才能发布。
 
 ## 设计评审入口
 
@@ -59,7 +59,7 @@ make version-bump VERSION_BUMP=patch  # 默认同步 VERSION/CHANGELOG/Cargo wor
 ## 生产切片验证与 R2 技术探针
 
 ```bash
-make verify                 # 通用基座：static/formal/build/vm 四类检查
+make verify                 # static/integration/build/vm 四类检查
 make version-check          # VERSION、Cargo workspace/lock 与 CHANGELOG 一致性
 make probe-verify           # 仅 TCX ingress 探针：probe-clippy/test/inspect/vm
 make product-test           # loimi-core/loimi 的 API、DNS、配置与 CLI 测试
@@ -68,7 +68,7 @@ make product-vm-verify      # gateway/client/upstream 三 VM 真实场景及证�
 make map-probe-verify       # 仅 map-in-map 探针：map-probe-clippy/test/inspect/vm
 make timer-probe-verify     # 仅 bpf_timer 探针：timer-probe-clippy/test/inspect/vm
 make verify-all             # 以上八个必需前置聚合
-make verify-formal-lan      # 仅 v0.3.0 LAN 状态机模型（不替代完整 formal 层）
+make verify-integration     # LAN、网络行为和生产接口回归
 ./scripts/verify-all.sh      # make verify-all 的薄包装
 ```
 

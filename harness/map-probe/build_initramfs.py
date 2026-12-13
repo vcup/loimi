@@ -112,7 +112,7 @@ def main(argv=None):
         "serial_markers": ["LOIMI_MAP_SLOT0_DELTA", "LOIMI_MAP_SLOT0_SWITCH_DELTA",
                            "LOIMI_MAP_SLOT1_DELTA", "LOIMI_MAP_POST_DETACH_SLOT0_DELTA",
                            "LOIMI_MAP_POST_DETACH_SLOT1_DELTA", "LOIMI_MAP_PROBE_DETAIL",
-                           "LOIMI_STAGE_STATIC_EXIT", "LOIMI_STAGE_FORMAL_EXIT",
+                           "LOIMI_STAGE_STATIC_EXIT", "LOIMI_STAGE_INTEGRATION_EXIT",
                            "LOIMI_STAGE_BUILD_EXIT", "LOIMI_VM_RESULT"],
     }
     Path(str(output) + ".manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

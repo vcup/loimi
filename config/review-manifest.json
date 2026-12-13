@@ -1,14 +1,9 @@
 {
-  "schema_version": 1,
-  "candidate_version": "0.3.0",
+  "schema_version": 2,
   "candidate_receipt": "artifacts/review/candidate.json",
-  "reviews": [
-    {
-      "model": "deepseek-official/deepseek-flash",
-      "reviewer": "v030-final-integration-flash",
-      "status": "approved",
-      "blockers": 0,
-      "report": "docs/research/v0.3.0-review-record.md#v030-final"
-    }
+  "required_perspectives": [
+    "integration-evidence",
+    "webui-accessibility",
+    "runtime-api-tests"
   ]
 }

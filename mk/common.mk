@@ -50,7 +50,7 @@ help:
 	  '  make verify-policy     Check machine-readable Makefile organization policy' \
 	  '  make verify-docs       Check relative links in Markdown documentation' \
 	  '  make verify-static     Run public-seam tests and machine-readable organization policy' \
-	  '  make verify-formal     Exhaustively check the verification state machine' \
+	  '  make verify-integration     Run unit and integration regressions' \
 	  '  make verify-build      Check the production workspace; WebUI uses its wasm gate' \
 	  '  make verify-vm         Run the explicit, ownership-scoped libvirt VM check' \
 	  '                       (VERIFY_VM_BOOT=kernel uses --kernel/--initramfs and serial results)' \
@@ -59,7 +59,7 @@ help:
 	  '               VERIFY_VM_IMAGE, VERIFY_VM_POOL, VERIFY_VM_KERNEL, VERIFY_VM_INITRAMFS,' \
 	  '               VERIFY_VM_CMDLINE, VERIFY_VM_SERIAL_LOG, VERIFY_VM_STATE_DIR,' \
 	  '               VERIFY_VM_EVIDENCE_DIR, VERIFY_VM_COMMAND, VERIFY_VM_DRY_RUN, VERIFY_VM_VIRSH_TIMEOUT, VERIFY_TIMEOUT' \
-	  '  make verify            Run static -> formal -> build -> vm and write JSON evidence' \
+	  '  make verify            Run static -> integration -> build -> vm and write JSON evidence' \
 	  '  make verify-report     Read the latest JSON evidence (nonzero unless passed)' \
 	  '  make clean             Safely down the owned VM, then remove generated evidence'
 clean:

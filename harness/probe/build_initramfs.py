@@ -99,7 +99,7 @@ def main(argv=None):
         "bitwise_note": "gzip embeds a timestamp; identical sources may produce different bytes.",
         "network": "isolated netns loimi-probe-ns; veth peer loimi-peer0 pings host loimi0",
         "serial_markers": ["LOIMI_STAGE_STATIC_EXIT=negative_control",
-                           "LOIMI_STAGE_FORMAL_EXIT=positive_run",
+                           "LOIMI_STAGE_INTEGRATION_EXIT=positive_run",
                            "LOIMI_STAGE_BUILD_EXIT=inspect", "LOIMI_VM_RESULT"],
     }
     Path(str(output) + ".manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

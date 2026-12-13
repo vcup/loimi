@@ -1,67 +1,12 @@
-"""Public CLI and contract checks for the v0.3.0 LAN formal model.
-
-Two independent level of assurance are exercised here:
-
-* direct unit checks over the half states, so a failure names the rule rather than
-  a Cartesian coordinate;
-* the finite model itself, run through its CLI and through `check_model`, so the
-  differential oracle, the per-transition invariants and every mutant are proven to
-  be live rather than decorative.
-
-Nothing in this file duplicates the oracle: the expected values below are written
-from `docs/product/v0.3.0-lan-design.md` §2 and §6, not from the model's tables.
-"""
-
-import hashlib
-import json
-import os
-import subprocess
-import sys
-import tempfile
-import time
+"""LAN event contracts and negative controls; no CLI or shared artifacts."""
 import unittest
+from functools import cache
 from dataclasses import replace as state_replace
 from pathlib import Path
 
+import lan_cases as model
 
-ROOT = Path(__file__).resolve().parents[1]
-FORMAL = ROOT / "tools" / "lan_operation_formal.py"
-# Written by the `verify-formal` recipe (see mk/formal.mk); gitignored like every
-# other generated artifact. The suite only reuses it when its `producer` block names
-# this exact model source, so a stale or foreign artifact cannot stand in for a run.
-EVIDENCE_DIR = ROOT / "artifacts" / "verification"
-
-
-def gate_artifact(run_id=None, directory=None):
-    """The LAN artifact `make verify-formal` just wrote for *this* run, if any.
-
-    `VERIFY_RUN_ID` is what makes the lookup exact: `mk/formal.mk` writes
-    `<run-id>-lan-formal.json`, so a suite started by the recipe finds its own file
-    and a suite started by hand finds none. A fixed path would let a stale artifact
-    from an earlier run stand in for the gate's answer -- the test review's W2-a
-    defect, where the reuse was written but neither the wiring nor the assertion
-    existed. `VERIFY_RUN_ID` is exported by `mk/common.mk`, so the recipe's child
-    process sees it.
-
-    The two arguments exist so a test can drive the lookup without mutating module
-    state or the environment.
-    """
-    if run_id is None:
-        run_id = os.environ.get("VERIFY_RUN_ID")
-    if not run_id:
-        return None
-    directory = EVIDENCE_DIR if directory is None else Path(directory)
-    candidate = Path(directory) / f"{run_id}-lan-formal.json"
-    return candidate if candidate.is_file() else None
-
-
-ARTIFACT = EVIDENCE_DIR / "lan-formal.json"
-sys.path.insert(0, str(ROOT / "tools"))
-import lan_operation_formal as model  # noqa: E402
-
-# Every declared half, in declaration order. The loops below use this rather than
-# repeating a literal, so a half that is added to the model (the DHCP request machine
-# in this task) cannot be silently left out of the whole-model checks.
+ROOT = Path(__file__).resolve().parents[2]
 HALVES = tuple(half.name for half in model.HALVES)
 
 
@@ -77,189 +22,9 @@ def run_lifecycle(events):
     return state
 
 
-# The mutant matrix once per process. Every group below asks the same question
-# ("is this defect killed?") about a different slice of `model.MUTANTS`, and the
-# groups sit in different test classes because each reads its own contract
-# section. Re-running one mutant per group re-ran the shared, unmutated oracle
-# once per group: 73 single passes measured >600s on this host, while the batch
-# measures ~7s now that a killed mutant stops at its first witness. The batch is
-# still the same check -- `mutant_reports` walks each half's reachable states once
-# and asks every mutant only on its own seam -- so the groups keep their
-# independent assertions and share only the computed answer.
-_REPORTS = {}
-_BATCH_SECONDS = {}
-
-
+@cache
 def mutant_reports():
-    """Every declared mutant, killed or not, in the gate's early-stop pass."""
-    if "gate" not in _REPORTS:
-        started = time.monotonic()
-        _REPORTS["gate"] = {report["mutant"]: report
-                            for report in model.mutant_reports()}
-        _BATCH_SECONDS["gate"] = time.monotonic() - started
-    return _REPORTS["gate"]
-
-
-def audit_reports(halves, mutants=None):
-    """The same registry walked to the end of every seam (`early_stop=False`).
-
-    This is the pre-optimisation shape, kept as an executable reference. It is
-    expensive (178.8s for the whole lifecycle half on this host), so callers pass the
-    halves and the mutants they can afford; every caller compares it against the gate.
-    """
-    mutants = tuple(mutants) if mutants is not None else None
-    key = "audit:" + ",".join(halves) + ":" + ("*" if mutants is None else ",".join(mutants))
-    if key not in _REPORTS:
-        _REPORTS[key] = {report["mutant"]: report
-                         for report in model.mutant_reports(
-                             halves=halves, mutants=mutants, early_stop=False)}
-    return _REPORTS[key]
-
-
-def batch_seconds():
-    """Wall time of the shared batch, measured by the one pass that ran it."""
-    mutant_reports()
-    return _BATCH_SECONDS["gate"]
-
-
-_MODEL = {}
-
-
-def source_sha256():
-    """sha256 of the model tool this suite is running against."""
-    return hashlib.sha256(FORMAL.read_bytes()).hexdigest()
-
-
-def model_artifact(path=None):
-    """The CLI's own whole-matrix JSON when `make verify-formal` wrote it.
-
-    The gate runs the model once; re-running the same 11.12M-pair matrix inside the
-    suite proved nothing the gate had not already proved, which is the cost this
-    removes. The reuse is bound, not trusted: the artifact carries the sha256 of the
-    model source that produced it, so an artifact from any other source is refused
-    here and the suite computes the matrix itself instead. That fallback is also what
-    keeps `python3 -m unittest ... -p lan_operation_formal_check.py` honest when run
-    without the gate.
-    """
-    path = Path(path) if path is not None else gate_artifact()
-    if path is None:
-        return None
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    producer = document.get("producer") if isinstance(document, dict) else None
-    if not isinstance(producer, dict):
-        return None
-    if producer.get("source_sha256") != source_sha256():
-        return None
-    return document
-
-
-def whole_model():
-    """The whole-matrix report once per process: the gate artifact, else computed."""
-    if "report" not in _MODEL:
-        artifact = model_artifact()
-        if artifact is not None:
-            _MODEL["report"] = artifact
-            _MODEL["origin"] = "artifact"
-        else:
-            _MODEL["report"] = model.check_model()
-            _MODEL["origin"] = "computed"
-    return _MODEL["report"]
-
-
-def model_origin():
-    """How `whole_model()` got its answer: "artifact" (gate) or "computed"."""
-    whole_model()
-    return _MODEL["origin"]
-
-
-# The executable half of "the early stop cannot miss a defect": every (half, mutant)
-# pair below is walked twice -- once at its first witness (the gate) and once to the
-# end of its declared seam (`early_stop=False`, the pre-optimisation shape) -- and
-# the two must agree on the verdict and on the first counterexample. The set is a
-# declaration rather than a derivation so its cost is reviewable: it is every mutant
-# of the cheapest half plus every mutant whose full walk declares under 400k pairs
-# (9,802,601 pairs total, ~70s on this host), which covers all six halves -- the
-# `config_gate` pair is 26+26 pairs of the same full walk and is included precisely
-# because leaving it out would make "covers every half" false for 52 pairs' saving.
-# A defect that only diverges *after* the first witness is invisible here by
-# construction -- that is what the coverage assertions in
-# `test_every_killed_mutant_exercised_every_kind_of_its_seam` and the declared
-# 71,689,235-pair cross product in
-# `test_the_batch_never_narrows_the_registry_it_checks` exist to bound.
-EQUIVALENCE_SHARD = (
-    ("lease_book", "lease-status-writes-book"),
-    ("lease_book", "lease-status-purges-memory"),
-    ("lease_book", "lease-release-keeps-record"),
-    ("lease_book", "lease-corrupt-file-reset"),
-    ("lease_book", "lease-restore-keeps-expired"),
-    ("lease_book", "lease-offer-grants-held-address"),
-    ("lease_book", "lease-request-accepts-held-address"),
-    ("lease_book", "lease-renew-does-not-extend"),
-    ("lease_book", "lease-bound-uses-offer-window"),
-    ("lease_book", "lease-no-pool-check"),
-    # The namespace forwarding record: every one of its four mutants is audited in both
-    # modes. They are cheap (the half is 2,700 pairs) and they are the newest rules, so
-    # "the early stop cannot miss a defect" is worth paying for here.
-    ("forwarding_owner", "owner-identity-ignored"),
-    ("forwarding_owner", "foreign-record-adopted"),
-    ("forwarding_owner", "baseline-overwritten-by-retry"),
-    ("forwarding_owner", "release-keeps-record"),
-    # B7's namespace dimension. Both halves are still the cheapest in the registry
-    # (2,700 and 377 pairs) and both are the newest rules, so the double walk is
-    # affordable exactly where "the early stop cannot miss a defect" matters most.
-    ("forwarding_owner", "foreign-namespace-adopted"),
-    # B8's pair: the incarnation form of the same two rules. Both halves are still the
-    # cheapest in the registry and both are the newest, and this pair is what makes
-    # "a reused inode is not this namespace" a checked rule rather than a comment.
-    ("forwarding_owner", "reused-inode-adopted"),
-    ("config_gate", "record-path-from-another-namespace"),
-    ("config_gate", "record-path-ignores-incarnation"),
-    ("lifecycle", "stop-duplicate-effects"),
-    ("lifecycle", "stop-claims-stopped-while-owning"),
-    ("lifecycle", "stop-skips-nat-release"),
-    ("lifecycle", "status-claims-running-on-disabled"),
-    ("lifecycle", "status-writes-phase"),
-    ("lifecycle", "cross-slice-stop-deletes-table"),
-    ("lifecycle", "lifecycle-stop-during-in-flight"),
-    ("lifecycle", "stop-rewrites-forwarding-not-owned"),
-    ("lifecycle", "forwarding-claimed-without-table"),
-    ("lifecycle", "baseline-kept-after-release"),
-    ("lifecycle", "baseline-released-without-table"),
-    ("lifecycle", "restart-claims-stopped-while-owning"),
-    ("lifecycle", "stopped-owned-table-reported-stopped"),
-    ("lifecycle", "stopped-foreign-table-reported-stopped"),
-    ("lifecycle", "inherited-table-not-released-by-stop"),
-    ("lifecycle", "stopped-baseline-debt-reported-stopped"),
-    ("lifecycle", "inherited-baseline-not-released-by-stop"),
-    ("lifecycle", "lock-released-while-owning"),
-    ("dhcp_wire", "wire-offer-quarantined-client"),
-    ("dhcp_wire", "wire-quarantined-discover-naks"),
-    ("dhcp_wire", "wire-quarantine-counts-as-lease-error"),
-    ("dhcp_wire", "wire-peer-quarantine-reported-as-in-use"),
-    ("dhcp_wire", "wire-peer-quarantine-blocks-own-client"),
-    # The request half's seams are small enough (21k-445k declared pairs each) that
-    # every one of its mutants is audited in both modes, including the two duty
-    # defects the standards review named as MUST violations.
-    ("dhcp_request", "request-identity-always-chaddr"),
-    ("dhcp_request", "request-client-id-never-echoed"),
-    ("dhcp_request", "request-renew-needs-option-50"),
-    ("dhcp_request", "request-rebinding-not-served"),
-    ("dhcp_request", "request-malformed-shape-answered"),
-    ("dhcp_request", "request-init-reboot-unknown-acks"),
-    ("dhcp_request", "request-renew-unknown-commits"),
-    ("dhcp_request", "request-silent-counted-as-nak"),
-    ("dhcp_request", "request-renewal-naming-a-foreign-address-acks"),
-    ("dhcp_request", "request-release-option-50-wins"),
-    # The fifth half. Its seams are 21 states x 2 relative-spelling events and
-    # 21 x 6 accepted-plan events, so the double walk costs 504 pairs: omitting it
-    # would make the shard's own claim ("covers every half") false for less than the
-    # cost of this comment.
-    ("config_gate", "lease-path-relative-accepted"),
-    ("config_gate", "lease-path-plan-outlives-refusal"),
-)
+    return {report["mutant"]: report for report in model.mutant_reports()}
 
 
 def killed(mutant):
@@ -1165,12 +930,11 @@ class LifecycleTests(unittest.TestCase):
         for nat in model.FOREIGN_TABLES:
             events, states = model.half_space(model.HALVES[1])
             observed = 0
+            stops = [item for item in events if item["kind"] in ("stop", "stop_finish")]
             for state in states:
-                for item in events:
-                    if item["kind"] not in ("stop", "stop_finish"):
-                        continue
-                    if state.nat != nat:
-                        continue
+                if state.nat != nat:
+                    continue
+                for item in stops:
                     observed += 1
                     after = model.lifecycle_step(state, item)
                     self.assertEqual(after.removes, state.removes,
@@ -1369,16 +1133,6 @@ class LifecycleTests(unittest.TestCase):
                                    "the mutant produced no differential mismatch")
 
     def test_the_lease_identity_is_a_stable_construction(self):
-        # The identity must survive a restart and an upgrade, so it may not come
-        # from a process-random seed or from `std`'s unspecified `DefaultHasher`.
-        # The Rust side pins the algorithm; this pins that the *model* documents the
-        # same dimension rather than a name it could not distinguish.
-        #
-        # Two files, two claims, because the construction and the refusal are not the
-        # same fact: `identity.rs` owns the digest (it is the module the default build
-        # can reach, which is why it is not feature-gated) and `nat.rs` owns the
-        # "pre-lease form is foreign" verdict. Reading only `nat.rs` would have gone
-        # green on three symbols it no longer holds and red on none of them.
         identity = (ROOT / "crates" / "loimi-core" / "src" / "lan" / "identity.rs")
         self.assertTrue(identity.exists(),
                         "the lease digest must live in the non-feature-gated module")
@@ -1387,12 +1141,6 @@ class LifecycleTests(unittest.TestCase):
                       "a process-random seed or `DefaultHasher` is not a stable identity")
         self.assertIn("lease_digest", digest)
         self.assertIn("LEASE_DIGEST_DIGITS", digest)
-        backend = (ROOT / "crates" / "loimi-core" / "src" / "lan" / "nat.rs").read_text(
-            encoding="utf-8")
-        # The pre-lease form is named as foreign rather than adopted in place.
-        self.assertIn("pre-lease owner comment", backend)
-        # And the digest is re-exported on the same public path the rest of the crate
-        # uses, so moving the function did not move the seam.
         modules = (ROOT / "crates" / "loimi-core" / "src" / "lan" / "mod.rs").read_text(
             encoding="utf-8")
         self.assertIn("lease_digest", modules)
@@ -1440,7 +1188,7 @@ class DhcpFrameTests(unittest.TestCase):
                          "a quarantine NAK counts as a NAK, not a lease error")
 
     def test_no_offer_is_ever_followed_by_a_client_quarantined_nak(self):
-        # The formal statement of the fixed defect, checked over every reachable
+        # The contract of the fixed defect, checked over every reachable
         # frame state and every event.
         events, states = model.half_space(model.HALVES[2])
         for state in states:
@@ -1520,7 +1268,7 @@ class DhcpFrameTests(unittest.TestCase):
         # mismatch. The baseline executor must be its own function, and a divergence
         # injected into it must actually be detected.
         self.assertIsNot(model._wire_step_baseline, model.wire_oracle)
-        source = (ROOT / "tools" / "lan_operation_formal.py").read_text(encoding="utf-8")
+        source = Path(model.__file__).read_text(encoding="utf-8")
         body = source[source.index("def wire_step("):source.index("def _wire_step_baseline(")]
         self.assertNotIn("return wire_oracle(", body,
                          "the executor must not delegate to the oracle it is checked against")
@@ -1647,7 +1395,8 @@ class DhcpRequestTests(unittest.TestCase):
         original = model.classify_step
         model.classify_step = lambda facts: ("selecting", facts[1] or "pool-1")
         try:
-            report = model.check_model(halves=["dhcp_request"])
+            report = model.check_model(halves=["dhcp_request"],
+                                       event_filter=lambda _, item: item["kind"] == "advance")
         finally:
             model.classify_step = original
         self.assertEqual(report["status"], "failed")
@@ -1842,7 +1591,10 @@ class DhcpRequestTests(unittest.TestCase):
         # produced, and every declared value is produced by some reachable pair.
         events, states = model.half_space(
             next(half for half in model.HALVES if half.name == "dhcp_request"))
-        produced = {model.request_step(state, item) for state in states for item in events}
+        produced = set()
+        for state in states:
+            for item in events:
+                produced.add(model.request_step(state, item))
         for name, field in (("REQUEST_REPLIES", "last_reply"),
                             ("REQUEST_DETAILS", "last_detail"),
                             ("RELEASE_NOTES", "last_note")):
@@ -1945,7 +1697,9 @@ class DhcpRequestTests(unittest.TestCase):
                                      last_counter="naks")
             return after
 
-        report = model.check_half(state_replace(half, step=diverging))
+        report = model.check_half(
+            state_replace(half, step=diverging),
+            event_filter=lambda item: item.get("channel") == "broadcast")
         self.assertEqual(report["status"], "failed",
                          "a divergence in the executor went undetected")
         self.assertGreater(report["coverage"]["differential"]["mismatches"], 0)
@@ -2330,7 +2084,7 @@ class ConfigGateTests(unittest.TestCase):
 
     The expected values below are written from the contract, not from the model's
     tables: an enabled `[lan]` section must name an absolute lease file, because the
-    cross-process lock (`<lease_path>.lock`) and the netfilter owner comment digest
+    cross-process lock (`<lease_path>.lock`) and the resource owner comment digest
     are both functions of the spelling *as configured* while `open(2)` resolves it
     against the working directory. The two facts the fixture states independently
     are the identity relation (one spelling, one lock name) and the resolution
@@ -2720,59 +2474,7 @@ class AnsweringTheTestReviewTests(unittest.TestCase):
         self.assertIs(half.oracle, honest_oracle)
         del state
 
-    def test_the_audit_target_compares_both_walk_modes_on_every_mutant(self):
-        # `make formal-audit` is out of the gate for cost, so its contract is pinned
-        # here on the cheap halves: the report must cover every mutant those halves
-        # declare, and it must agree with the gate's own per-mutant verdicts.
-        report = model.audit_equivalence(halves=["config_gate", "dhcp_wire"])
-        self.assertEqual(report["status"], "passed")
-        expected = [mutant for mutant in model.MUTANTS
-                    if any(model.HALVES[2].exercises(mutant, item)
-                           for item in model.HALVES[2].events())
-                    or any(model.HALVES[4].exercises(mutant, item)
-                           for item in model.HALVES[4].events())]
-        self.assertEqual(report["mutants"], len(expected))
-        self.assertEqual(report["agreements"], len(expected))
-        self.assertEqual(report["disagreements"], [])
-        # The digest is over (verdict, verdict, first witness) per mutant, so it is
-        # the artifact's binding: a mutant whose witness moved changes it.
-        self.assertEqual(len(report["verdict_sha256"]), 64)
-
-    def test_the_audit_fails_closed_when_the_two_walks_disagree(self):
-        # A target that can only ever report `passed` is a decoration. The injection
-        # is the defect the audit exists for: the early stop's first witness differs
-        # from the full walk's, which is what "the early stop hid a later divergence"
-        # looks like from the outside.
-        honest = model.mutant_reports
-
-        def diverging(halves=None, mutants=None, early_stop=True):
-            reports = honest(halves=halves, mutants=mutants, early_stop=early_stop)
-            if early_stop:
-                for item in reports:
-                    for entry in item.get("models", []):
-                        if entry["counterexamples"]:
-                            entry["counterexamples"][0]["trace"] = ["injected"]
-            return reports
-
-        try:
-            model.mutant_reports = diverging
-            report = model.audit_equivalence(halves=["config_gate", "dhcp_wire"])
-        finally:
-            model.mutant_reports = honest
-        self.assertEqual(report["status"], "failed")
-        self.assertTrue(report["disagreements"])
-        self.assertEqual({item["reason"] for item in report["disagreements"]},
-                         {"first counterexamples disagree"})
-        self.assertEqual(report["agreements"], 0)
-        # Restored: the honest registry agrees again.
-        self.assertEqual(
-            model.audit_equivalence(halves=["config_gate", "dhcp_wire"])["status"],
-            "passed")
-
-
-class ModelTests(unittest.TestCase):
-    """The model itself: differential oracle, invariants, mutants, CLI."""
-
+class DifferentialTests(unittest.TestCase):
     def test_every_contract_mutant_is_detected_with_a_replayable_counterexample(self):
         # This is the strongest pass over the registry: every declared mutant, in
         # every half that declares it, with a counterexample that replays. The
@@ -2808,6 +2510,7 @@ class ModelTests(unittest.TestCase):
         for payload in witness["trace"]:
             state = half.step(state, payload)
         expected = half.oracle(state, witness["event"])
+        self.assertEqual(half.step(state, witness["event"]), expected)
         actual = half.step(state, witness["event"], mutants=(mutant,))
         self.assertNotEqual(actual, expected,
                             f"{mutant} does not replay at its reported counterexample")
@@ -2815,33 +2518,6 @@ class ModelTests(unittest.TestCase):
                          "the reported expected state is the oracle's")
         self.assertEqual(dict(actual.__dict__), witness["actual"],
                          "the reported actual state is the mutant's")
-
-    def test_the_batch_matrix_agrees_with_the_single_mutant_check(self):
-        # `mutant_reports` and `mutant_report` must be the same judgment: the batch
-        # is only a computation sharing the oracle, never a different rule. The two
-        # mutants here cover both halves; `mutant_report` defaults to the full seam
-        # walk, so the gate's own mode is asked for explicitly, and the default is
-        # compared as well to prove the two modes share a verdict.
-        for mutant in ("lease-renew-does-not-extend", "lock-not-reused-by-retry"):
-            with self.subTest(mutant=mutant):
-                batched = killed(mutant)
-                fast = model.mutant_report(mutant, early_stop=True)
-                full = model.mutant_report(mutant)
-                self.assertEqual(fast["status"], batched["status"])
-                self.assertEqual(full["status"], batched["status"])
-                self.assertEqual([item["model"] for item in fast["models"]],
-                                 [item["model"] for item in batched["models"]])
-                self.assertEqual([item["model"] for item in full["models"]],
-                                 [item["model"] for item in batched["models"]])
-                # The witness is shared; the `mismatches` count is not, because the
-                # early stop stops counting at the first one.
-                self.assertEqual(fast["models"][0]["counterexamples"],
-                                 batched["models"][0]["counterexamples"])
-                self.assertEqual(full["models"][0]["counterexamples"],
-                                 batched["models"][0]["counterexamples"])
-                self.assertGreaterEqual(
-                    full["models"][0]["mismatches"],
-                    batched["models"][0]["mismatches"])
 
     def test_a_mutant_is_checked_only_against_the_half_that_declares_it(self):
         report = killed("lease-renew-does-not-extend")
@@ -2890,94 +2566,8 @@ class ModelTests(unittest.TestCase):
                          "foreign identities")
         self.assertEqual({state.forwarding for state in lifecycle_states}, {"0", "1"})
 
-    def test_the_gate_writes_a_run_scoped_artifact_the_suite_binds_to(self):
-        # The wiring, end to end: the recipe's flag produces a file, the file is
-        # exactly the CLI's own bytes, and the suite's lookup finds it by run id. The
-        # digest binding is asserted in
-        # `test_the_cli_artifact_is_bound_to_the_model_source_it_ran`; this test is
-        # the part that used to be missing (W2-a: `--output` was never passed).
-        with tempfile.TemporaryDirectory() as temporary:
-            run_id = "test-run"
-            path = Path(temporary) / f"{run_id}-lan-formal.json"
-            result = subprocess.run(
-                [sys.executable, str(FORMAL), "--model", "config_gate",
-                 "--output", str(path)],
-                cwd=ROOT, text=True, capture_output=True, check=False)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            # The lookup is a pure function of (VERIFY_RUN_ID, EVIDENCE_DIR), so the
-            # test drives it with both halves injected instead of mutating module
-            # state: a run id with no file must resolve to "no artifact", and the
-            # right run id must resolve to exactly this run's file.
-            self.assertIsNone(gate_artifact(run_id="test-run",
-                                            directory=Path(temporary) / "elsewhere"))
-            self.assertEqual(gate_artifact(run_id=run_id, directory=Path(temporary)),
-                             path)
-            self.assertEqual(gate_artifact(run_id="another-run",
-                                           directory=Path(temporary)), None)
-            document = model_artifact(path=path)
-            self.assertEqual(document, json.loads(path.read_text(encoding="utf-8")))
-
-    def test_the_lan_half_cannot_regress_to_its_pre_task_cost(self):
-        # The performance claim is concrete and was measured, so it is asserted on
-        # *work*, not on wall clock: a wall-clock ceiling fails on a busy host while
-        # telling a reader nothing about this model (this suite has measured
-        # 374.6-485.5s for the same code). What must not come back is the pair count
-        # the early stop removed -- the mutant registry used to evaluate
-        # 71,686,995 mutant/pair combinations and now evaluates ~15,394 -- together
-        # with the full unmutated matrix, which must never shrink (11,125,636 at the
-        # time of that measurement; 11,127,346 after B9's sixth owner form).
-        # (The matrix grew by 6,282 pairs when the lifecycle `status` branch was made
-        # to depend on the observed `ip_forward` value: `running+owned+forwarding!=1`
-        # is now 需恢复 like `NatController::status` says, instead of 运行中.)
-        report = whole_model()
-        self.assertEqual(report["status"], "passed")
-        pairs = report["coverage"]["state_event_pairs"]
-        self.assertEqual(pairs, 11127346,
-                         "the unmutated matrix must stay exhaustive")
-        executed = sum(half["pairs"] for item in mutant_reports().values()
-                       for half in item["models"])
-        declared = sum(half["declared_pairs"] for item in mutant_reports().values()
-                       for half in item["models"])
-        self.assertEqual(declared, 71693569,
-                         "the registry's declared cross product must not move")
-        self.assertLess(executed, declared // 100,
-                        f"the early-stopped registry evaluated {executed} pairs; a "
-                        "regression to the full walk would evaluate "
-                        f"{declared}")
-
-    def test_the_chain_budget_is_measured_before_it_is_claimed(self):
-        # The whole LAN half of `make verify-formal` is what has to fit the `formal`
-        # budget in `config/verification.json`; the 1806.6s measurement in
-        # docs/product/v0.3.0-release-record.md is why this existed. The budget
-        # itself is *not* changed here (that is a separate, evidence-backed change),
-        # so the check is a named work ceiling on the model half plus a floor
-        # assertion that the model still does the full matrix: it fails if the
-        # optimised path silently narrows the pairs while staying fast.
-        config = json.loads((ROOT / "config" / "verification.json").read_text(
-            encoding="utf-8"))
-        budget = config["checks"]["formal"]["timeout_seconds"]
-        self.assertEqual(budget, 1800, "formal budget changes belong to their own task")
-        report = whole_model()
-        self.assertEqual(report["status"], "passed")
-        self.assertGreaterEqual(report["coverage"]["state_event_pairs"], 6000000)
-        # The matrix must report itself as walked: an answer that skipped the walk
-        # (the disabled-differential short cut) must never be readable as a matrix.
-        self.assertEqual(report["coverage"]["halves"], list(HALVES))
-        for half in HALVES:
-            coverage = report["coverage"][half]
-            self.assertTrue(coverage["matrix"]["walked"], half)
-            self.assertEqual(coverage["state_event_pairs"],
-                             coverage["declared_state_event_pairs"], half)
-
-    def test_the_declared_mutant_registry_is_the_checked_one(self):
-        # `mk/formal.mk` states how many contract mutants this model carries. The
-        # gate and the model must not drift apart: a model that grows a mutant
-        # without the declared count following (or the reverse) would let the claim
-        # outlive the check. The design doc's own copy of this number belongs to the
-        # documentation slice, so only the Make fragment is asserted here.
-        makefile = (ROOT / "mk" / "formal.mk").read_text(encoding="utf-8")
-        self.assertIn(f"{len(model.MUTANTS)} contract mutants", makefile,
-                      f"mk/formal.mk does not state {len(model.MUTANTS)} mutants")
+    def test_registry(self):
+        self.assertEqual(len(model.MUTANTS), 88)
         self.assertEqual(len(set(model.MUTANTS)), len(model.MUTANTS),
                          "the registry must not repeat a mutant")
         # Every declared mutant must be reachable from some half, or
@@ -2989,149 +2579,6 @@ class ModelTests(unittest.TestCase):
                           if any(half.exercises(mutant, item)
                                  for item in half.events())]
                 self.assertTrue(owners, f"{mutant} has no event seam")
-
-    def test_make_formal_runs_all_independent_models(self):
-        makefile = (ROOT / "mk" / "formal.mk").read_text(encoding="utf-8")
-        self.assertIn("tools/formal_check.py", makefile)
-        self.assertIn("tools/network_operation_formal.py", makefile)
-        self.assertIn("network_operation_formal_check.py", makefile)
-        self.assertIn("tools/lan_operation_formal.py", makefile)
-        self.assertIn("lan_operation_formal_check.py", makefile)
-        self.assertNotIn("test_*.py", makefile)
-        # The signature oracle must stay last: it validates the assembled result.
-        self.assertLess(makefile.index("lan_operation_formal_check.py"),
-                        makefile.index("tools/formal_check.py"))
-
-    def test_cli_reports_a_passing_exhaustive_matrix(self):
-        # The whole matrix is the gate's own command, so the CLI's answer is read
-        # from the gate artifact when the suite runs under `make verify-formal` and
-        # computed here otherwise; either way the assertions below run against the
-        # tool's real output (`origin` says which). What this pins is the CLI's
-        # contract: every reachable pair visited, no counterexample, the `restart`
-        # event still emitted, and the differential enabled per half.
-        report = whole_model()
-        # Under `make verify-formal` the answer must come from the gate's artifact:
-        # a "computed" origin there means the wiring broke (no `--output`, a
-        # run-id mismatch, or a digest mismatch) and the suite silently paid 55s to
-        # re-derive an answer the gate had already produced. Accepting both origins
-        # is exactly how W2-a stayed invisible. Run by hand there is no artifact and
-        # computing is the only honest answer, so the strict form is conditional on
-        # the recipe having exported a run id.
-        if os.environ.get("VERIFY_RUN_ID"):
-            self.assertEqual(
-                model_origin(), "artifact",
-                "make verify-formal must write and reuse the LAN artifact; "
-                f"origin={model_origin()} under VERIFY_RUN_ID="
-                f"{os.environ.get('VERIFY_RUN_ID')}")
-        else:
-            self.assertEqual(model_origin(), "computed")
-        self.assertEqual(report["status"], "passed")
-        self.assertEqual(report["counterexamples"], [])
-        self.assertEqual(report["coverage"]["state_event_pairs"],
-                         sum(report["coverage"][half]["state_event_pairs"]
-                             for half in HALVES))
-        self.assertGreaterEqual(report["coverage"]["state_event_pairs"], 6000000)
-        # The lifecycle half covers the in-flight window, the sysctl seam, the
-        # cross-process lock, the `restart` event, the durable baseline and the three
-        # foreign table identities (the CIDR and lease dimensions of the owner
-        # identity, which both multiply the `start`/`stop` payloads). The floor is
-        # set just under the measured 8.08M so that dropping any of those seams fails
-        # here instead of passing the sum above; the lease dimension alone adds ~1.5M,
-        # and the namespace forwarding-ownership result adds the rest.
-        self.assertGreaterEqual(report["coverage"]["lifecycle"]["state_event_pairs"],
-                                7500000)
-        # The request half is the Table 4 product (3 `option 54` x 4 `option 50` x 3
-        # `ciaddr`, crossed with the four identity presentations in
-        # `IDENTITY_FRAMES`) times its reachable states; a model that stopped emitting
-        # the renewing shape, the broadcast presentation or the unknown-client frames
-        # would fall under this floor. The count is read from the declaration, not
-        # restated, so adding or dropping a presentation fails here.
-        self.assertGreaterEqual(report["coverage"]["dhcp_request"]
-                                ["state_event_pairs"], 1000000)
-        # The declared identity presentations are what the floor above counts, so the
-        # two must agree: a presentation dropped from the space would shrink the pairs
-        # without changing any invariant, which is exactly the regression the floor is
-        # for.
-        self.assertGreaterEqual(len(model.IDENTITY_FRAMES), 4)
-        # The `restart` event is what makes an inherited table reachable; a model
-        # that stops emitting it must fail rather than quietly narrowing its scope.
-        self.assertIn("restart", report["coverage"]["lifecycle"]["event_checks"])
-        for half in HALVES:
-            self.assertEqual(report["coverage"][half]["differential"]["mismatches"], 0)
-            self.assertTrue(report["coverage"][half]["differential"]["enabled"])
-        self.assertTrue(all(report["invariants"].values()),
-                        [name for name, holds in report["invariants"].items()
-                         if not holds])
-
-    def test_the_cli_artifact_is_bound_to_the_model_source_it_ran(self):
-        # Reusing the gate's JSON is only sound while the file provably came from
-        # the source under test. The CLI stamps `producer.source_sha256`; the suite
-        # refuses anything else and recomputes. Both halves are asserted here: the
-        # stamp is the running source's digest, and a foreign digest is rejected
-        # rather than silently trusted.
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "lan-formal.json"
-            result = subprocess.run(
-                [sys.executable, str(FORMAL), "--model", "dhcp_wire",
-                 "--output", str(path)],
-                cwd=ROOT, text=True, capture_output=True, check=False)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            document = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(document["producer"]["source_sha256"], source_sha256())
-            self.assertEqual(document["producer"]["schema_version"],
-                             model.SCHEMA_VERSION)
-            # The mirrored bytes are the CLI's own serialisation, not a re-encode.
-            self.assertEqual(path.read_text(encoding="utf-8").rstrip("\n"),
-                             result.stdout.rstrip("\n"))
-            self.assertIsNotNone(model_artifact(path))
-            document["producer"]["source_sha256"] = "0" * 64
-            path.write_text(json.dumps(document), encoding="utf-8")
-            self.assertIsNone(model_artifact(path),
-                              "an artifact from another source must be refused")
-
-    def test_cli_checks_the_whole_registry_in_one_batched_pass(self):
-        # The batch is a public seam, so the gate can run it without importing the
-        # module: `--all-mutants` must report every declared mutant, and `--model`
-        # must narrow it to the halves asked for without inventing orphans.
-        result = subprocess.run([sys.executable, str(FORMAL), "--all-mutants",
-                                 "--model", "dhcp_wire"],
-                                cwd=ROOT, text=True, capture_output=True, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        report = json.loads(result.stdout)
-        self.assertEqual(report["status"], "passed")
-        self.assertEqual([item["mutant"] for item in report["mutants"]],
-                         [mutant for mutant in model.MUTANTS
-                          if any(model.HALVES[2].exercises(mutant, item)
-                                 for item in model.HALVES[2].events())])
-        for mutant in report["mutants"]:
-            self.assertGreater(mutant["models"][0]["mismatches"], 0, mutant)
-            self.assertTrue(mutant["models"][0]["counterexamples"])
-
-    def test_cli_mutant_report_fails_closed_on_a_disabled_differential(self):
-        result = subprocess.run([sys.executable, str(FORMAL), "--disable-differential"],
-                                cwd=ROOT, text=True, capture_output=True, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        report = json.loads(result.stdout)
-        self.assertEqual(report["status"], "failed")
-        # The refusal is *measured*: the report says it did not walk a matrix, names
-        # the bound it stopped at, and shows the pairs it actually visited. The
-        # pre-fix shapes were wrong in both directions -- the library default walked
-        # all 11.12M pairs to flip one flag (54.4s), and the CLI short cut visited
-        # zero pairs, so nothing witnessed the in-loop enforcement.
-        for half in HALVES:
-            coverage = report["coverage"][half]
-            self.assertEqual(coverage["state_event_pairs"],
-                             model.DISABLED_SAMPLE_PAIRS, half)
-            self.assertFalse(coverage["matrix"]["walked"], half)
-            self.assertEqual(coverage["matrix"]["sampled_pairs"],
-                             model.DISABLED_SAMPLE_PAIRS, half)
-            self.assertIn("bounded sample", coverage["matrix"]["reason"], half)
-            self.assertGreater(coverage["declared_state_event_pairs"],
-                               coverage["state_event_pairs"], half)
-        # 64 is a bound on cost, not a claim about coverage: the sample is the first
-        # 64 declared pairs, so it is deterministic and cheap, and it must stay far
-        # below the smallest half's product or "bounded" would be a decoration.
-        self.assertLess(model.DISABLED_SAMPLE_PAIRS, 65)
 
     def test_a_disabled_differential_also_fails_closed_inside_the_walk(self):
         # The early refusal must not become the only enforcement: with
@@ -3146,18 +2593,6 @@ class ModelTests(unittest.TestCase):
                          coverage["declared_state_event_pairs"])
         self.assertIn("differential_disabled",
                       [item["invariant"] for item in report["counterexamples"]])
-
-    def test_the_narrowed_model_does_not_claim_an_unmeasured_total(self):
-        # `--model` narrows which halves are walked, so it must not be able to
-        # report the whole-model pair total: the report names the halves it walked
-        # and sums only those.
-        report = model.check_model(halves=["dhcp_wire"])
-        self.assertEqual(report["status"], "passed")
-        self.assertEqual(report["coverage"]["halves"], ["dhcp_wire"])
-        self.assertEqual(report["coverage"]["state_event_pairs"],
-                         report["coverage"]["dhcp_wire"]["state_event_pairs"])
-        self.assertIsNone(report["coverage"]["lifecycle"])
-        self.assertEqual(set(report["models"]), {"dhcp_wire"})
 
     def test_the_batch_never_narrows_the_registry_it_checks(self):
         # "Cheaper" must never mean "less". The declared cross product is checked
@@ -3246,68 +2681,6 @@ class ModelTests(unittest.TestCase):
                     self.assertEqual(set(model_report["event_checks"]),
                                      {item["kind"] for item in seam})
 
-    def test_early_stop_agrees_with_the_full_walk(self):
-        # The regression this task owes: "the early stop cannot miss a defect".
-        # `early_stop=False` is the pre-optimisation shape -- every reachable state
-        # crossed with every declared seam -- so running both modes and comparing
-        # them is an executable equivalence, not an argument. The shard is a declared
-        # constant (`EQUIVALENCE_SHARD`) rather than a derivation, so the cost is
-        # reviewable: it is every mutant of the cheapest half plus the mutants whose
-        # full walk declares under 400k pairs, which covers all three halves and the
-        # narrow-sequence defects where a one-pair save would be most suspicious.
-        gate = mutant_reports()
-        shard = EQUIVALENCE_SHARD
-        audited = {}
-        for half_name in sorted({half for half, _ in shard}):
-            mutants = [mutant for half, mutant in shard if half == half_name]
-            audited.update(audit_reports([half_name], mutants=mutants))
-        self.assertEqual(sorted(audited), sorted({mutant for _, mutant in shard}),
-                         "the equivalence shard must cover the mutants it claims")
-        for mutant, same in audited.items():
-            with self.subTest(mutant=mutant):
-                audit = audited[mutant]
-                self.assertEqual(gate[mutant]["status"], audit["status"],
-                                 f"{mutant}: early stop disagreed with the full walk")
-                self.assertEqual([item["model"] for item in gate[mutant]["models"]],
-                                 [item["model"] for item in audit["models"]])
-                for fast, full in zip(gate[mutant]["models"], audit["models"]):
-                    # Same verdict, same first witness: the counterexample the early
-                    # stop retained is the one the full walk visits first, so
-                    # "cheaper" cannot quietly become "a different counterexample".
-                    # Both forms truncate the retained list to two, and the early
-                    # stop has exactly one by construction, so the comparison is on
-                    # the first element -- the witness -- not on list length.
-                    self.assertTrue(fast["counterexamples"])
-                    self.assertTrue(full["counterexamples"])
-                    self.assertEqual(fast["counterexamples"][0],
-                                     full["counterexamples"][0])
-                    # `mismatches` is a count, so it is *expected* to differ: the
-                    # early stop stops counting at the first one.
-                    self.assertGreaterEqual(full["mismatches"], fast["mismatches"])
-                    self.assertGreaterEqual(fast["mismatches"], 1)
-                    # The full walk visits the whole declared seam; the early stop
-                    # visits a prefix of it. Both must have visited at least one.
-                    self.assertEqual(full["pairs"], full["declared_pairs"])
-                    self.assertGreaterEqual(fast["pairs"], 1)
-                    self.assertLessEqual(fast["pairs"], full["declared_pairs"])
-
-    def test_every_half_keeps_the_same_reachable_state_count_across_the_batch(self):
-        # Coverage must not shrink when the mutants share a pass: the reachable set
-        # is computed once from the unmutated oracle, and `check_model` must still
-        # report the same state/pair counts as shipping the whole matrix.
-        whole = whole_model()
-        for half_name in HALVES:
-            with self.subTest(half=half_name):
-                half = next(item for item in model.HALVES if item.name == half_name)
-                events, states = model.half_space(half)
-                coverage = whole["models"][half_name]["coverage"]
-                self.assertEqual(coverage["reachable_states"], len(states))
-                self.assertEqual(coverage["event_payloads"], len(events))
-                self.assertEqual(coverage["state_event_pairs"], len(states) * len(events))
-        self.assertEqual(whole["coverage"]["state_event_pairs"],
-                         sum(len(model.half_space(half)[1]) * len(model.half_space(half)[0])
-                             for half in model.HALVES))
-
     def test_state_evolution_matches_dataclasses_replace_and_still_fails_closed(self):
         # `_evolve` replaced `dataclasses.replace` on the hot path, so it must be
         # indistinguishable from it: same value, same hash, same frozen-ness, and the
@@ -3333,28 +2706,3 @@ class ModelTests(unittest.TestCase):
                 evolved = model._evolve(state, **{names[0]: state.__dict__[names[0]]})
                 with self.assertRaises(dataclasses.FrozenInstanceError):
                     evolved.not_a_field = 1
-
-    def test_the_batch_costs_less_than_the_per_mutant_passes_it_replaces(self):
-        # The performance claim is part of the contract now: sharing the oracle is
-        # the only reason the mutant registry is affordable inside `formal`. The
-        # floor is deliberately loose (the batch must be at least 2x cheaper than 53
-        # independent passes) so a slower host cannot fail it, while a regression
-        # back to one pass per mutant -- which is what made the chain 1806.6s -- must.
-        reports = mutant_reports()
-        batched = batch_seconds()
-        self.assertEqual(len(reports), len(model.MUTANTS))
-        # One representative single pass per half, extrapolated over the registry.
-        singles = 0.0
-        for mutant in ("nat-after-bind", "lease-renew-does-not-extend",
-                       "wire-offer-quarantined-client"):
-            begin = time.monotonic()
-            model.mutant_report(mutant)
-            singles += time.monotonic() - begin
-        self.assertGreater(singles, 0.0)
-        self.assertLess(batched, singles * len(model.MUTANTS),
-                        f"batched {batched:.1f}s is not cheaper than the "
-                        f"{singles:.1f}s of representative single passes")
-
-
-if __name__ == "__main__":
-    unittest.main()

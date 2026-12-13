@@ -38,7 +38,7 @@ class MapProbeVmTests(unittest.TestCase):
         self.assertEqual(manifest["serial_markers"], [
             "LOIMI_MAP_SLOT0_DELTA", "LOIMI_MAP_SLOT0_SWITCH_DELTA", "LOIMI_MAP_SLOT1_DELTA",
             "LOIMI_MAP_POST_DETACH_SLOT0_DELTA", "LOIMI_MAP_POST_DETACH_SLOT1_DELTA",
-            "LOIMI_MAP_PROBE_DETAIL", "LOIMI_STAGE_STATIC_EXIT", "LOIMI_STAGE_FORMAL_EXIT",
+            "LOIMI_MAP_PROBE_DETAIL", "LOIMI_STAGE_STATIC_EXIT", "LOIMI_STAGE_INTEGRATION_EXIT",
             "LOIMI_STAGE_BUILD_EXIT", "LOIMI_VM_RESULT",
         ])
         for relative in required_sources:
@@ -80,7 +80,7 @@ class MapProbeVmTests(unittest.TestCase):
         self.assertEqual(values["LOIMI_MAP_POST_DETACH_SLOT0_DELTA"], 0)
         self.assertEqual(values["LOIMI_MAP_POST_DETACH_SLOT1_DELTA"], 0)
         self.assertIn("LOIMI_STAGE_STATIC_EXIT=0", serial)
-        self.assertIn("LOIMI_STAGE_FORMAL_EXIT=0", serial)
+        self.assertIn("LOIMI_STAGE_INTEGRATION_EXIT=0", serial)
         self.assertIn("LOIMI_STAGE_BUILD_EXIT=0", serial)
         self.assertIn("LOIMI_VM_RESULT=0", serial)
         reports = []

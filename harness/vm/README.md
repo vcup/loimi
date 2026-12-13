@@ -14,12 +14,12 @@
 
 ```
 LOIMI_STAGE_STATIC_EXIT=<rc>
-LOIMI_STAGE_FORMAL_EXIT=<rc>
+LOIMI_STAGE_INTEGRATION_EXIT=<rc>
 LOIMI_STAGE_BUILD_EXIT=<rc>
 LOIMI_VM_RESULT=<bitmask>
 ```
 
-`bitmask = (static!=0 ? 1 : 0) | (formal!=0 ? 2 : 0) | (build!=0 ? 4 : 0)`；全过为 `0`。
+`bitmask = (static!=0 ? 1 : 0) | (integration!=0 ? 2 : 0) | (build!=0 ? 4 : 0)`；全过为 `0`。
 
 `tools/libvirt_vm.py run`（direct 模式）读取 `LOIMI_VM_RESULT=<exit>` 作为结果标记，非零即失败。
 

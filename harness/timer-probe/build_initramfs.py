@@ -121,7 +121,7 @@ def main(argv=None):
                            "LOIMI_TIMER_REARM_GROWTH_DELTA", "LOIMI_TIMER_REARM_FREEZE_DELTA",
                            "LOIMI_TIMER_FAILURE_CLEANUP_DELTA", "LOIMI_TIMER_POST_DETACH_DELTA",
                            "LOIMI_TIMER_DETAIL",
-                           "LOIMI_STAGE_STATIC_EXIT", "LOIMI_STAGE_FORMAL_EXIT",
+                           "LOIMI_STAGE_STATIC_EXIT", "LOIMI_STAGE_INTEGRATION_EXIT",
                            "LOIMI_STAGE_BUILD_EXIT", "LOIMI_VM_RESULT"],
     }
     Path(str(output) + ".manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

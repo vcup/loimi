@@ -51,11 +51,11 @@ def main(argv=None):
                 errors.append(f"{path.relative_to(root)}:{number} suppresses command failure")
             if line.startswith("\t-") or line.startswith(" -"):
                 errors.append(f"{path.relative_to(root)}:{number} uses make ignore-error prefix")
-    expected_commands = {kind: ["make", f"verify-{kind}"] for kind in ("static", "formal", "build", "vm")}
+    expected_commands = {kind: ["make", f"verify-{kind}"] for kind in ("static", "integration", "build", "vm")}
     for kind, expected in expected_commands.items():
         if document["checks"][kind]["command"] != expected:
             errors.append(f"checks.{kind}.command has drift from the Makefile entry")
-    required = ["verify", "verify-plan", "verify-static", "verify-formal", "verify-build", "verify-vm", "verify-vm-down", "help"]
+    required = ["verify", "verify-plan", "verify-static", "verify-integration", "verify-build", "verify-vm", "verify-vm-down", "help"]
     for target in required:
         if not re.search(rf"^{re.escape(target)}\s*:", fragment_text, re.MULTILINE):
             errors.append(f"missing public target {target}")

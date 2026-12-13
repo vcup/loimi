@@ -181,22 +181,22 @@ else:
         only_final = self.cli("run", *self.identity(), "--timeout-seconds", "1", env=env)
         self.assertNotEqual(only_final.returncode, 0)
         serial.write_text(
-            "prefixLOIMI_STAGE_STATIC_EXIT=0\nprefixLOIMI_STAGE_FORMAL_EXIT=0\n"
+            "prefixLOIMI_STAGE_STATIC_EXIT=0\nprefixLOIMI_STAGE_INTEGRATION_EXIT=0\n"
             "prefixLOIMI_STAGE_BUILD_EXIT=0\nprefixLOIMI_VM_RESULT=0\n", encoding="utf-8")
         prefixed = self.cli("run", *self.identity(), "--timeout-seconds", "1", env=env)
         self.assertNotEqual(prefixed.returncode, 0)
         serial.write_text(
-            "LOIMI_STAGE_FORMAL_EXIT=0\nLOIMI_STAGE_STATIC_EXIT=0\nLOIMI_STAGE_BUILD_EXIT=0\nLOIMI_VM_RESULT=0\n",
+            "LOIMI_STAGE_INTEGRATION_EXIT=0\nLOIMI_STAGE_STATIC_EXIT=0\nLOIMI_STAGE_BUILD_EXIT=0\nLOIMI_VM_RESULT=0\n",
             encoding="utf-8")
         reordered = self.cli("run", *self.identity(), "--timeout-seconds", "1", env=env)
         self.assertNotEqual(reordered.returncode, 0)
         serial.write_text(
-            "LOIMI_STAGE_STATIC_EXIT=1\nLOIMI_STAGE_FORMAL_EXIT=0\nLOIMI_STAGE_BUILD_EXIT=0\nLOIMI_VM_RESULT=0\n",
+            "LOIMI_STAGE_STATIC_EXIT=1\nLOIMI_STAGE_INTEGRATION_EXIT=0\nLOIMI_STAGE_BUILD_EXIT=0\nLOIMI_VM_RESULT=0\n",
             encoding="utf-8")
         forged = self.cli("run", *self.identity(), "--timeout-seconds", "1", env=env)
         self.assertNotEqual(forged.returncode, 0)
         serial.write_text(
-            "LOIMI_STAGE_STATIC_EXIT=1\nLOIMI_STAGE_FORMAL_EXIT=1\nLOIMI_STAGE_BUILD_EXIT=1\nLOIMI_VM_RESULT=7\n",
+            "LOIMI_STAGE_STATIC_EXIT=1\nLOIMI_STAGE_INTEGRATION_EXIT=1\nLOIMI_STAGE_BUILD_EXIT=1\nLOIMI_VM_RESULT=7\n",
             encoding="utf-8")
         failed = self.cli("run", *self.identity(), "--timeout-seconds", "1", env=env)
         self.assertNotEqual(failed.returncode, 0)
@@ -204,7 +204,7 @@ else:
         self.assertTrue(failed.stdout.startswith("{"), failed.stderr)
         self.assertEqual(json.loads(failed.stdout)["result"]["exit_code"], 1)
         serial.write_text(
-            "LOIMI_STAGE_STATIC_EXIT=0\nLOIMI_STAGE_FORMAL_EXIT=0\nLOIMI_STAGE_BUILD_EXIT=0\nLOIMI_VM_RESULT=0\n",
+            "LOIMI_STAGE_STATIC_EXIT=0\nLOIMI_STAGE_INTEGRATION_EXIT=0\nLOIMI_STAGE_BUILD_EXIT=0\nLOIMI_VM_RESULT=0\n",
             encoding="utf-8")
         passed = self.cli("run", *self.identity(), "--timeout-seconds", "1", env=env)
         self.assertEqual(passed.returncode, 0, passed.stderr)
@@ -212,11 +212,11 @@ else:
         self.assertNotIn("command", direct_passed)
         self.assertEqual(direct_passed["result"]["marker"], "LOIMI_VM_RESULT=0")
         self.assertEqual(direct_passed["marker_contract"],
-                         "LOIMI_STAGE_STATIC_EXIT,LOIMI_STAGE_FORMAL_EXIT,LOIMI_STAGE_BUILD_EXIT,LOIMI_VM_RESULT; failure-mask static=1 formal=2 build=4 success=0")
+                         "LOIMI_STAGE_STATIC_EXIT,LOIMI_STAGE_INTEGRATION_EXIT,LOIMI_STAGE_BUILD_EXIT,LOIMI_VM_RESULT; failure-mask static=1 integration=2 build=4 success=0")
         collected = self.cli("collect", *self.identity(), "--evidence-dir", str(self.directory / "evidence"), env=env)
         self.assertEqual(collected.returncode, 0, collected.stderr)
         self.assertEqual((self.directory / "evidence" / "loimi-test" / "serial.log").read_text(encoding="utf-8"),
-                         "LOIMI_STAGE_STATIC_EXIT=0\nLOIMI_STAGE_FORMAL_EXIT=0\nLOIMI_STAGE_BUILD_EXIT=0\nLOIMI_VM_RESULT=0\n")
+                         "LOIMI_STAGE_STATIC_EXIT=0\nLOIMI_STAGE_INTEGRATION_EXIT=0\nLOIMI_STAGE_BUILD_EXIT=0\nLOIMI_VM_RESULT=0\n")
         down = self.cli("down", *self.identity(), env=env)
         self.assertEqual(down.returncode, 0, down.stderr)
         calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
@@ -293,7 +293,7 @@ if 'define' in args:
     Path({str(defined)!r}).touch()
     print('ok')
 elif 'start' in args:
-    Path({str(serial)!r}).write_text('LOIMI_STAGE_STATIC_EXIT=0\\nLOIMI_STAGE_FORMAL_EXIT=0\\nLOIMI_STAGE_BUILD_EXIT=0\\nLOIMI_VM_RESULT=7\\n')
+    Path({str(serial)!r}).write_text('LOIMI_STAGE_STATIC_EXIT=0\\nLOIMI_STAGE_INTEGRATION_EXIT=0\\nLOIMI_STAGE_BUILD_EXIT=0\\nLOIMI_VM_RESULT=7\\n')
     Path({str(started)!r}).touch()
     time.sleep(10)
 elif 'dominfo' in args:

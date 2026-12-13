@@ -37,7 +37,7 @@ def main(argv=None):
     checks = []
     required = [
         root / "Makefile", root / "scripts" / "verify-all.sh", root / "tests",
-        root / "tools" / "verify.py", root / "tools" / "formal_check.py",
+        root / "tools" / "verify.py", root / "tools" / "check_policy.py",
         root / "tools" / "libvirt_vm.py",
     ]
     missing = [str(path.relative_to(root)) for path in required if not path.exists()]

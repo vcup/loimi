@@ -52,7 +52,7 @@ started = Path(os.environ['FAKE_STATE'] + '.started')
 if 'define' in args:
     gone.unlink(missing_ok=True); started.touch(); print('ok')
 elif 'start' in args:
-    Path(os.environ['FAKE_SERIAL']).write_text('LOIMI_STAGE_STATIC_EXIT=0\\nLOIMI_STAGE_FORMAL_EXIT=0\\nLOIMI_STAGE_BUILD_EXIT=0\\nLOIMI_VM_RESULT=0\\n')
+    Path(os.environ['FAKE_SERIAL']).write_text('LOIMI_STAGE_STATIC_EXIT=0\\nLOIMI_STAGE_INTEGRATION_EXIT=0\\nLOIMI_STAGE_BUILD_EXIT=0\\nLOIMI_VM_RESULT=0\\n')
 elif 'dominfo' in args:
     if gone.exists() or not started.exists():
         print('Domain not found', file=sys.stderr); raise SystemExit(1)
@@ -69,7 +69,7 @@ else:
             wrappers = {}
             for kind, payload in {
                 "static": "print('ok')",
-                "formal": "import json; print(json.dumps({'status':'passed','counterexamples':[],'method':'exhaustive enumeration with independent priority-table oracle','coverage':{'outcome_vectors':1296,'transitions':1296,'differential':{'enabled':True,'vectors':1296,'mismatches':0}},'invariants':{'required_failure_stops_execution':True,'any_failure_fails_evidence':True,'skip_not_allowed':True,'model_matches_real_runner':True,'differential_enabled':True}}))",
+                "integration": "import json; print(json.dumps({'status':'passed','counterexamples':[],'method':'exhaustive enumeration with independent priority-table oracle','coverage':{'outcome_vectors':1296,'transitions':1296,'differential':{'enabled':True,'vectors':1296,'mismatches':0}},'invariants':{'required_failure_stops_execution':True,'any_failure_fails_evidence':True,'skip_not_allowed':True,'model_matches_real_runner':True,'differential_enabled':True}}))",
                 "build": "print('ok')",
             }.items():
                 wrapper = directory / f"make-{kind}"
@@ -108,7 +108,7 @@ os.execv(wrapper, [wrapper])
             config_path.write_text(json.dumps(config), encoding="utf-8")
             env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}",
                        LOIMI_TEST_REVIEW_MANIFEST=str(manifest),
-                       FAKE_STATIC=str(wrappers["static"]), FAKE_FORMAL=str(wrappers["formal"]),
+                       FAKE_STATIC=str(wrappers["static"]), FAKE_INTEGRATION=str(wrappers["integration"]),
                        FAKE_BUILD=str(wrappers["build"]), FAKE_STATE=str(state / "loimi-integration.json"),
                        FAKE_SERIAL=str(serial))
             result = subprocess.run(

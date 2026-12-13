@@ -1,132 +1,6 @@
-#!/usr/bin/env python3
-"""Exhaustively check the v0.3.0 LAN contract (lease book + lifecycle) against oracles.
+"""LAN contract fixtures: independent expected transitions, executors and defects."""
 
-This is a finite contract model, not a proof of the Rust adapter, of the kernel or of
-fsync. The LAN slice has three independent state machines, so the model has three
-independently checked halves sharing one driver:
-
-* **lease_book** — `leases.rs`: offer/request/renew/release/decline/expire, the
-  purge-at-next-mutation sweep, persistence failure ("commit before visible"),
-  corrupt-file refusal and the restore drops.
-* **lifecycle** — `service.rs`/`nat.rs`/`runtime.rs`: `start` ordering (open book ->
-  `nat.apply` -> bind), `stop` ordering (unbind -> `nat.remove`), NAT ownership by
-  readback, bind-failure rollback, the named `bind_failed_and_nat_cleanup_failed`
-  case, idempotent repeated `stop`, and a read-only `status` that reports drift
-  without mutating anything. This half also models the two things that are only true
-  *because of the phase guard and the sysctl seam*: `Starting`/`Stopping` are held
-  across a whole call, so a second `start`/`stop` arriving inside that window is
-  refused with zero effects (`start_begin`/`start_finish`, `stop_begin`/`stop_finish`
-  expose the interior); and `ip_forward` is a namespace-global sysctl, so an enabled
-  value is never by itself evidence of ownership -- `forwarding_claim` tracks who
-  wrote it, an external write is recorded but never claimed, and a `remove` that owns
-  no table must not write the sysctl at all.
-* **forwarding baseline** -- the durable half of the sysctl contract (B3/M7): the
-  value observed before the gateway's *first* write is persisted in
-  `<lease_path>.forwarding`, survives attempts and process death, is what a release
-  restores, and is deleted by the release that ends ownership. The model therefore
-  keeps two forwarding memories apart: `forwarding_before` (what *this attempt*
-  observed) and `baseline` (what the lineage recorded). A `restart` event re-creates
-  the per-process state of a fresh service while keeping the durable file, which is
-  what makes an inherited `nat=owned`/`forwarding=1` slice -- a table a dead gateway
-  left behind -- a reachable state instead of an assumption. A stopped slice that
-  still owns its table must report 需恢复 and its `stop` must actually release it;
-  reporting 已停用 there is the lie `stopped_owned_table_is_recovery` forbids.
-  The record is a second, independent residue. The table can be **gone** while the
-  `ip_forward` this lineage enabled is still on, and only `<lease_path>.forwarding`
-  says which value belongs back -- so a stopped slice that still owes a recorded
-  baseline is 需恢复 too (`stopped_baseline_debt_is_recovery`), its `stop` must run
-  the release instead of answering "already stopped", and the release must restore
-  the recorded value rather than clear the file. `forwarding_restore_pending` is the
-  Rust name for that debt and the reason the status word is recovery.
-* **cross-slice table ownership** -- the CIDR half of the same layer. One
-  `ip loimi` table is host-global, so "the table carries our chain layout" is not
-  ownership: the owner identity is the `loimi-lan:<lan_cidr>` comment the table
-  carries, and a second gateway with a different `lease_path` therefore has a
-  different CIDR. The model carries **two** foreign identities, `foreign` (no
-  identity of ours) and `foreign:other` (another slice's CIDR on a structurally
-  ours-shaped table), and requires them to be one refusal: `start` adopts nothing,
-  deletes nothing, writes no sysctl and records no baseline, and `stop` deletes
-  nothing even when the delete "succeeds" by shape -- `NatController::remove`
-  refuses it, so a confirmed delete of a table we do not own is a contradiction
-  (`cross_slice_stop_never_deletes_foreign_table`). A stopped slice that observes a
-  foreign table is 需恢复, not 已停用, for the same reason `NatStatus` is: it cannot
-  prove the absence of a rule it did not write (`stopped_foreign_table_is_recovery`).
-  Where a pending record and a foreign table are both present the reason names the
-  **table**, matching `service.rs::status`, which quotes the observation that is
-  itself 需恢复 before it falls through to the record; the record still keeps the
-  slice out of 已停用 on its own, so the precedence decides the reason and never
-  the word.
-* **dhcp_wire** — `dhcp.rs`: how book outcomes become `DhcpOutcome`s, replies and
-  `DhcpCounters`, including the quarantine branches. The declared detail/reply/
-  event/counter vocabularies are checked for closure *and* reachability, so no
-  invariant over them can be vacuously true. A peer's record is carried separately,
-  which is what makes `address_quarantined` (the address, not the client, is the
-  problem) a reachable witness rather than dead vocabulary.
-
-As in `network_operation_formal.py`, each half pairs a declarative transition table
-(`*_oracle`) with an independent imperative executor (`*_step`), and every reachable
-state is crossed with every finite event payload. A disagreement between oracle and
-executor is therefore a counterexample with a replayable trace, not a claim.
-
-Deliberate scope boundaries, restated in the report:
-
-* Lease *timing* is a finite clock with four instants (0, 1, 2, 3) and
-  `offer_seconds=2`, `lease_seconds=3`, `quarantine_seconds=1`; only the
-  comparisons `expires_at > now` that `leases.rs` performs are modelled, not wall
-  time or clock skew. `offer_seconds < lease_seconds` matches the real plan
-  constraint, and the "an extension never shortens the window" rule is still
-  non-vacuous because `offer` reserves `max(expires_at, now + offer_seconds)`.
-* DNS forwarding and DHCP option encoding are out of scope: they are pure functions
-  covered by their own contract tests. What *is* modelled is the outcome/counter
-  mapping in `dhcp.rs`, because that is where a reply can contradict the book.
-* The model opens just after a previous run left a file holding one live, one expired
-  and one now-out-of-pool record, so the restore contract is reachable without
-  modelling process death; `lease_open` is "a (re)start re-reads the file".
-* The Rust `LeaseBook`, `NatController` and `LanService` are not proven; only the
-  contract stated by their tests and docs is.
-
-Quarantine is modelled as a **client** property on both paths: `offer` refuses a
-quarantined client before candidate selection, so no offered address can be the one
-the following `request` refuses with `client_quarantined`. `address_quarantined` is
-the *peer* case and is modelled by tracking the peer's record state, so the
-"the address, not the client, is the problem" rule has a reachable witness instead
-of being vacuously true.
-
-The reachable state set is computed once from the unmutated oracle and cached; each
-mutant reuses it and visits only its own trigger seam (`*_event_exercises_mutant`).
-
-Two cost rules keep the *check* intact while removing work that proved nothing:
-
-* **The unmutated matrix is exhaustive and must stay exhaustive.** All 11,127,346
-  reachable-state/event pairs are visited, so `coverage.state_event_pairs` is a
-  measurement, not a declaration. The Table 4 classification adds a second kind of
-  exhaustiveness: its 36 rows are the declared fact product, so every row of the
-  RFC's own table is checked rather than sampled.
-* **A mutant check is existential, so it stops at its first counterexample.** The
-  question a mutant answers is "does some reachable pair diverge?", not "does every
-  pair diverge?"; the first divergence is the whole verdict and the replayable
-  witness. `mutant_matrix` therefore retires each mutant as soon as it is killed,
-  which is why the registry costs a few thousand mutant/pair evaluations instead of
-  71,693,569. The declared cross product is still reported (`declared_pairs`) and
-  still pinned by the suite, and `early_stop=False` keeps the pre-optimisation full
-  traversal as an audit mode; `tests/lan_operation_formal_check.py` runs the two
-  modes against each other on a cost-capped shard of the registry and requires the
-  same verdict and the same witness.
-* **A disabled differential is refused with a bounded, measured sample.** With
-  `differential=False` the walk visits the first 64 (state, event) pairs in declared
-  order, raises the flag from inside the loop, and reports `matrix.walked=False`
-  with the bound in `matrix.reason` and `matrix.sampled_pairs` -- instead of
-  re-walking 11.12M pairs only to flip one flag (the pre-fix library default, 54.4s
-  in the suite) or visiting none at all (the pre-fix CLI short cut, no witness).
-  `run_matrix=True` keeps the full-matrix in-loop witness for the suite.
-"""
-
-import argparse
-import hashlib
 import itertools
-import json
-import sys
-from pathlib import Path
 from dataclasses import dataclass
 from dataclasses import fields as _dataclass_fields
 
@@ -1249,7 +1123,7 @@ def _begin_start(state, load, acquire="ok"):
     `service.rs` runs these in that order and both before anything is owned: the
     phase check refuses a call that meets `Running`/`Starting`/`Stopping`, and
     only then does `acquire_lease_lock` try the `flock`. The lock is taken before
-    the lease book, `nft` or a socket, so a refused start owns nothing at all --
+    the lease book, NAT resources or a socket, so a refused start owns nothing at all --
     no lease read, no apply, no bind, no `ip_forward` write.
     """
     if load == "disabled":
@@ -1775,7 +1649,7 @@ def lifecycle_step(state, item, mutants=()):
         elif acquire == "held" or state.lock == "other" \
                 or "lock-second-owner-adopted" in mutants:
             if "lock-second-owner-adopted" in mutants:
-                # Takes the table anyway: adopts the holder's nftables table and
+                # Takes the table anyway: adopts the holder's NAT resource and
                 # rewrites `ip_forward`, believing it is the only gateway.
                 return _evolve(state, phase="running", state_word="运行中",
                                reason="lan_running", nat="owned", forwarding="1",
@@ -2517,7 +2391,7 @@ def lifecycle_invariants(before, item, after):
     # --- cross-process lock -------------------------------------------------
     # A refusal from the lock is `lan_already_running`: the competing gateway owns
     # the durable state, so this attempt must have touched *nothing* -- no lease
-    # read, no `nft`, no bind, no `ip_forward` write, and it must not have taken
+    # read, no NAT resources, no bind, no `ip_forward` write, and it must not have taken
     # the guard either. That is the whole of the refusal contract, so the
     # ownership rules below do not apply to it.
     if lock_refused and start_kind:
@@ -3155,7 +3029,7 @@ def wire_invariants(before, item, after):
             failures.append("peer_quarantine_does_not_isolate_the_asking_client")
     if after.last_event == "offer" and after.last_client == WIRE_CLIENTS[0] \
             and after.lease[0] == "quarantined" and _wire_alive(after):
-        # The formal statement of the fixed defect: no reachable state both promises
+        # The contract of the fixed defect: no reachable state both promises
         # an address to a client and holds that client quarantined.
         failures.append("no_offer_is_followed_by_a_client_quarantined_nak")
     if after.last_counter == "quarantined" and after.last_event != "quarantined":
@@ -4291,7 +4165,7 @@ def request_event_exercises_mutant(mutant, item):
 # The fact being checked is a relation between three pure functions:
 #
 # * the **identity** the slice is assigned, `lock_path(lease_path)` for the
-#   cross-process lock and `lease_digest(lease_path)` for the netfilter owner
+#   cross-process lock and `lease_digest(lease_path)` for the resource owner
 #   comment. Both are functions of the *spelling* only, deliberately without
 #   canonicalisation (`nat.rs` argues why: `LanPlan` is a pure contract).
 # * the **file** `open(2)` reaches, which is a function of spelling *and* the
@@ -5456,7 +5330,7 @@ def check_model(differential=True, mutants=(), event_filter=None,
         "scope": ("v0.3.0 LAN lease book, service lifecycle, namespace forwarding "
                   "ownership record and DHCPv4 frame/request contract (RFC 2131 "
                   "§4.2/§4.3.2, Table 3/4/5, RFC 2132 §9.14, RFC 6842 §3); not a "
-                  "Rust, kernel, nftables, crash-consistency or fsync proof"),
+                  "Rust, kernel, NAT, crash-consistency or fsync proof"),
         "models": reports,
         "classification": classification,
         "coverage": {
@@ -5482,20 +5356,6 @@ def check_model(differential=True, mutants=(), event_filter=None,
         "invariants": invariants,
         "counterexamples": counterexamples,
     }
-
-
-def check_mutant(mutant, name):
-    """Reuse the cached reachable set, visiting only this mutant's trigger seam.
-
-    This is the *full* seam walk for one mutant -- every reachable state crossed with
-    every event that exercises the defect -- and it is what `mutant_report` answers
-    with. The batched gate (`mutant_matrix`) stops each mutant at its first witness
-    instead; the two must agree on the verdict and the witness, which is the
-    equivalence the suite pins (`test_early_stop_agrees_with_the_full_walk`).
-    """
-    half = next(item for item in HALVES if item.name == name)
-    return check_half(half, mutants=(mutant,),
-                      event_filter=lambda item: half.exercises(mutant, item))
 
 
 def _mutant_owners(mutant, half):
@@ -5676,195 +5536,3 @@ def mutant_reports(halves=None, mutants=None, early_stop=True):
             else "failed",
             "models": models})
     return reports
-
-
-def mutant_report(mutant, early_stop=False):
-    """Check one mutant in the half that declares it; fail closed if none does.
-
-    The single-mutant form is kept so a focused check names one defect; the whole
-    registry is checked by `mutant_reports`, which shares the oracle across mutants.
-    By default this is the *full* seam walk (`check_mutant`), so a caller that wants
-    the pre-optimisation answer still gets it; `early_stop=True` routes through the
-    same first-witness walk the gate uses, and the suite requires the two to agree.
-    """
-    owners = [half for half in HALVES if _mutant_owners(mutant, half)]
-    if not owners:
-        return {"mutant": mutant, "status": "failed",
-                "error": "no half declares an event seam for this mutant",
-                "counterexamples": []}
-    if early_stop:
-        reports = []
-        for half in owners:
-            result = mutant_matrix(half, [mutant], early_stop=True)[mutant]
-            # `mutant_matrix` reports a killed mutant as "passed" (the property it
-            # checks is "this defect is caught"); `check_half` reports the same fact
-            # as a "failed" differential. This form speaks the latter because it is
-            # the shape `mutant_report` returns either way.
-            reports.append({"status": "failed" if result["counterexamples"]
-                            else "passed",
-                            "coverage": {"differential": {
-                                "mismatches": result["mismatches"]}},
-                            "counterexamples": result["counterexamples"]})
-    else:
-        reports = [check_mutant(mutant, half.name) for half in owners]
-    return {"mutant": mutant,
-            "status": "passed" if all(report["status"] == "failed"
-                                      for report in reports) else "failed",
-            "models": [{"model": half.name,
-                        "status": report["status"],
-                        "mismatches": report["coverage"]["differential"]["mismatches"],
-                        "counterexamples": report["counterexamples"][:2]}
-                       for half, report in zip(owners, reports)]}
-
-
-def audit_equivalence(halves=None):
-    """Full-registry early-stop equivalence audit: the `make formal-audit` answer.
-
-    The gate's mutant check is existential and stops at a mutant's first witness, so
-    it answers "is this defect caught?" without ever proving that stopping early did
-    not hide a *later* divergence. This audit walks every declared mutant twice --
-    once at its first witness (`early_stop=True`, the gate) and once to the end of
-    its declared seam (`early_stop=False`, the pre-optimisation shape) -- and
-    requires the two to agree on both the verdict and the first counterexample.
-
-    It is deliberately *not* part of `verify-formal`: the full walk costs ~360s on
-    this host (the gate's early stop costs ~9s), and the suite only pins a
-    cost-capped shard of it, so this target is the evidence that the shard's claim
-    really covers all 85 mutants. The report carries `source_sha256` and a digest per
-    mutant verdict so a later reader can tell which model source the equivalence was
-    measured against.
-    """
-    selected = [half for half in HALVES
-                if halves is None or half.name in halves]
-    registry = [mutant for mutant in MUTANTS
-                if any(_mutant_owners(mutant, half) for half in selected)]
-    fast = {report["mutant"]: report
-            for report in mutant_reports(halves=[half.name for half in selected],
-                                         mutants=registry)}
-    full = {report["mutant"]: report
-            for report in mutant_reports(halves=[half.name for half in selected],
-                                         mutants=registry, early_stop=False)}
-    disagreements = []
-    verdicts = {}
-    for mutant in registry:
-        left, right = fast.get(mutant), full.get(mutant)
-        if left is None or right is None:
-            disagreements.append({"mutant": mutant,
-                                  "reason": "one of the two passes reported no entry"})
-            continue
-        left_witness = [(item["model"], item["counterexamples"][0]
-                         if item["counterexamples"] else None)
-                        for item in left.get("models", [])]
-        right_witness = [(item["model"], item["counterexamples"][0]
-                          if item["counterexamples"] else None)
-                         for item in right.get("models", [])]
-        verdicts[mutant] = hashlib.sha256(
-            json.dumps([left["status"], right["status"], left_witness],
-                       sort_keys=True, ensure_ascii=False).encode("utf-8")
-        ).hexdigest()
-        if left["status"] != right["status"]:
-            disagreements.append({"mutant": mutant, "reason": "verdicts disagree",
-                                  "early_stop": left["status"],
-                                  "full": right["status"]})
-        elif left_witness != right_witness:
-            disagreements.append({"mutant": mutant,
-                                  "reason": "first counterexamples disagree",
-                                  "early_stop": left_witness,
-                                  "full": right_witness})
-    return {"schema_version": SCHEMA_VERSION,
-            "status": "failed" if disagreements else "passed",
-            "method": "full-registry early-stop equivalence (first witness vs seam end)",
-            "scope": "every declared mutant of the walked halves, both walk modes",
-            "halves": [half.name for half in selected],
-            "mutants": len(registry),
-            "agreements": len(registry) - len(disagreements),
-            "verdict_sha256": hashlib.sha256(
-                json.dumps(verdicts, sort_keys=True, ensure_ascii=False)
-                .encode("utf-8")).hexdigest(),
-            "disagreements": disagreements}
-
-
-def _producer():
-    """Provenance of this report: exactly which model source produced it.
-
-    The `verify-formal` recipe writes the report to `--output` and the suite re-reads
-    it instead of walking the 11.12M-pair matrix a second time. That reuse is only
-    sound while the artifact provably came from the source under test, so the source
-    digest travels with the report and a reader (or the suite) can refuse a stale or
-    foreign file rather than silently accepting another build's answer.
-    """
-    return {"source": "tools/lan_operation_formal.py",
-            "source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-            "python": sys.version.split()[0],
-            "schema_version": SCHEMA_VERSION}
-
-
-def _emit(document, output=None):
-    """Print the report, and mirror the exact same bytes to `--output`.
-
-    The mirror is what lets the suite check the CLI's whole-matrix answer without
-    paying for a second 11.12M-pair run: the file is the CLI's own serialisation, and
-    the suite binds to its `producer.source_sha256`. Printing first keeps the make
-    log unchanged; the file is written through a temporary name so a failed run
-    cannot leave a half-written artifact that a later reader would accept.
-    """
-    document = {**document, "producer": _producer()}
-    text = json.dumps(document, indent=2, ensure_ascii=False)
-    print(text)
-    if output is not None:
-        path = Path(output)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(text + "\n", encoding="utf-8")
-        temporary.replace(path)
-    return 0 if document["status"] == "passed" else 1
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--disable-differential", action="store_true",
-                        help=argparse.SUPPRESS)
-    parser.add_argument("--mutant", action="append", choices=MUTANTS, default=[],
-                        help=argparse.SUPPRESS)
-    parser.add_argument("--all-mutants", action="store_true",
-                        help=argparse.SUPPRESS)
-    parser.add_argument("--model", action="append", choices=[half.name for half in HALVES],
-                        default=[], help=argparse.SUPPRESS)
-    parser.add_argument("--output", type=Path, default=None,
-                        help=argparse.SUPPRESS)
-    parser.add_argument("--audit-mutants", action="store_true",
-                        help=argparse.SUPPRESS)
-    parser.add_argument("--walk-disabled-matrix", action="store_true",
-                        help=argparse.SUPPRESS)
-    parser.add_argument("--audit-equivalence", action="store_true",
-                        help=argparse.SUPPRESS)
-    args = parser.parse_args(argv)
-    if args.audit_equivalence:
-        return _emit(audit_equivalence(halves=args.model or None), args.output)
-    if args.all_mutants and args.mutant:
-        parser.error("--all-mutants and --mutant are one or the other")
-    if args.all_mutants:
-        reports = mutant_reports(halves=args.model or None,
-                                 early_stop=not args.audit_mutants)
-        return _emit({"schema_version": SCHEMA_VERSION,
-                      "status": "passed" if all(report["status"] == "passed"
-                                                for report in reports) else "failed",
-                      "early_stop": not args.audit_mutants,
-                      "mutants": reports}, args.output)
-    if args.mutant:
-        reports = [mutant_report(mutant, early_stop=not args.audit_mutants)
-                   for mutant in args.mutant]
-        return _emit({"schema_version": SCHEMA_VERSION,
-                      "status": "passed" if all(report["status"] == "passed"
-                                                for report in reports) else "failed",
-                      "early_stop": not args.audit_mutants,
-                      "mutants": reports}, args.output)
-    report = check_model(differential=not args.disable_differential,
-                         mutants=tuple(args.mutant),
-                         halves=args.model or None,
-                         run_matrix=args.walk_disabled_matrix)
-    return _emit(report, args.output)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

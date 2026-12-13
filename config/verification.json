@@ -1,41 +1,7 @@
 {
   "schema_version": 1,
-  "models": {
-    "frontend_design": {
-      "provider": "workbuddy",
-      "model": "minimax-m4"
-    },
-    "implementation": {
-      "provider": "workbuddy",
-      "model": "step-5"
-    },
-    "independent_review": [
-      {
-        "provider": "workbuddy",
-        "model": "minimax-m4"
-      },
-      {
-        "provider": "workbuddy",
-        "model": "step-5"
-      },
-      {
-        "provider": "deepseek-official",
-        "model": "deepseek-flash"
-      },
-      {
-        "provider": "deepseek-official",
-        "model": "deepseek-v4-pro"
-      }
-    ]
-  },
-  "required_review_models": [
-    "deepseek-official/deepseek-flash"
-  ],
   "review_policy": {
     "manifest": "config/review-manifest.json",
-    "required_models": [
-      "deepseek-official/deepseek-flash"
-    ],
     "require_approved": true
   },
   "checks": {
@@ -47,11 +13,11 @@
       ],
       "timeout_seconds": 900
     },
-    "formal": {
+    "integration": {
       "required": true,
       "command": [
         "make",
-        "verify-formal"
+        "verify-integration"
       ],
       "timeout_seconds": 1800
     },
@@ -80,14 +46,14 @@
     ],
     "domains": [
       "static",
-      "formal",
+      "integration",
       "build",
       "vm"
     ],
     "rules": [
       "根 Makefile 是一级代码，按领域包含 mk/*.mk；目标、依赖、变量与入口必须可读、可审查、可维护。",
       "每个公开验证目标声明 .PHONY，make help 可发现，配方不在shell中隐藏业务逻辑或静默跳过必需检查。",
-      "make verify 按配置串联 static/formal/build/vm；任一必需项失败、不可用或被阻塞时汇总非零退出。",
+      "make verify 按配置串联 static/integration/build/vm；任一必需项失败、不可用或被阻塞时汇总非零退出。",
       "scripts/verify-all.sh 只是 exec make verify 的薄包装，不复制验证逻辑。",
       "Makefile 的新增与变更必须和代码一样经过测试及独立审查。"
     ]

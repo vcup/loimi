@@ -367,16 +367,16 @@ def _guest_exec(libvirt, arguments):
 
 SERIAL_STAGES = (
     ("LOIMI_STAGE_STATIC_EXIT", 1),
-    ("LOIMI_STAGE_FORMAL_EXIT", 2),
+    ("LOIMI_STAGE_INTEGRATION_EXIT", 2),
     ("LOIMI_STAGE_BUILD_EXIT", 4),
 )
-MARKER_CONTRACT = "LOIMI_STAGE_STATIC_EXIT,LOIMI_STAGE_FORMAL_EXIT,LOIMI_STAGE_BUILD_EXIT,LOIMI_VM_RESULT; failure-mask static=1 formal=2 build=4 success=0"
+MARKER_CONTRACT = "LOIMI_STAGE_STATIC_EXIT,LOIMI_STAGE_INTEGRATION_EXIT,LOIMI_STAGE_BUILD_EXIT,LOIMI_VM_RESULT; failure-mask static=1 integration=2 build=4 success=0"
 
 
 def _serial_result(libvirt, arguments, receipt):
     serial_log = Path(receipt["serial_log"])
     deadline = time.monotonic() + arguments.timeout_seconds
-    pattern = re.compile(r"^(LOIMI_STAGE_(?:STATIC|FORMAL|BUILD)_EXIT|LOIMI_VM_RESULT)=(-?\d+)$", re.MULTILINE)
+    pattern = re.compile(r"^(LOIMI_STAGE_(?:STATIC|INTEGRATION|BUILD)_EXIT|LOIMI_VM_RESULT)=(-?\d+)$", re.MULTILINE)
     while time.monotonic() < deadline:
         if serial_log.is_file():
             text = serial_log.read_text(encoding="utf-8", errors="replace")

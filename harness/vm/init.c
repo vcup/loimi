@@ -3,10 +3,10 @@
  *
  * Serial protocol (in this exact order):
  *   LOIMI_STAGE_STATIC_EXIT=<rc>
- *   LOIMI_STAGE_FORMAL_EXIT=<rc>
+ *   LOIMI_STAGE_INTEGRATION_EXIT=<rc>
  *   LOIMI_STAGE_BUILD_EXIT=<rc>
  *   LOIMI_VM_RESULT=<bitmask>
- * where bitmask = (static!=0 ? 1 : 0) | (formal!=0 ? 2 : 0) | (build!=0 ? 4 : 0).
+ * where bitmask = (static!=0 ? 1 : 0) | (integration!=0 ? 2 : 0) | (build!=0 ? 4 : 0).
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -68,10 +68,10 @@ int main(void) {
     printf("LOIMI_STAGE_STATIC_EXIT=%d\n", s);
     fflush(stdout);
 
-    printf("=== LOIMI_STAGE formal ===\n");
+    printf("=== LOIMI_STAGE integration ===\n");
     fflush(stdout);
-    f = sh("cd /repo && make verify-formal");
-    printf("LOIMI_STAGE_FORMAL_EXIT=%d\n", f);
+    f = sh("cd /repo && make test-guest-integration");
+    printf("LOIMI_STAGE_INTEGRATION_EXIT=%d\n", f);
     fflush(stdout);
 
     printf("=== LOIMI_STAGE build ===\n");

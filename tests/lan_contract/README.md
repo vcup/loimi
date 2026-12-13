@@ -1,0 +1,18 @@
+# LAN 合同行为回归
+
+仓库根执行 `TMPDIR=$PWD/target python3 -B -m unittest discover -s tests/lan_contract`。仅用标准库，在进程内运行，无 CLI、旧 JSON 证据或宿主网络依赖。
+
+| 原行为 | unittest 对应检查 | 失败判据 |
+| --- | --- | --- |
+| lease_book | LeaseBookTests | 恢复、过期、续租、隔离、冲突或写失败后的内存与持久化不符 |
+| lifecycle | LifecycleTests | 绑定与回滚顺序错误，锁、外来资源、基线或重启债务处理错误，未清理却报已停用 |
+| dhcp_wire | DhcpFrameTests | 隔离客户端收到 OFFER、NAK 原因或计数器错误、泄露同伴状态 |
+| dhcp_request | DhcpRequestTests | 36 组分类、续租、静默、标识或计数器与契约不符；对照 Rust DhcpCounters 字段 |
+| config_gate | ConfigGateTests | 相对路径获准、身份或命名空间记录冲突 |
+| forwarding_owner | ForwardingOwnershipTests | 接管外部、过期或不同命名空间记录，丢失首次基线 |
+| 独立性和反例 | AnsweringTheTestReviewTests、DifferentialTests | 同源偏差未被不变量发现、关闭差分未失败、88 个缺陷注入缺项、遗漏事件种类、反例无法重放或正常执行器也出错 |
+| 跨层 | ContractIntegrationTests | 同一持久租约在拒绝、隔离、过期、重新分配和确认时与帧层矛盾；六域任一可达状态最短路径树边或初始事件偏离独立预期或违反不变量 |
+
+快速回归保留完整可达集与变异批处理的首个反例，不把声明的 71,693,569 个变异对当作已执行数。普通状态 × 事件全积由 Rust 侧另验；这里不重复全积、单变异耗时比较、旧 CLI/Make 参数、产物哈希及缓存审计。旧后端注释字符串不再作为产品接口；外来资源拒绝和租约身份仍独立检查。
+
+这是契约集成，不是内核或产品验收。真实产品接口另见 `crates/loimi-core/tests/lan.rs` 的租约、DHCP 帧、配置与命名空间记录测试；真实 NAT 仍须独立隔离 VM 证据。

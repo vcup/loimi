@@ -1,7 +1,7 @@
 [workspace]
 
 [package]
-name = "loimi-formal"
+name = "loimi-contract-tests"
 version = "0.3.2"
 edition = "2024"
 publish = false

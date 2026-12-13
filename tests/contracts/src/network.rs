@@ -1,4 +1,4 @@
-//! Reconcile decision projection of network_operation_formal.py. Enumerate
+//! Reconcile decision projection of network reconciliation. Enumerate
 //! guard combinations, including unreachable ones, independently of global BFS.
 use serde_json::{Value, json};
 type Text = &'static str;

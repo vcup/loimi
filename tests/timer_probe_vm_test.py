@@ -44,7 +44,7 @@ class TimerProbeVmTests(unittest.TestCase):
             "LOIMI_TIMER_REARM_GROWTH_DELTA", "LOIMI_TIMER_REARM_FREEZE_DELTA",
             "LOIMI_TIMER_FAILURE_CLEANUP_DELTA", "LOIMI_TIMER_POST_DETACH_DELTA",
             "LOIMI_TIMER_DETAIL",
-            "LOIMI_STAGE_STATIC_EXIT", "LOIMI_STAGE_FORMAL_EXIT",
+            "LOIMI_STAGE_STATIC_EXIT", "LOIMI_STAGE_INTEGRATION_EXIT",
             "LOIMI_STAGE_BUILD_EXIT", "LOIMI_VM_RESULT",
         ])
         for relative, expected in manifest["sources"].items():
@@ -82,7 +82,7 @@ class TimerProbeVmTests(unittest.TestCase):
         self.assertEqual(values["LOIMI_TIMER_REARM_FREEZE_DELTA"], 0)
         self.assertEqual(values["LOIMI_TIMER_FAILURE_CLEANUP_DELTA"], 0)
         self.assertEqual(values["LOIMI_TIMER_POST_DETACH_DELTA"], 0)
-        for marker in ("LOIMI_STAGE_STATIC_EXIT=0", "LOIMI_STAGE_FORMAL_EXIT=0",
+        for marker in ("LOIMI_STAGE_STATIC_EXIT=0", "LOIMI_STAGE_INTEGRATION_EXIT=0",
                        "LOIMI_STAGE_BUILD_EXIT=0", "LOIMI_VM_RESULT=0"):
             self.assertIn(marker, serial)
         reports, failures = [], []

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the minimal Loimi guest initramfs (rootfs -> cpio.gz).
 
-Copy only what the guest needs to run `make verify-static|formal|build`:
+Copy only what the guest needs to run `make verify-static|integration|build`:
 python3 + stdlib (no site-packages), make, bash, coreutils, git, and a repo
 snapshot (working tree + .git, excluding .scratch/.agents/artifacts/pycache).
 

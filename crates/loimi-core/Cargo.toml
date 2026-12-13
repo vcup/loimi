@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[[test]]
+name = "network_contract"
+path = "../../tests/network_contract/service.rs"
+
 [dependencies]
 futures = "0.3"
 hickory-net = { version = "=0.26.4", features = ["dnssec-ring"] }

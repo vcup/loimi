@@ -18,22 +18,17 @@ ROOT = Path(__file__).resolve().parents[1]
 # tools/verify.py allows 180s of SIGTERM grace before escalating to SIGKILL, so
 # the outer limit must cover the guest run, the graceful cleanup and the
 # initramfs build that precede it.  See docs/verification-orchestration.md §3.
-# v0.3.0 raises both sides of the contract: `make verify-formal` now runs the
-# v0.2.0 network-operation model and the v0.3.0 LAN model (two models, two
-# oracles, two contract suites) before the signature oracle, so the host formal
-# floor is 1800s rather than 900s, and the guest static+formal+build chain gets
-# the 2400s inner wait that the larger formal chain demands.
 INNER_GUEST_FLOOR_SECONDS = 2400
 CLEANUP_GRACE_SECONDS = 180
 OUTER_ESCALATION_GRACE_SECONDS = 180
 INITRAMFS_BUILD_ALLOWANCE_SECONDS = 60
-OUTER_FLOOR_SECONDS = {"static": 900, "formal": 1800, "build": 120}
+OUTER_FLOOR_SECONDS = {"static": 900, "integration": 1800, "build": 120}
 
 
 def budget_violations(checks, inner_seconds):
     """Return named violations of the inner/outer VM timeout budget.
 
-    The inner wait must cover the guest stages (static + formal + build) and the
+    The inner wait must cover the guest stages (static + integration + build) and the
     outer limit must let that wait expire and its cleanup finish before the
     orchestrator starts killing process groups.  An outer limit at or below the
     inner wait turns a slow guest into an unobservable kill instead of a named
@@ -54,7 +49,7 @@ def budget_violations(checks, inner_seconds):
     if inner_seconds < INNER_GUEST_FLOOR_SECONDS:
         violations.append(
             f"inner VERIFY_TIMEOUT={inner_seconds} must be >= {INNER_GUEST_FLOOR_SECONDS}s "
-            "for the guest static+formal+build stages")
+            "for the guest static+integration+build stages")
     for kind, floor in OUTER_FLOOR_SECONDS.items():
         value = checks.get(kind, {}).get("timeout_seconds")
         if not isinstance(value, (int, float)) or isinstance(value, bool):
@@ -95,7 +90,7 @@ class MakePolicyTests(unittest.TestCase):
     def test_help_discovers_every_verification_domain(self):
         result = self.make("help")
         self.assertEqual(result.returncode, 0, result.stderr)
-        for target in ("verify", "verify-plan", "verify-static", "verify-formal",
+        for target in ("verify", "verify-plan", "verify-static", "verify-integration",
                        "verify-build", "verify-vm", "verify-vm-down", "verify-policy", "verify-report", "clean"):
             self.assertIn(target, result.stdout)
         for variable in ("VERIFY_VM_BOOT", "VERIFY_VM_IMAGE", "VERIFY_VM_KERNEL",
@@ -107,7 +102,7 @@ class MakePolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(result.stdout.startswith("{"), repr(result.stdout[:200]) + repr(result.stderr))
         plan = json.loads(result.stdout)
-        self.assertEqual(plan["order"], ["static", "formal", "build", "vm"])
+        self.assertEqual(plan["order"], ["static", "integration", "build", "vm"])
         self.assertTrue(all(check["required"] for check in plan["checks"]))
 
     def test_verify_dependency_graph_plans_before_running(self):
@@ -116,8 +111,8 @@ class MakePolicyTests(unittest.TestCase):
         self.assertLess(result.stdout.index("check_policy.py"), result.stdout.index("verify.py plan"))
         self.assertLess(result.stdout.index("verify.py plan"), result.stdout.index("verify.py run"))
 
-    def test_local_static_formal_build_graphs_are_executable(self):
-        for target in ("verify-static", "verify-formal", "verify-build", "verify-policy", "verify-docs"):
+    def test_local_static_integration_build_graphs_are_executable(self):
+        for target in ("verify-static", "verify-integration", "verify-build", "verify-policy", "verify-docs"):
             with self.subTest(target=target):
                 result = self.make("-n", target)
                 self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
@@ -232,9 +227,9 @@ if 'define' in args:
 elif 'start' in args:
     exit_code = os.environ['FAKE_EXIT']
     if exit_code == '0':
-        text = 'LOIMI_STAGE_STATIC_EXIT=0\\nLOIMI_STAGE_FORMAL_EXIT=0\\nLOIMI_STAGE_BUILD_EXIT=0\\nLOIMI_VM_RESULT=0\\n'
+        text = 'LOIMI_STAGE_STATIC_EXIT=0\\nLOIMI_STAGE_INTEGRATION_EXIT=0\\nLOIMI_STAGE_BUILD_EXIT=0\\nLOIMI_VM_RESULT=0\\n'
     else:
-        text = 'LOIMI_STAGE_STATIC_EXIT=1\\nLOIMI_STAGE_FORMAL_EXIT=1\\nLOIMI_STAGE_BUILD_EXIT=1\\nLOIMI_VM_RESULT=7\\n'
+        text = 'LOIMI_STAGE_STATIC_EXIT=1\\nLOIMI_STAGE_INTEGRATION_EXIT=1\\nLOIMI_STAGE_BUILD_EXIT=1\\nLOIMI_VM_RESULT=7\\n'
     Path(os.environ['FAKE_SERIAL']).write_text(text)
 elif 'dominfo' in args:
     if gone.exists() or not started.exists():
@@ -279,7 +274,7 @@ else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("Error 1", result.stderr)
                     self.assertEqual((evidence / "loimi-test" / "serial.log").read_text(encoding="utf-8"),
-                                     "LOIMI_STAGE_STATIC_EXIT=1\nLOIMI_STAGE_FORMAL_EXIT=1\nLOIMI_STAGE_BUILD_EXIT=1\nLOIMI_VM_RESULT=7\n")
+                                     "LOIMI_STAGE_STATIC_EXIT=1\nLOIMI_STAGE_INTEGRATION_EXIT=1\nLOIMI_STAGE_BUILD_EXIT=1\nLOIMI_VM_RESULT=7\n")
                 self.assertFalse((state / "loimi-test.json").exists())
                 calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
                 positions = {name: next(index for index, call in enumerate(calls) if name in call)
@@ -292,9 +287,9 @@ else:
         # A correctness guard, not a speed knob: `product-test` needs
         # `--test-threads=1` and owns loopback 67/53 plus its own nft table,
         # `product-vm-verify`/`map-probe-*`/`timer-probe-*` each start a libvirt
-        # domain, and `verify-formal` writes into a shared evidence directory. A
+        # domain, and `verify-integration` writes into a shared evidence directory. A
         # single `make -j verify-all` would run them against each other -- the
-        # concurrency the formal-strategy review forbids and the test-assumption
+        # concurrency the integration-strategy review forbids and the test-assumption
         # review found unguarded (§6.1: "zero concurrency, no `.NOTPARALLEL`").
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         self.assertIn(".NOTPARALLEL", makefile)
@@ -304,11 +299,11 @@ else:
         # `VERIFY_RUN_ID` defaults to the wall clock, so both invocations get their
         # own run id (by design). Pin it here so the comparison is about recipe
         # order, not about two different timestamps.
-        serial = subprocess.run(["make", "-n", "verify-formal",
+        serial = subprocess.run(["make", "-n", "verify-integration",
                                  "VERIFY_RUN_ID=pinned-for-order"],
                                 cwd=ROOT, env=isolated_env(), text=True,
                                 capture_output=True, check=False)
-        parallel = subprocess.run(["make", "-j", "4", "-n", "verify-formal",
+        parallel = subprocess.run(["make", "-j", "4", "-n", "verify-integration",
                                    "VERIFY_RUN_ID=pinned-for-order"],
                                   cwd=ROOT, env=isolated_env(), text=True,
                                   capture_output=True, check=False)
@@ -318,30 +313,14 @@ else:
             return [line for line in text.splitlines()
                     if line.startswith("python3 ") or line.startswith("cargo ")]
         self.assertEqual(commands(parallel.stdout), commands(serial.stdout),
-                         "make -j reordered the formal recipe: .NOTPARALLEL is not "
+                         "make -j reordered the integration recipe: .NOTPARALLEL is not "
                          "taking effect on the included branches")
 
-    def test_formal_audit_is_a_separate_evidence_target(self):
-        # The audit walks every mutant in both modes (~360s on this host) and must
-        # not be inside the `formal` budget; the gate keeps its cheap early-stop
-        # pass. Both facts are checked here so "it is a separate target" is not a
-        # claim resting on a comment.
-        result = self.make("-n", "formal-audit")
+    def test_integration_runs_both_contract_suites(self):
+        result = self.make("-n", "verify-integration")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("--audit-equivalence", result.stdout)
-        self.assertIn("--audit-mutants", result.stdout)
-        self.assertIn("-lan-formal-audit.json", result.stdout)
-        self.assertIn("-network-formal-audit.json", result.stdout)
-        gate = self.make("-n", "verify-formal")
-        self.assertEqual(gate.returncode, 0, gate.stderr)
-        self.assertNotIn("--audit-equivalence", gate.stdout,
-                         "the full-registry audit must stay out of the gate")
-        self.assertNotIn("--audit-mutants", gate.stdout)
-        # ... and the gate must pass the run-scoped artifacts it then re-reads.
-        self.assertIn('-lan-formal.json"', gate.stdout)
-        self.assertIn('-network-formal.json"', gate.stdout)
-        self.assertIn("$(VERIFY_RUN_ID)", (ROOT / "mk" / "formal.mk").read_text(
-            encoding="utf-8"))
+        for suite in ("tests/lan_contract", "tests/contracts/Cargo.toml", "network_contract"):
+            self.assertIn(suite, result.stdout)
 
     def test_wrapper_help_shows_make_help(self):
         result = subprocess.run(
@@ -392,7 +371,7 @@ else:
         inner = makefile_inner_timeout()
         self.assertGreaterEqual(
             inner, INNER_GUEST_FLOOR_SECONDS,
-            f"guest runs static+formal+build, so VERIFY_TIMEOUT={inner} "
+            f"guest runs static+integration+build, so VERIFY_TIMEOUT={inner} "
             f"cannot be below {INNER_GUEST_FLOOR_SECONDS}s")
 
     def test_outer_production_budget_covers_inner_wait_and_cleanup(self):
@@ -427,9 +406,9 @@ else:
             "inner shortened": (document["checks"], 600, "inner VERIFY_TIMEOUT=600"),
             "inner at the old 1200s": (document["checks"], 1200, "inner VERIFY_TIMEOUT=1200"),
             "static budget weakened": (mutated("static", 120), inner, "checks.static.timeout_seconds"),
-            "formal budget weakened": (mutated("formal", 120), inner, "checks.formal.timeout_seconds"),
-            "formal back at the old 900s": (mutated("formal", 900), inner,
-                                            "checks.formal.timeout_seconds"),
+            "integration budget weakened": (mutated("integration", 120), inner, "checks.integration.timeout_seconds"),
+            "integration back at the old 900s": (mutated("integration", 900), inner,
+                                            "checks.integration.timeout_seconds"),
             "build budget weakened": (mutated("build", 10), inner, "checks.build.timeout_seconds"),
         }
         for label, (checks, inner_seconds, expected) in cases.items():

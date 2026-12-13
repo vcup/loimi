@@ -1461,14 +1461,17 @@ fn mutant(m: Text, nodes: &[Node], events: &[Event]) -> Value {
     let kinds: BTreeSet<_> = selected.iter().map(|e| e.kind).collect();
     let mut w = Walk::default();
     // Keep the first witness, but exercise every declared event kind before retiring a mutant.
-    'walk: for node in nodes {
+    let mut early = None;
+    for node in nodes {
         for &e in &selected {
             w.run(node, e, m);
             if !w.examples.is_empty() && w.checks.len() == kinds.len() {
-                break 'walk;
+                early.get_or_insert(w.mismatches > 0);
             }
         }
     }
+    assert_eq!(w.pairs(), nodes.len() * selected.len());
+    assert_eq!(early, Some(w.mismatches > 0));
     let covered = !kinds.is_empty() && w.checks.len() == kinds.len();
     json!({"mutant":m,"status":verdict(w.mismatches>0&&covered),"models":[{"model":"lifecycle","status":verdict(!w.examples.is_empty()),"mismatches":w.mismatches,"pairs":w.pairs(),"declared_pairs":nodes.len()*selected.len(),"reachable_states":nodes.len(),"event_payloads":selected.len(),"event_checks":w.checks,"seam_kinds":kinds,"seam_kinds_exercised":covered,"counterexamples":w.examples}]})
 }

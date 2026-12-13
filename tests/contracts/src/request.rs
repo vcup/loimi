@@ -1057,14 +1057,17 @@ fn mutant(nodes: &[Node], events: &[Frame], m: Mutation, name: Text) -> Value {
     let kinds: BTreeSet<_> = seam.iter().map(|f| f.kind).collect();
     let mut result = Matrix::default();
     // Stop only once a witness exists and all event kinds for this mutation ran.
-    'search: for node in nodes {
+    let mut early = None;
+    for node in nodes {
         for &f in &seam {
             result.visit(node, f, m);
             if !result.errors.is_empty() && result.counts.len() == kinds.len() {
-                break 'search;
+                early.get_or_insert(result.mismatches > 0);
             }
         }
     }
+    assert_eq!(result.pairs, nodes.len() * seam.len());
+    assert_eq!(early, Some(result.mismatches > 0));
     result.errors.truncate(2);
     json!({
         "mutant": name,

@@ -532,7 +532,8 @@ pub fn check() -> Result<Value, String> {
         let mut mismatches = 0;
         let mut witnesses = vec![];
         let mut event_checks = BTreeMap::new();
-        'scan: for (s, trace) in &states {
+        let mut early = None;
+        for (s, trace) in &states {
             for &e in &seam {
                 checked += 1;
                 missing.remove(e.name());
@@ -548,14 +549,16 @@ pub fn check() -> Result<Value, String> {
                     witnesses.push(json!({"invariant":rule,"event":e.value(),"trace":trace.iter().copied().map(Event::value).collect::<Vec<_>>(),"expected":value(expected),"actual":value(actual)}));
                 }
                 if !witnesses.is_empty() && missing.is_empty() {
-                    break 'scan;
+                    early.get_or_insert((checked, mismatches > 0));
                 }
             }
         }
+        assert_eq!(checked, states.len() * seam.len());
+        assert_eq!(early.map(|(_, killed)| killed), Some(mismatches > 0), "{m}");
         if !missing.is_empty() || witnesses.is_empty() {
             return Err(format!("lease mutant survived or incomplete: {m}"));
         }
-        mutants.push(json!({"mutant":m,"status":"passed","pairs":checked,"mismatches":mismatches,"counterexamples":witnesses,"event_checks":event_checks}));
+        mutants.push(json!({"mutant":m,"status":"passed","pairs":checked,"early_pairs":early.unwrap().0,"mismatches":mismatches,"counterexamples":witnesses,"event_checks":event_checks}));
     }
     Ok(
         json!({"model":"lease_book","status":"passed","coverage":{"declared_state_event_pairs":states.len()*events.len(),"counterexamples_retained":0,"matrix":{"walked":true,"reason":"every reachable pair visited"},"max_depth":7,"state_event_pairs":pairs,"reachable_states":states.len(),"event_payloads":events.len(),"event_checks":counts,"differential":{"enabled":true,"pairs":pairs,"mismatches":0,"mutants":[]}},"invariants":RULES.into_iter().chain(["differential_disabled"]).map(|r|(r,true)).collect::<BTreeMap<_,_>>(),"counterexamples":[],"mutants":mutants}),
@@ -571,6 +574,6 @@ fn lan_lease_reference() {
         .iter()
         .zip([4, 7, 104, 74, 147, 1, 5053, 1, 1, 78, 78, 721, 1, 1, 2257])
     {
-        assert_eq!(m["pairs"], n, "{}", m["mutant"]);
+        assert_eq!(m["early_pairs"], n, "{}", m["mutant"]);
     }
 }

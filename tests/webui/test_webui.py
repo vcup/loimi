@@ -370,12 +370,8 @@ def struct_fields(source: str, name: str) -> list[str]:
 class NatBackendDimensionTest(unittest.TestCase):
     """Two capabilities, two facts: forwarding and address rewriting.
 
-    The default build's backend is `none`, which forwards and rewrites nothing.
-    Its `table`/`chain` are empty and `nft_available` is false **by design**, so a
-    view that branched on those strings would report a capability gap where a
-    supported "forward without NAT" profile runs, or a lost rule where nothing was
-    ever created. The gateway therefore reports `backend` and
-    `available_backends`, and the page must branch on the backend word.
+    The same build supports forwarding-only (`none`) and ownct (`ebpf`).
+    The backend word selects the explanation for the observed profile.
 
     Every check here is pinned against the sources on both sides: the core's own
     field sets, the client's decoders, the branch rule, and the browser fixture.
@@ -418,7 +414,7 @@ class NatBackendDimensionTest(unittest.TestCase):
     def test_the_branch_reads_the_backend_word_and_never_an_empty_string(self):
         lan = self.CLIENT.read_text()
         self.assertIn("pub enum NatBackend {", lan)
-        for variant in ("NoneForwardOnly", "NoneMasqueradeRefused", "Netfilter", "Foreign"):
+        for variant in ("NoneForwardOnly", "NoneMasqueradeRefused", "Ebpf", "Foreign"):
             self.assertIn(variant, lan, f"the branch {variant} is missing")
         branch = lan.split("pub fn nat_backend(", 1)[1].split("\n}\n", 1)[0]
         # The decision is on `backend`, not on `table`/`chain`/`nft_available`.
@@ -436,20 +432,20 @@ class NatBackendDimensionTest(unittest.TestCase):
         lan = self.CLIENT.read_text()
         # The forward-only note says both halves: what the backend does, and what the
         # empty words do *not* mean.
-        note = lan.split("pub const NAT_NONE_FORWARD_ONLY_NOTE: &str = \"", 1)[1].split('";', 1)[0]
+        note = lan.split("pub const NAT_NONE_FORWARD_ONLY_NOTE: &str =", 1)[1].split('";', 1)[0]
         self.assertIn("只转发", note)
         self.assertIn("不是「不支持 NAT」", note)
-        self.assertIn("规则丢了", note)
+        self.assertIn("不改写地址", note)
         # The masquerade-refused note is a different fact (a configuration
         # verdict), so it may not reuse the forward-only copy.
         refused = lan.split("pub const NAT_NONE_MASQUERADE_NOTE: &str = \"", 1)[1].split('";', 1)[0]
         self.assertNotEqual(note, refused)
         self.assertIn("nat_unavailable", refused)
         self.assertIn("lan.masquerade", refused)
-        # The escape hatch is named as an escape hatch, never as the default.
-        hatch = lan.split("pub const NAT_NETFILTER_NOTE: &str = \"", 1)[1].split('";', 1)[0]
-        self.assertIn("逃生舱", hatch)
-        self.assertIn("不是生产默认", hatch)
+        ebpf = lan.split("pub const NAT_EBPF_NOTE:", 1)[1].split(";", 1)[0]
+        self.assertIn("ownct", ebpf)
+        self.assertIn("tc", ebpf)
+        self.assertIn('"ebpf" => NatBackend::Ebpf', lan)
         # An unknown backend word gets no gloss at all.
         self.assertIn("NatBackend::Foreign => None", lan.split("pub fn nat_backend_note(", 1)[1])
 
@@ -459,8 +455,7 @@ class NatBackendDimensionTest(unittest.TestCase):
         self.assertEqual(title, "NAT 与转发")
         view = self.VIEW.read_text()
         self.assertIn("{NAT_CARD_TITLE}", view, "the title is the pure constant, not a literal")
-        self.assertNotIn('"NAT 与转发（nftables 所有权）"', view,
-                         "the old netfilter-only title would mislabel a none profile")
+        self.assertNotIn("nftables", view)
 
     def test_the_card_branches_on_the_backend_and_renders_the_build_list(self):
         view = self.VIEW.read_text()
@@ -468,19 +463,10 @@ class NatBackendDimensionTest(unittest.TestCase):
         self.assertIn("nat_backend(&nat, masquerade)", card)
         self.assertIn("available_backends_text(&nat.available_backends)", card)
         self.assertIn("nat_backend_note(branch)", card)
-        # Each branch decides which nftables words exist at all: a `none` card may
-        # not print `table`/`chain`/`nft_available` rows, and a foreign backend may
-        # not print a table row either.
-        self.assertIn("NatBackend::Netfilter =>", card)
-        self.assertIn("lan-nat-nft-not-applicable", card)
-        self.assertIn("lan-nat-nft-unknown", card)
-        netfilter_branch = card.split("NatBackend::Netfilter =>", 1)[1].split(".into_view()", 1)[0]
-        self.assertIn("nat.table.clone()", netfilter_branch)
-        self.assertIn("nat.nft_available.to_string()", netfilter_branch)
-        none_branch = card.split("NatBackend::NoneForwardOnly", 1)[1].split("NatBackend::Netfilter", 1)[0]
-        self.assertNotIn("nat.table.clone()", none_branch,
-                         "a none card must not print an empty table as evidence")
-        self.assertNotIn("nat.nft_available", none_branch)
+        for field in ("nat.table", "nat.chain", "nat.rule", "nat.nft_available"):
+            self.assertNotIn(field, card)
+        self.assertIn("value=nat.owned.to_string()", card)
+        self.assertIn('label="net.ipv4.ip_forward" value=forwarding', card)
         # And the card is handed the plan's masquerade declaration separately, so an
         # absent plan cannot be read as `false`.
         self.assertIn("masquerade=value.plan.clone().map(|plan| plan.masquerade)", view)
@@ -498,16 +484,10 @@ class NatBackendDimensionTest(unittest.TestCase):
 
     def test_the_browser_fixture_serves_both_profiles_from_the_same_builder(self):
         fixture = self.FIXTURE.read_text()
-        # The build facts are the two documented lists, named once.
-        self.assertIn('DEFAULT_BACKENDS = ["none"]', fixture)
-        self.assertIn('ESCAPE_BACKENDS = ["none", "netfilter"]', fixture)
-        # The nftables words are derived from the served backend, so a fixture can
-        # never hand a `none` status a netfilter table a page could print blindly.
+        self.assertIn('AVAILABLE_BACKENDS = ["none", "ebpf"]', fixture)
         status = fixture.split("def lan_status(", 1)[1].split("\ndef ", 1)[0]
-        self.assertIn("netfilter = nat_backend == \"netfilter\"", status)
-        self.assertIn('"table": "loimi" if netfilter else ""', status)
-        self.assertIn('"chain": "lan_postrouting" if netfilter else ""', status)
-        self.assertIn('"nft_available": netfilter', status)
+        for key in ("table", "chain", "rule", "nft_available"):
+            self.assertNotIn(f'"{key}":', status)
         self.assertIn('"backend": nat_backend', status)
         self.assertIn('"available_backends": list(available_backends)', status)
         # Both profiles are reachable from the fixture's own switches.
@@ -551,21 +531,19 @@ class NatBackendDimensionTest(unittest.TestCase):
             "the NAT card is titled for forwarding as well as rewriting",
             "the NAT card names the backend that produced this observation",
             "the NAT card names every backend this build contains",
-            "the netfilter branch keeps the nftables words as readback evidence",
-            "the netfilter branch says it is the escape hatch and not the default",
-            "the default build serves exactly one compiled backend",
-            "a none slice never prints the netfilter words as its own evidence",
-            "a none slice states that its empty nftables words are design, not a gap",
-            "a none slice is not read as 'NAT unsupported' or as a lost rule",
+            "the eBPF card shows rewrite ownership and forwarding",
+            "the eBPF card explains ownct on tc",
+            "the forwarding plan still advertises both compiled backends",
+            "a none slice explains forwarding without rewriting",
             "a none slice still shows the forwarding switch it does own",
             "a none slice with masquerade names the configuration refusal by kind",
-            "a none+masquerade card still claims no nftables ownership",
+            "a none+masquerade card still claims no rewrite ownership",
             "the plan projection names the configured backend as configuration",
             "the masquerade row states that the rewriting is the backend's decision",
-            "the netfilter profile's card is the one that carries nftables readback",
-            # The NAT card's own reason gloss, including its two honest fallbacks.
+            "the eBPF profile carries ownct readback",
+            # Keep distinct checks for unknown reasons and known ownct activation.
             "an unglossed NAT reason kind is named as unglossed, not silently bare",
-            "the netfilter card names its unglossed reason as unglossed",
+            "the eBPF card distinguishes activation from verified traffic",
             # The forwarding record: a third fact beside the sysctl and `owned`.
             "the NAT card shows the owner the forwarding record names",
             "the owner row is not the instance's own ownership claim",
@@ -697,8 +675,8 @@ class ForwardingRecordShapeTest(unittest.TestCase):
         view = self.VIEW.read_text()
         card = view.split("fn Nat(", 1)[1].split("#[component]", 1)[0]
         self.assertIn("forwarding_owner_text(", card)
-        self.assertEqual(card.count('id="lan-nat-forwarding-owner"'), 3,
-                         "each backend branch renders the owner row exactly once")
+        self.assertEqual(card.count('id="lan-nat-forwarding-owner"'), 1,
+                         "all backend profiles share one forwarding owner row")
         self.assertIn('dt>"forwarding_owner（记录指向的 owner）"', card)
         # The card's own gloss for the record is keyed to the record's reason kinds,
         # so an unrelated reason cannot borrow it.
@@ -1710,17 +1688,11 @@ class LanReasonNoteContractTest(unittest.TestCase):
         self.assertIn("需恢复", notes["nat_residual"])
         self.assertIn("last=", notes["nat_residual"],
                       "the stored-reason suffix is displayed, so the note must account for it")
-        # `nat_residual` covers two observations, and the note must name both: the
-        # table read (`nat_owned_table_present`) and the case where the table is
-        # already gone and only the durable baseline is owed
-        # (`forwarding_restore_pending`). A note naming only the table would say
-        # "our table is still there" about the one shape with no table left.
-        for source in ("nat_owned_table_present", "forwarding_restore_pending",
+        for source in ("ownct_present", "forwarding_restore_pending",
                        ".forwarding", "ip_forward", "0/1"):
             self.assertIn(source, notes["nat_residual"],
                           f"the residue note must name the {source} source it covers")
-        self.assertIn("表可能已经不在", notes["nat_residual"],
-                      "the baseline source is exactly the case with no table left")
+        self.assertIn("source_validation_pending", notes["nat_residual"])
         self.assertIn("旧原因", notes["nat_residual"],
                       "`last=` is the stored reason, not this observation")
         self.assertIn("不代表已恢复", notes["nat_residual"],
@@ -1784,7 +1756,7 @@ class LanReasonNoteContractTest(unittest.TestCase):
 
     def test_every_explained_kind_is_named_by_the_gateway(self):
         _, prefixes, _ = self.table()
-        core = "\n".join(path.read_text() for path in sorted(self.CORE.glob("*.rs")))
+        core = "\n".join(path.read_text() for path in sorted(self.CORE.rglob("*.rs")))
         api = (ROOT / "crates/loimi/src/lan_api.rs").read_text()
         for prefix in prefixes:
             with self.subTest(kind=prefix):
@@ -1815,7 +1787,7 @@ class LanReasonNoteContractTest(unittest.TestCase):
         # really are the names it emits, and that the retired per-slice spelling is
         # gone from the gateway too — a view note is only "obsolete" if the wire
         # word is.
-        lan = "\n".join(path.read_text() for path in sorted(self.CORE.glob("*.rs")))
+        lan = "\n".join(path.read_text() for path in sorted(self.CORE.rglob("*.rs")))
         for kind in self.RECORD_KINDS:
             with self.subTest(kind=kind):
                 pattern = re.compile(r'"' + re.escape(kind) + r'(?:"|:| )')
@@ -1903,15 +1875,7 @@ class LanReasonNoteContractTest(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)), "the two reason notes share one id")
 
     def test_the_residue_note_covers_all_three_sources_the_gateway_emits(self):
-        """`nat_residual` is one kind with two writers, so the note has two sources.
-
-        `crates/loimi-core/src/lan/service.rs` writes the kind in two shapes: the
-        table/readback observation (`nat_residual: <NatStatus reason>; last=…`) and
-        the durable baseline it can only get from the record
-        (`nat_residual: forwarding_restore_pending; last=…`). A view note that
-        named only the first would describe the second — the one where the table
-        read sees nothing — as "our table is still there". This pins the note to
-        both literals instead of to prose about them.
+        """The service can report ownct, forwarding or reverse-path residue.
         """
         service = (self.CORE / "service.rs").read_text()
         _, _, notes = self.table()
@@ -1919,12 +1883,8 @@ class LanReasonNoteContractTest(unittest.TestCase):
         self.assertIn('"nat_residual: {}; last={stored_reason}"', service)
         self.assertIn('"nat_residual: forwarding_restore_pending; last={stored_reason}"', service,
                       "the baseline source is emitted by the service, not invented by the view")
-        # Which observation produced the word is the reason after the colon, so the
-        # note's job is to say what each of those two looks like on screen.
-        self.assertIn("nat_owned_table_present", note)
+        self.assertIn("ownct_present", note)
         self.assertIn("forwarding_restore_pending", note)
-        # And the baseline source is precisely the one whose table is already gone.
-        self.assertIn("表可能已经不在", note)
         # The **third** source is the reverse-path record, which is a different
         # namespace-global resource from `ip_forward`. Folding it into the
         # forwarding debt would name the wrong sysctl to the operator, so the note
@@ -1938,13 +1898,8 @@ class LanReasonNoteContractTest(unittest.TestCase):
         # them (`status` falls back in order). The note has to say so, or a reader
         # would read the colon as arbitrary.
         self.assertIn("三者可能同时成立", note)
-        # The first source is not only "an owned table": a table without our chain
-        # (`nat_foreign_table_present`) also reports `nat_residual` while the table
-        # is someone else's. A note that called every table in this branch ours
-        # would invite the operator to delete a live gateway's table.
-        self.assertIn("nat_foreign_table_present", (self.CORE / "nat.rs").read_text())
-        self.assertIn("他人所有", note)
-        self.assertIn("不能当自己的删", note)
+        backend = (self.CORE / "backend/ebpf.rs").read_text()
+        self.assertIn('"ownct_present: {}"', backend)
         # `last=` is the stored reason; it may name a fact this read cannot see, so
         # the note may not present it as part of the observation.
         self.assertIn("last=", note)

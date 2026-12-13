@@ -1,0 +1,148 @@
+"""After cargo build -p loimi and make webui-build, run with tests/webui/.venv/bin/python."""
+import http.client
+import os
+import socket
+import sys
+import subprocess
+import tempfile
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from browser_test import By, DIST, Keys, ROOT, WebDriverWait, start_driver
+from selenium.webdriver.support.ui import Select
+
+TOKEN = "temporary-isolated-wan-browser-test"
+
+
+class Front(SimpleHTTPRequestHandler):
+    """Serve the built SPA and forward API traffic unchanged to loimi serve."""
+    def __init__(self, *args):
+        super().__init__(*args, directory=str(DIST))
+
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        if not self.path.startswith("/api/"):
+            if self.path == "/wan":
+                self.path = "/index.html"
+            return super().do_GET()
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        conn = http.client.HTTPConnection("127.0.0.1", 8787, timeout=10)
+        try:
+            conn.request(self.command, self.path, body, dict(self.headers))
+            response = conn.getresponse()
+            self.send_response(response.status)
+            self.send_header("Content-Type", response.getheader("Content-Type"))
+            self.end_headers()
+            self.wfile.write(response.read())
+        finally:
+            conn.close()
+
+    do_PUT = do_GET
+
+
+def exercise(driver, url, restart):
+    wait = WebDriverWait(driver, 8)
+    def one(css):
+        return wait.until(lambda d: d.find_element(By.CSS_SELECTOR, css))
+
+    def click(text):
+        wait.until(lambda d: d.find_element(By.XPATH, f"//button[normalize-space()='{text}']")).click()
+
+    def see(text):
+        wait.until(lambda d: text in d.find_element(By.TAG_NAME, "body").text, text)
+
+    driver.get(url + "/wan")
+    one("#credential").send_keys(TOKEN, Keys.ENTER)
+    see("已读取网关配置")
+    Select(one(".wan-fields select")).select_by_value("static")
+    one(".wan-fields input").send_keys("wan0")
+    one("[placeholder='192.0.2.2/24']").send_keys("192.0.2.2/24")
+    gateway = "[placeholder='192.0.2.1']"
+    one(gateway).send_keys("192.0.2.1")
+    click("保存配置")
+    see("已保存并读回一致")
+    see("有待生效")
+    restart()
+    click("重新查询并重置表单")
+    wait.until(lambda d: d.find_element(By.XPATH, "//section[./h2='运行诊断']/p/code").text
+               == "address_missing")
+    assert driver.find_element(By.XPATH, "//dt[.='地址匹配']/following-sibling::dd").text == "否"
+    assert "有待生效" not in one(".wan-view").text
+    one(gateway).clear()
+    one(gateway).send_keys("invalid")
+    click("保存配置")
+    see("config_wan")
+    assert "已保存并读回一致" not in one(".wan-view").text
+    click("重新查询并重置表单")
+    see("已读取网关配置")
+    assert one(gateway).get_property("value") == "192.0.2.1"
+    click("载入上次配置")
+    click("确认移除 WAN")
+    see("已保存并读回一致")
+    restart()
+    driver.refresh()
+    see("已读取网关配置")
+    assert one(".wan-fields select").get_property("value") == ""
+    assert "有待生效" not in one(".wan-view").text
+
+
+def main():
+    parent = os.readlink("/proc/self/ns/net")
+    if len(sys.argv) == 1:
+        os.execvp("unshare", ["unshare", "-rn", sys.executable, __file__, parent])
+    if parent == sys.argv[1] or socket.if_nameindex() != [(1, "lo")]:
+        raise SystemExit("fresh network namespace required")
+    for args in ("set lo up", "add wan0 type dummy", "set wan0 up"):
+        subprocess.run(["ip", "link", *args.split()], check=True)
+    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Front) as httpd:
+        config = Path(tmp) / "gateway.toml"
+        config.write_text(f'''version = 1
+[management]
+listen = "127.0.0.1:8787"
+token = "{TOKEN}"
+[dns]
+upstreams = ["192.0.2.1:53"]
+[network]
+state_path = "{tmp}/network.toml"
+''')
+        service = None
+
+        def stop():
+            if service:
+                service.terminate()
+                service.wait(timeout=10)
+
+        def restart():
+            nonlocal service
+            stop()
+            service = subprocess.Popen([ROOT / "target/debug/loimi", "serve", "--config", config])
+            def ready(_):
+                if service.poll() is not None:
+                    raise RuntimeError("gateway exited")
+                try:
+                    with socket.create_connection(("127.0.0.1", 8787)):
+                        return True
+                except ConnectionRefusedError:
+                    return False
+            WebDriverWait(None, 5).until(ready)
+
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            restart()
+            with start_driver()[0] as driver:
+                try:
+                    exercise(driver, f"http://127.0.0.1:{httpd.server_port}", restart)
+                except Exception:
+                    print(driver.find_element(By.TAG_NAME, "body").text[-600:])
+                    raise
+                print(driver.capabilities["browserName"], "WAN acceptance passed")
+        finally:
+            httpd.shutdown()
+            stop()
+
+
+if __name__ == "__main__":
+    main()

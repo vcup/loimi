@@ -723,13 +723,7 @@ fn Plan(plan: crate::lan::LanPlanView) -> impl IntoView {
 
 /// The NAT/forwarding card.
 ///
-/// This card is where "two capabilities, two facts" has to be visible. A gateway
-/// that forwards and rewrites nothing is the **default** profile, not a degraded
-/// one: its `table`/`chain` are empty and `nft_available` is false because that
-/// backend owns no nftables object at all. The card therefore branches on the
-/// gateway's own `backend` word — never on an empty string — and says which
-/// branch it is looking at, what this build contains (`available_backends`), and
-/// what the empty nftables words do and do not mean.
+/// Forwarding and its record are observable independently of address rewriting.
 #[component]
 fn Nat(nat: crate::lan::NatStatus, masquerade: Option<bool>) -> impl IntoView {
     let branch = nat_backend(&nat, masquerade);
@@ -742,10 +736,6 @@ fn Nat(nat: crate::lan::NatStatus, masquerade: Option<bool>) -> impl IntoView {
     let nat_state = nat.state.clone();
     let backend = nat.backend.clone();
     let available = available_backends_text(&nat.available_backends);
-    let rule = nat
-        .rule
-        .clone()
-        .unwrap_or_else(|| "—（本档后端未声明规则）".into());
     let forwarding = nat
         .forwarding
         .clone()
@@ -784,7 +774,7 @@ fn Nat(nat: crate::lan::NatStatus, masquerade: Option<bool>) -> impl IntoView {
         <section class="card" aria-labelledby="lan-nat-title">
             <h2 id="lan-nat-title">{NAT_CARD_TITLE}</h2>
             <p class="secondary">
-                "转发与地址改写是两件事：是否改写由网关报告的 backend 决定，不由空的表名或链名决定。"
+                "转发与地址改写是两件事：请结合后端、状态与原因确认地址改写是否生效。"
                 "所有权由回读决定，不由「我们刚创建过」决定——ip_forward 单独为 1 不证明本网关拥有任何东西。"
             </p>
             <dl class="evidence-list" id="lan-nat">
@@ -794,42 +784,10 @@ fn Nat(nat: crate::lan::NatStatus, masquerade: Option<bool>) -> impl IntoView {
                     <dd class="mono" id="lan-nat-backend">{backend.clone()}</dd></div>
                 <div class="evidence-field"><dt>"available_backends（本构建包含的后端）"</dt>
                     <dd class="mono" id="lan-nat-available-backends">{available}</dd></div>
-                {match branch {
-                    // The default profile: forwarding only. The nftables words are
-                    // empty by design, so they are shown as *not applicable* rather
-                    // than as four empty rows a reader would take for missing data.
-                    crate::lan::NatBackend::NoneForwardOnly
-                    | crate::lan::NatBackend::NoneMasqueradeRefused => view! {
-                        <div class="evidence-field"><dt>"table / chain（本档不适用）"</dt>
-                            <dd class="mono" id="lan-nat-nft-not-applicable">"—（none 档不拥有 nftables 对象：空值是设计，不是缺失）"</dd></div>
-                        <Row label="net.ipv4.ip_forward" value=forwarding/>
-                        <div class="evidence-field"><dt>"forwarding_owner（记录指向的 owner）"</dt>
-                            <dd class="mono" id="lan-nat-forwarding-owner">{owner.clone()}</dd></div>
-                        <Row label="owned（本网关持有）" value=nat.owned.to_string()/>
-                    }.into_view(),
-                    // The escape hatch: these words are readback evidence.
-                    crate::lan::NatBackend::Netfilter => view! {
-                        <Row label="table" value=nat.table.clone()/>
-                        <Row label="chain" value=nat.chain.clone()/>
-                        <Row label="rule" value=rule/>
-                        <Row label="net.ipv4.ip_forward" value=forwarding/>
-                        <div class="evidence-field"><dt>"forwarding_owner（记录指向的 owner）"</dt>
-                            <dd class="mono" id="lan-nat-forwarding-owner">{owner.clone()}</dd></div>
-                        <Row label="owned（本网关持有）" value=nat.owned.to_string()/>
-                        <Row label="nft_available（可执行 nft）" value=nat.nft_available.to_string()/>
-                    }.into_view(),
-                    // An unknown backend word: nothing about its resources is
-                    // inferred, so no table/chain/rule row is rendered at all. The
-                    // forwarding record is not a nftables word, though — every
-                    // backend keeps one — so the sysctl and its owner stay.
-                    crate::lan::NatBackend::Foreign => view! {
-                        <div class="evidence-field"><dt>"nftables 字段"</dt>
-                            <dd class="mono" id="lan-nat-nft-unknown">"—（backend 词表外，本视图不解读表/链/规则/nft_available）"</dd></div>
-                        <Row label="net.ipv4.ip_forward" value=forwarding/>
-                        <div class="evidence-field"><dt>"forwarding_owner（记录指向的 owner）"</dt>
-                            <dd class="mono" id="lan-nat-forwarding-owner">{owner.clone()}</dd></div>
-                    }.into_view(),
-                }}
+                <Row label="net.ipv4.ip_forward" value=forwarding/>
+                <div class="evidence-field"><dt>"forwarding_owner（记录指向的 owner）"</dt>
+                    <dd class="mono" id="lan-nat-forwarding-owner">{owner.clone()}</dd></div>
+                <Row label="owned（本网关持有）" value=nat.owned.to_string()/>
                 <Row label="reason" value=reason.clone()/>
             </dl>
             // The third capability, with its own heading and its own branch. It sits
@@ -839,7 +797,7 @@ fn Nat(nat: crate::lan::NatStatus, masquerade: Option<bool>) -> impl IntoView {
             // three together.
             <h3 id="lan-nat-source-title">"源地址校验（转发流量的反向路径过滤）"</h3>
             <p class="secondary">
-                "转发、地址改写、源地址校验是三个正交能力：上面那张表/链/规则属于地址改写，与这里是否校验源地址无关。"
+                "转发、地址改写和源地址校验分别报告。请在这里查看源地址校验状态。"
             </p>
             <dl class="evidence-list" id="lan-nat-source">
                 <div class="evidence-field"><dt>"source_validation（配置的策略词）"</dt>
@@ -1065,7 +1023,7 @@ pub(crate) fn LanView(app: AppContext, reload: Arc<dyn Fn()>) -> impl IntoView {
         <header class="page-header">
             <h1 id="lan-title">"LAN / 网关上网切片"</h1>
             <p class="secondary">
-                "v0.3.0 交付的是 DHCPv4 接入、透明 DNS 转发与 nftables masquerade 的网关侧切片。"
+                "网关提供 DHCPv4 接入与透明 DNS 转发。选择 eBPF 后端可启用地址转换，none 仅转发。"
                 "未实现：DHCPv6/RA、PXE、权威区、缓存、按客户端授权。状态词只用 R3 封闭词表，界面不把 L2 值投影成 L1。"
             </p>
         </header>

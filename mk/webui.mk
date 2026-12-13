@@ -28,6 +28,10 @@ webui-build:
 	$(WEBUI_RUSTFLAGS) $(WEBUI_CARGO) build --locked -p loimi-webui --target $(WEBUI_TARGET)
 	cd $(WEBUI_DIR) && $(WEBUI_RUSTFLAGS) $(TRUNK) build --release
 
+.PHONY: webui-package
+webui-package: webui-build
+	$(WEBUI_PYTHON) tests/webui/package_dist.py $(WEBUI_DIST) target/loimi-webui.tar.gz
+
 webui-test:
 	python3 -m unittest discover -s tests/webui -v
 	$(WEBUI_RUSTFLAGS) $(WEBUI_CARGO) test --locked -p loimi-webui
@@ -58,6 +62,7 @@ webui-verify: webui-fmt webui-clippy webui-test webui-browser-test
 webui-help:
 	@printf '%s\n' \
 	  '  make webui-build         Generate tokens and build the Leptos CSR bundle' \
+	  '  make webui-package       Build and verify target/loimi-webui.tar.gz' \
 	  '  make webui-test          Check token invariants, API models, and public build' \
 	  '  make webui-fmt           Check rustfmt across the workspace (cargo fmt --all --check)' \
 	  '  make webui-clippy        Lint the host workspace and the wasm target with -D warnings' \

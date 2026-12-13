@@ -85,21 +85,8 @@ pub struct DnsCounters {
 
 /// NAT ownership as the gateway reports it: readback, not a claim.
 ///
-/// The observation carries a **backend dimension**, and a reader must branch on
-/// [`NatStatus::backend`] rather than on an empty string:
-///
-/// * `backend` is the backend that produced this observation (`none` on the
-///   default build, `netfilter` only where the escape hatch was compiled in);
-/// * `available_backends` is a fact about **this build**, not a guess about the
-///   host: it always contains `none`, and `netfilter` only when the binary was
-///   built with it;
-/// * `table`/`chain`/`rule`/`nft_available` are **netfilter words**. A backend
-///   that owns no nftables object reports an empty `table`/`chain` and
-///   `nft_available = false` on purpose — the shape of the default `none`
-///   profile, not evidence that NAT is unsupported or that a rule is missing.
-///
-/// Both fields are required. A status without them is a decoding failure, so the
-/// page names an unknown shape instead of guessing a backend from empty strings.
+/// `backend` identifies this observation. `available_backends` reports compiled
+/// choices (`none`, `ebpf`), independent of host readiness. Both are required.
 ///
 /// `forwarding_owner` is a **third** fact beside the sysctl and `owned`, and it is
 /// the one the sysctl cannot answer: `net.ipv4.ip_forward` is one value for the
@@ -120,13 +107,9 @@ pub struct NatStatus {
     pub backend: String,
     pub available_backends: Vec<String>,
     pub state: String,
-    pub table: String,
-    pub chain: String,
-    pub rule: Option<String>,
     pub forwarding: Option<String>,
     pub reason: String,
     pub owned: bool,
-    pub nft_available: bool,
     #[serde(deserialize_with = "required_option")]
     pub forwarding_owner: Option<String>,
     /// The configured source-validation policy word: `rp_filter` or `off`.
@@ -194,9 +177,7 @@ pub struct LanPlanView {
     pub dns_listen: String,
     pub dns_upstreams: Vec<String>,
     pub masquerade: bool,
-    /// The configured address-rewriting backend (`none` default, `netfilter`
-    /// escape hatch). It says what was **asked for**; whether this build
-    /// contains it is `available_backends` on the NAT observation.
+    /// Requested backend, separate from the observed backend and compiled list.
     pub nat_backend: String,
     pub lease_path: String,
     /// Where this network namespace keeps the forwarding ownership record.
@@ -399,11 +380,11 @@ pub const ALREADY_RUNNING_START: &str =
     "已在运行中（网关以 already_started 拒绝第二次 start，且不会二次应用 NAT）";
 
 /// The reason a `需恢复` slice offers no retry. It is a design constraint from
-/// the v0.3.0 slice: a recovery slice may still own the nftables table, the
+/// the v0.3.0 slice: a recovery slice may still own the ownct state, the
 /// forwarding sysctl or the lease book, and pressing start again would ask the
 /// operator to believe the retry itself is the fix.
 pub const RECOVERY_START_REFUSED: &str =
-    "状态为需恢复：可能仍持有 NAT 表 / 转发开关 / 租约账本，重试不是修复路径，故不提供 start";
+    "状态为需恢复：可能仍持有 NAT 资源 / 转发开关 / 租约账本，重试不是修复路径，故不提供 start";
 
 /// `stop` stays available in `需恢复` because it releases what may still be
 /// owned, and its own result can honestly remain `需恢复`.
@@ -420,7 +401,7 @@ pub const UNREADABLE: &str =
     "后端返回的状态词不在本视图可读的词表内，按未知呈现；因此不提供生命周期操作";
 
 /// The explanation shown next to a `需恢复` slice.
-pub const RECOVERY_NOTE: &str = "需恢复表示某一步已失败且可能仍有资源被持有（NAT 表 / net.ipv4.ip_forward / 租约账本 / 端口绑定）。本视图不宣称这些资源已恢复，也不提供「重试即成功」的入口；请先读取 status 的具名 reason，必要时执行 stop 释放，再决定是否 start。";
+pub const RECOVERY_NOTE: &str = "需恢复表示某一步已失败且可能仍有资源被持有（NAT 资源 / net.ipv4.ip_forward / 租约账本 / 端口绑定）。本视图不宣称这些资源已恢复，也不提供「重试即成功」的入口；请先读取 status 的具名 reason，必要时执行 stop 释放，再决定是否 start。";
 
 /// Decides the lifecycle controls from the wire evidence only.
 ///
@@ -1508,7 +1489,7 @@ pub fn with_unknown_lock(policy: &LanPolicy, locked: bool) -> LanPolicy {
 /// A prefix matches only the kind itself or a kind followed by `:`/` `, so a
 /// longer name that merely starts with a known one (`nat_residual_locked`,
 /// `forwarding_baseline_clear=…`) never inherits the shorter note.
-const REASON_NOTES: [(&str, &str); 38] = [
+const REASON_NOTES: [(&str, &str); 41] = [
     // `lan_disabled` is `LanService`'s *initial* reason, so it means "this slice is
     // not running" and nothing more: a configured-but-stopped slice reports it too
     // (`lan_api::LAN_STOPPED_REASON_NOTE`). The note must not claim the slice is
@@ -1529,14 +1510,14 @@ const REASON_NOTES: [(&str, &str); 38] = [
     ("lan_stopping", "正在停止：先解绑，再撤销 NAT"),
     (
         "nat_drift",
-        "NAT 漂移：服务仍是运行中，但回读到的表或转发开关已不符，因此报需恢复",
+        "NAT 漂移：服务仍是运行中，但回读到的后端状态或转发开关已不符，因此报需恢复",
     ),
-    (
-        "nat_foreign_table",
-        "ip loimi 表存在但没有本方链：判定为他人所有，零改动",
-    ),
+    ("ownct_active", "ownct 已激活，实际改写仍需流量验证"),
+    ("ownct_present", "观测到 ownct 残留，请核对归属与转发状态"),
+    ("ownct_missing", "未观测到预期的 ownct 状态"),
+    ("ownct_readback", "ownct 回读失败，详见原始原因"),
     // The default profile (`NoneNatBackend`, `crates/loimi-core/src/lan/backend.rs`)
-    // has no nftables object, so its whole verdict is one `ip_forward` read plus
+    // has no address-rewriting resource, so its whole verdict is one `ip_forward` read plus
     // this instance's own `apply` claim. Those are *two* inputs and four words, and
     // each word is a different fact — a single note for all four would have to say
     // "forwarding is on/off and maybe ours", which is the conflation the words
@@ -1551,7 +1532,7 @@ const REASON_NOTES: [(&str, &str); 38] = [
     // fixed vocabulary this view may paraphrase.
     (
         "nat_forwarding_owned",
-        "默认档（none：只转发、不改写地址）的运行中形状：本实例确实 apply 过，且这次回读 net.ipv4.ip_forward 是 1。owned 仍为 false——ip_forward 是机器全局状态，读到 1 不证明是本进程写的，只有本实例的 apply 声明能说明「我接管了它」。这一支不证明有 masquerade 规则（本档不写任何表），也不证明本片不欠还原：是否还有转发基线待还，由状态词的 reason（nat_residual: forwarding_restore_pending）回答，不由这个 1 回答",
+        "转发档（none：只转发、不改写地址）的运行中形状：本实例确实 apply 过，且这次回读 net.ipv4.ip_forward 是 1。owned 仍为 false——ip_forward 是机器全局状态，读到 1 不证明是本进程写的，只有本实例的 apply 声明能说明「我接管了它」。这一支不证明有 masquerade 规则（本档不写任何表），也不证明本片不欠还原：是否还有转发基线待还，由状态词的 reason（nat_residual: forwarding_restore_pending）回答，不由这个 1 回答",
     ),
     (
         "nat_forwarding_drift",
@@ -1563,7 +1544,7 @@ const REASON_NOTES: [(&str, &str); 38] = [
     ),
     (
         "nat_forwarding_disabled",
-        "已停用且本实例无债：本实例没有 apply 过，回读的 net.ipv4.ip_forward 也不是 1。开关是关的，故没有需要回写的原值；这是默认档最常见的一支，是干净状态而不是故障。它也不证明本切片没欠别的账——若命名空间的转发记录仍指向本切片（lan.forwarding_state_path 有本片 owner 与未还的原值），本片仍会以 nat_residual: forwarding_restore_pending 报需恢复，那一条由状态词的 reason 说明",
+        "已停用且本实例无债：本实例没有 apply 过，回读的 net.ipv4.ip_forward 也不是 1。开关是关的，故没有需要回写的原值；这是转发档最常见的一支，是干净状态而不是故障。它也不证明本切片没欠别的账——若命名空间的转发记录仍指向本切片（lan.forwarding_state_path 有本片 owner 与未还的原值），本片仍会以 nat_residual: forwarding_restore_pending 报需恢复，那一条由状态词的 reason 说明",
     ),
     (
         "bind_failed_after_nat_rollback",
@@ -1585,48 +1566,17 @@ const REASON_NOTES: [(&str, &str); 38] = [
         "lan_status_unavailable",
         "状态不可观测：本视图显示未知，而不是沿用上一次的结论",
     ),
-    // `LanService::status` (and `stop_stopped`): a `Stopped` slice that still
-    // owes something reports `需恢复` with this reason, not `已停用`. The kind
-    // covers **two** observations, and they are not the same fact:
-    //
-    // * an unclean NAT read — an owned `ip loimi` table (commonly a predecessor
-    //   that died between `apply` and `remove`), a table without our chain, a
-    //   table whose `ip_forward` is not `1`, or a readback of either that failed,
-    //   so ownership cannot be settled. A table without our chain is *someone
-    //   else's* (`nat_foreign_table_present`), which is why the note may not call
-    //   every table in this branch ours;
-    // * a durable forward baseline this slice still owes a restore for
-    //   (`forwarding_restore_pending`) — the table may already be **gone** while
-    //   the namespace record still holds the pre-enable value, so the gateway has
-    //   not restored `ip_forward` from it or cleared the record. An unreadable
-    //   record, or one whose content is not `0`/`1`, is that same debt. The pending
-    //   answer is the record's, not the sysctl's: a clean sysctl beside a live
-    //   record means no restore was proven, not that none is owed;
-    // * a durable **reverse-path** record this slice still owes a restore for
-    //   (`source_validation_pending`) — `rp_filter` is a second namespace-global
-    //   resource with its own record, and it can be owed while `ip_forward` was
-    //   already put back (or the reverse). It stays its own word because folding it
-    //   into `forwarding_restore_pending` would name the wrong sysctl.
-    //
-    // A note that named only the owned table would tell the operator "our table is
-    // still there" about the one shape where a table read sees nothing, so all three
-    // sources are named here. More than one can hold at once; then the reason after
-    // the colon is whichever `status` quotes first — the table/readback observation,
-    // else forwarding, else the reverse-path record — so the colon is never
-    // ambiguous about which branch answered. The suffix `last=` keeps the reason
-    // stored before this observation (it may name a fact this read cannot see), so
-    // the note must not claim the suffix belongs to the observation, and no reason
-    // may replace another.
+    // Residual backend, forwarding and source-validation state may coexist.
     (
         "nat_residual",
-        "停止后仍有残留：服务已停，但这次观测不能证明本网关已把东西还清，故报需恢复而非已停用。冒号后的具名原因说明是哪一种来源，共三种，且三者是三笔不同的债：一是表读不干净——仍是本方的 ip loimi 表（nat_owned_table_present，多为此前进程 apply 后未撤销），或该次 NAT 观测本身就是需恢复（表无本方链时属他人所有，不能当自己的删；表在而 ip_forward 不是 1；表或转发开关读不出来）；二是只剩转发基线待还——forwarding_restore_pending：表可能已经不在，而命名空间化身的转发记录（lan.forwarding_state_path，默认按命名空间化身派生为 /run/loimi/forwarding-<inode>-<cookie>.toml，每命名空间化身一份）仍记着本切片的 owner 与启用转发前的原值，说明尚未还原并删除（读不出或不是 0/1 也算待还），判定依据是这条记录而非 ip_forward 当前读数，所以转发开关看着干净也不等于已还；三是反向路径记录待还——source_validation_pending：rp_filter 的每命名空间化身记录仍指向本切片，说明本网关写过的 strict 反向路径过滤还没还回去，此时补的是 rp_filter 而不是 ip_forward，把这一笔并进转发那笔会对操作员报错一个 sysctl，忽略它则会让已停用盖住一个本网关仍旧 strict 的命名空间。三者可能同时成立，此时冒号后按上列顺序引最靠前的那一路，其余由 last= 与前一次观测各自说明。last= 是先前存下的旧原因，可能描述本轮看不到的事实，原样显示且不声称属于本轮观测；需恢复只说明还欠一次释放或还原，不代表已恢复，也不代表重试能成功",
+        "停止后仍有残留：服务已停，但这次观测不能证明本网关已把东西还清，故报需恢复而非已停用。冒号后的具名原因说明是哪一种来源，共三种，且三者是三笔不同的债：一是 NAT 回读异常（如 ownct_present 或 ownct_readback），归属不明或属他人所有的资源不能当自己的删；二是转发基线待还——forwarding_restore_pending：ownct 可能已经释放，而命名空间化身的转发记录（lan.forwarding_state_path，默认按命名空间化身派生为 /run/loimi/forwarding-<inode>-<cookie>.toml，每命名空间化身一份）仍记着本切片的 owner 与启用转发前的原值，说明尚未还原并删除（读不出或不是 0/1 也算待还），判定依据是这条记录而非 ip_forward 当前读数，所以转发开关看着干净也不等于已还；三是反向路径记录待还——source_validation_pending：rp_filter 的每命名空间化身记录仍指向本切片，说明本网关写过的 strict 反向路径过滤还没还回去，此时补的是 rp_filter 而不是 ip_forward，把这一笔并进转发那笔会对操作员报错一个 sysctl，忽略它则会让已停用盖住一个本网关仍旧 strict 的命名空间。三者可能同时成立，此时冒号后按上列顺序引最靠前的那一路，其余由 last= 与前一次观测各自说明。last= 是先前存下的旧原因，可能描述本轮看不到的事实，原样显示且不声称属于本轮观测；需恢复只说明还欠一次释放或还原，不代表已恢复，也不代表重试能成功",
     ),
     // `LanService::stop_stopped`: residue exists and the cross-process lease lock
     // cannot be taken, so this process cannot prove the table is its own. No
-    // socket, no `nft` mutation and no sysctl write happens on that path.
+    // socket, no `ownct` mutation and no sysctl write happens on that path.
     (
         "nat_residual_locked",
-        "残留归属无法证明：本进程取不到该切片的租约锁，因此这张残留表不能当自己的删除，停止被拒绝且零改动（没有 nft 删除、没有 ip_forward 写入）；冒号后是网关给出的具名锁原因，持有方结束后再停止才是释放",
+        "残留归属无法证明：本进程取不到该切片的租约锁，因此残留资源不能当自己的删除，停止被拒绝且零改动（没有 ownct 删除、没有 ip_forward 写入）；冒号后是网关给出的具名锁原因，持有方结束后再停止才是释放",
     ),
     // The ownership record the forwarding module keeps: **one per network
     // namespace incarnation** (`lan.forwarding_state_path`, default
@@ -1636,7 +1586,7 @@ const REASON_NOTES: [(&str, &str); 38] = [
     // numbers are handed back when a namespace dies, so an inode-only default put
     // a dead incarnation's record exactly where the live one's default pointed
     // (the measured B8 adoption). These kinds are the record's own vocabulary, and
-    // they are not the table's: a slice can own no nftables object at all (`none`)
+    // they are not the table's: a slice can own no address-rewriting resource at all (`none`)
     // and still meet every one of them.
     //
     // `forwarding_foreign` is the collision the record exists to expose, so the
@@ -1948,27 +1898,12 @@ pub fn lease_state_label(state: &str) -> (&'static str, bool) {
 
 /// Which NAT capability the card is looking at.
 ///
-/// The observation's backend dimension is what makes the card readable at all.
-/// These shapes must not be collapsed into "NAT is/isn't there":
-///
-/// * [`NatBackend::NoneForwardOnly`] — the default build's `none` backend: it
-///   owns `net.ipv4.ip_forward` and **rewrites nothing**, so `table`/`chain` are
-///   empty by design. Reading those empty strings as "NAT is unsupported" would
-///   report a capability gap where a supported forward-only profile runs;
-/// * [`NatBackend::NoneMasqueradeRefused`] — `none` **with `masquerade = true`**:
-///   the plan asks for address rewriting no compiled backend can do, and the
-///   gateway refuses `start` by name (`nat_unavailable`). The card must name that
-///   as a configuration refusal, not as a broken slice;
-/// * [`NatBackend::Netfilter`] — the escape hatch: `table`/`chain`/`rule` and
-///   `nft_available` are meaningful words and are shown as readback evidence;
-/// * [`NatBackend::Foreign`] — a backend name this build does not know. It is
-///   named verbatim with no invented capability, exactly like a foreign state
-///   word.
+/// Observed backend and the forwarding-only configuration conflict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NatBackend {
     NoneForwardOnly,
     NoneMasqueradeRefused,
-    Netfilter,
+    Ebpf,
     Foreign,
 }
 
@@ -1984,7 +1919,7 @@ pub fn nat_backend(nat: &NatStatus, masquerade: Option<bool>) -> NatBackend {
             Some(true) => NatBackend::NoneMasqueradeRefused,
             _ => NatBackend::NoneForwardOnly,
         },
-        "netfilter" => NatBackend::Netfilter,
+        "ebpf" => NatBackend::Ebpf,
         _ => NatBackend::Foreign,
     }
 }
@@ -1995,19 +1930,14 @@ pub fn nat_backend(nat: &NatStatus, masquerade: Option<bool>) -> NatBackend {
 /// profile.
 pub const NAT_CARD_TITLE: &str = "NAT 与转发";
 
-/// Why a `none` slice has no nftables words: a forward-only profile, not a gap.
-pub const NAT_NONE_FORWARD_ONLY_NOTE: &str = "本档后端是 none：只转发、不改写地址。表名、链名与 masquerade 规则按设计为空——这是「转发而不改写」这一受支持配置的形状，不是「不支持 NAT」，也不是「规则丢了」。";
-
-/// Why a `none` slice with `masquerade = true` cannot start: the plan and the
-/// build disagree, and the gateway refuses `start` before it opens the book.
-pub const NAT_NONE_MASQUERADE_NOTE: &str = "本档后端是 none，而配置要求 masquerade：没有任何已编译后端能改写地址，因此 start 会在打开租约账本之前被具名拒绝（nat_unavailable），状态保持已停用。要启动请把 lan.masquerade 设为 false（转发而不改写），或改用带 nat-netfilter 的构建并把 lan.nat_backend 设为 netfilter。";
-
-/// The netfilter escape hatch: the nftables words below are readback evidence.
-pub const NAT_NETFILTER_NOTE: &str = "本档后端是 netfilter（逃生舱与测试对照，不是生产默认）：表名、链名、规则与 nft_available 都是回读证据；所有权由回读决定。";
+pub const NAT_NONE_FORWARD_ONLY_NOTE: &str =
+    "本档后端是 none：只转发、不改写地址。这是受支持的配置，不是「不支持 NAT」。";
+pub const NAT_NONE_MASQUERADE_NOTE: &str = "none 无法满足地址改写要求（nat_unavailable）。请将 lan.masquerade 设为 false，或选择 lan.nat_backend = ebpf。";
+pub const NAT_EBPF_NOTE: &str = "本档后端是 ebpf：由 ownct 在 tc 上处理地址改写。请结合状态、归属与原始原因判断运行情况，实际改写需流量验证。";
 
 /// A backend word this build does not know is named, and nothing is inferred.
 pub const NAT_FOREIGN_BACKEND_NOTE: &str =
-    "网关报告的 backend 是本视图不认识的词：原样显示，不推断它的能力，也不把空表读成任何结论。";
+    "网关报告的 backend 是本视图不认识的词：原样显示，不推断它的能力，也不把未知后端读成任何结论。";
 
 /// The note that explains a backend branch, or `None` for an unknown word (the
 /// view still names the raw value, and the branch carries no gloss).
@@ -2015,17 +1945,14 @@ pub fn nat_backend_note(backend: NatBackend) -> Option<&'static str> {
     match backend {
         NatBackend::NoneForwardOnly => Some(NAT_NONE_FORWARD_ONLY_NOTE),
         NatBackend::NoneMasqueradeRefused => Some(NAT_NONE_MASQUERADE_NOTE),
-        NatBackend::Netfilter => Some(NAT_NETFILTER_NOTE),
+        NatBackend::Ebpf => Some(NAT_EBPF_NOTE),
         NatBackend::Foreign => None,
     }
 }
 
 /// The build's compiled backends, comma separated in report order.
 ///
-/// This is a **build** fact the gateway reports: the default build is exactly
-/// `["none"]`, and `netfilter` appears only in a `nat-netfilter` build. An empty
-/// list is not "every backend" — it is a fact this observation cannot supply, so
-/// it is stated as unknown rather than rendered as an empty set.
+/// An empty list means the gateway reported no choices.
 pub fn available_backends_text(available: &[String]) -> String {
     if available.is_empty() {
         return "—（网关未报告可用后端）".to_string();
@@ -2035,10 +1962,7 @@ pub fn available_backends_text(available: &[String]) -> String {
 
 /// The plan's configured backend, as one labelled row value.
 ///
-/// The two backend facts stay apart: this is what `[lan].nat_backend` asks for,
-/// while `available_backends` says what this binary contains. A plan naming
-/// `netfilter` in a build without it is a build decision
-/// (`nat_backend_not_compiled`), not a host capability.
+/// Configuration does not establish runtime readiness.
 pub fn nat_backend_row(plan: &LanPlanView) -> String {
     if plan.nat_backend.is_empty() {
         return "—（未报告）".to_string();
@@ -2294,10 +2218,6 @@ pub fn plan_rows(plan: &LanPlanView) -> Vec<(&'static str, String)> {
                     .to_string()
             },
         ),
-        // The configured backend is a plan fact; whether this build *contains* it
-        // is `available_backends` on the NAT observation. Keeping them apart is
-        // what stops "configured netfilter" from reading as "netfilter is
-        // available", and it is why `masquerade` above may not claim a table.
         ("nat_backend（配置的后端）", nat_backend_row(plan)),
         ("lease_path（配置文件所有，只读）", plan.lease_path.clone()),
         // The *namespace's* record, not this slice's: one file describes one
@@ -2413,11 +2333,7 @@ pub use http::{config, leases, start, status, stop};
 mod tests {
     use super::*;
 
-    /// A running slice on the **netfilter escape hatch**, as
-    /// `GET /api/v1/lan/status` reports it. Built as JSON so the test also pins
-    /// the wire shape the gateway actually emits — `backend` and
-    /// `available_backends` included, because a status without them must fail to
-    /// decode rather than let the view guess a backend from empty strings.
+    /// Running eBPF slice in the gateway wire format.
     pub(crate) const RUNNING: &str = r#"{
         "schema_version": 1,
         "captured_at": "2026-12-10T08:00:00Z",
@@ -2430,7 +2346,7 @@ mod tests {
             "pool_end": "10.14.0.120", "pool_capacity": 21,
             "lease_seconds": 600, "offer_seconds": 60,
             "dns_listen": "10.14.0.1:53", "dns_upstreams": ["192.0.2.53:53"],
-            "masquerade": true, "nat_backend": "netfilter",
+            "masquerade": true, "nat_backend": "ebpf",
             "lease_path": "/var/lib/loimi/leases.toml",
             "forwarding_state_path": "/run/loimi/forwarding-4026531833-14330.toml",
             "source_validation": "rp_filter",
@@ -2438,11 +2354,10 @@ mod tests {
             "wan_interfaces": ["wan0"]
         },
         "nat": {
-            "backend": "netfilter", "available_backends": ["none", "netfilter"],
-            "state": "运行中", "table": "loimi", "chain": "lan_postrouting",
-            "rule": "ip saddr 10.14.0.0/24 oifname != \"eth1\" masquerade",
-            "forwarding": "1", "reason": "nat_owned_table_present",
-            "owned": true, "nft_available": true,
+            "backend": "ebpf", "available_backends": ["none", "ebpf"],
+            "state": "运行中",
+            "forwarding": "1", "reason": "ownct_active",
+            "owned": true,
             "forwarding_owner": "0123456789abcdef",
             "source_validation": "rp_filter",
             "source_validation_interfaces": ["wan0"],
@@ -2459,10 +2374,7 @@ mod tests {
         "restored": 1
     }"#;
 
-    /// The **default build's** profile: `nat_backend = "none"` and
-    /// `masquerade = false`, i.e. "forward without rewriting". The nftables words
-    /// are empty and `nft_available` is false **by design**; this fixture is the
-    /// one that would catch a view reading an empty table as "NAT unsupported".
+    /// Forward-only slice in the same build.
     pub(crate) const NONE_FORWARD_ONLY: &str = r#"{
         "schema_version": 1,
         "captured_at": "2026-12-10T08:00:00Z",
@@ -2483,10 +2395,10 @@ mod tests {
             "wan_interfaces": ["wan0"]
         },
         "nat": {
-            "backend": "none", "available_backends": ["none"],
-            "state": "运行中", "table": "", "chain": "", "rule": null,
+            "backend": "none", "available_backends": ["none", "ebpf"],
+            "state": "运行中",
             "forwarding": "1", "reason": "nat_forwarding_owned",
-            "owned": false, "nft_available": false,
+            "owned": false,
             "forwarding_owner": "0123456789abcdef",
             "source_validation": "off",
             "source_validation_interfaces": [],
@@ -2504,7 +2416,7 @@ mod tests {
     }"#;
 
     /// The default build **with `masquerade = true`**: the plan asks for
-    /// rewriting no compiled backend can do, so the slice is `已停用` and
+    /// rewriting the selected backend cannot do, so the slice is `已停用` and
     /// `start` is refused before the book opens. Distinct from the profile above
     /// because only this one is a configuration refusal, and from a broken slice
     /// because nothing is damaged.
@@ -2528,11 +2440,11 @@ mod tests {
             "wan_interfaces": ["wan0"]
         },
         "nat": {
-            "backend": "none", "available_backends": ["none"],
+            "backend": "none", "available_backends": ["none", "ebpf"],
             "state": "已停用",
-            "table": "", "chain": "", "rule": null, "forwarding": "0",
+            "forwarding": "0",
             "reason": "nat_unavailable: backend=\"none\" cannot masquerade; set lan.masquerade = false or install a NAT backend",
-            "owned": false, "nft_available": false,
+            "owned": false,
             "forwarding_owner": null,
             "source_validation": "rp_filter",
             "source_validation_interfaces": [],
@@ -2568,18 +2480,18 @@ mod tests {
         assert_eq!(plan.pool_capacity, 21);
         assert_eq!(plan.dns_upstreams, vec!["192.0.2.53:53".to_string()]);
         assert!(plan.masquerade);
-        assert_eq!(plan.nat_backend, "netfilter");
+        assert_eq!(plan.nat_backend, "ebpf");
         let nat = status
             .nat
             .clone()
             .expect("a configured slice carries NAT evidence");
         assert_eq!(nat.state, "运行中");
-        assert_eq!(nat.backend, "netfilter");
+        assert_eq!(nat.backend, "ebpf");
         assert_eq!(
             nat.available_backends,
-            vec!["none".to_string(), "netfilter".to_string()]
+            vec!["none".to_string(), "ebpf".to_string()]
         );
-        assert_eq!(nat.table, "loimi");
+        assert_eq!(nat.reason, "ownct_active");
         assert!(nat.owned);
         assert_eq!(nat.forwarding.as_deref(), Some("1"));
         assert_eq!(status.dhcp.acks, 2);
@@ -2592,12 +2504,9 @@ mod tests {
 
     #[test]
     fn the_backend_dimension_is_required_so_a_reader_never_guesses_from_empty_strings() {
-        // The new fields are not `#[serde(default)]`: a status without them must
-        // fail to decode, or the card would have to infer a backend from an empty
-        // `table` — the exact reading this dimension exists to forbid.
         for missing in [
-            r#""backend": "netfilter", "#,
-            r#", "available_backends": ["none", "netfilter"]"#,
+            r#""backend": "ebpf", "#,
+            r#", "available_backends": ["none", "ebpf"]"#,
         ] {
             let text = RUNNING.replace(missing, "");
             assert_ne!(text, RUNNING, "the fixture carries {missing}");
@@ -2607,7 +2516,7 @@ mod tests {
             );
         }
         // Same rule for the plan's own backend field.
-        let no_plan_backend = RUNNING.replace(r#""nat_backend": "netfilter","#, "");
+        let no_plan_backend = RUNNING.replace(r#""nat_backend": "ebpf","#, "");
         assert_ne!(no_plan_backend, RUNNING);
         assert!(serde_json::from_str::<LanStatus>(&no_plan_backend).is_err());
     }
@@ -2913,17 +2822,11 @@ mod tests {
     #[test]
     fn the_default_profile_forwards_without_rewriting_and_is_not_read_as_no_nat() {
         // The default build's supported profile: `none` + `masquerade = false`.
-        // Its nftables words are empty **by design**, so the branch decision must
-        // come from `backend`, and the empty table/chain must not become a claim.
         let status = decode(NONE_FORWARD_ONLY);
         let plan = status.plan.clone().expect("a plan");
         let nat = status.nat.clone().expect("a NAT observation");
         assert_eq!(nat.backend, "none");
-        assert_eq!(nat.available_backends, vec!["none".to_string()]);
-        assert_eq!(nat.table, "");
-        assert_eq!(nat.chain, "");
-        assert_eq!(nat.rule, None);
-        assert!(!nat.nft_available);
+        assert_eq!(nat.available_backends, ["none", "ebpf"]);
         // The state word is still the gateway's own, read verbatim.
         assert_eq!(lan_word(&nat.state), ("运行中", false));
         assert_eq!(
@@ -2935,14 +2838,13 @@ mod tests {
         let note = nat_backend_note(NatBackend::NoneForwardOnly).expect("a note");
         assert!(note.contains("只转发"), "{note}");
         assert!(note.contains("不是「不支持 NAT」"), "{note}");
-        assert!(note.contains("规则丢了"), "{note}");
         // An absent plan may not turn a forward-only slice into a refusal.
         assert_eq!(nat_backend(&nat, None), NatBackend::NoneForwardOnly);
     }
 
     #[test]
     fn a_default_build_asked_to_masquerade_is_a_named_refusal_not_a_broken_slice() {
-        // `masquerade = true` on `none`: no compiled backend can rewrite, so the
+        // `masquerade = true` on `none`: the selected backend cannot rewrite, so the
         // gateway refuses `start` before opening the book and the state stays
         // 已停用. That is a configuration verdict, and the branch must say so.
         let status = decode(NONE_MASQUERADE_REFUSED);
@@ -2969,15 +2871,15 @@ mod tests {
     #[test]
     fn a_backend_word_this_build_does_not_know_earns_no_invented_capability() {
         let mut nat = decode(RUNNING).nat.expect("a NAT observation");
-        nat.backend = "ebpf".into();
+        nat.backend = "future".into();
         assert_eq!(nat_backend(&nat, Some(true)), NatBackend::Foreign);
         assert_eq!(nat_backend_note(NatBackend::Foreign), None);
         // The raw word is still shown, so the operator can search for it.
-        assert_eq!(nat.backend, "ebpf");
+        assert_eq!(nat.backend, "future");
         assert!(NAT_FOREIGN_BACKEND_NOTE.contains("不推断"));
-        // `netfilter` and `none` are the only words this view branches on.
-        nat.backend = "netfilter".into();
-        assert_eq!(nat_backend(&nat, Some(true)), NatBackend::Netfilter);
+        // `ebpf` and `none` are the only words this view branches on.
+        nat.backend = "ebpf".into();
+        assert_eq!(nat_backend(&nat, Some(true)), NatBackend::Ebpf);
     }
 
     #[test]
@@ -2986,19 +2888,18 @@ mod tests {
         let nat = status.nat.clone().expect("a NAT observation");
         assert_eq!(
             available_backends_text(&nat.available_backends),
-            "none，netfilter"
+            "none，ebpf"
         );
-        // A default build's list is exactly one word; it is not "every backend".
         let forward_only = decode(NONE_FORWARD_ONLY).nat.expect("a NAT observation");
         assert_eq!(
             available_backends_text(&forward_only.available_backends),
-            "none"
+            "none，ebpf"
         );
         // An empty list is unknown, never an empty set rendered as falsy.
         assert!(available_backends_text(&[]).contains("未报告"));
         // The configured value is the plan's, and an absent one is named.
         let plan = status.plan.expect("a plan");
-        assert_eq!(nat_backend_row(&plan), "netfilter");
+        assert_eq!(nat_backend_row(&plan), "ebpf");
         let mut bare = plan;
         bare.nat_backend = String::new();
         assert!(nat_backend_row(&bare).contains("未报告"));
@@ -3053,7 +2954,7 @@ mod tests {
                         "pool_end":"10.14.0.120","pool_capacity":21,
                         "lease_seconds":600,"offer_seconds":60,
                         "dns_listen":"10.14.0.1:53","dns_upstreams":["192.0.2.53:53"],
-                        "masquerade":true,"nat_backend":"netfilter",
+                        "masquerade":true,"nat_backend":"ebpf",
                         "lease_path":"/var/lib/loimi/leases.toml",
                         "forwarding_state_path":"/run/loimi/forwarding-4026531833-14330.toml",
                         "source_validation":"rp_filter",
@@ -3182,12 +3083,12 @@ mod tests {
     fn known_reason_kinds_are_explained_and_unknown_ones_are_not() {
         assert!(reason_note("lan_running").unwrap().contains("运行"));
         assert!(
-            reason_note("nat_drift: nat_table_absent")
+            reason_note("nat_drift: ownct_missing")
                 .unwrap()
                 .contains("漂移")
         );
         assert!(
-            reason_note("bind_failed_and_nat_cleanup_failed: bind failed; nft failed")
+            reason_note("bind_failed_and_nat_cleanup_failed: bind failed; ownct failed")
                 .unwrap()
                 .contains("NAT")
         );
@@ -3205,20 +3106,16 @@ mod tests {
         // release and `nat_residual_locked` is residue it cannot prove is its own.
         // The pre-state record lives in the namespace file, so its faults are the
         // `forwarding_*` kinds pinned by the next two tests.
-        let residual = reason_note("nat_residual: nat_owned_table_present; last=lan_stopping")
-            .expect("explained");
+        let residual =
+            reason_note("nat_residual: ownct_present; last=lan_stopping").expect("explained");
         assert!(residual.contains("残留"), "{residual}");
         assert!(residual.contains("需恢复"), "{residual}");
         assert!(
             residual.contains("last="),
             "the note must account for the stored suffix it does not vouch for: {residual}"
         );
-        // `nat_residual` has two sources, and a note that named only the table
-        // would describe the one shape where the table read sees nothing as "our
-        // table is still there". Both observations are named, and the reason
-        // after the colon is what tells them apart.
         for source in [
-            "nat_owned_table_present",
+            "ownct_present",
             "forwarding_restore_pending",
             ".forwarding",
             "ip_forward",
@@ -3230,7 +3127,7 @@ mod tests {
             );
         }
         assert!(
-            residual.contains("表可能已经不在"),
+            residual.contains("ownct 可能已经释放"),
             "the baseline source is exactly the case with no table left: {residual}"
         );
         // Three debts can be owed at once — the table read, the forwarding record
@@ -3250,9 +3147,6 @@ mod tests {
             residual.contains("报错一个 sysctl"),
             "folding the two records into one word would name the wrong sysctl: {residual}"
         );
-        // The first source is not "an owned table" only: a table without our chain
-        // also lands here, and it belongs to someone else. Calling every table in
-        // this branch ours would invite the operator to delete a live gateway's.
         assert!(
             residual.contains("他人所有") && residual.contains("不能当自己的删"),
             "a foreign table is in this branch too and is not ours to delete: {residual}"
@@ -3273,7 +3167,7 @@ mod tests {
         assert!(locked.contains("租约锁"), "{locked}");
         assert!(locked.contains("零改动"), "{locked}");
         assert!(
-            locked.contains("nft"),
+            locked.contains("ownct"),
             "the note must say which mutations did not happen: {locked}"
         );
         assert_ne!(
@@ -3294,7 +3188,7 @@ mod tests {
     fn the_namespace_record_kinds_are_explained_and_kept_apart() {
         // Six kinds, six notes. They are the record's own vocabulary
         // (`crates/loimi-core/src/lan/forwarding.rs`), not the table's, and a slice
-        // that owns no nftables object at all still meets every one of them.
+        // that owns no address-rewriting resource at all still meets every one of them.
         let kinds = [
             "forwarding_foreign",
             "forwarding_legacy_baseline",
@@ -3470,9 +3364,7 @@ mod tests {
         // `last=` is the *stored* reason: a previous observation's fact, so a kind
         // named only after it is not this read's to gloss.
         assert_eq!(
-            nested_reason_note(
-                "nat_residual: nat_owned_table_present; last=nat_drift: nat_table_absent"
-            ),
+            nested_reason_note("nat_residual: ownct_present; last=nat_drift: ownct_missing"),
             None,
             "the stored reason is not part of this observation"
         );
@@ -3683,7 +3575,7 @@ mod tests {
             .expect("the masquerade row");
         assert_eq!(masquerade_label, "masquerade（是否要求地址改写）");
         assert!(find(masquerade_label).contains("由 nat_backend 决定"));
-        assert_eq!(find("nat_backend（配置的后端）"), "netfilter");
+        assert_eq!(find("nat_backend（配置的后端）"), "ebpf");
         assert!(find("lease_path（配置文件所有，只读）").contains("leases.toml"));
         // The forwarding record is the *namespace's*, and its row says so: one
         // `ip_forward` per namespace means one record, not one per lease file.

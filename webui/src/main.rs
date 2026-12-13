@@ -3,6 +3,12 @@ mod api;
 mod lan;
 #[cfg(all(target_arch = "wasm32", not(test)))]
 mod lan_ui;
+#[cfg(all(target_arch = "wasm32", not(test)))]
+mod maintenance_ui;
+#[cfg(any(target_arch = "wasm32", test))]
+mod wan_form;
+#[cfg(all(target_arch = "wasm32", not(test)))]
+mod wan_ui;
 mod write;
 #[cfg(all(target_arch = "wasm32", not(test)))]
 mod write_ui;

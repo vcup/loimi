@@ -843,6 +843,7 @@ fn page_title(route: &str) -> &'static str {
     match route {
         "/network/interfaces" => "接口与链路 / Interfaces",
         "/dns/resolve" => "查询 / DNS resolve",
+        "/wan" => "WAN / 外网接入",
         "/lan" => "LAN / 网关上网切片",
         route if route.starts_with("/operations/") => "operation 详情 / Operation detail",
         _ => "总览 / Overview",
@@ -865,6 +866,7 @@ fn Authenticated(app: AppContext) -> impl IntoView {
             "/overview" | "/" => view! { <Overview app reload=reload.clone()/> }.into_view(),
             "/network/interfaces" => view! { <NetworkView app reload=reload.clone()/> }.into_view(),
             "/dns/resolve" => view! { <DnsView/> }.into_view(),
+            "/wan" => view! { <crate::wan_ui::WanView app/> <crate::maintenance_ui::Maintenance/> }.into_view(),
             "/lan" => view! { <crate::lan_ui::LanView app reload=reload.clone()/> }.into_view(),
             route if route.starts_with("/operations/") => OperationView(app, route.trim_start_matches("/operations/").to_owned()).into_view(),
             _ => view! { <NotFound/> }.into_view(),
@@ -884,6 +886,7 @@ fn SideNav(app: AppContext) -> impl IntoView {
             <span class="nav-group">"解析"</span>
             <a href="/dns/resolve" aria-current=move || (route() == "/dns/resolve").then_some("page") on:click=move |e| { e.prevent_default(); navigate(app, "/dns/resolve"); }>"查询"</a>
             <span class="nav-group">"网关"</span>
+            <a href="/wan" aria-current=move || (route() == "/wan").then_some("page") on:click=move |e| { e.prevent_default(); navigate(app, "/wan"); }>"WAN"</a>
             <a href="/lan" aria-current=move || (route() == "/lan").then_some("page") on:click=move |e| { e.prevent_default(); navigate(app, "/lan"); }>"LAN"</a>
         </nav>
     }

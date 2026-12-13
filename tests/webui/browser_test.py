@@ -154,12 +154,7 @@ LAN_REVISION = "loimi-0.3.0"
 
 
 # The two profiles this build can serve, as `available_backends` reports them.
-# `none` is the default and is in every build; `netfilter` exists only where
-# `--features nat-netfilter` compiled it. The fixture serves both so the page's
-# branch on the gateway's `backend` word is exercised on each — a fixture with one
-# profile cannot tell a branch apart from a constant.
-DEFAULT_BACKENDS = ["none"]
-ESCAPE_BACKENDS = ["none", "netfilter"]
+AVAILABLE_BACKENDS = ["none", "ebpf"]
 
 
 # The namespace incarnation's forwarding record: one file per namespace
@@ -213,7 +208,7 @@ FORWARDING_STATE_NO_NAMESPACE = "forwarding_state_no_namespace"
 SOURCE_VALIDATION_STATE_NO_NAMESPACE = "source_validation_state_no_namespace"
 
 
-def lan_plan(masquerade=True, nat_backend="netfilter",
+def lan_plan(masquerade=True, nat_backend="ebpf",
              source_validation=SOURCE_VALIDATION_RP_FILTER, wan_interfaces=None,
              source_validation_resolved=None):
     """The plan projection: configuration facts, never observations.
@@ -253,24 +248,18 @@ def lan_plan(masquerade=True, nat_backend="netfilter",
 
 def lan_status(state="运行中", reason="lan_running", nat_state="运行中",
                nat_owned=True, plan=True, free=19, bound=2, restored=1,
-               quarantined=2, silent=3, nat_backend="netfilter",
+               quarantined=2, silent=3, nat_backend="ebpf",
                available_backends=None, masquerade=True, nat_reason=None,
                forwarding="1", forwarding_owner="auto",
                source_validation=SOURCE_VALIDATION_RP_FILTER, source_validation_strict=True,
                source_validation_interfaces=None, source_validation_reason="auto",
                source_validation_resolved=None, wan_interfaces=None):
     """`GET /api/v1/lan/status` as `lan_api::LanSurface` projects it.
-
-    The nftables words are **derived from the backend**, exactly as the gateway
-    derives them: a backend that owns no nftables object reports an empty
-    `table`/`chain`, no `rule` and `nft_available = false`. Serving a netfilter
-    table on a `none` status would let a page pass by printing constants.
     """
-    netfilter = nat_backend == "netfilter"
     if available_backends is None:
-        available_backends = ESCAPE_BACKENDS if netfilter else DEFAULT_BACKENDS
+        available_backends = AVAILABLE_BACKENDS
     if nat_reason is None:
-        nat_reason = "nat_owned_table_present" if netfilter else "nat_forwarding_owned"
+        nat_reason = "ownct_active: nat_forwarding_owned" if nat_backend == "ebpf" else "nat_forwarding_owned"
     # `forwarding_owner` is the record's owner, not this instance's claim, so it is
     # its own parameter: a page that printed `owned` here, or that rendered `null`
     # as an empty cell, must fail the owner checks. The default follows the reason,
@@ -323,12 +312,8 @@ def lan_status(state="运行中", reason="lan_running", nat_state="运行中",
         "nat": None if not plan else {
             "backend": nat_backend, "available_backends": list(available_backends),
             "state": nat_state,
-            "table": "loimi" if netfilter else "",
-            "chain": "lan_postrouting" if netfilter else "",
-            "rule": ('ip saddr 10.14.0.0/24 oifname != "eth1" masquerade comment "loimi-lan"'
-                     if netfilter else None),
             "forwarding": forwarding, "reason": nat_reason,
-            "owned": nat_owned, "nft_available": netfilter,
+            "owned": nat_owned,
             "forwarding_owner": forwarding_owner,
             "source_validation": source_validation,
             "source_validation_interfaces": list(source_validation_interfaces),
@@ -350,7 +335,7 @@ def lan_status(state="运行中", reason="lan_running", nat_state="运行中",
     }
 
 
-def lan_config(enabled=True, plan=True, masquerade=True, nat_backend="netfilter",
+def lan_config(enabled=True, plan=True, masquerade=True, nat_backend="ebpf",
                source_validation=SOURCE_VALIDATION_RP_FILTER, wan_interfaces=None,
                source_validation_resolved=None):
     return {"schema_version": 1, "captured_at": LAN_CAPTURED, "source_revision": LAN_REVISION,
@@ -695,13 +680,10 @@ class Api:
     lan_enabled = True
     lan_nat_state = "运行中"
     lan_nat_owned = True
-    # The backend dimension of the NAT observation. The default fixture serves the
-    # escape hatch (netfilter), because that is where the nftables words are
-    # meaningful; `lan_profile("none")` switches to the default build's profile.
-    lan_nat_backend = "netfilter"
-    lan_available_backends = list(ESCAPE_BACKENDS)
+    lan_nat_backend = "ebpf"
+    lan_available_backends = list(AVAILABLE_BACKENDS)
     lan_masquerade = True
-    lan_nat_reason = "nat_owned_table_present"
+    lan_nat_reason = "ownct_active: nat_forwarding_owned"
     lan_forwarding = "1"
     # `forwarding_owner` is the owner the namespace's record names, served as its
     # own value: a page that printed `owned` here, or that rendered `None` as an
@@ -758,10 +740,10 @@ class Api:
         cls.lan_enabled = True
         cls.lan_nat_state = "运行中"
         cls.lan_nat_owned = True
-        cls.lan_nat_backend = "netfilter"
-        cls.lan_available_backends = list(ESCAPE_BACKENDS)
+        cls.lan_nat_backend = "ebpf"
+        cls.lan_available_backends = list(AVAILABLE_BACKENDS)
         cls.lan_masquerade = True
-        cls.lan_nat_reason = "nat_owned_table_present"
+        cls.lan_nat_reason = "ownct_active: nat_forwarding_owned"
         cls.lan_forwarding = "1"
         cls.lan_forwarding_owner = FORWARDING_OWNER
         cls.lan_source_validation = SOURCE_VALIDATION_RP_FILTER
@@ -787,27 +769,14 @@ class Api:
 
     @classmethod
     def use_backend_profile(cls, backend: str, masquerade: bool | None = None):
-        """Serve one of the two build profiles, the way the gateway would.
-
-        `none` is the default build: it forwards and rewrites nothing, so the
-        nftables words are empty and `nft_available` is false. `netfilter` is the
-        escape hatch and owns the `ip loimi` table. The profile decides
-        `available_backends` too, because that list is a *build* fact.
-        """
+        """Select a plan without changing compiled capabilities."""
         cls.lan_nat_backend = backend
-        cls.lan_available_backends = list(DEFAULT_BACKENDS if backend == "none"
-                                          else ESCAPE_BACKENDS)
+        cls.lan_available_backends = list(AVAILABLE_BACKENDS)
         if backend == "none":
-            # The default profile is "forward without rewriting": masquerade off
-            # is what lets such a slice start at all.
             cls.lan_masquerade = False if masquerade is None else masquerade
             cls.lan_nat_reason = "nat_forwarding_owned"
             cls.lan_forwarding = "1"
-            # `auto` with a named ingress resolves to the check, so the netfilter
-            # profile keeps one: that is what makes the two profiles differ on the
-            # strict bit rather than on a formatting accident.
-            cls.lan_source_validation_resolved = SOURCE_VALIDATION_RP_FILTER
-            # The default profile keeps the record too: `ip_forward` is a
+            # The forwarding profile keeps the record too: `ip_forward` is a
             # forwarding property, not a rewriting one, so the owner is served on
             # this profile as well — and `owned` stays false, so a page that
             # merged the two fields cannot pass.
@@ -826,7 +795,7 @@ class Api:
             cls.lan_nat_owned = False
         else:
             cls.lan_masquerade = True if masquerade is None else masquerade
-            cls.lan_nat_reason = "nat_owned_table_present"
+            cls.lan_nat_reason = "ownct_active: nat_forwarding_owned"
             cls.lan_forwarding = "1"
             cls.lan_forwarding_owner = FORWARDING_OWNER
             cls.lan_source_validation = SOURCE_VALIDATION_RP_FILTER
@@ -2383,26 +2352,18 @@ def main():
         check("the plan lists the pool, the LAN DNS listener and its own upstreams",
               "10.14.0.0/24" in driver.page_source and "10.14.0.1:53" in driver.page_source
               and "192.0.2.53:53" in driver.page_source)
-        check("NAT ownership is readback evidence with table, chain and rule",
-              "lan_postrouting" in driver.page_source
-              and "10.14.0.0/24 oifname" in driver.page_source
-              and "net.ipv4.ip_forward" in driver.page_source)
-        # ---- the backend dimension: two capabilities, two facts ----
-        # The card is titled for forwarding *and* rewriting: on the default
-        # `none` profile there is no nftables object at all, and a title that said
-        # only "NAT" would make a supported profile read as a missing feature.
+        check("the eBPF card shows rewrite ownership and forwarding",
+              lan_row("owned（本网关持有）") == "true"
+              and lan_row("net.ipv4.ip_forward") == "1"
+              and "ownct_active" in driver.page_source)
         check("the NAT card is titled for forwarding as well as rewriting",
               driver.find_element(By.ID, "lan-nat-title").text.strip() == "NAT 与转发")
         check("the NAT card names the backend that produced this observation",
-              lan_nat_backend() == "netfilter")
+              lan_nat_backend() == "ebpf")
         check("the NAT card names every backend this build contains",
-              lan_nat_available_backends() == "none，netfilter")
-        check("the netfilter branch keeps the nftables words as readback evidence",
-              lan_row("table") == "loimi" and lan_row("chain") == "lan_postrouting"
-              and lan_row("nft_available（可执行 nft）") == "true"
-              and not driver.find_elements(By.ID, "lan-nat-nft-not-applicable"))
-        check("the netfilter branch says it is the escape hatch and not the default",
-              "逃生舱" in driver.find_element(By.ID, "lan-nat-backend-note").text)
+              lan_nat_available_backends() == "none，ebpf")
+        check("the eBPF card explains ownct on tc",
+              "ownct 在 tc" in driver.find_element(By.ID, "lan-nat-backend-note").text)
         # ---- the forwarding record: the third fact beside the sysctl and `owned` ----
         # `net.ipv4.ip_forward` is one value for the whole namespace, so a `1`
         # cannot say whose it is. The record does, and the card shows its owner —
@@ -2476,7 +2437,7 @@ def main():
         # from the build's `available_backends`: a plan may name a backend this
         # binary lacks, and that is a build decision (`nat_backend_not_compiled`).
         check("the plan projection names the configured backend as configuration",
-              lan_row("nat_backend（配置的后端）") == "netfilter")
+              lan_row("nat_backend（配置的后端）") == "ebpf")
         check("the masquerade row states that the rewriting is the backend's decision",
               "由 nat_backend 决定" in lan_row("masquerade（是否要求地址改写）"))
         check("DHCP counters keep every wire name, including zeros",
@@ -2556,35 +2517,23 @@ def main():
         check_accessible_names("LAN view (running)")
         shot("lan-running.png")
 
-        # ---- the default build's profile: `none` + masquerade = false ----
-        # "Forward without rewriting" is a supported configuration, not a degraded
-        # one. Its nftables words are empty and `nft_available` is false *by
-        # design*, so this is the render where a page that read an empty `table` as
-        # "NAT is unsupported" (or as "the rule went missing") would fail.
+        # Forwarding without rewriting is a supported configuration.
         Api.use_backend_profile("none")
         Api.lan_state, Api.lan_reason = "运行中", "lan_running"
         Api.lan_nat_state = "运行中"
         driver.get(base + "/lan")
         wait.until(EC.presence_of_element_located((By.ID, "lan-lifecycle-title")))
-        check("the default build serves exactly one compiled backend",
-              lan_nat_backend() == "none" and lan_nat_available_backends() == "none")
-        check("a none slice never prints the netfilter words as its own evidence",
-              lan_row("table") is None and lan_row("chain") is None
-              and lan_row("nft_available（可执行 nft）") is None
-              and "lan_postrouting" not in driver.page_source)
-        check("a none slice states that its empty nftables words are design, not a gap",
-              "none 档不拥有 nftables 对象" in
-              driver.find_element(By.ID, "lan-nat-nft-not-applicable").text)
-        check("a none slice is not read as 'NAT unsupported' or as a lost rule",
-              "不是「不支持 NAT」" in driver.find_element(By.ID, "lan-nat-backend-note").text
-              and "规则丢了" in driver.find_element(By.ID, "lan-nat-backend-note").text
-              and "不支持" not in driver.find_element(By.ID, "lan-nat").text)
+        check("the forwarding plan still advertises both compiled backends",
+              lan_nat_backend() == "none" and lan_nat_available_backends() == "none，ebpf")
+        check("a none slice explains forwarding without rewriting",
+              "转发" in driver.find_element(By.ID, "lan-nat-backend-note").text
+              and "改写" in driver.find_element(By.ID, "lan-nat-backend-note").text)
         check("a none slice still shows the forwarding switch it does own",
               lan_row("net.ipv4.ip_forward") == "1"
               and lan_row("owned（本网关持有）") == "false")
         # The record belongs to the *forwarding* half, not the rewriting half, so a
         # `none` slice has an owner even though `owned` is false. A card that
-        # printed the record only on the netfilter branch would hide the owner on
+        # printed the record only on the ebpf branch would hide the owner on
         # the profile where ownership is the only question left.
         check("a none slice still shows the record's owner beside owned=false",
               lan_forwarding_owner() == FORWARDING_OWNER
@@ -2953,7 +2902,7 @@ def main():
         # `last=` is the *stored* reason: a kind named only there belongs to the
         # previous observation, and glossing it would describe a fact this read
         # cannot see. The paragraph must not appear for it.
-        Api.lan_reason = "nat_residual: nat_owned_table_present; last=nat_drift: nat_table_absent"
+        Api.lan_reason = "nat_residual: ownct_present; last=nat_drift: ownct_missing"
         driver.get(base + "/lan")
         wait.until(EC.presence_of_element_located((By.ID, "lan-lifecycle-title")))
         check("a kind named only after last= is not glossed as this observation",
@@ -3087,43 +3036,33 @@ def main():
         Api.lan_state, Api.lan_reason = "已停用", "nat_unavailable"
         Api.lan_nat_state = "已停用"
         Api.lan_nat_reason = ("nat_unavailable: backend=\"none\" cannot masquerade; "
-                              "set lan.masquerade = false or install a NAT backend")
+                              'set lan.masquerade = false or set lan.nat_backend = "ebpf"')
         driver.get(base + "/lan")
         wait.until(EC.presence_of_element_located((By.ID, "lan-lifecycle-title")))
         check("a none slice with masquerade names the configuration refusal by kind",
               lan_nat_backend() == "none"
               and "nat_unavailable" in driver.find_element(By.ID, "lan-nat-backend-note").text
               and "lan.masquerade" in driver.find_element(By.ID, "lan-nat-backend-note").text)
-        check("a none+masquerade card still claims no nftables ownership",
-              lan_row("table") is None
-              and lan_row("owned（本网关持有）") == "false"
+        check("a none+masquerade card still claims no rewrite ownership",
+              lan_row("owned（本网关持有）") == "false"
               and lan_nat_word() == "已停用")
 
-        # Back to the escape hatch: its nftables words are readback evidence, and
-        # the card is the counterpart shot to the none profile above.
-        Api.use_backend_profile("netfilter")
+        Api.use_backend_profile("ebpf")
         Api.lan_state, Api.lan_reason = "运行中", "lan_running"
         Api.lan_nat_state, Api.lan_nat_owned = "运行中", True
         driver.get(base + "/lan")
         wait.until(EC.presence_of_element_located((By.ID, "lan-lifecycle-title")))
-        check("the netfilter profile's card is the one that carries nftables readback",
-              lan_nat_backend() == "netfilter"
-              and lan_nat_available_backends() == "none，netfilter"
-              and lan_row("table") == "loimi"
-              and lan_row("nft_available（可执行 nft）") == "true"
-              and "逃生舱" in driver.find_element(By.ID, "lan-nat-backend-note").text)
-        # `nat_owned_table_present` has no gloss in this view's table, and the
-        # netfilter branch is exactly where a bare kind would be met in the wild.
-        # The card says so rather than leaving the row to be read as an explanation
-        # it never gave — the fallback is exercised here with a real wire reason,
-        # not only with the invented `…_frobnicate` above.
-        check("the netfilter card names its unglossed reason as unglossed",
-              "本视图没有该原因类别的说明" in
-              driver.find_element(By.ID, "lan-nat-reason-unknown").text
-              and not driver.find_elements(By.ID, "lan-nat-reason-note"))
+        check("the eBPF profile carries ownct readback",
+              lan_nat_backend() == "ebpf"
+              and lan_nat_available_backends() == "none，ebpf"
+              and lan_row("owned（本网关持有）") == "true"
+              and "ownct_active" in driver.find_element(By.ID, "lan-nat").text)
+        check("the eBPF card distinguishes activation from verified traffic",
+              "实际改写仍需流量验证" in lan_nat_reason_note()
+              and not driver.find_elements(By.ID, "lan-nat-reason-unknown"))
         driver.execute_script(
             "document.getElementById('lan-nat').scrollIntoView({block: 'center'});")
-        shot("lan-netfilter-readback.png")
+        shot("lan-ebpf-readback.png")
         driver.execute_script("window.scrollTo(0, 0);")
 
         # The one write the view has: stop. Its response *is* the next observation.
@@ -3656,7 +3595,7 @@ def main():
               driver.find_element(By.ID, "lan-stop").is_enabled()
               and "结果仍可能是需恢复" in lan_control_text("lan-stop", "reason"))
         check("the recovery note names what may still be held and claims no recovery",
-              "NAT 表" in driver.find_element(By.ID, "lan-recovery-note").text
+              "NAT 资源" in driver.find_element(By.ID, "lan-recovery-note").text
               and "ip_forward" in driver.find_element(By.ID, "lan-recovery-note").text
               and "不宣称这些资源已恢复" in driver.find_element(By.ID, "lan-recovery-note").text)
         check("the recovery screen's only accent-solid control is stop, so no retry looks primary",

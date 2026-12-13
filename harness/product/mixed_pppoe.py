@@ -79,7 +79,7 @@ sock.bind(("edge", 0))
 while True:
     frame, addr = sock.recvfrom(2048)
     if addr[2] != socket.PACKET_OUTGOING:
-        for response in reply(frame, 1, set()):
+        for response in reply(frame, 1, set(), ipv6=False, observed_ipv6=set()):
             sock.send(response)
 """
     (root / "ac.py").write_text(program)

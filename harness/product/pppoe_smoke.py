@@ -115,16 +115,25 @@ while bpf.bpf_map_get_next_id(mid, ct.byref(mid)) == 0:
     name = info.raw[24:40].rstrip(b"\0")
     if name in (b"forward", b"reverse"):
         assert struct.unpack_from("=II", info.raw, 8) == (16, 2 if name == b"forward" else 24)
-        maps[name] = fd
+        maps.setdefault(name, []).append(fd)
+
+def unique_binding(name, key, size):
+    # IPv6 policy installation may transiently expose another object with
+    # empty IPv4 maps. Require exactly one hit for this live client flow.
+    hits = []
+    for fd in maps[name]:
+        value = ct.create_string_buffer(size)
+        if bpf.bpf_map_lookup_elem(fd, key, value) == 0:
+            hits.append(value)
+    assert len(hits) == 1, (name, len(maps[name]), len(hits))
+    return hits[0]
 
 client, port = local
 key = inet_aton(client) + inet_aton("198.51.100.9") + struct.pack("!HH", port, 9000) + struct.pack("=I", 17)
-translated = ct.create_string_buffer(2)
-assert bpf.bpf_map_lookup_elem(maps[b"forward"], key, translated) == 0
+translated = unique_binding(b"forward", key, 2)
 wan = f"192.0.2.{int(sys.argv[1]) + 1}"
 wire = inet_aton(wan) + key[4:8] + translated.raw + key[10:]
-binding = ct.create_string_buffer(24)
-assert bpf.bpf_map_lookup_elem(maps[b"reverse"], wire, binding) == 0
+binding = unique_binding(b"reverse", wire, 24)
 assert binding.raw[:16] == key
 print("OWNCT_UDP_OK", wan, int.from_bytes(translated.raw, "big"))
 PY

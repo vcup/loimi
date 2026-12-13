@@ -887,6 +887,7 @@ impl Ipv6Service {
                 let mut selected = None;
                 let mut since = Instant::now();
                 let mut next_ra = since;
+                let mut initial_repeats = 0u8;
                 let mut next_tx = since;
                 let mut started = since;
                 let mut kind = 0;
@@ -914,7 +915,16 @@ impl Ipv6Service {
                             } else {
                                 advertise(pd.aged(age));
                             }
-                            next_ra = now + Duration::from_secs(15)
+                            // A client still bringing its link up may miss the first
+                            // multicast. Send three initial RAs at four-second spacing
+                            // before resuming the steady cadence (RFC 4861 §6.2.4).
+                            let interval = if initial_repeats > 0 {
+                                initial_repeats -= 1;
+                                4
+                            } else {
+                                15
+                            };
+                            next_ra = now + Duration::from_secs(interval);
                         }
                     }
                     if selected.is_some() && started.elapsed().as_secs() >= 60 {
@@ -1026,6 +1036,11 @@ impl Ipv6Service {
                     selected = None;
                     kind = 0;
                     since = received;
+                    if o.pd.map(|v| v.prefix)
+                        != leased.as_ref().and_then(|old| old.pd.map(|v| v.prefix))
+                    {
+                        initial_repeats = 2;
+                    }
                     next_ra = since;
                     *state.current.lock().unwrap() = o.pd.map(|pd| (pd, since));
                     leased = (o.pd.is_some() || o.na.is_some()).then_some(o);

@@ -33,7 +33,7 @@ use crate::{
     lan::{
         backend::{NatAvailability, NatBackend, NatStatus},
         dhcp::{DhcpCounters, DhcpService},
-        dns_forward::{DnsCounters, DnsForwarder, DnsHandler, DnsTransport},
+        dns_service::{DnsCounters, DnsHandler, DnsService, DnsTransport},
         leases::{LeaseBook, LeasePersistence, LeaseSummary, RestoreReport, TomlLeaseStore},
         lock::LeaseLock,
         plan::{LanPlan, LanPlanView},
@@ -116,15 +116,15 @@ pub struct LanStatus {
 }
 
 // Snapshot before doing any network I/O, including zone transfers.
-struct LiveDns(Mutex<(Arc<DnsForwarder>, LanPlanView)>);
+struct LiveDns(Mutex<(Arc<DnsService>, LanPlanView)>);
 
 impl LiveDns {
-    fn replace(&self, next: Arc<DnsForwarder>, plan: LanPlanView) -> Result<(), Error> {
+    fn replace(&self, next: Arc<DnsService>, plan: LanPlanView) -> Result<(), Error> {
         *self.0.lock().map_err(lock_error)? = (next, plan);
         Ok(())
     }
 
-    fn snapshot(&self) -> Arc<DnsForwarder> {
+    fn snapshot(&self) -> Arc<DnsService> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
     }
 }
@@ -227,9 +227,9 @@ impl LanService {
         config: &Config,
         plan: &LanPlan,
         source: LeaseBook,
-    ) -> Result<Arc<DnsForwarder>, Error> {
+    ) -> Result<Arc<DnsService>, Error> {
         let clock = self.dependencies.clock.clone();
-        DnsForwarder::new(config, plan)?
+        DnsService::new(config, plan)?
             .with_leases(
                 config.dns.lease_domain.as_deref(),
                 plan.pool().network(),
@@ -1008,7 +1008,7 @@ lease_path = "/run/loimi/leases.toml"
     let build = |config: &Config| {
         let plan = LanPlan::from_config(config).unwrap().unwrap();
         (
-            Arc::new(DnsForwarder::new(config, &plan).unwrap()),
+            Arc::new(DnsService::new(config, &plan).unwrap()),
             plan.view(),
         )
     };

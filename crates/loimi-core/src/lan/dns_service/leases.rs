@@ -9,7 +9,7 @@ pub(super) struct Registration {
     reverse: Zone,
     snapshot: Arc<Snapshot>,
 }
-impl super::super::DnsForwarder {
+impl super::super::DnsService {
     pub(crate) fn with_leases(
         mut self,
         domain: Option<&str>,

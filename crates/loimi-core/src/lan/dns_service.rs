@@ -167,7 +167,7 @@ pub struct DnsCounters {
     pub timeout: u64,
 }
 
-pub struct DnsForwarder {
+pub struct DnsService {
     validator: Option<validator::Validator>,
     routes: routes::Routes,
     zones: zone::Zones,
@@ -212,7 +212,7 @@ impl AtomicCounters {
     }
 }
 
-impl DnsForwarder {
+impl DnsService {
     /// Builds the forwarder from the plan's listen/upstream/timeout fields. The
     /// `config` argument is accepted so the caller cannot accidentally forward
     /// to the management resolver's upstreams when `[lan].dns_upstreams` differ.
@@ -601,7 +601,7 @@ impl DnsForwarder {
     }
 }
 
-impl DnsHandler for DnsForwarder {
+impl DnsHandler for DnsService {
     fn handle_query_from(
         &self,
         peer: std::net::IpAddr,
@@ -1344,7 +1344,7 @@ lease_path = "/run/loimi/leases.toml"
         let mut config = fixture();
         config.dns.learned_devices.push((addr, "missing/if".into()));
         let plan = LanPlan::from_config(&config).unwrap().unwrap();
-        let mut server = DnsForwarder::new(&config, &plan).unwrap();
+        let mut server = DnsService::new(&config, &plan).unwrap();
         server.upstreams = vec![addr];
         server.timeout = Duration::from_millis(40);
         server.forward(DnsTransport::Udp, &QUERY).unwrap();
@@ -1374,8 +1374,8 @@ lease_path = "/run/loimi/leases.toml"
         let plan = LanPlan::from_config(&config).unwrap().unwrap();
         let mut missing = config.clone();
         missing.dns.dnssec_trust_anchor = Some("/dev/null/missing.key".into());
-        assert!(DnsForwarder::new(&missing, &plan).is_err());
-        let server = DnsForwarder::new(&config, &plan).unwrap();
+        assert!(DnsService::new(&missing, &plan).is_err());
+        let server = DnsService::new(&config, &plan).unwrap();
         for transport in [DnsTransport::Udp, DnsTransport::Tcp] {
             let mut query =
                 b"\x01\x02\x01\0\0\x01\0\0\0\0\0\0\x04host\x04home\x04arpa\0\0\x01\0\x01".to_vec();
@@ -1407,7 +1407,7 @@ lease_path = "/run/loimi/leases.toml"
     fn cd_bypasses_cache_and_clears_upstream_ad() {
         let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
         udp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let forwarder = DnsForwarder {
+        let forwarder = DnsService {
             validator: None,
             routes: Default::default(),
             zones: zone::Zones::new(&[]).unwrap(),
@@ -1446,7 +1446,7 @@ lease_path = "/run/loimi/leases.toml"
     fn upstream_ad_is_cleared_on_udp_and_cached_tcp_replies() {
         let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
         let address = udp.local_addr().unwrap();
-        let forwarder = DnsForwarder {
+        let forwarder = DnsService {
             validator: None,
             routes: Default::default(),
             zones: zone::Zones::new(&[]).unwrap(),
@@ -1482,7 +1482,7 @@ lease_path = "/run/loimi/leases.toml"
             let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
             let address = udp.local_addr().unwrap();
             let tcp = std::net::TcpListener::bind(address).unwrap();
-            let forwarder = DnsForwarder {
+            let forwarder = DnsService {
                 validator: None,
                 routes: Default::default(),
                 zones: zone::Zones::new(&[]).unwrap(),
@@ -1539,7 +1539,7 @@ lease_path = "/run/loimi/leases.toml"
                 primary.local_addr().unwrap(),
                 secondary.local_addr().unwrap(),
             ];
-            let forwarder = DnsForwarder {
+            let forwarder = DnsService {
                 validator: None,
                 learned_devices: Default::default(),
                 routes: Default::default(),

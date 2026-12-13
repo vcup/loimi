@@ -2178,14 +2178,14 @@ fn dns_response(query: &[u8], xid: u16, address: [u8; 4], flags: u8) -> Vec<u8> 
 }
 
 /// Runs one scripted upstream exchange on ephemeral loopback sockets.
-fn forwarder_for(upstream: SocketAddr) -> (loimi_core::lan::DnsForwarder, String) {
+fn forwarder_for(upstream: SocketAddr) -> (loimi_core::lan::DnsService, String) {
     let text = section().replace(
         "lease_path =",
         &format!("dns_upstreams = [\"{upstream}\"]\nlease_path ="),
     );
     let config = config(&text);
     let plan = LanPlan::from_config(&config).unwrap().unwrap();
-    let forwarder = loimi_core::lan::DnsForwarder::new(&config, &plan).unwrap();
+    let forwarder = loimi_core::lan::DnsService::new(&config, &plan).unwrap();
     (forwarder, plan.lan_cidr())
 }
 
@@ -2239,7 +2239,7 @@ fn the_listen_address_is_not_any_of_several_upstreams() {
     );
     let config = config(&text);
     let plan = LanPlan::from_config(&config).unwrap().unwrap();
-    let forwarder = loimi_core::lan::DnsForwarder::new(&config, &plan).unwrap();
+    let forwarder = loimi_core::lan::DnsService::new(&config, &plan).unwrap();
     assert_eq!(forwarder.listen(), plan.dns_listen());
     for upstream in plan.dns_upstreams() {
         assert_ne!(forwarder.listen(), *upstream);

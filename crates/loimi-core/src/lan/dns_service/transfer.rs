@@ -1,4 +1,4 @@
-use super::super::{DnsForwarder, OPT_RECORD_LEN, tcp_message, validate_query};
+use super::super::{DnsService, OPT_RECORD_LEN, tcp_message, validate_query};
 use super::Zones;
 use std::{
     io::{self, Write},
@@ -6,7 +6,7 @@ use std::{
 };
 
 impl Zones {
-    pub(in crate::lan::dns_forward) fn transfer(
+    pub(in crate::lan::dns_service) fn transfer(
         &self,
         peer: IpAddr,
         query: &[u8],
@@ -34,7 +34,7 @@ impl Zones {
         else {
             return Ok(false);
         };
-        let mut header = DnsForwarder::local_reply(query, 0, Some(&question), "AXFR");
+        let mut header = DnsService::local_reply(query, 0, Some(&question), "AXFR");
         header[2] |= 4;
         header[3] &= !0x80;
         let opt = header.split_off(header.len() - usize::from(header[11]) * OPT_RECORD_LEN);

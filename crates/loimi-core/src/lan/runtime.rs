@@ -8,7 +8,7 @@ use crate::{
     Error,
     lan::{
         dhcp::DhcpHandler,
-        dns_forward::{DnsHandler, DnsTransport, tcp_message},
+        dns_service::{DnsHandler, DnsTransport, tcp_message},
         plan::DHCP_SERVER_PORT,
     },
 };

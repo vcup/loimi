@@ -5,7 +5,7 @@
 //! * [`plan`] – pure configuration contract; no side effect.
 //! * [`leases`] – durable lease book with fail-closed persistence.
 //! * [`dhcp`] – BOOTP/DHCPv4 packet responder over the lease book.
-//! * [`dns_forward`] – UDP/TCP authority, cache and validated forwarding.
+//! * [`dns_service`] – UDP/TCP authority, cache and validated forwarding.
 //! * [`backend`] – ownct NAT or forwarding only.
 //! * [`netns`] – the network namespace a record belongs to
 //!   (`/proc/self/ns/net` inode + boot id). Every record below is keyed by it, so
@@ -22,7 +22,7 @@
 
 pub mod backend;
 pub mod dhcp;
-pub mod dns_forward;
+pub mod dns_service;
 pub mod forwarding;
 pub mod identity;
 pub mod leases;
@@ -39,8 +39,8 @@ pub use backend::{
     backend_for, compiled_backend_names, compiled_backends,
 };
 pub use dhcp::{DhcpCounters, DhcpHandler, DhcpOutcome, DhcpService};
-pub use dns_forward::{
-    DnsCounters, DnsForwarder, DnsHandler, DnsOutcome, DnsTransport, RCODE_FORMERR, RCODE_NOTIMP,
+pub use dns_service::{
+    DnsCounters, DnsHandler, DnsOutcome, DnsService, DnsTransport, RCODE_FORMERR, RCODE_NOTIMP,
     RCODE_SERVFAIL,
 };
 pub use forwarding::{

@@ -238,9 +238,9 @@ mod tests {
     }
     #[test]
     fn timeout_then_hit_counts_only_one_upstream_attempt() {
-        use super::super::{DnsForwarder, DnsTransport, zone};
+        use super::super::{DnsService, DnsTransport, zone};
         let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let server = DnsForwarder {
+        let server = DnsService {
             learned_devices: Default::default(),
             validator: None,
             routes: Default::default(),

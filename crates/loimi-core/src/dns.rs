@@ -1,7 +1,7 @@
 use crate::{
     Error,
     config::Config,
-    lan::dns_forward::{routes::Routes, zone::Zones},
+    lan::dns_service::{routes::Routes, zone::Zones},
     observation::{SOURCE_REVISION, captured_at},
 };
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ pub struct DnsResponse {
 }
 
 pub struct DnsResolver {
-    validator: Option<crate::lan::dns_forward::Validator>,
+    validator: Option<crate::lan::dns_service::Validator>,
     routes: Routes,
     zones: Zones,
     upstreams: Vec<SocketAddr>,
@@ -46,7 +46,7 @@ impl DnsResolver {
             .validate()
             .map_err(|_| Error::new("config_validation", "configuration is invalid"))?;
         Ok(Self {
-            validator: crate::lan::dns_forward::load_validator(config)?,
+            validator: crate::lan::dns_service::load_validator(config)?,
             routes: Routes::new(config),
             zones: Zones::with_unavailable_leases(config)?,
             upstreams: config.dns.upstreams.clone(),
@@ -89,7 +89,7 @@ impl DnsResolver {
             let validator = self.validator.clone();
             let result = tokio::task::spawn_blocking(move || {
                 if let Some(validator) = validator {
-                    let packet = crate::lan::dns_forward::DnsForwarder::validated_query(
+                    let packet = crate::lan::dns_service::DnsService::validated_query(
                         &validator, upstream, &query, timeout,
                     )?;
                     return decode_response(&packet, query_id, record_number, &query_name)

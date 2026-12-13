@@ -345,7 +345,7 @@ impl Zones {
             .map(|s| s.to_ascii_lowercase())
             .collect();
         let mut current = &owner;
-        let reply = |code| super::DnsForwarder::local_reply(query, code, Some(&question), "zone");
+        let reply = |code| super::DnsService::local_reply(query, code, Some(&question), "zone");
         let mut zone = match self.lookup(&owner, peer) {
             Ok(zone) => zone?,
             Err(()) => return Some(reply(5)),

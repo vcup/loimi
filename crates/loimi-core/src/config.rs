@@ -366,7 +366,7 @@ impl Config {
                 "dns.cache_entries must not exceed 65536",
             ));
         }
-        crate::lan::dns_forward::zone::Zones::new(&self.dns.zones)?;
+        crate::lan::dns_service::zone::Zones::new(&self.dns.zones)?;
         if let Some(domain) = &self.dns.lease_domain {
             // Reserve a 63-byte host label and separator.
             validate_domain(domain, 189)?;

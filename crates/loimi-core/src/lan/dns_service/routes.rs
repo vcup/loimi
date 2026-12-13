@@ -59,7 +59,7 @@ impl Routes {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DnsForwarder, DnsTransport, LanPlan};
+    use super::super::{DnsService, DnsTransport, LanPlan};
     use super::*;
     use std::net::UdpSocket;
 
@@ -105,7 +105,7 @@ dns_upstreams = ["{default}"]
         ))
         .unwrap();
         let plan = LanPlan::from_config(&config).unwrap().unwrap();
-        let lan = DnsForwarder::new(&config, &plan).unwrap();
+        let lan = DnsService::new(&config, &plan).unwrap();
         let query = b"\x01\x02\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x04host\x04DEPT\x07example\x04test\x00\x00\x01\x00\x01";
         assert_eq!(
             lan.forward(DnsTransport::Udp, query).unwrap().outcome,

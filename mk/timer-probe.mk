@@ -18,19 +18,19 @@ timer-probe-help:
 timer-probe-build: probe-toolchain
 	@RUSTC_BOOTSTRAP=1 RUSTFLAGS='$(TIMER_PROBE_RUSTFLAGS)' \
 		__CARGO_TESTS_ONLY_SRC_ROOT="$(TIMER_PROBE_RUST_SRC_ROOT)" \
-		$(PROBE_CARGO) build $(PROBE_CARGO_FLAGS) --offline --locked --release --target bpfel-unknown-none -p loimi-timer-probe-ebpf -Z build-std=core
-	@$(PROBE_CARGO) build $(PROBE_CARGO_FLAGS) --offline --locked -p loimi-timer-probe
-	@$(PROBE_CARGO) build $(PROBE_CARGO_FLAGS) --offline --locked --release -p loimi-timer-probe -p loimi-timer-probe-init
-	@RUSTFLAGS='-C target-feature=+crt-static' $(PROBE_CARGO) build $(PROBE_CARGO_FLAGS) --offline --locked --release -p loimi-timer-probe-init
+		$(PROBE_CARGO) build $(PROBE_LOCKED_FLAGS) --release --target bpfel-unknown-none -p loimi-timer-probe-ebpf -Z build-std=core
+	@$(PROBE_CARGO) build $(PROBE_LOCKED_FLAGS) -p loimi-timer-probe
+	@$(PROBE_CARGO) build $(PROBE_LOCKED_FLAGS) --release -p loimi-timer-probe -p loimi-timer-probe-init
+	@RUSTFLAGS='-C target-feature=+crt-static' $(PROBE_CARGO) build $(PROBE_LOCKED_FLAGS) --release -p loimi-timer-probe-init
 timer-probe-inspect: timer-probe-build
 	@$(TIMER_PROBE_BINARY) inspect --object $(TIMER_PROBE_BPF_OBJECT)
 timer-probe-clippy: probe-toolchain
-	@$(PROBE_CARGO) clippy $(PROBE_CARGO_FLAGS) --offline --workspace --exclude loimi-timer-probe-ebpf --exclude loimi-map-probe-ebpf --exclude loimi-probe-ebpf --all-targets --locked -- -D warnings
+	@$(PROBE_CARGO) clippy $(PROBE_LOCKED_FLAGS) --workspace --exclude loimi-timer-probe-ebpf --exclude loimi-map-probe-ebpf --exclude loimi-probe-ebpf --all-targets -- -D warnings
 	@RUSTC_BOOTSTRAP=1 RUSTFLAGS='$(TIMER_PROBE_RUSTFLAGS)' \
 		__CARGO_TESTS_ONLY_SRC_ROOT="$(TIMER_PROBE_RUST_SRC_ROOT)" \
-		$(PROBE_CARGO) clippy $(PROBE_CARGO_FLAGS) --offline -p loimi-timer-probe-ebpf -Z build-std=core --target bpfel-unknown-none --locked -- -D warnings
+		$(PROBE_CARGO) clippy $(PROBE_LOCKED_FLAGS) -p loimi-timer-probe-ebpf -Z build-std=core --target bpfel-unknown-none -- -D warnings
 timer-probe-test: timer-probe-build
-	@$(PROBE_CARGO) test $(PROBE_CARGO_FLAGS) --offline --workspace --locked
+	@$(PROBE_CARGO) test $(PROBE_LOCKED_FLAGS) --workspace
 	@TIMER_PROBE_REQUIRE_BUILD=1 $(PYTHON) tests/timer_probe_cli_test.py -v
 timer-probe-vm: timer-probe-build
 	@TIMER_PROBE_VM_INITRAMFS="$(TIMER_PROBE_VM_INITRAMFS)" bash harness/timer-probe/vm.sh

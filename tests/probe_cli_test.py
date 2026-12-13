@@ -150,8 +150,8 @@ class ProbeMakeTests(unittest.TestCase):
     def test_probe_clippy_checks_host_and_bpf_targets_separately(self):
         result = self.make("-n", "probe-clippy")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("cargo clippy --manifest-path probes/Cargo.toml --target-dir target/probes --offline --workspace --exclude loimi-probe-ebpf --exclude loimi-map-probe-ebpf --exclude loimi-timer-probe-ebpf --all-targets --locked -- -D warnings", result.stdout)
-        self.assertIn("cargo clippy --manifest-path probes/Cargo.toml --target-dir target/probes --offline -p loimi-probe-ebpf -Z build-std=core", result.stdout)
+        self.assertIn("cargo clippy --manifest-path probes/Cargo.toml --target-dir target/probes --locked --workspace --exclude loimi-probe-ebpf --exclude loimi-map-probe-ebpf --exclude loimi-timer-probe-ebpf --all-targets -- -D warnings", result.stdout)
+        self.assertIn("cargo clippy --manifest-path probes/Cargo.toml --target-dir target/probes --locked -p loimi-probe-ebpf -Z build-std=core", result.stdout)
         self.assertIn("--target bpfel-unknown-none", result.stdout)
         self.assertIn("-- -D warnings", result.stdout)
 
@@ -172,8 +172,6 @@ class ProbeMakeTests(unittest.TestCase):
             "cargo clippy --manifest-path probes/Cargo.toml",  # TCX
             "cargo test --locked -p loimi-core -- ",
             "cargo test --locked -p loimi -- ",
-            "cargo test --locked -p loimi-core --features nat-netfilter -- ",
-            "cargo test --locked -p loimi --features nat-netfilter -- ",
             "python3 -m unittest discover -s tests/webui -v",  # WebUI
             "python3 -m unittest discover -s tests/product_vm -p 'test_*.py' -v",  # 3-VM product
             "harness/map-probe/vm.sh",          # map

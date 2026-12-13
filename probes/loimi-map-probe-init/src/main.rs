@@ -124,7 +124,7 @@ fn run_probe(arguments: &[&str]) -> (i32, String) {
 fn finish(negative_control: i32, positive_run: i32, inspect: i32, detail: &str) -> ! {
     println!("LOIMI_MAP_PROBE_DETAIL={detail}");
     println!("LOIMI_STAGE_STATIC_EXIT={negative_control}");
-    println!("LOIMI_STAGE_FORMAL_EXIT={positive_run}");
+    println!("LOIMI_STAGE_INTEGRATION_EXIT={positive_run}");
     println!("LOIMI_STAGE_BUILD_EXIT={inspect}");
     let mask = i32::from(negative_control != 0)
         | (i32::from(positive_run != 0) << 1)

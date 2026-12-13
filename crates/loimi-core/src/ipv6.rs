@@ -448,14 +448,20 @@ fn upstream_gateway(routes: &[serde_json::Value], dev: &str) -> Option<Ipv6Addr>
 
 // An ISP prefix must never follow a different ISP’s default. Preserve kernel RA routes.
 #[derive(Default, Debug)]
-struct SourceRoute(Option<(Ipv6Addr, Ipv6Addr)>);
+struct SourceRoute {
+    installed: Option<(Ipv6Addr, Ipv6Addr)>,
+    missing_since: Option<Instant>,
+}
 impl SourceRoute {
     fn sync(&mut self, dev: &str, prefix: Option<Ipv6Addr>) -> io::Result<()> {
-        if prefix.is_none() && self.0.is_none() {
+        if prefix.is_none() && self.installed.is_none() {
             return Ok(());
         }
         let routes = defaults()?;
         let next = prefix.zip(upstream_gateway(&routes, dev));
+        if next.is_some() || prefix.is_none() {
+            self.missing_since = None;
+        }
         let change = |op: &str, (p, g): (Ipv6Addr, Ipv6Addr)| -> io::Result<()> {
             let out = Command::new("ip")
                 .args([
@@ -483,7 +489,7 @@ impl SourceRoute {
                 ))
             }
         };
-        if let Some((p, g)) = self.0 {
+        if let Some((p, g)) = self.installed {
             if routes.iter().any(|r| {
                 r["dev"] == dev
                     && r["gateway"] == g.to_string()
@@ -491,16 +497,25 @@ impl SourceRoute {
                     && r["metric"] == 4242
                     && r["protocol"] == "196"
             }) {
-                if self.0 == next {
+                if self.installed == next {
                     return Ok(());
+                }
+                // A renewal can race an RA refresh. Only bridge a bounded gap
+                // with the exact source route still present on this uplink.
+                // DHCP renewals must not restart the gateway grace period.
+                if prefix == Some(p) && next.is_none() {
+                    let since = self.missing_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() < Duration::from_secs(10) {
+                        return Ok(());
+                    }
                 }
                 change("del", (p, g))?;
             }
-            self.0 = None;
+            self.installed = None;
         }
         if let Some(path) = next {
             change("add", path)?;
-            self.0 = Some(path);
+            self.installed = Some(path);
         } else if prefix.is_some() {
             return Err(io::Error::other("missing upstream IPv6 gateway"));
         }
@@ -918,7 +933,9 @@ impl Ipv6Service {
                             // A client still bringing its link up may miss the first
                             // multicast. Send three initial RAs at four-second spacing
                             // before resuming the steady cadence (RFC 4861 §6.2.4).
-                            let interval = if initial_repeats > 0 {
+                            let interval = if route.missing_since.is_some() {
+                                1
+                            } else if initial_repeats > 0 {
                                 initial_repeats -= 1;
                                 4
                             } else {

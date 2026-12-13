@@ -129,10 +129,42 @@ def udp(phase, bindings):
 
 first = wait_for("initial", [("100", 0), ("200", 1)], ["300"])
 udp("initial", [(0, first["100"]), (1, first["200"])])
+# Force a missing WAN1 gateway snapshot through its next valid renewal.
+Path("/gap1").touch()
 Path("/renumber").touch()
+deadline = time.monotonic() + 10
+while not Path("/renewed1").exists():
+    assert time.monotonic() < deadline
+    udp("gateway-gap", [(1, first["200"])])
+    time.sleep(0.4)
+for _ in range(4):
+    assert not any(r.get("dev") == "wan1" and r.get("protocol") == "9"
+                   for r in ip("route", "show", "default"))
+    udp("gateway-gap", [(1, first["200"])])
+    time.sleep(0.4)
+Path("/gap1").unlink()
 renumber = wait_for("renumber", [("300", 0), ("200", 1)], ["100"], (1, first["200"]))
 assert first["200"] == renumber["200"]
 udp("renumber", [(0, renumber["300"]), (1, renumber["200"])])
+# A persistent loss must still retire the route despite repeated valid renewals.
+Path("/renewed1").unlink()
+Path("/gap1").touch()
+deadline = time.monotonic() + 21
+while True:
+    udp("persistent-gap-survivor", [(0, renumber["300"])])
+    routes, wan, lan, client, defaults = observe()
+    assert time.monotonic() < deadline, routes
+    if (Path("/renewed1").exists() and
+        not any(r.get("from") == str(network("200")) for r in routes) and
+        not any(belongs(a, "200") for a in lan) and
+        not any(belongs(a, "200") and a.get("preferred_life_time") for a in client)):
+        assert defaults and any(a["local"] == "2001:db8:2::123" for a in wan[1])
+        print("PD_GATEWAY_EXPIRED", routes)
+        break
+    time.sleep(0.5)
+Path("/gap1").unlink()
+restored = wait_for("restore", [("300", 0), ("200", 1)], ["100"], (0, renumber["300"]))
+udp("restore", [(0, restored["300"]), (1, restored["200"])])
 # Withdraw the other ISP, then verify the renumbered line survives independently.
 Path("/withdraw1").touch()
 withdrawn = wait_for("withdraw-isp1", [("300", 0)], ["100", "200"], (0, renumber["300"]))
@@ -179,6 +211,16 @@ def isp_script(index):
         script = script.replace("2001:db8:100::", "2001:db8:200::")
         script = script.replace('"/renumber"', '"/never-renumber1"')
         script = script.replace('"/withdraw"', '"/withdraw1"')
+        # Withdraw only the default router, not SLAAC, PD or IA_NA.
+        script = script.replace("ra.sendto(advert,",
+                                'ra.sendto(no_router if os.path.exists("/gap1") and os.path.exists("/renewed1") else advert,')
+        script = script.replace("next_ra = 0",
+                                'no_router = advert[:6] + bytes(2) + advert[8:]\nnext_ra = 0')
+        script = script.replace("dhcp.sendto(response, peer)",
+                                'if kind == 5 and os.path.exists("/gap1"):\n'
+                                '            ra.sendto(no_router, ("ff02::1", 0, 0, index))\n'
+                                '            open("/renewed1", "w").close()\n'
+                                '        dhcp.sendto(response, peer)')
     script = script.replace('print("DHCPv6", kind, peer, list(opts))',
                             f'print("DHCPv6 isp{index}", kind, peer, list(opts))')
     return script.replace("dhcp.sendto(response, peer)",

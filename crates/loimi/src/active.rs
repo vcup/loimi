@@ -1,3 +1,4 @@
+use super::uplinks::live_policy::Snapshot;
 use super::{ApiError, LanSurface, NetworkService, StatusCode, management_router};
 use crate::wan_api::LinkState;
 use loimi_core::{Config, Error, active::Active, config::WanMode};
@@ -70,6 +71,7 @@ enum LinkCheck {
 enum Update {
     Health(Vec<Availability>),
     Dns(Box<Config>),
+    Policy(Snapshot),
 }
 
 async fn monitor(
@@ -234,6 +236,7 @@ fn supervise(
     ready: oneshot::Sender<Vec<Availability>>,
     updates: mpsc::Receiver<Update>,
     published: Published,
+    mut policy: Snapshot,
 ) -> Result<(), Error> {
     if config.uplinks.is_empty() {
         lan.start()?;
@@ -265,12 +268,19 @@ fn supervise(
         // down the LAN, current resolver, or unrelated NAT mappings.
         let mut pending_dns: Option<Box<Config>> = None;
         loop {
-            let mask: Vec<_> = enabled.iter().map(|state| state.enabled()).collect();
+            let mask: Vec<_> = enabled
+                .iter()
+                .zip(&published.slots)
+                .map(|(state, &slot)| state.enabled() && policy.get(slot).reason().is_none())
+                .collect();
             active.reconcile_enabled(&mask)?;
             {
                 let mut flags = published.flags.write().unwrap();
                 for (&slot, state) in published.slots.iter().zip(&enabled) {
-                    flags[slot] = state.inactive_state();
+                    flags[slot] = policy
+                        .get(slot)
+                        .reason()
+                        .map_or_else(|| state.inactive_state(), inactive);
                 }
                 // A vanished PPP device requires new ownct bindings. Publish
                 // the surviving set only once its replacement generation owns them.
@@ -297,6 +307,7 @@ fn supervise(
             match updates.recv_timeout(Duration::from_secs(1)) {
                 Ok(Update::Health(next)) => enabled = next,
                 Ok(Update::Dns(next)) => pending_dns = Some(next),
+                Ok(Update::Policy(next)) => policy = next,
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -335,11 +346,12 @@ fn supervise(
 pub(super) async fn serve(
     listener: TcpListener,
     config: &Config,
+    policy: tokio::sync::watch::Receiver<Snapshot>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), Error> {
     let listener = listener.into_std()?;
     let (halt, halted) = oneshot::channel();
-    let runtime = dhcp::run(config, &listener, halted);
+    let runtime = dhcp::run(config, &listener, policy, halted);
     tokio::pin!(runtime);
     tokio::select! {
         result = &mut runtime => return result,
@@ -422,6 +434,7 @@ async fn serve_snapshot(
     config: &Config,
     leased: Vec<String>,
     dns: tokio::sync::watch::Receiver<Option<Config>>,
+    policy: tokio::sync::watch::Receiver<Snapshot>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), Error> {
     let listener = TcpListener::from_std(listener.try_clone()?)?;
@@ -457,7 +470,7 @@ async fn serve_snapshot(
     )
     .map_err(|error| Error::new("api_router", error.message))?;
     let (halt, halted) = oneshot::channel::<()>();
-    let runtime = generation(config, leased, lan, published, dns, async {
+    let runtime = generation(config, leased, lan, published, dns, policy, async {
         let _ = halted.await;
     });
     tokio::pin!(runtime);
@@ -505,13 +518,15 @@ async fn generation(
     lan: Arc<LanSurface>,
     published: Published,
     mut dns: tokio::sync::watch::Receiver<Option<Config>>,
+    mut policy: tokio::sync::watch::Receiver<Snapshot>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), Error> {
     let (ready, started) = oneshot::channel();
     let (stop, stopped) = mpsc::channel();
     let owned = config.clone();
+    let initial = policy.borrow_and_update().clone();
     let mut worker = tokio::task::spawn_blocking(move || {
-        supervise(owned, &leased, lan, ready, stopped, published)
+        supervise(owned, &leased, lan, ready, stopped, published, initial)
     });
     let join_error = |error: tokio::task::JoinError| Error::new("lan_worker", error.to_string());
     let Ok(enabled) = started.await else {
@@ -530,6 +545,14 @@ async fn generation(
     };
     let result = tokio::select! {
         _ = refresh => unreachable!(),
+        _ = async {
+            while policy.changed().await.is_ok() {
+                if stop.send(Update::Policy(policy.borrow_and_update().clone())).is_err() {
+                    break;
+                }
+            }
+            std::future::pending::<()>().await
+        } => unreachable!(),
         result = monitor(config, &stop, enabled), if !config.uplinks.is_empty() => result,
         result = &mut worker => return result.map_err(join_error)?,
         _ = shutdown => Ok(()),

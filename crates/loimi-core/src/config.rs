@@ -437,9 +437,6 @@ impl Config {
             {
                 return Err(Error::new("config_wan", "invalid WAN interface"));
             }
-            if wan.mode == WanMode::Pppoe && wan.ipv6 {
-                return Err(Error::new("config_wan", "PPPoE IPv6 is not supported"));
-            }
             if let Some(peer) = &wan.peer {
                 if wan.mode != WanMode::Pppoe {
                     return Err(Error::new("wan", "peer requires PPPoE"));

@@ -1,4 +1,4 @@
-use super::{Config, Error, combine, oneshot, serve_snapshot};
+use super::{Config, Error, Snapshot, combine, oneshot, serve_snapshot};
 use loimi_core::{
     config::WanMode,
     dhcp_client::{Lease, run_address_only},
@@ -136,6 +136,7 @@ fn dns_projection_requires_stable_routes() {
 pub(super) async fn run(
     config: &Config,
     listener: &std::net::TcpListener,
+    policy: watch::Receiver<Snapshot>,
     mut halted: oneshot::Receiver<()>,
 ) -> Result<(), Error> {
     let (stop, _) = watch::channel(false);
@@ -149,7 +150,9 @@ pub(super) async fn run(
             let interface = link.wan.interface.clone();
             let shutdown = stop.subscribe();
             let updates = updates.clone();
-            workers.spawn_blocking(move || ppp::run(interface, peer, index, shutdown, updates));
+            let ipv6 = link.wan.ipv6;
+            workers
+                .spawn_blocking(move || ppp::run(interface, peer, ipv6, index, shutdown, updates));
             continue;
         }
         if link.wan.mode != WanMode::Dhcp {
@@ -182,7 +185,7 @@ pub(super) async fn run(
     if workers.is_empty() {
         let effective = project(config, &routes.borrow());
         let (_tx, dns) = watch::channel(None);
-        return serve_snapshot(listener, config, &effective, leased, dns, async {
+        return serve_snapshot(listener, config, &effective, leased, dns, policy, async {
             let _ = halted.await;
         })
         .await;
@@ -196,9 +199,17 @@ pub(super) async fn run(
         let effective = project(config, &snapshot);
         let (end, ended) = oneshot::channel::<()>();
         let (refresh, dns) = watch::channel(None);
-        let running = serve_snapshot(listener, config, &effective, leased.clone(), dns, async {
-            let _ = ended.await;
-        });
+        let running = serve_snapshot(
+            listener,
+            config,
+            &effective,
+            leased.clone(),
+            dns,
+            policy.clone(),
+            async {
+                let _ = ended.await;
+            },
+        );
         tokio::pin!(running);
         let mut requested = effective.clone();
         let exit = loop {

@@ -10,6 +10,9 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::watch, time::sleep};
 
+#[path = "live_policy.rs"]
+pub(super) mod live_policy;
+
 // A managed PPP interface may not exist until the peer starts. Bound
 // acquisition by session readiness rather than physical carrier alone.
 fn eligible(link: &Uplink) -> bool {
@@ -97,22 +100,50 @@ pub(super) async fn supervise(
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), Error> {
     config.validate()?;
-    if super::active::configured(config) {
-        return super::active::serve(listener, config, shutdown).await;
-    }
+    live_policy::supervise(config, async |policy| {
+        if super::active::configured(config) {
+            super::active::serve(listener, config, policy, shutdown).await
+        } else {
+            serve_primary_backup(listener, config, policy, shutdown).await
+        }
+    })
+    .await?
+}
+
+async fn serve_primary_backup(
+    listener: TcpListener,
+    config: &Config,
+    policy: watch::Receiver<live_policy::Snapshot>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), Error> {
     let socket = listener.into_std()?;
     tokio::pin!(shutdown);
     let mut retry = HashMap::new();
     let mut health = HashMap::<String, Health>::new();
+    let slots: HashMap<_, _> = config
+        .uplinks
+        .iter()
+        .enumerate()
+        .map(|(i, link)| (link.id.as_str(), i))
+        .collect();
+    let policy_open = |link: &Uplink| {
+        policy
+            .borrow()
+            .get(slots[link.id.as_str()])
+            .reason()
+            .is_none()
+    };
+    let available = |link: &Uplink, retry: &HashMap<String, Instant>| {
+        policy_open(link)
+            && retry
+                .get(&link.id)
+                .is_none_or(|until| Instant::now() >= *until)
+            && eligible(link)
+    };
     loop {
         let listener = TcpListener::from_std(socket.try_clone()?)?;
         let preferred = |retry: &HashMap<String, Instant>| {
-            select(&config.uplinks, |link| {
-                retry
-                    .get(&link.id)
-                    .is_none_or(|until| Instant::now() >= *until)
-                    && eligible(link)
-            })
+            select(&config.uplinks, |link| available(link, retry))
         };
         let Some(active) = preferred(&retry) else {
             let ready = async {
@@ -121,7 +152,7 @@ pub(super) async fn supervise(
                 }
                 Ok(())
             };
-            if !serve_waiting(listener, config, &[], ready, &mut shutdown).await? {
+            if !serve_waiting(listener, config, &config.uplinks, ready, &mut shutdown).await? {
                 return Ok(());
             }
             continue;
@@ -140,7 +171,7 @@ pub(super) async fn supervise(
                     _ = &mut shutdown => { finished = true; break; }
                     _ = sleep(Duration::from_millis(500)) => {}
                 }
-                if !eligible(active) {
+                if !policy_open(active) || !eligible(active) {
                     // Carrier already excludes this link. Do not penalize it for
                     // another minute once the physical connection returns.
                     break;
@@ -170,13 +201,10 @@ pub(super) async fn supervise(
                         .probe
                         .is_some_and(|probe| state.misses >= probe.failures);
                 if (unhealthy || deadline.is_some_and(|deadline| Instant::now() >= deadline))
-                    && config.uplinks.iter().any(|link| {
-                        link != active
-                            && retry
-                                .get(&link.id)
-                                .is_none_or(|until| Instant::now() >= *until)
-                            && eligible(link)
-                    })
+                    && config
+                        .uplinks
+                        .iter()
+                        .any(|link| link != active && available(link, &retry))
                 {
                     if unhealthy {
                         delay = state.backoff();

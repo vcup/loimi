@@ -2,7 +2,10 @@
 use crate::Error;
 mod weighted;
 use serde_json::{Value, json};
-use std::{net::Ipv4Addr, process::Command};
+use std::{
+    net::{Ipv4Addr, Ipv6Addr},
+    process::Command,
+};
 pub use weighted::weighted_hook;
 
 use std::{
@@ -121,6 +124,7 @@ pub fn preflight(interface: &str, peer: &str) -> Result<(), Error> {
 pub struct Session {
     hook: Option<weighted::State>,
     weighted: bool,
+    ipv6: bool,
     child: Option<Child>,
     interface: String,
     peer: String,
@@ -129,15 +133,25 @@ pub struct Session {
 
 impl Session {
     pub fn start(interface: &str, peer: &str) -> Result<Self, Error> {
-        Self::start_session(interface, peer, false)
+        Self::start_session(interface, peer, false, false)
+    }
+
+    /// Run IPv6CP alongside IPCP; router discovery and PD belong to the caller.
+    pub fn start_ipv6(interface: &str, peer: &str) -> Result<Self, Error> {
+        Self::start_session(interface, peer, false, true)
     }
 
     /// The weighted route owner checks conflicts and publishes the default.
-    pub fn start_weighted(interface: &str, peer: &str) -> Result<Self, Error> {
-        Self::start_session(interface, peer, true)
+    pub fn start_weighted(interface: &str, peer: &str, ipv6: bool) -> Result<Self, Error> {
+        Self::start_session(interface, peer, true, ipv6)
     }
 
-    fn start_session(interface: &str, peer: &str, weighted: bool) -> Result<Self, Error> {
+    fn start_session(
+        interface: &str,
+        peer: &str,
+        weighted: bool,
+        ipv6: bool,
+    ) -> Result<Self, Error> {
         preflight(interface, peer)?;
         if status(interface)?["reason"] != "interface_missing"
             || (!weighted
@@ -163,7 +177,8 @@ impl Session {
             "usepeerdns",
             "hide-password",
         ]);
-        let hook = Some(weighted::State::configure(&mut command)?);
+        command.arg(if ipv6 { "+ipv6" } else { "noipv6" });
+        let hook = Some(weighted::State::configure(&mut command, ipv6)?);
         let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -172,6 +187,7 @@ impl Session {
             .map_err(|_| Error::new("pppoe", "cannot start pppd"))?;
         Ok(Self {
             weighted,
+            ipv6,
             child: Some(child),
             interface: interface.into(),
             peer: peer.into(),
@@ -306,7 +322,7 @@ impl Session {
         preflight(&self.interface, &self.peer)?;
         let weighted = self.weighted;
         self.stop()?;
-        *self = Self::start_session(&self.interface, &self.peer, weighted)?;
+        *self = Self::start_session(&self.interface, &self.peer, weighted, self.ipv6)?;
         Ok(())
     }
     pub fn dns(&self) -> Result<Vec<Ipv4Addr>, Error> {
@@ -358,7 +374,63 @@ pub fn status(interface: &str) -> Result<Value, Error> {
     // Include links without IPv4 while IPCP is negotiating.
     let links = query(&["address", "show"])?;
     let defaults = query(&["-4", "route", "show", "table", "main", "default"])?;
-    Ok(snapshot(interface, &links, &defaults))
+    let mut state = snapshot(interface, &links, &defaults);
+    if let Some(link) = links.iter().find(|l| l["ifname"] == interface)
+        && link["link_type"] == "ppp"
+        && ["UP", "LOWER_UP", "POINTOPOINT"]
+            .into_iter()
+            .all(|flag| has_flag(link, flag))
+    {
+        let routes = query(&["-6", "route", "show", "table", "main"])?;
+        state["ipv6"] = ipv6_status(interface, link, &routes);
+    }
+    Ok(state)
+}
+
+fn link_local(value: &Value) -> Option<Ipv6Addr> {
+    value
+        .as_str()?
+        .parse::<Ipv6Addr>()
+        .ok()
+        .filter(Ipv6Addr::is_unicast_link_local)
+}
+
+fn ipv6_status(interface: &str, link: &Value, routes: &[Value]) -> Value {
+    let addresses = link["addr_info"].as_array().into_iter().flatten();
+    let mut local = addresses
+        .filter(|a| {
+            a["family"] == "inet6"
+                && a["scope"] == "link"
+                && !["tentative", "dadfailed", "deprecated"]
+                    .into_iter()
+                    .any(|f| a[f] == true || has_flag(a, f))
+        })
+        .filter_map(|a| link_local(&a["local"]));
+    let (Some(local), None) = (local.next(), local.next()) else {
+        return json!({"reason":"link_local_missing_or_ambiguous"});
+    };
+    // Linux pppd installs a direct /128 host route to the IPv6CP peer.
+    let mut peers = routes
+        .iter()
+        .filter(|r| {
+            r["dev"] == interface
+                && r["gateway"].is_null()
+                && r["nexthops"].is_null()
+                && !has_flag(r, "linkdown")
+                && (r["type"].is_null() || r["type"] == "unicast")
+        })
+        .filter_map(|r| {
+            let dst = r["dst"].as_str()?;
+            dst.strip_suffix("/128")
+                .unwrap_or(dst)
+                .parse::<Ipv6Addr>()
+                .ok()
+        })
+        .filter(|peer| peer.is_unicast_link_local() && *peer != local);
+    match (peers.next(), peers.next()) {
+        (Some(peer), None) => json!({"reason":"negotiated", "local":local, "peer":peer}),
+        _ => json!({"reason":"peer_missing_or_ambiguous", "local":local}),
+    }
 }
 
 fn can_publish(state: &Value, index: u64, address: Ipv4Addr) -> bool {
@@ -461,6 +533,7 @@ nameserver junk"
         );
         let mut session = Session {
             weighted: false,
+            ipv6: false,
             hook: None,
             child: Some(Command::new("sleep").arg("30").spawn().unwrap()),
             interface: String::new(),

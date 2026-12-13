@@ -1,4 +1,4 @@
-//! Offline quota journal. The caller holds the exclusive directory lock.
+//! Quota journal shared by the serving supervisor and local CLI. The caller holds the directory lock.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -71,6 +71,8 @@ struct Journal {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     effective: BTreeMap<usize, u64>,
     events: Vec<Request>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    live_tail: Option<[usize; 2]>,
 }
 #[derive(Default)]
 struct Usage {
@@ -244,6 +246,7 @@ fn load(path: &Path) -> Result<Journal, &'static str> {
                 version: 1,
                 effective: BTreeMap::new(),
                 events: vec![],
+                live_tail: None,
             });
         }
         Ok(m) if m.is_file() && m.len() <= MAX => {}
@@ -278,12 +281,153 @@ fn save(dir: &Path, path: &Path, j: &Journal) -> Result<(), &'static str> {
     }
     File::open(dir).and_then(|d| d.sync_all()).map_err(|_| IO)
 }
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
-    sim: u32,
-    outlet: u32,
-    group: u32,
+    pub(crate) sim: u32,
+    pub(crate) outlet: u32,
+    pub(crate) group: u32,
+}
+
+type LiveResult = Result<bool, &'static str>;
+
+/// Persist successful samples together, then evaluate the final shared group totals.
+/// A missing or stale device excludes its own line, not unrelated counters.
+pub(crate) fn sample_live(
+    dir: &Path,
+    links: &[(&str, Binding)],
+    at: i64,
+) -> Result<Vec<LiveResult>, &'static str> {
+    sample_live_at(
+        dir,
+        links,
+        Path::new("/sys/class/net"),
+        Path::new("/proc/sys/kernel/random/boot_id"),
+        at,
+    )
+}
+
+fn sample_live_at(
+    dir: &Path,
+    links: &[(&str, Binding)],
+    root: &Path,
+    boot: &Path,
+    at: i64,
+) -> Result<Vec<LiveResult>, &'static str> {
+    let path = dir.join("quota.json");
+    let mut journal = load(&path)?;
+    let mut ledger = replay(&journal)?;
+    let mut devices = BTreeMap::new();
+    let samples: Vec<_> = links
+        .iter()
+        .map(|&(interface, b)| {
+            let sample = counters(
+                Collect {
+                    expected_generation: None,
+                    interface: interface.into(),
+                    sim: b.sim,
+                    outlet: b.outlet,
+                    group: b.group,
+                },
+                root,
+                boot,
+                at,
+                &ledger,
+            )?;
+            *devices.entry(sample.device).or_insert(0) += 1;
+            Ok(sample)
+        })
+        .collect();
+    let initial_len = journal.events.len();
+    let mut editable = true;
+    let mut observed = Vec::with_capacity(samples.len());
+    for s in samples {
+        observed.push(s.and_then(|s| {
+            if devices[&s.device] != 1 {
+                return Err("duplicate counter source");
+            }
+            // Rules and ordering are checked before apply mutates usage. An
+            // arithmetic failure during apply aborts the whole transaction.
+            let [sim, outlet, _] = s.keys();
+            let mut oldest = [sim, outlet]
+                .into_iter()
+                .filter_map(|k| ledger.last.get(&k));
+            if oldest.clone().any(|old| old.at > s.at) {
+                return Err("future quota sample");
+            }
+            for k in s.keys() {
+                ledger
+                    .rules
+                    .get(&k)
+                    .ok_or("missing quota policy")?
+                    .start(at)?;
+            }
+            if let Some(old) = oldest.clone().find(|old| old.at == s.at) {
+                // A previous generation or local collector can have just
+                // committed in this second. Retry the counter on the next tick.
+                if old.device == s.device && old.keys() == s.keys() {
+                    return Ok(*old);
+                }
+                return Err("stale quota sample");
+            }
+            if let Some(old) = oldest.next() {
+                let same_period = s.keys().into_iter().all(|k| {
+                    let p = ledger.rules[&k];
+                    p.start(s.at) == p.start(old.at)
+                });
+                if same_period
+                    && s.generation == old.generation
+                    && s.device == old.device
+                    && s.keys() == old.keys()
+                {
+                    if s.up == old.up && s.down == old.down && s.at / 3600 == old.at / 3600 {
+                        return Ok(*old);
+                    }
+                } else {
+                    editable = false;
+                }
+            } else {
+                editable = false;
+            }
+            Ok(s)
+        }));
+        if let Some(Ok(s)) = observed.last().copied()
+            && ledger.apply(Request::Sample(s))?
+        {
+            journal.events.push(Request::Sample(s));
+        }
+    }
+    let results = observed
+        .into_iter()
+        .map(|s| s.and_then(|s| effective(&ledger, &s, at).map(|bytes| bytes == 0)))
+        .collect();
+    if journal.events.len() != initial_len {
+        // Keep exact CLI samples and every baseline/period transition. For
+        // serve sampling keep the latest successful point per hour when the
+        // whole batch is continuous; same-period deltas still telescope.
+        let mut start = initial_len;
+        if editable
+            && let Some([from, to]) = journal.live_tail
+            && from < to
+            && to == initial_len
+            && to - from == journal.events.len() - initial_len
+            && journal.effective.range(from..).next().is_none()
+            && journal.events[from..to]
+                .iter()
+                .zip(&journal.events[initial_len..])
+                .all(|(old, new)| {
+                    matches!((old, new), (Request::Sample(a), Request::Sample(b))
+                    if a.keys() == b.keys() && a.device == b.device && a.generation == b.generation
+                    && a.at / 3600 == b.at / 3600)
+                })
+        {
+            journal.events.drain(from..to);
+            start = from;
+        }
+        journal.live_tail = editable.then_some([start, journal.events.len()]);
+        save(dir, &path, &journal)?;
+    }
+    Ok(results)
 }
 
 fn replay(j: &Journal) -> Result<Ledger, &'static str> {
@@ -689,6 +833,62 @@ fn counters(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_counters_withdraw_shared_group_and_restore_at_period_rollover() {
+        let state = configured();
+        let sys = tempfile::tempdir().unwrap();
+        let boot = sys.path().join("boot");
+        fs::write(&boot, "1").unwrap();
+        let setup = |name, index| {
+            let device = sys.path().join(name);
+            fs::create_dir_all(device.join("statistics")).unwrap();
+            fs::write(device.join("ifindex"), index).unwrap();
+            fs::write(device.join("statistics/rx_bytes"), "10").unwrap();
+            fs::write(device.join("statistics/tx_bytes"), "100").unwrap();
+        };
+        setup("wan0", "11");
+        setup("wan1", "12");
+        let interfaces = [
+            (
+                "wan0",
+                Binding {
+                    sim: 1,
+                    outlet: 1,
+                    group: 1,
+                },
+            ),
+            (
+                "wan1",
+                Binding {
+                    sim: 2,
+                    outlet: 2,
+                    group: 1,
+                },
+            ),
+        ];
+        let collect =
+            |at| sample_live_at(state.path(), &interfaces, sys.path(), &boot, at).unwrap();
+        let before_new_month = 1704038400 - 3;
+        assert_eq!(collect(before_new_month), [Ok(false), Ok(false)]);
+        for interface in ["wan0", "wan1"] {
+            fs::write(
+                sys.path().join(interface).join("statistics/tx_bytes"),
+                "150",
+            )
+            .unwrap();
+        }
+        assert_eq!(collect(before_new_month + 1), [Ok(true), Ok(true)]);
+        assert_eq!(collect(before_new_month + 2), [Ok(true), Ok(true)]);
+        assert_eq!(collect(1704038400), [Ok(false), Ok(false)]);
+        let observed = run(
+            json!({"op":"report","scope":"group","id":1,"at":1704038399}),
+            state.path(),
+        )
+        .unwrap();
+        assert_eq!(observed["up"], 100);
+    }
+
     fn configured() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         for scope in ["sim", "outlet", "group"] {

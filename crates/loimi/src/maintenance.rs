@@ -219,6 +219,35 @@ fn execute(input: Value, dir: &Path, now: u64) -> Result<Value, String> {
         return Err(BAD.into());
     }
     let cmd = serde_json::from_value(input).map_err(|_| BAD)?;
+    let (mut state, _) = current(dir, now)?;
+    let result = state.change(cmd, now);
+    state.save(dir)?;
+    let id = result?;
+    let windows: Vec<_> = state
+        .windows
+        .iter()
+        .filter(|w| id.is_none_or(|i| i == w.id))
+        .collect();
+    Ok(
+        json!({"execution":"external_manual","impact":"sessions on this line may disconnect; address change not guaranteed","timeout_seconds":900,"per_line_hourly_limit":2,"hourly_budget_cents":1000,"windows":windows}),
+    )
+}
+
+/// Observe active windows under the directory lock; only persist transitions.
+pub(crate) fn active_lines(dir: &Path, now: u64) -> Result<BTreeSet<u32>, String> {
+    let (state, changed) = current(dir, now)?;
+    if changed {
+        state.save(dir)?;
+    }
+    Ok(state
+        .windows
+        .iter()
+        .filter(|w| w.active())
+        .map(|w| w.line.get())
+        .collect())
+}
+
+fn current(dir: &Path, now: u64) -> Result<(Ledger, bool), String> {
     let path = dir.join(STORE);
     let mut state: Ledger = match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() && meta.len() <= 4 * 1024 * 1024 => {
@@ -250,25 +279,18 @@ fn execute(input: Value, dir: &Path, now: u64) -> Result<Value, String> {
         return Err(IO.into());
     }
     state.clock = now;
+    let previous_len = state.windows.len();
     state.windows.retain(|w| now - w.at < 30 * 86400);
+    let mut changed = state.windows.len() != previous_len;
     for w in &mut state.windows {
         if w.active() && now - w.requested_at >= 900 {
             w.phase = Expired;
             w.at = w.requested_at + 900;
             w.record();
+            changed = true;
         }
     }
-    let result = state.change(cmd, now);
-    state.save(dir)?;
-    let id = result?;
-    let windows: Vec<_> = state
-        .windows
-        .iter()
-        .filter(|w| id.is_none_or(|i| i == w.id))
-        .collect();
-    Ok(
-        json!({"execution":"external_manual","impact":"sessions on this line may disconnect; address change not guaranteed","timeout_seconds":900,"per_line_hourly_limit":2,"hourly_budget_cents":1000,"windows":windows}),
-    )
+    Ok((state, changed))
 }
 #[cfg(test)]
 mod tests {
@@ -278,6 +300,19 @@ mod tests {
     }
     fn confirm(id: u64) -> Value {
         json!({"op":"confirm","id":id,"authorized":true})
+    }
+    #[test]
+    fn supervisor_sees_request_and_expires_it_without_an_admin_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join(STORE);
+        execute(request(0), dir.path(), 100).unwrap();
+        let before = fs::read(&state).unwrap();
+        assert_eq!(active_lines(dir.path(), 999).unwrap(), BTreeSet::from([1]));
+        assert_eq!(fs::read(&state).unwrap(), before);
+        assert!(active_lines(dir.path(), 1000).unwrap().is_empty());
+        let status = execute(json!({"op":"status"}), dir.path(), 1001).unwrap();
+        assert_eq!(status["windows"][0]["phase"], "expired");
+        assert_eq!(status["windows"][0]["at"], 1000);
     }
     #[test]
     fn restart_limits() {

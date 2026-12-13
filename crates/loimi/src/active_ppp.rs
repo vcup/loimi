@@ -38,6 +38,7 @@ fn observe(
 pub(super) fn run(
     interface: String,
     peer: String,
+    ipv6: bool,
     index: usize,
     mut shutdown: watch::Receiver<bool>,
     updates: watch::Sender<Vec<Option<Route>>>,
@@ -59,7 +60,7 @@ pub(super) fn run(
         })
     };
     while !*shutdown.borrow() {
-        match Session::start_weighted(&interface, &peer) {
+        match Session::start_weighted(&interface, &peer, ipv6) {
             Ok(mut session) => {
                 loop {
                     if let Err(error) = session.check() {

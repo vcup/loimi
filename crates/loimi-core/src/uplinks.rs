@@ -16,7 +16,22 @@ pub struct Uplink {
     pub dns_upstreams: Option<Vec<std::net::SocketAddr>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe: Option<Probe>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<UplinkQuota>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance_line: Option<u32>,
     pub wan: WanConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UplinkQuota {
+    pub sim: u32,
+    pub outlet: u32,
+    pub group: u32,
+    /// Dedicated counter device; defaults to the WAN for persistent links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +108,52 @@ pub fn validate(config: &Config) -> Result<(), Error> {
                     format!("invalid or duplicate prefer_clients address {ip}"),
                 ));
             }
+        }
+    }
+    let mut lines = HashSet::new();
+    let mut sims = HashSet::new();
+    let mut outlets = HashSet::new();
+    let mut counters = HashSet::new();
+    for link in &config.uplinks {
+        if link
+            .maintenance_line
+            .is_some_and(|id| id == 0 || !lines.insert(id))
+        {
+            return Err(Error::new(
+                "config_wan",
+                "invalid or duplicate maintenance_line",
+            ));
+        }
+        let Some(q) = &link.quota else { continue };
+        if q.sim == 0
+            || q.outlet == 0
+            || q.group == 0
+            || !sims.insert(q.sim)
+            || !outlets.insert(q.outlet)
+        {
+            return Err(Error::new(
+                "config_wan",
+                "quota IDs must be positive and sim and outlet must be unique",
+            ));
+        }
+        let dev = q.interface.as_deref().unwrap_or(&link.wan.interface);
+        if dev.is_empty()
+            || dev.len() >= libc::IFNAMSIZ
+            || matches!(dev, "lo" | "." | "..")
+            || dev.starts_with('-')
+            || !dev
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+            || config.lan.interface.as_deref() == Some(dev)
+            || config.uplinks.iter().any(|other| {
+                other.wan.interface == dev && (other.id != link.id || other.wan.peer.is_some())
+            })
+            || !counters.insert(dev)
+        {
+            return Err(Error::new(
+                "config_wan",
+                "quota requires a dedicated counter interface, distinct from managed PPP devices",
+            ));
         }
     }
     let mut ids = HashSet::new();
@@ -255,6 +316,49 @@ wan={interface="wan1", mode="dhcp"}
     }
 
     #[test]
+    fn quota_bindings() {
+        let text = r#"version = 1
+[management]
+listen = "127.0.0.1:8080"
+token = "01234567890123456789012345678901"
+[[uplinks]]
+id="a"
+priority=1
+wan={interface="wan0", mode="dhcp"}
+quota={sim=1,outlet=1,group=3}
+maintenance_line=1
+[[uplinks]]
+id="b"
+priority=2
+wan={interface="wan1", mode="dhcp"}
+quota={sim=2,outlet=2,group=3,interface="eth2"}
+maintenance_line=2
+"#;
+        let cfg = Config::parse(text).unwrap();
+        assert_eq!(cfg.uplinks[0].quota.as_ref().unwrap().interface, None);
+        for (from, to) in [
+            ("sim=2", "sim=1"),
+            ("outlet=2", "outlet=1"),
+            ("group=3", "group=0"),
+            ("maintenance_line=2", "maintenance_line=1"),
+            ("maintenance_line=2", "maintenance_line=0"),
+            ("eth2", "../bad"),
+            ("eth2", "wan0"),
+            ("sim=2", "sim=2,typo=3"),
+        ] {
+            assert!(Config::parse(&text.replace(from, to)).is_err(), "{to}");
+        }
+        let old = text
+            .lines()
+            .filter(|l| !l.starts_with("quota") && !l.starts_with("maintenance_line"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let legacy = Config::parse(&old).unwrap();
+        let serialized = toml::to_string(&legacy.uplinks[0]).unwrap();
+        assert!(!serialized.contains("quota") && !serialized.contains("maintenance_line"));
+    }
+
+    #[test]
     fn probe_validation() {
         let text = r#"version = 1
 [management]
@@ -296,6 +400,8 @@ probe={tcp="192.0.2.1:80", failures=2}
             priority,
             dns_upstreams: None,
             probe: None,
+            quota: None,
+            maintenance_line: None,
             wan: WanConfig {
                 ppp_address: None,
                 dhcp_server: None,

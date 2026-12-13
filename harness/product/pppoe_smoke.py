@@ -66,6 +66,15 @@ check_session() {
     echo "$addr"
     [[ $addr == *"inet 192.0.2.$1 peer 192.0.2.1/32"* ]]
     [[ $(ip link show ppp0) == *"mtu 1492 "* ]]
+    if [[ -e /ipv6 ]]; then
+        for i in {1..100}; do
+            report=$(/loimi --config /wan.toml wan-status)
+            if python3 -c 'import json, sys; s=json.loads(sys.argv[1])["ipv6"]; assert s["reason"] == "negotiated" and s["peer"] == "fe80::" + sys.argv[2], s' "$report" "$1"; then break; fi
+            sleep 0.2
+        done
+        [[ $i != 100 ]]
+        echo "IPV6CP_OK $1"
+    fi
 }
 if [[ -e /managed ]]; then
     if [[ -e /reject-first ]]; then check_session 2; fi
@@ -120,9 +129,43 @@ assert binding.raw[:16] == key
 print("OWNCT_UDP_OK", wan, int.from_bytes(translated.raw, "big"))
 PY
     }
+    probe6() {
+        [[ -e /ipv6 ]] || return 0
+        ip netns exec client python3 - "$1" <<'PY'
+import ipaddress, json, socket, subprocess, sys, time
+sid = int(sys.argv[1])
+prefix = ipaddress.ip_network(f'2001:db8:100:{sid}::/64')
+remote = ('2001:db8:feed::9', 9000)
+for _ in range(100):
+    links = json.loads(subprocess.check_output(['ip', '-j', '-6', 'addr', 'show', 'dev', 'eth1']))
+    candidates = [a['local'] for a in links[0]['addr_info']
+                  if not a.get('tentative') and ipaddress.ip_address(a['local']) in prefix]
+    if candidates:
+        break
+    time.sleep(.1)
+else:
+    raise RuntimeError(f'No LAN SLAAC address in {prefix}')
+with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
+    sock.bind((candidates[0], 0))
+    sock.settimeout(.25)
+    request = f'ppp-v6-session-{sid}'.encode()
+    for _ in range(24):
+        sock.sendto(request, remote)
+        try:
+            reply, peer = sock.recvfrom(256)
+        except TimeoutError:
+            continue
+        assert peer[:2] == remote and reply == b'reply:' + request, (peer, reply)
+        print('LAN_IPV6_UDP_OK', sid, candidates[0])
+        break
+    else:
+        raise TimeoutError(request)
+PY
+    }
     check_session 2
     if [[ -e /reject-first ]]; then kill "$monitor"; fi
     probe 1
+    probe6 1
 else
     check_session 2
 fi
@@ -141,17 +184,29 @@ if [[ -e /managed ]]; then
         sleep 0.1
     done
     [[ -z $(ip -4 route show default) ]]
+    if [[ -e /ipv6 ]]; then
+        [[ -z $(ip -6 -o addr show dev ppp0 scope link 2>/dev/null || true) ]]
+        [[ -z $(ip -6 route show default dev ppp0 2>/dev/null || true) ]]
+        for i in {1..40}; do
+            [[ -z $(ip -6 -o addr show dev lan0 scope global) ]] && break
+            sleep 0.1
+        done
+        [[ -z $(ip -6 -o addr show dev lan0 scope global) ]]
+        echo IPV6CP_WITHDRAWN
+    fi
     curl -fsS --max-time 3 "$base/healthz" >/dev/null
     echo HEALTH_DURING_PADT_OK
     echo ROUTE_WITHDRAWN
     check_session 3
     probe 2
+    probe6 2
     report_wan
     echo REDIAL_OK
     kill -TERM "$pid"
     wait "$pid"
     while IFS= read -r line; do echo "$line"; done < /tmp/serve.log
     [[ ! -e /sys/class/net/ppp0 && -z $(ip -4 route show default) ]]
+    [[ ! -e /ipv6 || -z $(ip -6 -o addr show dev lan0 scope global) ]]
     for direction in ingress egress; do
         filters=$(tc filter show dev lan0 "$direction")
         [[ -z $filters ]]
@@ -163,8 +218,10 @@ echo PPPOE_OK
 """
 
 
-def prepare(root, wan_status, managed):
+def prepare(root, wan_status, managed, ipv6):
     populate(root)
+    if ipv6:
+        (root / "ipv6").touch()
     if managed:
         (root / "managed").touch()
         shutil.copy(HARNESS / "roles/dhcp_client.py", root)
@@ -182,6 +239,7 @@ upstreams = ["192.0.2.53:53"]
 mode = "pppoe"
 interface = "ppp0"
 {'peer = "loimi-wan"' if managed else ""}
+ipv6 = {str(ipv6).lower()}
 [lan]
 masquerade = {str(managed).lower()}
 enabled = true
@@ -250,8 +308,58 @@ def udp_reply(ip, sid, observed):
     return header[:10] + struct.pack("!H", checksum(header)) + header[12:] + udp
 
 
-def reply(frame, sid, observed):
-    """Echo discovery tags and negotiate PAP and IPv4."""
+def ipv6_packet(src, dst, protocol, data, hop=64):
+    pseudo = src + dst + struct.pack('!I3xB', len(data), protocol)
+    offset = 6 if protocol == 17 else 2
+    data = data[:offset] + struct.pack('!H', checksum(pseudo + data) or 65535) + data[offset + 2:]
+    return struct.pack('!IHBB', 6 << 28, len(data), protocol, hop) + src + dst + data
+
+
+def ipv6_reply(ip, sid, observed):
+    if len(ip) < 40:
+        return []
+    source, destination = ip[8:24], ip[24:40]
+    peer = socket.inet_pton(socket.AF_INET6, f'fe80::{sid + 1}')
+    all_nodes = socket.inet_pton(socket.AF_INET6, 'ff02::1')
+    router_ad = ipv6_packet(peer, all_nodes, 58, struct.pack('!BBHBBHII', 134, 0, 0, 64, 0, 60, 0, 0), hop=255)
+    if ip[6] == 58 and ip[40:41] == bytes([133]):
+        return [router_ad]
+    if ip[6] != 17 or len(ip) < 52:
+        return []
+    port, service = struct.unpack_from('!HH', ip, 40)
+    data = ip[48:]
+    prefix = socket.inet_pton(socket.AF_INET6, f'2001:db8:100:{sid}::')
+
+    def udp(src, dst, sport, dport, data):
+        return ipv6_packet(src, dst, 17, struct.pack('!HHH2x', sport, dport, len(data) + 8) + data)
+
+    if (port, service) == (546, 547) and data[0] in (1, 3, 5, 6):
+        def option(code, data):
+            return struct.pack('!HH', code, len(data)) + data
+        options = {}
+        i = 4
+        while i < len(data):
+            code, length = struct.unpack_from('!HH', data, i)
+            i += 4
+            assert i + length <= len(data)
+            options[code] = data[i:i + length]
+            i += length
+        delegation = option(26, struct.pack('!IIB', 60, 90, 64) + prefix)
+        msg = (bytes([2 if data[0] == 1 else 7]) + data[1:4] + option(1, options[1])
+               + option(2, bytes.fromhex('000200000001') + b'pppoe-smoke')
+               + option(25, options[25][:4] + struct.pack('!II', 30, 45) + delegation))
+        return [router_ad, udp(peer, source, 547, 546, msg)]
+    remote = socket.inet_pton(socket.AF_INET6, '2001:db8:feed::9')
+    if destination == remote:
+        assert source[:8] == prefix[:8] and service == 9000 and data == f'ppp-v6-session-{sid}'.encode()
+        print(f'PPP_IPV6_UDP sid={sid} source={socket.inet_ntop(socket.AF_INET6, source)}:{port}')
+        observed.add(sid)
+        return [udp(remote, source, service, port, b'reply:' + data)]
+    return []
+
+
+def reply(frame, sid, observed, ipv6, observed_ipv6):
+    """Echo discovery tags and negotiate PAP, IPCP and optional IPv6CP."""
     if frame[12:14] not in (bytes.fromhex("8863"), bytes.fromhex("8864")):
         return []
     header = frame[6:12] + bytes.fromhex("020000000001") + frame[12:15]
@@ -270,6 +378,8 @@ def reply(frame, sid, observed):
     if protocol == 0x0021:
         response = udp_reply(payload[2:], sid, observed)
         return [packet(0, sid, payload[:2] + response)] if response else []
+    if protocol == 0x0057 and ipv6:
+        return [packet(0, sid, payload[:2] + data) for data in ipv6_reply(payload[2:], sid, observed_ipv6)]
     options = payload[6:length + 2]
 
     def control(kind, seq, data):
@@ -290,6 +400,11 @@ def reply(frame, sid, observed):
         if local not in options:
             return [control(3, ident, local), control(1, 2, bytes.fromhex("0306c0000201"))]
         return [control(2, ident, options)]
+    if protocol == 0x8057 and ipv6:
+        peer_id = bytes.fromhex("010a") + (sid + 1).to_bytes(8, "big")
+        if len(options) != 10 or options[:2] != peer_id[:2] or options[2:] == bytes(8) or options == peer_id:
+            raise ValueError(f"Invalid or conflicting IPv6CP identifier: {options.hex()}")
+        return [control(2, ident, options), control(1, 3, peer_id)]
     return []
 
 
@@ -298,14 +413,17 @@ def main():
     parser.add_argument("--wan-status", action="store_true", help="also verify Loimi reports configured PPPoE")
     parser.add_argument("--managed", action="store_true", help="start, redial and stop PPPoE via Loimi serve --start-lan")
     parser.add_argument("--reject-first", action="store_true", help="require managed recovery after PAP rejection")
+    parser.add_argument("--ipv6", action="store_true", help="verify IPv6CP identity, withdrawal and redial")
     args = parser.parse_args()
+    if args.ipv6 and not args.managed:
+        parser.error("--ipv6 requires --managed")
     if args.reject_first and not args.managed:
         parser.error("--reject-first requires --managed")
     kernel = Path("/usr/lib/modules") / platform.release() / "vmlinuz"
     with tempfile.TemporaryDirectory(dir="target", prefix="loimi-systemd-") as tmp:
         root = Path(tmp) / "root"
         root.mkdir()
-        prepare(root, args.wan_status, args.managed)
+        prepare(root, args.wan_status, args.managed, args.ipv6)
         if args.reject_first:
             (root / "reject-first").touch()
         image = Path(tmp) / "guest.cpio"
@@ -330,7 +448,8 @@ def main():
                 rejected = False
                 authenticated = set()
                 observed = set()
-                deadline = time.monotonic() + 45
+                observed_ipv6 = set()
+                deadline = time.monotonic() + (65 if args.ipv6 else 45)
                 try:
                     while time.monotonic() < deadline:
                         if args.managed and sid == 1 and 1 in authenticated:
@@ -356,7 +475,7 @@ def main():
                         frame = peer.recv(size, socket.MSG_WAITALL)
                         if rejected and sid == REJECT_SID and frame[12:16] == bytes.fromhex("88631109"):
                             sid = 1  # Require fresh discovery before accepting PAP.
-                        for packet in reply(frame, sid, observed):
+                        for packet in reply(frame, sid, observed, args.ipv6, observed_ipv6):
                             if packet[20:23] == bytes.fromhex("c02303"):
                                 rejected = True
                                 print("PAP_REJECTED")
@@ -383,6 +502,10 @@ def main():
                 raise SystemExit(f"Expected two PAP sessions, got {authenticated}")
             if vm.returncode or b"PPPOE_OK" not in output.splitlines():
                 raise SystemExit("PPPoE smoke failed")
+            if args.ipv6 and not {b"IPV6CP_OK 2", b"IPV6CP_WITHDRAWN", b"IPV6CP_OK 3"} <= set(output.splitlines()):
+                raise SystemExit("Missing IPv6CP lifecycle evidence")
+            if args.ipv6 and observed_ipv6 != {1, 2}:
+                raise SystemExit(f'Missing routed IPv6 UDP on PPP sessions: {observed_ipv6}')
             if args.managed:
                 if observed != {1, 2}:
                     raise SystemExit(f"Missing PPPoE UDP probes, observed sessions {observed}")

@@ -11,7 +11,7 @@ const PREFIX: &str = "/run/loimi-ppp-";
 pub(super) struct State(PathBuf);
 
 impl State {
-    pub(super) fn configure(cmd: &mut Command) -> io::Result<Self> {
+    pub(super) fn configure(cmd: &mut Command, ipv6: bool) -> io::Result<Self> {
         let uuid = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
         let path = PathBuf::from(format!("{PREFIX}{}", uuid.trim()));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
@@ -20,6 +20,10 @@ impl State {
             .arg(env::current_exe()?)
             .arg("ipparam")
             .arg(&state.0);
+        if ipv6 {
+            cmd.args(["nodefaultroute6", "ipv6-up-script"])
+                .arg(env::current_exe()?);
+        }
         Ok(state)
     }
 }
@@ -32,7 +36,7 @@ impl Drop for State {
 /// Dispatch only our private ipparam before normal CLI parsing.
 pub fn weighted_hook() -> Option<io::Result<()>> {
     let args: Vec<_> = env::args_os().collect();
-    let [_, interface, _, _, local, _, param] = args.as_slice() else {
+    let [_, interface, _, _, local, remote, param] = args.as_slice() else {
         return None;
     };
     let token = param.to_str()?.strip_prefix(PREFIX)?;
@@ -40,7 +44,18 @@ pub fn weighted_hook() -> Option<io::Result<()>> {
         return None;
     }
     let interface = interface.to_str()?;
-    let address = local.to_str()?.parse::<Ipv4Addr>().ok()?;
+    let local = local.to_str()?;
+    let v4 = local.parse::<Ipv4Addr>().ok();
+    let pair = || {
+        let local = local.parse::<std::net::Ipv6Addr>().ok()?;
+        let peer = remote.to_str()?.parse::<std::net::Ipv6Addr>().ok()?;
+        (local.is_unicast_link_local() && peer.is_unicast_link_local() && local != peer)
+            .then_some((local, peer))
+    };
+    let pair = pair();
+    if v4.is_none() && pair.is_none() {
+        return None;
+    }
     if !valid_interface(interface) {
         return None;
     }
@@ -53,19 +68,50 @@ pub fn weighted_hook() -> Option<io::Result<()>> {
         // SAFETY: getppid takes no pointers. pppd forks the script directly.
         let pid = unsafe { libc::getppid() };
         let index = fs::read_to_string(format!("/sys/class/net/{interface}/ifindex"))?;
-        let mut record = format!("{pid} {interface} {} {address}\n", index.trim());
-        for key in ["DNS1", "DNS2"] {
-            if let Some(ip) = env::var(key).ok().and_then(|s| s.parse::<Ipv4Addr>().ok()) {
-                record.push_str(&format!("nameserver {ip}\n"));
+        let index = index.trim();
+        let (name, record) = if let Some((local, peer)) = pair {
+            (
+                "ipv6",
+                format!("{pid} {interface} {index} {local} {peer}\n"),
+            )
+        } else {
+            let mut record = format!("{pid} {interface} {index} {}\n", v4.unwrap());
+            for key in ["DNS1", "DNS2"] {
+                if let Some(ip) = env::var(key).ok().and_then(|s| s.parse::<Ipv4Addr>().ok()) {
+                    record.push_str(&format!("nameserver {ip}\n"));
+                }
             }
-        }
-        let tmp = dir.join("pending");
+            ("dns", record)
+        };
+        let tmp = dir.join(format!("{name}.pending"));
         fs::write(&tmp, record)?;
-        fs::rename(tmp, dir.join("dns"))
+        fs::rename(tmp, dir.join(name))
     })())
 }
 
 impl Session {
+    /// Require the owned pppd's IPv6CP hook and matching live kernel state.
+    pub fn owns_ipv6_link(&self, state: &serde_json::Value) -> bool {
+        let (Some(child), Some(hook), Some(index)) =
+            (&self.child, &self.hook, state["ifindex"].as_u64())
+        else {
+            return false;
+        };
+        let v6 = &state["ipv6"];
+        let (Some(local), Some(peer)) = (
+            super::link_local(&v6["local"]),
+            super::link_local(&v6["peer"]),
+        ) else {
+            return false;
+        };
+        self.ipv6
+            && v6["reason"] == "negotiated"
+            && local != peer
+            && fs::read_to_string(hook.0.join("ipv6")).is_ok_and(|s| {
+                s == format!("{} {} {index} {local} {peer}\n", child.id(), self.interface)
+            })
+    }
+
     pub fn owns_link(&self, state: &serde_json::Value) -> bool {
         self.link_dns(state).is_some()
     }
@@ -98,6 +144,7 @@ fn weighted_identity_and_cleanup() {
     let pid = child.id();
     let mut session = Session {
         weighted: true,
+        ipv6: false,
         hook: Some(State(path.clone())),
         child: Some(child),
         interface: "ppp0".into(),

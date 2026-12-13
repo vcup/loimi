@@ -18,12 +18,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[path = "wan_apply.rs"]
+pub(crate) mod wan_apply;
+
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) weighted_enabled: Option<Arc<std::sync::RwLock<Vec<crate::wan_api::LinkState>>>>,
     managed_ppp: bool,
     pub(crate) waiting: bool,
     pub(crate) wan: Arc<Config>,
+    pub(crate) wan_apply: Option<Arc<wan_apply::Control>>,
     token: Arc<String>,
     dns: Arc<DnsResolver>,
     status: Arc<StatusService>,
@@ -396,11 +400,15 @@ fn management_router(
     if !links.is_empty() {
         runtime.uplinks = links.to_vec();
     }
+    if let Some(flags) = &weighted_enabled {
+        wan_apply::weighted(flags.clone());
+    }
     let state = AppState {
         weighted_enabled,
         managed_ppp,
         waiting,
         wan: Arc::new(runtime),
+        wan_apply: wan_apply::control(),
         token: Arc::new(config.management.token.clone()),
         dns: Arc::new(DnsResolver::new(config).map_err(ApiError::from_error)?),
         status: Arc::new(StatusService::new(config).map_err(ApiError::from_error)?),
@@ -410,6 +418,10 @@ fn management_router(
     let api = Router::new()
         .route("/api/v1/status", get(status))
         .route("/api/v1/wan/status", get(crate::wan_api::status))
+        .route(
+            "/api/v1/wan/apply",
+            get(crate::wan_api::apply_status).post(crate::wan_api::apply),
+        )
         .route(
             "/api/v1/wan/config",
             get(crate::wan_api::config).put(crate::wan_api::put_config),
@@ -503,6 +515,7 @@ async fn authenticate(
         .into_response();
     }
     if state.waiting
+        && !(request.uri().path() == "/api/v1/wan/apply" && state.wan_apply.is_some())
         && request.method() != axum::http::Method::GET
         && request.method() != axum::http::Method::HEAD
     {
@@ -512,6 +525,17 @@ async fn authenticate(
             "waiting for WAN readiness",
         )
         .into_response();
+    }
+    if !matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    ) && request.uri().path() != "/api/v1/wan/apply"
+        && state
+            .wan_apply
+            .as_ref()
+            .is_some_and(|control| control.mutation_blocked())
+    {
+        return wan_apply::busy().into_response();
     }
     next.run(request).await
 }
@@ -953,6 +977,35 @@ fn same_ppp_link(previous: &Value, current: &Value) -> bool {
         && current["ifindex"] == previous["ifindex"]
 }
 
+fn reconcile_ppp_ipv6(
+    interface: &str,
+    lan: &str,
+    state: &Value,
+    session: Option<&loimi_core::pppoe::Session>,
+    service: &mut Option<(Value, loimi_core::ipv6::Ipv6Service)>,
+) {
+    let identity = &state["ipv6"];
+    let ready =
+        identity["reason"] == "negotiated" && session.is_none_or(|s| s.owns_ipv6_link(state));
+    if service
+        .as_ref()
+        .is_some_and(|(old, _)| !ready || old != identity)
+        && let Some((_, mut old)) = service.take()
+        && let Err(error) = old.stop()
+    {
+        tracing::warn!(%error, "PPP IPv6 cleanup reported an error");
+    }
+    if ready && service.is_none() {
+        match loimi_core::ipv6::Ipv6Service::start(interface, lan) {
+            Ok(active) => {
+                tracing::info!(%interface, "PPP IPv6 service started");
+                *service = Some((identity.clone(), active));
+            }
+            Err(error) => tracing::warn!(%error, %interface, "PPP IPv6 service start failed"),
+        }
+    }
+}
+
 async fn serve_waiting(
     listener: tokio::net::TcpListener,
     config: &Config,
@@ -960,6 +1013,7 @@ async fn serve_waiting(
     ready: impl Future<Output = Result<(), Error>>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<bool, Error> {
+    wan_apply::waiting();
     let app = management_router(
         config,
         Arc::new(NetworkService::new(config)?),
@@ -1015,8 +1069,8 @@ pub async fn serve_with_lan(
         // Keep the same authoritative snapshot across uplink changes.
         loimi_core::zone_serial::advance(&mut effective)?;
     }
-    if !effective.uplinks.is_empty() && start_lan {
-        return uplinks::supervise(listener, &effective, shutdown).await;
+    if start_lan {
+        return wan_apply::supervise(listener, effective, shutdown).await;
     }
     serve_access(listener, effective, start_lan, shutdown, None, &[]).await
 }
@@ -1062,7 +1116,11 @@ async fn serve_access(
     if let Some(w) = effective.wan.as_ref().filter(|_| start_lan)
         && let Some(peer) = &w.peer
     {
-        ppp = Some(loimi_core::pppoe::Session::start(&w.interface, peer)?);
+        ppp = Some(if w.ipv6 {
+            loimi_core::pppoe::Session::start_ipv6(&w.interface, peer)?
+        } else {
+            loimi_core::pppoe::Session::start(&w.interface, peer)?
+        });
     }
     let mut ipv6 = if let Some(w) = effective
         .wan
@@ -1081,6 +1139,18 @@ async fn serve_access(
     } else {
         None
     };
+    let ppp_ipv6_lan = effective
+        .wan
+        .as_ref()
+        .filter(|w| w.ipv6 && ppp_interface.is_some())
+        .map(|_| {
+            effective
+                .lan
+                .interface
+                .clone()
+                .ok_or_else(|| Error::new("ipv6", "missing LAN interface"))
+        })
+        .transpose()?;
     let config = &effective;
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let (lease_tx, mut lease_rx) = tokio::sync::watch::channel(None);
@@ -1166,6 +1236,7 @@ async fn serve_access(
                 .map_err(|error| Error::new("api_router", error.message))?;
             let mut wan = None;
             let mut ppp_identity = None;
+            let mut ppp_ipv6 = None;
             if start_lan {
                 // Core owns rollback. A second stop on a refused start could remove
                 // pre-existing state that this attempt never acquired.
@@ -1220,6 +1291,11 @@ async fn serve_access(
                 _ => Ok(()),
             };
             let retry_publish = publish.is_err();
+            if retry_publish {
+                wan_apply::waiting();
+            } else {
+                wan_apply::ready();
+            }
             if let Some(progress)=progress {if retry_publish {progress.waiting()} else {progress.ready()}}
             let result = if let Err(error) = publish {
                 tracing::warn!(%error, "PPP route publication failed; rechecking link");
@@ -1239,9 +1315,13 @@ async fn serve_access(
                             let _ = drain.send(()); break serving.await;
                         }
                         _ = tokio::time::sleep(std::time::Duration::from_millis(250)), if ppp_state.is_some() => {
-                            if let (Some(interface), Some(previous)) = (&ppp_interface, &ppp_state)
-                                && !observe_ppp(interface).is_some_and(|s| same_ppp_link(previous, &s)) {
-                                reload = true; let _ = drain.send(()); break serving.await;
+                            if let (Some(interface), Some(previous)) = (&ppp_interface, &ppp_state) {
+                                let Some(state) = observe_ppp(interface).filter(|s| same_ppp_link(previous, s)) else {
+                                    reload = true; let _ = drain.send(()); break serving.await;
+                                };
+                                if let Some(lan) = &ppp_ipv6_lan {
+                                    reconcile_ppp_ipv6(interface, lan, &state, ppp.as_ref(), &mut ppp_ipv6);
+                                }
                             }
                         }
                         _ = tokio::time::sleep(std::time::Duration::from_secs(1)), if wan.is_some() => {
@@ -1251,6 +1331,12 @@ async fn serve_access(
                     }
                 }.map_err(|e|Error::new("serve",e.to_string()))
             };
+            if let Some((_, mut service)) = ppp_ipv6.take()
+                && let Err(error) = service.stop()
+            {
+                tracing::warn!(%error, "PPP IPv6 cleanup reported an error");
+            }
+            wan_apply::waiting();
             let withdrawal = ppp.as_mut().map(|session| {
                 if let Err(error) = session.withdraw_route() {
                     // Stop the owned link before removing NAT if route withdrawal failed.

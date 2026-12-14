@@ -649,6 +649,15 @@ def storage_write_breaker(key: str) -> bytes:
 
 
 class Api:
+    proxy_reads = 0
+    selected = None
+    updates = 0
+    @classmethod
+    def groups(cls):
+        return {"schema_version": 1, "groups": [{"subscription": "来源", "group": "线路",
+                "members": ["默认", "备用"], "selected": cls.selected or "默认",
+                "invalid": False, "override": cls.selected is not None}]}
+
     mode = "ok"
     interfaces_calls = 0
     plan_calls = 0
@@ -835,6 +844,10 @@ class Handler(BaseHTTPRequestHandler):
                                  "captured_at": CAPTURED, "source_revision": REVISION,
                                  "error": "valid Bearer token required"})
                 return
+            if path == "/api/v1/proxy/groups":
+                Api.proxy_reads += 1
+                self.reply(200, Api.groups())
+                return
             if path == "/api/v1/proxy/status":
                 self.reply(200, {"schema_version": 1, "running": True, "nodes": 3,
                                  "tcp_sessions": 4, "udp_sessions": 5,
@@ -988,6 +1001,17 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(length)
         path = urlparse(self.path).path
+        if path == "/api/v1/proxy/groups/select":
+            body = json.loads(raw)
+            assert body["subscription"] == "来源" and body["group"] == "线路"
+            Api.selected = body["member"]
+            self.reply(200, Api.groups())
+            return
+        if path == "/api/v1/proxy/subscriptions/refresh":
+            assert json.loads(raw) == {"name": "来源"}
+            Api.updates += 1
+            self.reply(200, {"schema_version": 1, "status": "queued"})
+            return
         if path in ("/api/v1/lan/start", "/api/v1/lan/stop"):
             Api.lan_write_calls.append(path)
             verb = path.rsplit("/", 1)[-1]
@@ -3776,6 +3800,7 @@ def main():
 
         # Narrow-screen acceptance must cover the authenticated views, not only the gate.
         sign_in()
+        check("proxy members loaded on demand only", Api.proxy_reads == 0)
         for width in (320, 375, 414, 768, 1024, 1440):
             # The authenticated sweep and the gate sweep below both measure overflow;
             # the sweep name keeps the two reports distinguishable.
@@ -3808,6 +3833,20 @@ def main():
                       "已用 1.00 KiB · 剩余 0 B · 总量 1.00 KiB", "账户到期 2024-01-02 00:00:00 UTC",
                       "账户已过期", "5 条规则 · 3 个代理组 · 1 个规则源 · DNS 已配置"))
                   and "DO_NOT_DISPLAY" not in details)
+            if width == 320:
+                from selenium.webdriver.support.ui import Select
+                driver.find_element(By.ID, "proxy-choices").click()
+                pick = (By.CSS_SELECTOR, "section[aria-labelledby=proxy-title] select")
+                Select(wait.until(EC.visibility_of_element_located(pick))).select_by_value("备用")
+                driver.find_element(By.CLASS_NAME, "proxy-apply").click()
+                wait.until(EC.text_to_be_present_in_element(proxy, "手动选择"))
+                check("select proxy member", Api.selected == "备用" and not overflow())
+                driver.find_element(By.CLASS_NAME, "proxy-reset").click()
+                wait.until(EC.text_to_be_present_in_element(proxy, "自动选择"))
+                check("reset proxy member", Api.selected is None)
+                driver.find_element(By.CLASS_NAME, "proxy-update").click()
+                wait.until(EC.text_to_be_present_in_element(proxy, "订阅更新已排队"))
+                check("refresh hides proxy members", Api.updates == 1 and not driver.find_elements(*pick))
             check(f"proxy snapshot renders at {width}px",
                   "运行中 · 3 个节点 · TCP 会话 4 · UDP 会话 5" in driver.find_element(*proxy).text)
             check(f"no {sweep} page-level horizontal overflow at {width}px", not overflow())

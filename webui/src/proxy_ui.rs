@@ -141,8 +141,144 @@ impl Snapshot {
 #[cfg(all(target_arch = "wasm32", not(test)))]
 use leptos::*;
 #[cfg(all(target_arch = "wasm32", not(test)))]
+#[cfg(all(target_arch = "wasm32", not(test)))]
+mod controls {
+    use super::*;
+    use gloo_net::http::Request;
+    use serde_json::json;
+    #[derive(Deserialize)]
+    struct Reply {
+        schema_version: u32,
+        #[serde(default)]
+        groups: Vec<Group>,
+    }
+    impl crate::api::Contract for Reply {
+        fn schema_version(&self) -> u32 {
+            self.schema_version
+        }
+    }
+    #[derive(Clone, Deserialize)]
+    struct Group {
+        subscription: String,
+        group: String,
+        members: Vec<String>,
+        selected: Option<String>,
+        #[serde(rename = "override")]
+        manual: bool,
+        #[serde(default)]
+        invalid: bool,
+    }
+    #[derive(Clone, Copy)]
+    pub(super) struct Actions {
+        app: crate::ui::AppContext,
+        busy: RwSignal<bool>,
+        groups: RwSignal<Option<Vec<Group>>>,
+        notice: RwSignal<&'static str>,
+    }
+    impl Actions {
+        pub(super) fn new(app: crate::ui::AppContext) -> Self {
+            Self {
+                app,
+                busy: create_rw_signal(false),
+                groups: create_rw_signal(None),
+                notice: create_rw_signal(""),
+            }
+        }
+        fn submit(self, path: &'static str, body: Option<serde_json::Value>) {
+            if self.busy.get_untracked() {
+                return;
+            }
+            let Some(token) = self.app.token.get_untracked() else {
+                return;
+            };
+            self.busy.set(true);
+            self.notice.set("正在处理…");
+            spawn_local(async move {
+                let auth = format!("Bearer {token}");
+                let req = if let Some(data) = body {
+                    Request::post(path)
+                        .header("Authorization", &auth)
+                        .json(&data)
+                        .unwrap()
+                } else {
+                    Request::get(path)
+                        .header("Authorization", &auth)
+                        .build()
+                        .unwrap()
+                };
+                let response = crate::api::json::<Reply>(req).await;
+                if self.busy.try_set(false).is_some()
+                    || self.app.token.get_untracked() != Some(token)
+                {
+                    return;
+                }
+                match response {
+                    Err(err) => {
+                        self.notice.set("操作失败，请重新读取状态后重试。");
+                        crate::ui::handle_failure(self.app, err);
+                    }
+                    Ok(reply) => {
+                        if path.ends_with("refresh") {
+                            self.notice.set("订阅更新已排队，请稍后刷新代理状态。");
+                            self.groups.set(None);
+                        } else {
+                            self.notice.set(if reply.groups.is_empty() {
+                                "暂无可选节点组"
+                            } else {
+                                ""
+                            });
+                            self.groups.set(Some(reply.groups));
+                        }
+                    }
+                }
+            });
+        }
+        pub(super) fn refresh(self, name: String) -> impl IntoView {
+            view! {<button type="button" class="proxy-update" disabled=move||self.busy.get() on:click=move |_|self.submit("/api/v1/proxy/subscriptions/refresh",Some(json!({"name":name})))>"更新订阅"</button>}
+        }
+        fn row(self, g: Group) -> impl IntoView {
+            let current = g.selected.unwrap_or_default();
+            let choice = create_rw_signal(current.clone());
+            let title = format!(
+                "{} / {} · {}",
+                g.subscription,
+                g.group,
+                if g.invalid {
+                    "原选择已失效，已恢复默认"
+                } else if g.manual {
+                    "手动选择"
+                } else {
+                    "自动选择"
+                }
+            );
+            let apply = move |member: Option<String>| {
+                self.submit(
+                    "/api/v1/proxy/groups/select",
+                    Some(json!({"subscription":g.subscription,"group":g.group,"member":member})),
+                )
+            };
+            let reset = apply.clone();
+            view! {<div style="overflow-wrap:anywhere"><label>{title}
+            <select style="max-width:100%" disabled=move||self.busy.get() on:change=move|ev|choice.set(event_target_value(&ev))>
+            <option value="" disabled selected=current.is_empty()>"请选择节点"</option>
+            {g.members.into_iter().map(|m|view!{<option selected=m==current value=m.clone()>{m.clone()}</option>}).collect_view()}
+            </select></label>
+            <button type="button" class="proxy-apply" disabled=move||self.busy.get()||choice.get().is_empty() on:click=move|_|apply(Some(choice.get_untracked()))>"应用选择"</button>
+            <button type="button" class="proxy-reset" disabled=move||self.busy.get()||!(g.manual || g.invalid) on:click=move|_|reset(None)>"撤销选择"</button></div>}
+        }
+        pub(super) fn panel(self) -> impl IntoView {
+            view! {
+            <button type="button" id="proxy-choices" disabled=move||self.busy.get() on:click=move|_|{if self.groups.get_untracked().is_some(){self.groups.set(None);self.notice.set("")}else{self.submit("/api/v1/proxy/groups",None)}}>{move||if self.groups.with(|v|v.is_some()){"隐藏节点"}else{"查看节点"}}</button>
+            <p role="status">{move||self.notice.get()}</p>
+            {move||self.groups.get().unwrap_or_default().into_iter().map(|g|self.row(g)).collect_view()}
+            }
+        }
+    }
+}
+#[cfg(all(target_arch = "wasm32", not(test)))]
 #[component]
 pub fn ProxyStatus(app: crate::ui::AppContext) -> impl IntoView {
+    let actions = controls::Actions::new(app);
     let result = create_rw_signal(None::<Result<Snapshot, crate::api::ApiFailure>>);
     let refresh = create_rw_signal(0u32);
     create_effect(move |_| {
@@ -177,9 +313,9 @@ pub fn ProxyStatus(app: crate::ui::AppContext) -> impl IntoView {
     Some(Ok(data))=>view!{
     <p>{data.summary()}</p>
     <h3>"订阅"</h3>
-    {if data.subscriptions.is_empty(){"暂无订阅".into_view()}else{view!{<ul>{data.subscriptions.iter().map(|s|view!{<li style="overflow-wrap:anywhere"><strong>{s.summary()}</strong>{s.details(timestamp).into_iter().map(|row|view!{<div>{row}</div>}).collect_view()}</li>}).collect_view()}</ul>}.into_view()}}
+    {if data.subscriptions.is_empty(){"暂无订阅".into_view()}else{view!{<ul>{data.subscriptions.iter().map(|s|view!{<li style="overflow-wrap:anywhere"><strong>{s.summary()}</strong>{actions.refresh(s.name.clone())}{s.details(timestamp).into_iter().map(|row|view!{<div>{row}</div>}).collect_view()}</li>}).collect_view()}</ul>}.into_view()}}
     }.into_view(),
-    }}</div></section>
+    }}</div>{actions.panel()}</section>
     }
 }
 

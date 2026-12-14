@@ -6,6 +6,7 @@ CONFIG = wan.CONFIG + """proxy {
     node "up" { protocol "http"; host "192.0.2.1"; port 3128; }
     node "su" { protocol "socks5"; host "192.0.2.1"; port 1080; }
     subscription "feed" { url "http://192.0.2.1:8088/secret-key"; interface "wan1"; interval-secs 1; }
+    subscription "profile" { url "http://192.0.2.1:8088/profile-key"; interface "wan1"; interval-secs 1; }
     rule { port "9091"; action "direct"; }
     rule { port "9092"; action "reject"; }
     rule { port "9093"; action "group:feed"; }
@@ -74,6 +75,9 @@ python3 -c "import time; time.sleep(1)"
 client direct
 client reject
 echo DYNAMIC_LOCAL_OK
+python3 /probe.py ready
+client feed
+python3 /probe.py stale
 kill -9 "$pid"
 wait "$pid" || test "$?" = 137
 python3 -c "import time; time.sleep(1)"
@@ -81,10 +85,8 @@ check_clean > /tmp/crash
 python3 -c 'a,b = (open("/tmp/"+f).read() for f in ("before", "crash")); assert a == b, (a,b)'
 loimi serve --config /wan.kdl --start-lan &
 pid=$!
-python3 /probe.py ready
+python3 /probe.py restored
 python3 /tcx.py lan0 ingress 1
-client feed
-python3 /probe.py stale
 client feed
 echo REFRESH_RESTART_OK
 client
@@ -115,15 +117,27 @@ subscription = socket.create_server((wan, 8088))
 def refresh():
     while True:
         with subscription.accept()[0] as conn:
+            if os.path.exists("/tmp/disable-feed"):
+                subscription.close()
+                open("/tmp/feed-disabled", "w").close()
+                return
             assert conn.getpeername()[0] == "198.51.100.2"
             with conn.makefile("rb") as stream:
-                assert stream.readline().startswith(b"GET /secret-key ")
+                path = stream.readline().split()[1]
+                assert path in (b"/secret-key", b"/profile-key")
                 while (header := stream.readline()) != b"\r\n":
                     assert header
             data = b'[{"name":"dynamic","protocol":"http","host":"192.0.2.1","port":3129}]'
+            if path == b"/profile-key":
+                data = (b"proxies:\n  - {name: example, type: ss, server: 192.0.2.1, port: 8388, "
+                        b"cipher: aes-128-gcm, password: hidden-password}\n"
+                        b"proxy-groups:\n  - {name: pool, type: select, proxies: [example]}\n"
+                        b"rules: ['MATCH,pool']\ndns: {enable: true}\n")
             if os.path.exists("/tmp/invalid"):
                 data = b"invalid"
-            conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(data) + data)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n"
+                         b"Subscription-Userinfo: upload=40; download=60; total=900\r\n"
+                         b"Content-Length: %d\r\n\r\n" % len(data) + data)
 
 threading.Thread(target=refresh, daemon=True).start()
 for _ in range(2):
@@ -200,7 +214,8 @@ PROBE = wan.MANAGEMENT.split("mime, html")[0] + r"""
 import os, socket, sys, time
 mode = sys.argv[1] if len(sys.argv) > 1 else None
 origin = "10.13.0.200"
-if mode in ("ready", "stale"):
+if mode in ("ready", "stale", "restored"):
+    expected_state = "ready" if mode == "ready" else "stale"
     path = "/api/v1/proxy/status"
     for _ in range(60):
         time.sleep(.1)
@@ -209,12 +224,32 @@ if mode in ("ready", "stale"):
             _, raw = get(path, 200, True)
         except ConnectionRefusedError:
             continue
-        assert b"secret-key" not in raw
+        assert all(secret not in raw for secret in (b"secret-key", b"profile-key", b"hidden-password"))
         status = json.loads(raw)
         assert status["running"] and status["schema_version"] == 1
-        feed, = status["subscriptions"]
-        if feed["state"] == mode:
-            assert feed["name"] == "feed" and feed["nodes"] == 1
+        feeds = {feed["name"]: feed for feed in status["subscriptions"]}
+        assert set(feeds) == {"feed", "profile"}
+        if all(feed["state"] == expected_state for feed in feeds.values()):
+            for feed in feeds.values():
+                assert feed["cached"] and feed["nodes"] == 1 and feed["fetched_at"] > 0
+                assert feed["account"]["used_bytes"] == 100
+                assert feed["account"]["remaining_bytes"] == 800
+            profile = feeds["profile"]["profile"]
+            assert profile["rules"] == profile["proxy_groups"] == 1 and profile["dns"]
+            if mode == "stale":
+                with open("/tmp/stale.json", "w") as saved:
+                    json.dump(feeds, saved)
+                # The router no longer serves subscriptions during the next boot.
+                open("/tmp/disable-feed", "w").close()
+                for _ in range(40):
+                    if os.path.exists("/tmp/feed-disabled"):
+                        break
+                    time.sleep(.1)
+                else:
+                    raise RuntimeError("subscription listener still open")
+            elif mode == "restored":
+                with open("/tmp/stale.json") as saved:
+                    assert feeds == json.load(saved)
             print("STATUS", mode, flush=True)
             sys.exit(0)
     raise RuntimeError("subscription did not reach " + mode)
@@ -315,7 +350,7 @@ with socket.create_connection(("10.13.0.200", 9090), timeout=3) as client:
 if __name__ == "__main__":
     lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
     required = {"CLEAN_PROXY", "NO_DIRECT_LEAK", "LOIMI_VM_RESULT=0"}
-    required.update({"STATUS ready", "STATUS stale", "DYNAMIC_LOCAL_OK", "REFRESH_RESTART_OK"})
+    required.update({"STATUS ready", "STATUS stale", "STATUS restored", "DYNAMIC_LOCAL_OK", "REFRESH_RESTART_OK"})
     required.update({"PMTU_OK", "SHARED_PORT_OK", "BOUND_EXIT_OK", "HBH_OK"})
     missing = required.difference(lines)
     if missing or sum(line.startswith("PROXIED ") for line in lines) != 4:

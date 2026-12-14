@@ -175,7 +175,11 @@ impl Routes {
         if let Action::Group(g) = action
             && let Some(remote) = self.imported.get(g)
         {
-            return remote.route(&self.policy, net, client, target, domain);
+            return self.policy.rank_imported(
+                remote.route(&self.policy, net, client, target, domain),
+                net,
+                target,
+            );
         }
         self.policy.expand(action, net, target)
     }
@@ -535,6 +539,7 @@ struct Status {
     feeds: Mutex<Vec<FeedStatus>>,
     fixed: usize,
     directory: std::path::PathBuf,
+    no_alive: Arc<AtomicUsize>,
     probe_success: AtomicUsize,
     probe_failure: AtomicUsize,
 }
@@ -627,7 +632,7 @@ pub fn snapshot() -> Value {
             .iter()
             .filter_map(|f| f["nodes"].as_u64())
             .sum::<u64>();
-    json!({"running":running,"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
+    json!({"running":running,"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
 }
 async fn probe_round(
     routes: Arc<Routes>,
@@ -690,6 +695,7 @@ impl Runtime {
         }
         let capture = Capture::start(lan)?;
         let status = Arc::new(Status {
+            no_alive: catalog.routes.policy.no_alive.clone(),
             pool: catalog.routes.pool.clone(),
             fixed: cfg.nodes.len(),
             directory: directory.clone(),

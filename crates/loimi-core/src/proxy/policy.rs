@@ -182,6 +182,7 @@ impl Health {
 
 #[derive(Debug)]
 pub struct Policy {
+    pub(super) no_alive: Arc<AtomicUsize>,
     rules: Vec<Matcher>,
     default: Action,
     groups: HashMap<String, Pool>,
@@ -237,6 +238,7 @@ impl Policy {
                 .cloned()
                 .map(Matcher::compile)
                 .collect::<Result<_, _>>()?,
+            no_alive: Default::default(),
             default: default.clone(),
             groups: pools,
             failed,
@@ -244,6 +246,7 @@ impl Policy {
     }
     // Share live state so reports from in-flight connections survive a refresh.
     pub(super) fn inherit(&mut self, old: &Self, unchanged: impl Fn(&str) -> bool) {
+        self.no_alive.clone_from(&old.no_alive);
         for (name, pool) in &mut self.groups {
             if let Some(previous) = old.groups.get(name)
                 && pool.group == previous.group
@@ -260,8 +263,7 @@ impl Policy {
         }
     }
 
-    /// Return candidates in retry order. A failed node stays last for 30s,
-    /// so even an entirely degraded pool may recover without a direct bypass.
+    /// A singleton remains eligible for recovery. Failed multi-node pools close.
     pub fn route(
         &self,
         network: Network,
@@ -318,8 +320,42 @@ impl Policy {
                     .unwrap_or(Duration::MAX)
             });
         }
+        if ready.is_empty() && deferred.len() > 1 {
+            self.no_alive.fetch_add(1, Ordering::Relaxed);
+            return vec![Action::Reject];
+        }
         ready.append(&mut deferred);
         ready.into_iter().cloned().map(Action::Node).collect()
+    }
+    pub(super) fn rank_imported(
+        &self,
+        mut actions: Vec<Action>,
+        net: Network,
+        dst: SocketAddr,
+    ) -> Vec<Action> {
+        let count = actions
+            .iter()
+            .take_while(|a| matches!(a, Action::Node(_)))
+            .count();
+        if count > 1 {
+            let now = Instant::now();
+            let mut failed = 0;
+            actions[..count].sort_by_cached_key(|a| {
+                let Action::Node(name) = a else { return false };
+                let down = self.failed[name][lane(net, dst)]
+                    .lock()
+                    .unwrap()
+                    .until
+                    .is_some_and(|t| t > now);
+                failed += usize::from(down);
+                down
+            });
+            if failed == count {
+                self.no_alive.fetch_add(1, Ordering::Relaxed);
+                return vec![Action::Reject];
+            }
+        }
+        actions
     }
     pub(super) fn latency(&self, node: &str, net: Network, dst: SocketAddr) -> Option<Duration> {
         self.failed[node][lane(net, dst)]
@@ -422,6 +458,24 @@ mod tests {
         assert_eq!(first(&fastest, Udp), Node("a".into()));
         fastest.health("b", Tcp, addr()).report(false);
         assert_eq!(first(&fastest, Tcp), Node("a".into()));
+        fastest.health("a", Tcp, addr()).report(false);
+        assert_eq!(first(&fastest, Tcp), Reject);
+        assert_eq!(
+            fastest.rank_imported(
+                vec![Node("a".into()), Node("b".into()), Direct],
+                Tcp,
+                addr()
+            ),
+            vec![Reject]
+        );
+        assert_eq!(fastest.no_alive.load(Ordering::Relaxed), 2);
+        let only = make(vec!["a".into()], Strategy::Fallback);
+        only.health("a", Tcp, addr()).report(false);
+        assert_eq!(first(&only, Tcp), Node("a".into()));
+        assert_eq!(
+            fastest.expand(&Node("a".into()), Tcp, addr()),
+            vec![Node("a".into())]
+        );
         let rr = make(nodes.clone(), Strategy::RoundRobin);
         assert_ne!(first(&rr, Tcp), first(&rr, Tcp));
         assert_eq!(first(&make(vec![], Strategy::Fallback), Tcp), Reject);

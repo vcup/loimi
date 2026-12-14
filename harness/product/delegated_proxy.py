@@ -4,9 +4,9 @@ import wan_smoke as wan
 
 
 CONFIG = wan.CONFIG + """proxy {
-    subscription "pool" { url "http://192.0.2.1:8088/pool"; interval-secs 3; policy "group:edge"; }
-    subscription "closed" { url "http://192.0.2.1:8088/closed"; interval-secs 3; policy "rules"; }
-    subscription "rules" { url "http://192.0.2.1:8088/rules"; interval-secs 3; policy "rules"; allow-direct #true; }
+    subscription "pool" { url "http://192.0.2.1:8088/pool"; interval-secs 3600; policy "group:edge"; }
+    subscription "closed" { url "http://192.0.2.1:8088/closed"; interval-secs 3600; policy "rules"; }
+    subscription "rules" { url "http://192.0.2.1:8088/rules"; interval-secs 3600; policy "rules"; allow-direct #true; }
     rule { port "9101"; action "group:pool"; }
     rule { port "9102"; action "group:closed"; }
     rule { port "9103"; action "reject"; }
@@ -27,6 +27,22 @@ pid=$!
 ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
 python3 /probe.py ready
 ip netns exec client python3 /probe.py client
+client() { ip netns exec client python3 /probe.py route "$1"; }
+python3 /probe.py select
+client 3129
+python3 /probe.py refresh
+client 3130
+kill -TERM "$pid"
+wait "$pid"
+python3 /tcx.py lan0 ingress 0
+loimi serve --config /wan.kdl --start-lan &
+pid=$!
+python3 /probe.py ready
+python3 /probe.py restored
+client 3130
+python3 /probe.py reset
+client 3128
+echo MEMBER_SELECTION_OK
 wait "$observer"
 kill -TERM "$pid"
 wait "$pid"
@@ -39,8 +55,9 @@ import select, socket
 
 profile = b'''proxies:
   - {name: relay, type: http, server: 192.0.2.1, port: 3128}
+  - {name: backup, type: http, server: 192.0.2.1, port: 3129}
 proxy-groups:
-  - {name: edge, type: select, proxies: [relay, DIRECT]}
+  - {name: edge, type: select, proxies: [relay, backup, DIRECT]}
 rules:
   - DST-PORT,9101,REJECT
   - DST-PORT,9104,REJECT
@@ -51,38 +68,50 @@ rules:
 
 # Any unauthorized connection to the live origin or incorrect relay fails.
 listeners = [socket.create_server(("10.13.0.200", p)) for p in range(9101, 9108)]
-listeners.append(socket.create_server(("192.0.2.1", 3128)))
+listeners.extend(socket.create_server(("192.0.2.1", p)) for p in (3128, 3129, 3130))
 with socket.create_server(("192.0.2.1", 8088)) as server:
     open("/tmp/listening", "w").close()
-    paths = set()
-    while len(paths) < 3:
-        server.settimeout(10)
-        conn, addr = server.accept()
+    requests = []
+    def fetch(count):
+        for _ in range(count):
+            server.settimeout(10)
+            conn, addr = server.accept()
+            with conn:
+                assert addr[0] == "192.0.2.2"
+                request = conn.makefile("rb")
+                requests.append(request.readline().split()[1])
+                while request.readline() not in (b"", b"\r\n"):
+                    pass
+                current = profile
+                if requests.count(b"/pool") > 1 and requests[-1] == b"/pool":
+                    current = profile.replace(b"3129", b"3130").replace(b"backup, DIRECT", b"backup, relay2, DIRECT")
+                    current = current.replace(b"proxy-groups:", b"  - {name: relay2, type: http, server: 192.0.2.1, port: 3131}\nproxy-groups:")
+                conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+                             + str(len(current)).encode() + b"\r\n\r\n" + current)
+    fetch(3)
+    assert set(requests) == {b"/pool", b"/closed", b"/rules"}
+    for step, (port, expected) in enumerate([(9101, 3128), (9104, 9104), (9105, 3128), (9107, 9107),
+                                             (9101, 3129), (9101, 3130), (9101, 3130), (9101, 3128)]):
+        if step == 5:
+            fetch(1)
+            assert requests[-1] == b"/pool"
+        if step == 6:
+            fetch(3)
+            assert set(requests[-3:]) == set(requests[:3])
+        readable, _, _ = select.select(listeners, [], [], 8)
+        relay = port != expected
+        assert len(readable) == 1 and readable[0].getsockname()[1] == expected, (step, readable)
+        conn, addr = readable[0].accept()
         with conn:
             assert addr[0] == "192.0.2.2"
-            request = conn.makefile("rb")
-            paths.add(request.readline().split()[1])
-            while request.readline() not in (b"", b"\r\n"):
-                pass
-            conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
-                         + str(len(profile)).encode() + b"\r\n\r\n" + profile)
-    assert paths == {b"/pool", b"/closed", b"/rules"}
-
-for port in (9101, 9104, 9105, 9107):
-    readable, _, _ = select.select(listeners, [], [], 8)
-    relay = port in (9101, 9105)
-    assert len(readable) == 1 and readable[0].getsockname()[1] == (3128 if relay else port), readable
-    conn, addr = readable[0].accept()
-    with conn:
-        assert addr[0] == "192.0.2.2"
-        if relay:
-            stream = conn.makefile("rb")
-            assert stream.readline() == f"CONNECT 10.13.0.200:{port} HTTP/1.1\r\n".encode()
-            while stream.readline() not in (b"", b"\r\n"):
-                pass
-            conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
-        assert conn.recv(1) == b"?"
-        conn.sendall(str(port).encode())
+            if relay:
+                stream = conn.makefile("rb")
+                assert stream.readline() == f"CONNECT 10.13.0.200:{port} HTTP/1.1\r\n".encode()
+                while stream.readline() not in (b"", b"\r\n"):
+                    pass
+                conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+            assert conn.recv(1) == b"?"
+            conn.sendall(str(expected if step >= 4 else port).encode())
 assert not select.select(listeners, [], [], .5)[0]
 print("NO_REMOTE_LEAK", flush=True)
 """
@@ -90,15 +119,56 @@ print("NO_REMOTE_LEAK", flush=True)
 PROBE = wan.MANAGEMENT.split("mime, html")[0] + r"""
 import socket, sys, time
 
+def post(path, data):
+    conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=4)
+    try:
+        conn.request("POST", "/api/v1/proxy/" + path, json.dumps(data),
+                     {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
+        response = conn.getresponse()
+        assert response.status == 200, (path, response.status)
+        return json.loads(response.read())
+    finally:
+        conn.close()
+
 if sys.argv[1] == "ready":
+    feeds = []
     for _ in range(80):
-        _, body = get("/api/v1/proxy/status", 200, True)
+        try:
+            _, body = get("/api/v1/proxy/status", 200, True)
+        except ConnectionRefusedError:
+            time.sleep(.1)
+            continue
         feeds = json.loads(body)["subscriptions"]
         if len(feeds) == 3 and all(f["state"] == "ready" for f in feeds):
             break
         time.sleep(.1)
     else:
         raise AssertionError([(f["name"], f["state"]) for f in feeds])
+    sys.exit(0)
+
+mode = sys.argv[1]
+if mode == "route":
+    with socket.create_connection(("10.13.0.200", 9101), timeout=3) as conn:
+        conn.sendall(b"?")
+        assert conn.makefile("rb").read(4) == sys.argv[2].encode()
+    sys.exit(0)
+if mode in ("select", "refresh", "reset", "restored"):
+    member = None if mode == "reset" else "backup"
+    if mode in ("select", "reset"):
+        post("groups/select", {"subscription": "pool", "group": "edge", "member": member})
+    if mode == "refresh":
+        assert post("subscriptions/refresh", {"name": "pool"})["status"] == "queued"
+    for _ in range(60):
+        _, body = get("/api/v1/proxy/groups", 200, True)
+        group, = [g for g in json.loads(body)["groups"] if g["subscription"] == "pool" and g["group"] == "edge"]
+        if mode != "refresh" or "relay2" in group["members"]:
+            break
+        time.sleep(.05)
+    else:
+        raise AssertionError("refresh did not update group membership")
+    assert group["override"] == (member is not None), group
+    assert group["selected"] == (member or "relay"), group
+    print("SELECTION", mode, group["selected"], flush=True)
     sys.exit(0)
 
 for port in range(9101, 9108):
@@ -118,7 +188,7 @@ print("DELEGATION_OK", flush=True)
 
 if __name__ == "__main__":
     lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
-    required = {"NO_REMOTE_LEAK", "DELEGATION_OK", "DELEGATION_CLEAN", "LOIMI_VM_RESULT=0"}
+    required = {"MEMBER_SELECTION_OK", "NO_REMOTE_LEAK", "DELEGATION_OK", "DELEGATION_CLEAN", "LOIMI_VM_RESULT=0"}
     if required.difference(lines):
         raise SystemExit("\n".join(lines[-35:]))
-    print("Delegated groups, rules, explicit DIRECT, local precedence and cleanup passed")
+    print("Delegated groups, manual selection, refresh, restart, reset, rules, explicit DIRECT, local precedence and cleanup passed")

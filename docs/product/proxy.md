@@ -1,0 +1,39 @@
+# LAN 透明代理
+
+在已经能工作的[网关](gateway-quickstart.md)配置顶层添加下面的 `proxy` 块。用真实节点和订阅地址替换示例值。配置文件权限设为 `0600`，保密保存订阅链接和节点凭据。
+
+```kdl
+proxy {
+    node "edge" { protocol "socks5"; host "192.0.2.2"; port 1080; }
+    node "web" { protocol "http"; host "192.0.2.3"; port 3128; }
+    group "pool" { strategy "fallback"; member "web"; member "edge"; }
+    subscription "remote" { url "https://example.com/nodes"; interval-secs 600; }
+    rule { destination "10.10.0.0/16"; action "direct"; }
+    rule { network "tcp"; domain-suffix "example.org"; action "group:remote"; }
+    rule { network "tcp"; port "80-443"; action "group:pool"; }
+    rule { network "udp"; action "node:edge"; }
+    default "reject"
+}
+```
+
+用 `loimi serve --start-lan` 随网关启动。需要 Linux TCX、透明套接字、双栈策略路由和 iproute2。只启动管理服务不会接管流量。删除整个代理块并重启可停用。
+
+## 选择出口
+
+按书写顺序取第一条匹配的规则，单条规则的条件要同时满足。`source` 与 `destination` 接受 IP 或 CIDR。`port` 是目标端口或闭区间，上例包含 80 和 443 之间的全部端口。`direct` 由网关连接目的端。`reject` 终止转发。节点失败不会隐式切换为直连。
+
+TCP 可从 HTTP Host 或 TLS ClientHello SNI 获取域名。`domain` 匹配完整名称，`domain-suffix` 匹配域及其子域。UDP、加密的真实域名和无法识别的握手会跳过域名条件。域名由客户端提供，不宜作为访问授权依据。
+
+HTTP CONNECT 仅用于 TCP。SOCKS5 支持 TCP 和 UDP，UDP 需要上游支持 UDP ASSOCIATE。认证时在节点内同时指定 `username` 和 `password`。两种代理握手均不提供传输加密，应使用可信网络。`fallback` 按顺序选择成员，`round-robin` 轮换起点，失败节点按传输协议暂时降级。
+
+## 订阅和诊断
+
+订阅返回 JSON 数组，每次刷新整体替换同名组。推荐使用 HTTPS。示例响应如下。
+
+```json
+[{"name":"remote-a","protocol":"socks5","host":"192.0.2.4","port":1080}]
+```
+
+单次请求最多 15 秒、1 MiB、1024 个节点，不跟随重定向。空数组、重复名称和非法节点会使整次刷新失败。首次成功前组内无可用节点。后续失败时保留内存中的上次结果，重启后重新获取。
+
+用 `loimi proxy-status --config loimi.kdl` 或带管理令牌的 `GET /api/v1/proxy/status` 查看运行状态、节点数、TCP 和 UDP 会话数。订阅状态 `pending` 表示等待首次结果，`ready` 表示已更新，`failed` 表示尚无有效数据，`stale` 表示沿用上次结果。

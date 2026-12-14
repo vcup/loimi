@@ -91,7 +91,12 @@ class MakePolicyTests(unittest.TestCase):
         result = self.make("-pRn")
         self.assertEqual(result.returncode, 0, result.stderr)
         names = set(re.findall(r"^([a-z][a-z0-9-]*):", result.stdout, re.MULTILINE))
-        self.assertEqual(names, set("help help-all build test check accept verify verify-all major minor patch dev release-plan review-candidate release clean".split()))
+        changelog = set("changelog changelog-preview changelog-check changelog-install".split())
+        self.assertEqual(names, changelog | set("help help-all build test check accept verify verify-all major minor patch dev release-plan review-candidate release clean".split()))
+        # Zsh scans literal rules, independently of Make’s .PHONY database.
+        source = (ROOT / "Makefile").read_text(encoding="utf-8")
+        rules = re.findall(r"^([a-z][a-z0-9 -]*):", source, re.MULTILINE)
+        self.assertLessEqual(changelog, set(" ".join(rules).split()))
         self.assertEqual(self.make("-n", "product-test").returncode, 0)
         plan = self.make("-n", "test")
         self.assertEqual(plan.returncode, 0, plan.stderr)

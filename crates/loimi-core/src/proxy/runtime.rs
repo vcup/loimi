@@ -264,10 +264,12 @@ impl Runtime {
         let mut sessions = FuturesUnordered::new();
         let mut queues = HashMap::<Flow, mpsc::Sender<Vec<u8>>>::new();
         let mut buf = vec![0; 65536];
+        let mut refresh_addresses = tokio::time::interval(Duration::from_millis(250));
         loop {
             self.status.tcp.store(streams.len(), Ordering::Relaxed);
             self.status.udp.store(sessions.len(), Ordering::Relaxed);
             tokio::select! {
+                _ = refresh_addresses.tick() => self.capture.refresh()?,
                 incoming = self.capture.accept(), if streams.len() < TCP_LIMIT => {
                     let (socket, client, target) = incoming?;
                     streams.push(tcp(self.catalog.routes.clone(), socket, (client, target)));

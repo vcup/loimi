@@ -14,7 +14,7 @@ use std::{
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 type Datagram = (usize, SocketAddr, SocketAddr);
 pub struct Capture {
-    _program: Ebpf,
+    state: std::sync::Mutex<(Ebpf, Addresses)>,
     _routes: Routes,
     tcp: [TcpListener; 2],
     udp: [UdpSocket; 2],
@@ -30,7 +30,8 @@ impl Capture {
             "/proxy.bpf.o"
         )))
         .map_err(io::Error::other)?;
-        local_addresses(&mut program)?;
+        let mut addresses = Addresses::new();
+        local_addresses(&mut program, &mut addresses)?;
         let mut ports = Array::<_, u16>::try_from(program.map_mut("PORTS").unwrap())
             .map_err(io::Error::other)?;
         for (i, addr) in [
@@ -52,7 +53,7 @@ impl Capture {
             .try_into()
             .map_err(io::Error::other)?;
         classifier.load().map_err(io::Error::other)?;
-        let routes = Routes::install(lan, ip as fn(&[String]) -> io::Result<()>)?;
+        let routes = Routes::install(lan)?;
         classifier
             .attach(
                 std::ffi::CString::new(lan)?.as_c_str(),
@@ -63,11 +64,16 @@ impl Capture {
             )
             .map_err(io::Error::other)?;
         Ok(Self {
-            _program: program,
+            state: std::sync::Mutex::new((program, addresses)),
             _routes: routes,
             tcp,
             udp,
         })
+    }
+    pub fn refresh(&self) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let (program, addresses) = &mut *state;
+        local_addresses(program, addresses)
     }
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr, SocketAddr)> {
         let (stream, client) =
@@ -191,63 +197,99 @@ fn recvmsg(s: &UdpSocket, buf: &mut [u8]) -> io::Result<Datagram> {
         Err(io::Error::other("missing original destination"))
     }
 }
-struct Routes<F: Fn(&[String]) -> io::Result<()> = fn(&[String]) -> io::Result<()>>(
-    Vec<Vec<String>>,
-    F,
-);
-fn ip(args: &[String]) -> io::Result<()> {
-    let out = Command::new("ip").args(args).output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(format!(
-            "ip {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        )));
-    }
-    Ok(())
+
+// The pipe closes on normal shutdown and SIGKILL alike. The child owns
+// installation too, so a crash between two additions still rolls back.
+struct Routes(std::process::Child);
+const GUARD: &str = r#"
+set -eu
+trap '' INT TERM HUP PIPE
+route() { ip "$1" route "$2" local default dev lo table 19536 proto 196 metric 19536; }
+rule() { ip "$1" rule "$2" priority 100 iif "$lan" fwmark 0x4c50 lookup 19536 protocol 196; }
+lan=$1
+done_count=0
+cleanup() {
+    status=$?
+    if [ "$done_count" -ge 4 ]; then rule -6 del || status=1; fi
+    if [ "$done_count" -ge 3 ]; then route -6 del || status=1; fi
+    if [ "$done_count" -ge 2 ]; then rule -4 del || status=1; fi
+    if [ "$done_count" -ge 1 ]; then route -4 del || status=1; fi
+    exit "$status"
 }
-impl<F: Fn(&[String]) -> io::Result<()>> Routes<F> {
-    fn install(lan: &str, run: F) -> io::Result<Self> {
-        let mut routes = Self(Vec::new(), run);
+trap cleanup EXIT
+for family in -4 -6; do
+    route "$family" add
+    done_count=$((done_count+1))
+    rule "$family" add
+    done_count=$((done_count+1))
+done
+echo ready
+read -r unused || :
+"#;
+impl Routes {
+    fn install(lan: &str) -> io::Result<Self> {
         for family in ["-4", "-6"] {
-            for args in [
-                vec![
-                    family, "route", "add", "local", "default", "dev", "lo", "table", "19536",
-                ],
-                vec![
-                    family, "rule", "add", "priority", "100", "iif", lan, "fwmark", "0x4c50",
-                    "lookup", "19536",
-                ],
-            ] {
-                let mut cmd: Vec<_> = args.into_iter().map(String::from).collect();
-                (routes.1)(&cmd)?;
-                cmd[2] = "del".into();
-                routes.0.push(cmd);
+            for query in [&["route", "show", "table", "all"][..], &["rule", "show"]] {
+                let out = Command::new("ip")
+                    .args([family, "-N"])
+                    .args(query)
+                    .output()?;
+                if !out.status.success() || conflict(&String::from_utf8_lossy(&out.stdout)) {
+                    return Err(io::Error::other(format!(
+                        "proxy {family} {} table 19536 or priority 100 unavailable: {}",
+                        query[0],
+                        String::from_utf8_lossy(&out.stderr)
+                    )));
+                }
             }
         }
-        Ok(routes)
+        Self::spawn(lan, Command::new("/bin/sh"))
+    }
+    fn spawn(lan: &str, mut cmd: Command) -> io::Result<Self> {
+        use std::{io::BufRead, process::Stdio};
+        let mut child = Self(
+            cmd.args(["-c", GUARD, "proxy-routes", lan])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?,
+        );
+        let mut ready = String::new();
+        io::BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut ready)?;
+        if ready != "ready\n" {
+            return Err(io::Error::other("proxy route installation failed"));
+        }
+        Ok(child)
     }
 }
-impl<F: Fn(&[String]) -> io::Result<()>> Drop for Routes<F> {
+fn conflict(output: &str) -> bool {
+    output.lines().any(|line| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        fields.first() == Some(&"100:")
+            || fields
+                .windows(2)
+                .any(|w| matches!(w, ["table" | "lookup", "19536"]))
+    })
+}
+impl Drop for Routes {
     fn drop(&mut self) {
-        for cmd in self.0.iter().rev() {
-            if let Err(e) = (self.1)(cmd) {
-                tracing::warn!("proxy cleanup: {e}");
-            }
+        if !matches!(self.0.wait(),Ok(s) if s.success()) {
+            tracing::warn!("proxy route guard failed");
         }
     }
 }
-fn local_addresses(program: &mut Ebpf) -> io::Result<()> {
+type Addresses = std::collections::HashSet<[u8; 16]>;
+fn local_addresses(program: &mut Ebpf, known: &mut Addresses) -> io::Result<()> {
     let mut local =
         aya::maps::HashMap::<_, [u8; 16], u8>::try_from(program.map_mut("LOCAL").unwrap())
             .map_err(io::Error::other)?;
-    // Snapshot local destinations before attaching. A wildcard listener alone does not prove locality.
+    // Reconcile local destinations at startup and while serving. A wildcard listener alone does not prove locality.
     unsafe {
         let mut first = std::ptr::null_mut();
         if libc::getifaddrs(&mut first) != 0 {
             return Err(io::Error::last_os_error());
         }
         let mut p = first;
-        let mut result = Ok(());
+        let mut next = Addresses::new();
         while !p.is_null() {
             let addr = (*p).ifa_addr;
             p = (*p).ifa_next;
@@ -266,36 +308,58 @@ fn local_addresses(program: &mut Ebpf) -> io::Result<()> {
                 libc::AF_INET6 => (*addr.cast::<libc::sockaddr_in6>()).sin6_addr.s6_addr,
                 _ => continue,
             };
-            if let Err(e) = local.insert(&key, &1, 0) {
-                result = Err(io::Error::other(e));
-                break;
-            }
+            next.insert(key);
         }
         libc::freeifaddrs(first);
-        result
+        for key in known.difference(&next) {
+            local.remove(key).map_err(io::Error::other)?;
+        }
+        for key in next.difference(known) {
+            local.insert(key, &1, 0).map_err(io::Error::other)?;
+        }
+        *known = next;
+        Ok(())
     }
+}
+
+#[test]
+fn protect_external_tables() {
+    assert!(conflict("default dev lo table 19536 proto 3"));
+    assert!(conflict("100: from all lookup 12"));
+    assert!(conflict("300: from all lookup 19536"));
+    assert!(!conflict("1100: from all lookup 195360"));
 }
 #[test]
 fn rollback_only_successful_additions() {
-    use std::cell::RefCell;
-    for fail in 0..=4 {
-        let calls = RefCell::new(Vec::new());
-        let installed = Routes::install("lan0", |args| {
-            let mut log = calls.borrow_mut();
-            log.push(args.to_vec());
-            if log.len() == fail + 1 && args[2] == "add" {
-                return Err(io::Error::other("conflict"));
-            }
-            Ok(())
-        });
-        assert_eq!(installed.is_ok(), fail == 4);
-        drop(installed);
-        let log = calls.into_inner();
-        assert_eq!(log.len(), fail * 2 + usize::from(fail < 4));
-        for i in 0..fail {
-            let mut undo = log[i].clone();
-            undo[2] = "del".into();
-            assert_eq!(log[log.len() - 1 - i], undo)
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("ip");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\necho \"$*\" >> calls\n[ \"$*\" != \"$FAIL\" ]\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |fail: &str| {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.current_dir(dir.path())
+            .env("PATH", dir.path())
+            .env("FAIL", fail);
+        let guard = Routes::spawn("lan0", cmd);
+        assert_eq!(guard.is_ok(), fail.is_empty());
+        drop(guard);
+        let calls = dir.path().join("calls");
+        let log = std::fs::read_to_string(&calls).unwrap();
+        std::fs::write(calls, "").unwrap();
+        log.lines().map(String::from).collect::<Vec<_>>()
+    };
+    let all = run("");
+    assert_eq!(all.len(), 8);
+    for i in 0..4 {
+        let log = run(&all[i]);
+        assert_eq!(log.len(), 2 * i + 1);
+        for j in 0..i {
+            assert_eq!(log[2 * i - j], all[j].replace(" add ", " del "));
         }
     }
 }

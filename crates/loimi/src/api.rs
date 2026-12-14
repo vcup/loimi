@@ -571,7 +571,7 @@ async fn status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> 
         .status
         .snapshot(&inventory)
         .map_err(ApiError::from_error)?;
-    // The LAN slice joins the service inventory only when `[lan]` is configured:
+    // The LAN slice joins the service inventory only when `lan` is configured:
     // an unconfigured service must not be counted as a healthy component, and a
     // configured one must not be invisible to the overview.
     let lan = state.lan.clone();

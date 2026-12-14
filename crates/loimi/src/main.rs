@@ -253,7 +253,7 @@ async fn run(cli: Cli) -> Result<Outcome, Error> {
             let wan = config
                 .wan
                 .as_ref()
-                .ok_or_else(|| Error::new("config_wan", "no [wan] configured"))?;
+                .ok_or_else(|| Error::new("config_wan", "no wan node configured"))?;
             let status = observe_wan(wan)?;
             println!("{status}");
             Ok(Outcome::Success)

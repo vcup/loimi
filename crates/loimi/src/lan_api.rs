@@ -261,7 +261,7 @@ impl LanSurface {
 
     /// Status component for `GET /api/v1/status`.
     ///
-    /// Returns `None` when `[lan]` is not configured: an unconfigured service is
+    /// Returns `None` when `lan` is not configured: an unconfigured service is
     /// not "healthy", and listing it as `已停用` would let the overview page
     /// count a slice the operator never enabled.
     ///
@@ -613,7 +613,7 @@ mod tests {
 
     /// Fixture home for lease files that no test opens.
     ///
-    /// `[lan].lease_path` must be absolute (B6), so these fixtures cannot use a
+    /// `lan.lease-path` must be absolute (B6), so these fixtures cannot use a
     /// bare `lan-leases.toml` any more: a relative spelling is refused at the
     /// configuration stage, before the surface exists. The directory lives in the
     /// system temp dir and is never created by the surface — the tests below

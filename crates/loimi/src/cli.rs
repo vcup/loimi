@@ -52,7 +52,7 @@ pub enum Command {
     },
     /// Validate the configuration locally without starting any services.
     CheckConfig,
-    /// Compare local IPv4 link, address and default route against [wan].
+    /// Compare local IPv4 link, address and default route against the wan node.
     WanStatus,
     /// Read the management API status over HTTP.
     Status,

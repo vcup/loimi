@@ -37,7 +37,9 @@ BINARIES = [
     "/usr/bin/readlink", "/usr/bin/uname", "/usr/bin/hostname", "/usr/bin/id",
     "/usr/bin/mktemp", "/usr/bin/dd", "/usr/bin/sync", "/usr/bin/tee",
     "/usr/bin/mountpoint", "/usr/bin/wc", "/usr/bin/xargs", "/usr/bin/sed",
-    "/usr/bin/awk",
+    "/usr/bin/tar", "/usr/bin/xz",
+    "/usr/bin/flock", "/usr/bin/git-upload-pack", "/usr/bin/git-receive-pack", "/usr/bin/sha256sum",
+    "/usr/bin/awk", "/usr/bin/nproc", "/usr/bin/ssh-keygen",
 ]
 
 # Directories excluded from the repo snapshot (must stay reproducible from a

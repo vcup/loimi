@@ -42,8 +42,17 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 MAKEFLAGS += --no-print-directory
 
-.PHONY: help clean
+.PHONY: help verify-help clean
 help:
+	@printf '%s\n' 'Loimi verification targets' \
+	  '  Build      loimi-single (gateway + UI)  webui-package (standalone UI)' \
+	  '  Test       test (local suites)  product-test (Rust)  webui-test (UI)' \
+	  '  Accept     product-single-test (KVM + browser)  product-vm-verify (3 VMs)' \
+	  '  Verify     verify (ordered gates)  verify-all (gates, product, UI, probes and VMs)' \
+	  '  Version    major | minor | patch | dev (signed commit + local tag)' \
+	  '  Publish    release-plan -> review-candidate -> approvals -> release' \
+	  '  Details    help-all  verify-help  product-help  product-vm-help  webui-help  version-help'
+verify-help:
 	@printf '%s\n' \
 	  'Loimi verification targets:' \
 	  '  Parallel suites default to up to 4 Make jobs. Override with make -jN.' \

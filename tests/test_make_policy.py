@@ -87,8 +87,15 @@ class MakePolicyTests(unittest.TestCase):
         return subprocess.run(["make", *arguments], cwd=ROOT, env=isolated_env(),
                               text=True, capture_output=True, check=False)
 
+    def test_short_help_lists_daily_commands(self):
+        overview = self.make("help")
+        self.assertEqual(overview.returncode, 0, overview.stderr)
+        self.assertLessEqual(len(overview.stdout.splitlines()), 12)
+        for target in ("test", "loimi-single", "verify-all", "release", "help-all"):
+            self.assertIn(target, overview.stdout.split())
+
     def test_help_discovers_every_verification_domain(self):
-        result = self.make("help")
+        result = self.make("help-all")
         self.assertEqual(result.returncode, 0, result.stderr)
         for target in ("verify", "verify-plan", "verify-static", "verify-integration",
                        "verify-build", "verify-vm", "verify-vm-down", "verify-policy", "verify-report", "clean"):
@@ -406,7 +413,7 @@ else:
                                 f"{label}: expected {expected!r} in {violations}")
 
     def test_help_documents_the_inner_wait_knob(self):
-        result = self.make("help")
+        result = self.make("help-all")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("VERIFY_TIMEOUT", result.stdout)
 

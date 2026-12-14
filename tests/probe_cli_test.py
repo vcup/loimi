@@ -131,7 +131,7 @@ class ProbeMakeTests(unittest.TestCase):
                               capture_output=True, check=False)
 
     def test_public_probe_targets_are_discoverable_and_dry_runnable(self):
-        help_result = self.make("help")
+        help_result = self.make("help-all")
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         for target in ("probe-build", "probe-inspect", "probe-vm", "probe-test", "probe-clippy", "probe-verify", "verify-all"):
             self.assertIn(target, help_result.stdout)
@@ -156,7 +156,7 @@ class ProbeMakeTests(unittest.TestCase):
         self.assertIn("-- -D warnings", result.stdout)
 
     def test_verify_all_help_describes_all_eight_layers(self):
-        result = self.make("help")
+        result = self.make("help-all")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
             "make verify-all        Run generic, version, TCX, product, WebUI, 3-VM, map, and timer verification",

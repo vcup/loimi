@@ -134,7 +134,7 @@ class MapProbeMakeTests(unittest.TestCase):
                               capture_output=True, check=False)
 
     def test_public_map_probe_targets_are_discoverable_and_dry_runnable(self):
-        help_result = self.make("help")
+        help_result = self.make("help-all")
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         for target in ("map-probe-build", "map-probe-inspect", "map-probe-test",
                        "map-probe-clippy", "map-probe-vm", "map-probe-verify"):

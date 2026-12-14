@@ -149,7 +149,7 @@ class TimerProbeMakeTests(unittest.TestCase):
                               capture_output=True, check=False)
 
     def test_public_timer_probe_targets_are_discoverable_and_dry_runnable(self):
-        help_result = self.make("help")
+        help_result = self.make("help-all")
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         for target in ("timer-probe-build", "timer-probe-inspect", "timer-probe-test",
                        "timer-probe-clippy", "timer-probe-vm", "timer-probe-verify"):

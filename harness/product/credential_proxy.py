@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""EG-06: keep a CONNECT tunnel alive across a same-node password change."""
+import wan_smoke as wan
+
+CONFIG = wan.CONFIG + '''proxy {
+    subscription "feed" { url "http://192.0.2.1:8088/nodes"; interval-secs 1; }
+    default "group:feed"
+}
+'''
+
+INIT = wan.INIT.split("ip netns exec router python3")[0] + """
+ip netns exec router python3 /peer.py &
+observer=$!
+loimi serve --config /wan.kdl --start-lan &
+pid=$!
+ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
+ip netns exec client python3 /probe.py
+wait "$observer"
+kill "$pid"
+wait "$pid"
+echo CREDENTIAL_ROTATION_OK
+"""
+
+PEER = r"""
+import base64, json, os, socket, threading
+
+def request(listener):
+    conn, addr = listener.accept()
+    assert addr[0] == "192.0.2.2"
+    conn.settimeout(15)
+    header = b""
+    while not header.endswith(b"\r\n\r\n"):
+        byte = conn.recv(1)
+        assert byte and len(header) < 4096
+        header += byte
+    return conn, header.split(b"\r\n")
+
+def publish():
+    previous = None
+    with socket.create_server(("192.0.2.1", 8088)) as listener:
+        while True:
+            conn, lines = request(listener)
+            with conn:
+                assert lines[0].startswith(b"GET /nodes ")
+                # A subsequent fetch starts only after the previous update completed.
+                if previous:
+                    open("/tmp/served-" + previous, "w").close()
+                previous = "new" if os.path.exists("/tmp/rotate") else "old"
+                body = json.dumps([dict(name="same", protocol="http", host="192.0.2.1",
+                                        port=3128, username="fixture", password=previous)]).encode()
+                conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+                             + str(len(body)).encode() + b"\r\n\r\n" + body)
+
+def tunnel(password):
+    conn, lines = request(proxy)
+    assert lines[0] == b"CONNECT 10.13.0.200:9090 HTTP/1.1"
+    auth = [line for line in lines if line.lower().startswith(b"proxy-authorization:")]
+    assert auth == [b"Proxy-Authorization: Basic " + base64.b64encode(b"fixture:" + password)]
+    conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+    return conn
+
+with socket.create_server(("192.0.2.1", 3128)) as proxy:
+    threading.Thread(target=publish, daemon=True).start()
+    with tunnel(b"old") as old:
+        assert old.recv(1) == b"a"
+        old.sendall(b"A")
+        with tunnel(b"new") as new:
+            assert new.recv(1) == b"b"
+            new.sendall(b"B")
+            assert old.recv(1) == b"c"
+            old.sendall(b"C")
+            assert new.recv(1) == b"d"
+            new.sendall(b"D")
+"""
+
+PROBE = r"""
+import os, socket, time
+
+def connect(generation):
+    deadline = time.monotonic() + 12
+    while not os.path.exists("/tmp/served-" + generation):
+        assert time.monotonic() < deadline, generation
+        time.sleep(0.05)
+    return socket.create_connection(("10.13.0.200", 9090), timeout=5)
+
+with connect("old") as old:
+    old.sendall(b"a")
+    assert old.recv(1) == b"A"
+    open("/tmp/rotate", "w").close()
+    with connect("new") as new:
+        new.sendall(b"b")
+        assert new.recv(1) == b"B"
+        old.sendall(b"c")
+        assert old.recv(1) == b"C"
+        new.sendall(b"d")
+        assert new.recv(1) == b"D"
+"""
+
+
+if __name__ == "__main__":
+    lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
+    if not {"CREDENTIAL_ROTATION_OK", "LOIMI_VM_RESULT=0"}.issubset(lines):
+        raise SystemExit("\n".join(lines[-30:]))
+    print("CREDENTIAL_ROTATION_OK same node, new CONNECT credentials, old tunnel preserved")

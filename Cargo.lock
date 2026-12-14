@@ -1720,7 +1720,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loimi"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "axum",
  "clap",
@@ -1740,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "loimi-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "aya",
  "base64 0.22.1",
@@ -1765,7 +1765,7 @@ dependencies = [
 
 [[package]]
 name = "loimi-webui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "console_error_panic_hook",
  "futures",

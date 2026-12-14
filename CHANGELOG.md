@@ -2,6 +2,35 @@
 
 由 git-cliff 按 Git 标签生成。早期手写发布记录见[历史存档](docs/product/changelog-archive.md)。
 
+## [0.6.1]
+
+### 修复
+
+- **proxy** · identify Loimi when fetching subscriptions
+- **proxy** · track first replies and isolate node health by family and traffic class
+- **proxy** · require fallback listeners and preserve ICMPv6 through extension headers
+- **proxy** · preserve one-way UDP sessions without a reply
+
+### 变更
+
+- **verify** · run dual WAN DNS failover in the proxy gate
+
+### 文档
+
+- **proxy** · describe supported feed formats and transport constraints
+- **proxy** · compare egress health and transparent handoff with dae and Landscape
+- **proxy** · explain bound egress and passive health behavior
+
+### 新增
+
+- **proxy** · import and relay Shadowsocks AES-128-GCM feeds across client formats
+- **proxy** · import SIP008 v1 Shadowsocks subscriptions
+- **proxy** · bind subscriptions, node resolution and relays to a selected interface
+
+### 测试
+
+- **proxy** · verify bound egress, source port reuse and dual-stack path MTU
+- **dns** · verify upstream failover preserves active TCP sessions
 ## [0.6.0]
 
 ### 修复

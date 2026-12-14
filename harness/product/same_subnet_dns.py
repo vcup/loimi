@@ -47,11 +47,11 @@ else:
 
 
 if __name__ == "__main__":
-    fixture.CONFIG = substitute(fixture.CONFIG, 'dns_upstreams = ["10.13.0.200:53"]', "")
+    fixture.CONFIG = substitute(fixture.CONFIG, 'dns-upstream "10.13.0.200:53"', "")
     fixture.INIT = substitute(fixture.INIT, '    ip netns exec "$ns" python3 /peer.py "$i" &',
                               SERVERS + '    ip netns exec "$ns" python3 /peer.py "$i" &')
     fixture.INIT = substitute(fixture.INIT, "for phase in control active; do",
-                              """sed -i '/^id = "link[01]"$/a dns_upstreams = ["192.0.2.53:53"]' /active.toml
+                              """sed -i '/^uplink "link[01]" {$/a dns-upstream "192.0.2.53:53"' /active.kdl
 for phase in control active; do""")
     fixture.STATUS += r'''
 import subprocess, time

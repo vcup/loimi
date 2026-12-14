@@ -6,7 +6,7 @@ Layers on harness/vm/build_initramfs.py (the generic rootfs) and adds:
     the kernel command line `loimi.role=...`);
   - /roles/* (role scripts + fixtures), baked from harness/product/roles;
   - per-role extras: the gateway gets the `loimi` binary and its dynamic libs
-    plus a /roles/loimi.toml; all guests get /usr/bin/ip, /usr/bin/ping,
+    plus a /roles/loimi.kdl; all guests get /usr/bin/ip, /usr/bin/ping,
     /usr/bin/insmod, /usr/bin/modprobe and the e1000 NIC module;
   - the serial marker contract in <output>.manifest.json.
 """
@@ -139,7 +139,7 @@ def write_gateway_config(rootfs):
     sys.path.insert(0, str(HARNESS))
     import constants  # noqa: E402
     (rootfs / "roles").mkdir(exist_ok=True)
-    (rootfs / "roles" / "loimi.toml").write_text(constants.GATEWAY_CONFIG_TOML, encoding="utf-8")
+    (rootfs / "roles" / "loimi.kdl").write_text(constants.GATEWAY_CONFIG_KDL, encoding="utf-8")
 
 
 def main(argv=None):
@@ -204,7 +204,7 @@ def main(argv=None):
         f'export LOIMI_LAN_PREFIXLEN="{scene.LAN_SUBNET.prefixlen}"',
         f'export LOIMI_CONTROL_PORT="{scene.CONTROL_PORT}"',
         # v0.3.0 DHCP/DNS/NAT plan. Baked from the same constants the gateway's
-        # loimi.toml is generated from, so client and gateway cannot disagree
+        # loimi.kdl is generated from, so client and gateway cannot disagree
         # about the pool, the expected lease or the DNS zone.
         f'export LOIMI_LAN_CIDR="{scene.LAN_SUBNET}"',
         f'export LOIMI_LAN_POOL_START="{scene.LAN_POOL_START}"',

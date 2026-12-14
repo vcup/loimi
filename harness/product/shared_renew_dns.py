@@ -37,7 +37,7 @@ else:
 
 
 def main():
-    fixture.CONFIG = substitute(fixture.CONFIG, 'dns_upstreams = ["10.13.0.200:53"]', "")
+    fixture.CONFIG = substitute(fixture.CONFIG, 'dns-upstream "10.13.0.200:53"', "")
     fixture.SETUP = (fixture.SETUP.splitlines(keepends=True)[0] + SERVERS
                      + SERVERS.replace("192.0.2.53", "192.0.2.54").replace("198.51.100.1", "198.51.100.2"))
     fixture.DHCP = substitute(fixture.DHCP, 'ip("192.0.2.53")',

@@ -120,25 +120,26 @@ def main():
         route = AWAIT_ROUTE.replace('f"via 192.0.{2+slot}.1 dev wan{slot} "',
                                     '("dev ppp0 " if slot else "via 192.0.3.1 dev wan0 ")')
         (root / "await_route.py").write_text(route)
-        prefix, rest = CONFIG.replace("192.0.2.", "192.0.3.").split("[wan]")
-        wan, lan = rest.split("[lan]")
+        prefix, rest = CONFIG.replace("192.0.2.", "192.0.3.").split("wan {")
+        wan, lan = rest.split("lan {")
         if args.auto_ingress:
-            lan = lan.replace('wan_interface = ["wan0"]', '')
-            assert "wan_interface" not in lan
-        lan = lan.replace('dns_upstreams = ["10.13.0.200:53"]', "")
+            lan = lan.replace('wan-interface "wan0"', '')
+            assert "wan-interface" not in lan
+        lan = lan.replace('dns-upstream "10.13.0.200:53"', "")
 
-        (root / "multi.toml").write_text(f"""{prefix}[[uplinks]]
-id = "primary"
-priority = 10
-dns_upstreams = ["10.13.0.200:53"]
-[uplinks.wan]{wan}[[uplinks]]
-id = "backup"
-priority = 11
-[uplinks.wan]
-mode = "pppoe"
-interface = "ppp0"
-peer = "loimi-wan"
-[lan]{lan}""")
+        (root / "multi.kdl").write_text(f"""{prefix}uplink "primary" {{
+priority 10
+dns-upstream "10.13.0.200:53"
+wan {{{wan}}}
+uplink "backup" {{
+priority 11
+wan {{
+mode "pppoe"
+interface "ppp0"
+peer "loimi-wan"
+}}
+}}
+lan {{{lan}""")
         init = INIT.replace("@EXTERNAL@", "no").replace("ip route add 255.255.255.255/32 dev lan0", "")
         init = init.replace('    ip -n "$ns" addr add 192.0.$((2+i)).1/24 dev edge', '''    if test "$i" = 1; then
         ip -n router1 link set edge address 02:00:00:00:00:01 up
@@ -157,8 +158,8 @@ peer = "loimi-wan"
         # Use the same destination on both paths, independent of DNS.
         probe = PROBE[:PROBE.index("with socket")] + 'address = "10.13.0.200"\n' + PROBE[PROBE.index("phase, slot ="):]
         probe = probe.replace("2+int(slot)", "3-int(slot)")
-        control = CONFIG.replace("192.0.2.", "192.0.3.").split("wan_interface =")[0] + "masquerade = false\n"
-        (root / "control.toml").write_text(control)
+        control = CONFIG.replace("192.0.2.", "192.0.3.").split("wan-interface ")[0] + "masquerade #false\n}\n"
+        (root / "control.kdl").write_text(control)
         for name, content in (("init.sh", init), ("probe.py", probe)):
             (root / name).write_text(content)
         check_guest_runtime(root)

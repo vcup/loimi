@@ -49,7 +49,7 @@ for i in 0 1 2; do
     if ip -n "$ns" route get 10.14.0.100; then exit 1; fi
 done
 echo NO_RETURN_ROUTE
-loimi serve --config /active.toml --start-lan &
+loimi serve --config /active.kdl --start-lan &
 pid=$!
 ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
 kill -0 "$pid"
@@ -161,32 +161,33 @@ def main():
         ac.write_text(program.replace("c00002", "c00003").replace("192.0.2.", "192.0.3."))
         (root / "dhcp.py").write_text(DHCP.replace("192.0.3.", "192.0.4."))
         (root / "peer.py").write_text(PEER)
-        prefix, rest = CONFIG.split("[wan]")
-        static, lan = rest.split("[lan]")
-        lan = lan.replace('wan_interface = ["wan0"]', "")
-        links = f'''[[uplinks]]
-id = "link0"
-priority = 10
-weight = 1
-[uplinks.wan]{static}
-[[uplinks]]
-id = "link1"
-priority = 11
-weight = 2
-[uplinks.wan]
-mode = "pppoe"
-interface = "ppp0"
-peer = "loimi-wan"
+        prefix, rest = CONFIG.split("wan {")
+        static, lan = rest.split("lan {")
+        lan = lan.replace('wan-interface "wan0"', "")
+        links = f'''uplink "link0" {{
+priority 10
+weight 1
+wan {{{static}}}
+uplink "link1" {{
+priority 11
+weight 2
+wan {{
+mode "pppoe"
+interface "ppp0"
+peer "loimi-wan"
+}}
+}}
 
-[[uplinks]]
-id = "link2"
-priority = 12
-weight = 3
-[uplinks.wan]
-mode = "dhcp"
-interface = "wan2"
+uplink "link2" {{
+priority 12
+weight 3
+wan {{
+mode "dhcp"
+interface "wan2"
+}}
+}}
 '''
-        (root / "active.toml").write_text(prefix + links + "[lan]" + lan)
+        (root / "active.kdl").write_text(prefix + links + "lan {" + lan)
         (root / "status.py").write_text(STATUS.replace("@TOKEN@", TOKEN))
         (root / "probe.py").write_text(PROBE)
         (root / "init.sh").write_text(INIT)

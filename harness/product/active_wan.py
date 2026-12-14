@@ -74,7 +74,7 @@ for phase in control active; do
         echo 2 > /proc/sys/net/ipv4/conf/wan1/rp_filter
         check_ingress baseline 0 2
     fi
-    loimi serve --config "/$phase.toml" --start-lan &
+    loimi serve --config "/$phase.kdl" --start-lan &
     pid=$!
     ip -n client -4 addr flush dev eth1 scope global
     ip -n client -4 route flush dev eth1
@@ -244,7 +244,7 @@ def main():
     parser.add_argument("--kernel", type=Path, default=Path(f"/usr/lib/modules/{os.uname().release}/vmlinuz"))
 
     parser.add_argument("--auto-ingress", action="store_true",
-                        help="omit lan.wan_interface and verify strict validation on both weighted WANs")
+                        help="omit lan.wan-interface and verify strict validation on both weighted WANs")
     parser.add_argument("--online-apply", action="store_true",
                         help="also require all weighted links ready before saving online settings")
     args = parser.parse_args()
@@ -275,21 +275,21 @@ def main():
         if args.online_apply:
             (root / "online_apply.py").write_text(ONLINE_APPLY.replace("@TOKEN@", TOKEN))
 
-        prefix, rest = CONFIG.split("[wan]")
-        wan, lan = rest.split("[lan]")
+        prefix, rest = CONFIG.split("wan {")
+        wan, lan = rest.split("lan {")
         links = []
         for index, weight in enumerate((1, 2)):
             link = wan.replace("wan0", f"wan{index}").replace("192.0.2.", f"192.0.{2+index}.")
-            links.append(f'[[uplinks]]\nid = "link{index}"\npriority = {10 + index}\nweight = {weight}\n[uplinks.wan]{link}')
+            links.append(f'uplink "link{index}" {{\npriority {10 + index}\nweight {weight}\nwan {{{link}}}\n')
         if args.auto_ingress:
             (root / "auto-ingress").touch()
-            lan = lan.replace('wan_interface = ["wan0"]\n', "")
-            assert "wan_interface" not in lan
+            lan = lan.replace('wan-interface "wan0"\n', "")
+            assert "wan-interface" not in lan
         else:
-            lan = lan.replace('["wan0"]', '["wan0", "wan1"]')
-        (root / "active.toml").write_text(prefix + "".join(links) + "[lan]" + lan)
-        control = CONFIG.split("wan_interface =")[0] + "masquerade = false\n"
-        (root / "control.toml").write_text(control)
+            lan = lan.replace('wan-interface "wan0"', 'wan-interface "wan0"\nwan-interface "wan1"')
+        (root / "active.kdl").write_text(prefix + "".join(links) + "lan {" + lan)
+        control = CONFIG.split("wan-interface ")[0] + "masquerade #false\n}\n"
+        (root / "control.kdl").write_text(control)
         for name, content in (("init.sh", INIT), ("probe.py", PROBE)):
             (root / name).write_text(content)
         check_guest_runtime(root)

@@ -27,27 +27,31 @@ GATEWAY = "10.14.0.1"
 LEASE_SECONDS = 3600
 HARNESS = Path(__file__).resolve().parent
 
-CONFIG = f"""version = 1
-[management]
-listen = "127.0.0.1:8443"
-token = "{TOKEN}"
-[dns]
-upstreams = ["127.0.0.1:9"]
-timeout_ms = 500
-[network]
-state_path = "/state/network.toml"
-[lan]
-enabled = true
-interface = "lan0"
-address = "{GATEWAY}/24"
-pool_start = "{CLIENT_IP}"
-pool_end = "10.14.0.110"
-lease_path = "/state/leases.toml"
-forwarding_state_path = "/state/forwarding.toml"
-lease_seconds = {LEASE_SECONDS}
-dns_upstreams = ["127.0.0.1:9"]
-masquerade = false
-source_validation = "off"
+CONFIG = f"""schema 1
+management {{
+listen "127.0.0.1:8443"
+token "{TOKEN}"
+}}
+dns {{
+upstream "127.0.0.1:9"
+timeout-ms 500
+}}
+network {{
+state-path "/state/network.toml"
+}}
+lan {{
+enabled #true
+interface "lan0"
+address "{GATEWAY}/24"
+pool-start "{CLIENT_IP}"
+pool-end "10.14.0.110"
+lease-path "/state/leases.toml"
+forwarding-state-path "/state/forwarding.toml"
+lease-seconds {LEASE_SECONDS}
+dns-upstream "127.0.0.1:9"
+masquerade #false
+source-validation "off"
+}}
 """
 
 GUEST_INIT = f"""#!/bin/sh
@@ -172,7 +176,7 @@ def main():
     reading = phase == "read"
     require(LEASE_FILE.is_file() == reading, f"unexpected lease-file presence on {phase}")
     before_start = digest() if reading else None
-    with subprocess.Popen(["loimi", "serve", "--config", "/lan-cold-boot.toml"]) as server:
+    with subprocess.Popen(["loimi", "serve", "--config", "/lan-cold-boot.kdl"]) as server:
         try:
             wait_ready(server)
             dormant = api(LAN_API + "status")
@@ -224,7 +228,7 @@ def build_initramfs(binary, output, scratch):
                 if not dest.exists():
                     shutil.copy2(path, dest)
                     manifest.write(f"/cold-modules/{path.name}\n")
-    for name, contents in (("init.sh", GUEST_INIT), ("lan-cold-boot.toml", CONFIG),
+    for name, contents in (("init.sh", GUEST_INIT), ("lan-cold-boot.kdl", CONFIG),
                            ("lan-cold-boot-guest.py", GUEST_CHECKS)):
         (rootfs / name).write_text(contents, encoding="utf-8")
     shutil.copy2(HARNESS / "roles/dhcp_client.py", rootfs / "dhcp_client.py")

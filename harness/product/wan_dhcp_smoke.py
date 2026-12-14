@@ -12,23 +12,26 @@ from pathlib import Path
 from systemd_smoke import populate
 from wan_smoke import TOKEN
 
-CONFIG = f"""version = 1
-[management]
-listen = "127.0.0.1:8443"
-token = "{TOKEN}"
-[wan]
-mode = "dhcp"
-interface = "wan0"
-[lan]
-masquerade = false
-enabled = true
-interface = "lo"
-address = "10.77.0.1/24"
-pool_start = "10.77.0.100"
-pool_end = "10.77.0.120"
-lease_path = "/tmp/leases.toml"
-forwarding_state_path = "/tmp/forwarding.toml"
-wan_interface = ["wan0"]
+CONFIG = f"""schema 1
+management {{
+listen "127.0.0.1:8443"
+token "{TOKEN}"
+}}
+wan {{
+mode "dhcp"
+interface "wan0"
+}}
+lan {{
+masquerade #false
+enabled #true
+interface "lo"
+address "10.77.0.1/24"
+pool-start "10.77.0.100"
+pool-end "10.77.0.120"
+lease-path "/tmp/leases.toml"
+forwarding-state-path "/tmp/forwarding.toml"
+wan-interface "wan0"
+}}
 """
 
 CHECK = r"""set -eu
@@ -66,7 +69,7 @@ check_lease() {
     ip -4 -j address show dev wan0 dynamic
     [[ $route == "default via 10.0.2.2 dev wan0"* ]]
     [[ $addr == *"inet 10.0.2.15/24 "* ]]
-    /loimi --config /wan.toml wan-status
+    /loimi --config /wan.kdl wan-status
 }
 check_management() {
     for endpoint in /healthz /api/v1/wan/status; do
@@ -80,16 +83,16 @@ check_management() {
 }
 ip address add 10.77.0.1/24 dev lo
 for attempt in 1 2; do
-    /loimi --config /wan.toml serve --start-lan >/tmp/serve.log &
+    /loimi --config /wan.kdl serve --start-lan >/tmp/serve.log &
     pid=$!
     check_lease
     for i in {1..50}; do
         kill -0 "$pid"
-        if /loimi --config /wan.toml lan status >/dev/null 2>&1; then break; fi
+        if /loimi --config /wan.kdl lan status >/dev/null 2>&1; then break; fi
         sleep 0.1
     done
     test "$(</proc/sys/net/ipv4/ip_forward)" = 1
-    /loimi --config /wan.toml lan status >/dev/null
+    /loimi --config /wan.kdl lan status >/dev/null
     if [[ $attempt == 1 ]]; then
         check_management
         echo WAN_DISCONNECT
@@ -121,7 +124,7 @@ echo WAN_DHCP_OK
 
 def add_network(root):
     (root / "check").write_text(f"TOKEN={TOKEN}\n" + CHECK)
-    (root / "wan.toml").write_text(CONFIG)
+    (root / "wan.kdl").write_text(CONFIG)
     module = subprocess.check_output(["modinfo", "-n", "e1000"], text=True).strip()
     shutil.copy(module, root / "e1000.ko.zst")
     source = "/usr/bin/insmod"

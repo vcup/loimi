@@ -85,21 +85,22 @@ def main():
 
         (root / "await_route.py").write_text(AWAIT_ROUTE)
         (root / "dhcp.py").write_text(DHCP)
-        prefix, rest = CONFIG.split("[wan]")
-        wan, lan = rest.split("[lan]")
-        lan = lan.replace('dns_upstreams = ["10.13.0.200:53"]', "")
-        lan = lan.replace('["wan0"]', '["wan0", "wan1"]')
-        (root / "multi.toml").write_text(f"""{prefix}[[uplinks]]
-id = "primary"
-priority = 10
-dns_upstreams = ["10.13.0.200:53"]
-[uplinks.wan]{wan}[[uplinks]]
-id = "backup"
-priority = 11
-[uplinks.wan]
-mode = "dhcp"
-interface = "wan1"
-[lan]{lan}""")
+        prefix, rest = CONFIG.split("wan {")
+        wan, lan = rest.split("lan {")
+        lan = lan.replace('dns-upstream "10.13.0.200:53"', "")
+        lan = lan.replace('wan-interface "wan0"', 'wan-interface "wan0"\nwan-interface "wan1"')
+        (root / "multi.kdl").write_text(f"""{prefix}uplink "primary" {{
+priority 10
+dns-upstream "10.13.0.200:53"
+wan {{{wan}}}
+uplink "backup" {{
+priority 11
+wan {{
+mode "dhcp"
+interface "wan1"
+}}
+}}
+lan {{{lan}""")
         start = INIT.index('    ip netns exec "$ns" python3 -c')
         end = INIT.index("\n", start)
         init = (INIT[:start] + SETUP + INIT[end:]).replace("@EXTERNAL@", "no")
@@ -111,8 +112,8 @@ interface = "wan1"
     assert address == ("10.13.0.201" if sys.argv[1] == "backup" else "10.13.0.200"), reply
 ''')
         assert "ip route add" not in init and "DNS" in probe
-        control = CONFIG.split("wan_interface =")[0] + "masquerade = false\n"
-        (root / "control.toml").write_text(control)
+        control = CONFIG.split("wan-interface ")[0] + "masquerade #false\n}\n"
+        (root / "control.kdl").write_text(control)
         for name, content in (("init.sh", init), ("probe.py", probe)):
             (root / name).write_text(content)
         check_guest_runtime(root)

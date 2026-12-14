@@ -22,7 +22,7 @@ for phase in control active; do
         ip netns exec router1 python3 /service.py 1 initial &
         second=$!
     fi
-    loimi serve --config "/$phase.toml" --start-lan &
+    loimi serve --config "/$phase.kdl" --start-lan &
     pid=$!
     ip -n client -4 addr flush dev eth1 scope global
     ip -n client -4 route flush dev eth1
@@ -59,7 +59,7 @@ for phase in control active; do
 done
 ip route add 192.0.2.1/32 dev wan0 metric 55
 before=$(ip route show exact 192.0.2.1/32)
-if loimi serve --config /active.toml --start-lan 2>/conflict; then exit 1; fi
+if loimi serve --config /active.kdl --start-lan 2>/conflict; then exit 1; fi
 python3 -c 'assert "existing probe route" in open("/conflict").read()'
 test "$before" = "$(ip route show exact 192.0.2.1/32)"
 ip route del 192.0.2.1/32 dev wan0 metric 55
@@ -183,17 +183,17 @@ def main():
                               ("probe.py", PROBE)):
             (root / name).write_text(content)
 
-        prefix, rest = CONFIG.split("[wan]")
-        wan, lan = rest.split("[lan]")
+        prefix, rest = CONFIG.split("wan {")
+        wan, lan = rest.split("lan {")
         links = []
         for index, weight in enumerate((1, 2)):
             link = wan.replace("wan0", f"wan{index}").replace("192.0.2.2/24", f"192.0.2.{2 + index}/24")
-            links.append(f'[[uplinks]]\nid = "link{index}"\npriority = {10 + index}\nweight = {weight}\n'
-                         'probe = { tcp = "192.0.2.1:8080", failures = 2 }\n'
-                         f"[uplinks.wan]{link}")
-        lan = lan.replace('["wan0"]', '["wan0", "wan1"]')
-        (root / "active.toml").write_text(prefix + "".join(links) + "[lan]" + lan)
-        (root / "control.toml").write_text(CONFIG.split("wan_interface =")[0] + "masquerade = false\n")
+            links.append(f'uplink "link{index}" {{\npriority {10 + index}\nweight {weight}\n'
+                         'probe { tcp "192.0.2.1:8080"; failures 2; }\n'
+                         f"wan {{{link}}}\n")
+        lan = lan.replace('wan-interface "wan0"', 'wan-interface "wan0"\nwan-interface "wan1"')
+        (root / "active.kdl").write_text(prefix + "".join(links) + "lan {" + lan)
+        (root / "control.kdl").write_text(CONFIG.split("wan-interface ")[0] + "masquerade #false\n}\n")
         check_guest_runtime(root)
         pack(root, image)
         result = subprocess.run([

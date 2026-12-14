@@ -76,7 +76,7 @@ if __name__ == "__main__":
     launch = next(line for line in wan.INIT.splitlines() if "import dns_server" in line)
     wan.INIT = wan.INIT.replace(launch, "ip netns exec router python3 /peer.py dns &\ndns_pid=$!")
     wan.INIT = wan.INIT.replace('wait "$observer"', 'wait "$dns_pid"\nwait "$observer"')
-    wan.CONFIG = wan.CONFIG.replace("[network]", "cache_entries = 32\n" + "[network]")
+    wan.CONFIG = wan.CONFIG.replace("dns {", "dns {\ncache-entries 32")
     wan.PEER = SERVER + wan.PEER
     wan.PROBE += CLIENT
     wan.MANAGEMENT += r"""

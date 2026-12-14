@@ -14,7 +14,7 @@ from wan_dhcp_smoke import CHECK, add_network
 GUEST = CHECK.split("for attempt in")[0] + r"""
 echo nameserver 10.77.0.1 >/etc/resolv.conf
 export RES_OPTIONS="attempts:1 timeout:1"
-/loimi --config /wan.toml serve --start-lan &
+/loimi --config /wan.kdl serve --start-lan &
 pid=$!
 check_lease
 dns_ok=1

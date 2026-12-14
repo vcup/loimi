@@ -48,7 +48,7 @@ if [[ -e /managed ]]; then
         ip -color=never -4 monitor route &
         monitor=$!
     fi
-    /loimi --config /wan.toml serve --start-lan >/tmp/serve.log 2>&1 &
+    /loimi --config /wan.kdl serve --start-lan >/tmp/serve.log 2>&1 &
 else
     pppd call loimi-wan nodetach logfd 1 &
 fi
@@ -68,7 +68,7 @@ check_session() {
     [[ $(ip link show ppp0) == *"mtu 1492 "* ]]
     if [[ -e /ipv6 ]]; then
         for i in {1..100}; do
-            report=$(/loimi --config /wan.toml wan-status)
+            report=$(/loimi --config /wan.kdl wan-status)
             if python3 -c 'import json, sys; s=json.loads(sys.argv[1])["ipv6"]; assert s["reason"] == "negotiated" and s["peer"] == "fe80::" + sys.argv[2], s' "$report" "$1"; then break; fi
             sleep 0.2
         done
@@ -175,7 +175,7 @@ PY
 else
     check_session 2
 fi
-if [[ -e /wan.toml ]]; then /loimi --config /wan.toml wan-status; fi
+if [[ -e /wan.kdl ]]; then /loimi --config /wan.kdl wan-status; fi
 if [[ -e /managed ]]; then
     base=http://127.0.0.1:8443
     report_wan() {
@@ -235,27 +235,31 @@ def prepare(root, wan_status, managed, ipv6):
         shutil.copytree(stdlib, root / "usr/lib" / stdlib.name,
                         ignore=shutil.ignore_patterns("site-packages", "test", "__pycache__"))
     if wan_status or managed:
-        (root / "wan.toml").write_text(f"""version = 1
-[management]
-listen = "127.0.0.1:8443"
-token = "{TOKEN}"
-[dns]
-upstreams = ["192.0.2.53:53"]
-[wan]
-mode = "pppoe"
-interface = "ppp0"
-{'peer = "loimi-wan"' if managed else ""}
-ipv6 = {str(ipv6).lower()}
-[lan]
-masquerade = {str(managed).lower()}
-enabled = true
-interface = "{'lan0' if managed else 'lo'}"
-address = "10.77.0.1/24"
-pool_start = "10.77.0.100"
-pool_end = "10.77.0.120"
-lease_path = "/tmp/leases.toml"
-forwarding_state_path = "/tmp/forwarding.toml"
-wan_interface = ["ppp0"]
+        (root / "wan.kdl").write_text(f"""schema 1
+management {{
+listen "127.0.0.1:8443"
+token "{TOKEN}"
+}}
+dns {{
+upstream "192.0.2.53:53"
+}}
+wan {{
+mode "pppoe"
+interface "ppp0"
+{'peer "loimi-wan"' if managed else ""}
+ipv6 #{str(ipv6).lower()}
+}}
+lan {{
+masquerade #{str(managed).lower()}
+enabled #true
+interface "{'lan0' if managed else 'lo'}"
+address "10.77.0.1/24"
+pool-start "10.77.0.100"
+pool-end "10.77.0.120"
+lease-path "/tmp/leases.toml"
+forwarding-state-path "/tmp/forwarding.toml"
+wan-interface "ppp0"
+}}
 """)
     (root / "check").write_text(CHECK.replace("@TOKEN@", TOKEN))
     (root / "usr/sbin").symlink_to("bin")

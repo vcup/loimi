@@ -58,15 +58,15 @@ if sys.argv[1:2] == ["serial"]:
 
 
 if __name__ == "__main__":
-    zone = ZONE + 'serial = 42\nallow_transfer = ["10.14.0.100"]\n'
-    wan.CONFIG = wan.CONFIG.replace("[network]", zone + "[network]")
+    zone = ZONE.replace('ttl 60', 'ttl 60\n    serial 42\n    allow-transfer "10.14.0.100"')
+    wan.CONFIG = wan.CONFIG.replace("dns {", "dns {" + zone)
     wan.PROBE = SERIAL + wan.PROBE
     # Keep the same guest, LAN lease path and configured serial throughout.
-    start = wan.INIT.index("loimi serve --config /wan.toml")
+    start = wan.INIT.index("loimi serve --config /wan.kdl")
     restart = wan.INIT[start:wan.INIT.index("for direction", start)]
     probe = "ip netns exec client python3 /probe.py serial "
     stop = 'kill "$pid"\nwait "$pid"\ncheck_clean\n'
-    change = """python3 -c 'p="/wan.toml"; s=open(p).read(); open(p,"w").write(s.replace("10.14.0.12", "10.14.0.13"))'
+    change = """python3 -c 'p="/wan.kdl"; s=open(p).read(); open(p,"w").write(s.replace("10.14.0.12", "10.14.0.13"))'
 """
     for marker in ("echo CLEAN_WAN", "python3 /management.py\n"):
         if wan.INIT.count(marker) != 1:

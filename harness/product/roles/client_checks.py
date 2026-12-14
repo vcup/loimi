@@ -86,7 +86,7 @@ WIRE_LOG = os.environ.get("LOIMI_DHCP_LOG", "/tmp/dhcp-client.log")
 
 # --- Source-address validation (audit P0-A) ----------------------------------
 # Baked alongside the config the gateway is started with, so the client asserts
-# against the same single source of truth the `[lan]` section was generated from
+# against the same single source of truth the `lan {` section was generated from
 # rather than against words it chose itself.
 SA_POLICY = os.environ["LOIMI_SOURCE_VALIDATION_POLICY"]
 SA_INGRESS = os.environ["LOIMI_SOURCE_VALIDATION_INGRESS"]
@@ -649,7 +649,7 @@ def main() -> int:
     # ===== v0.3.0 DHCP / DNS / NAT scene ====================================
 
     # Before the slice starts, the gateway must report a *configured but
-    # stopped* LAN slice, not a healthy one: "enabled in loimi.toml" is not the
+    # stopped* LAN slice, not a healthy one: "enabled in loimi.kdl" is not the
     # same claim as "serving". This also proves the management plane stays up
     # while the LAN is down, which is why the evidence channel cannot be taken
     # out by a LAN failure.

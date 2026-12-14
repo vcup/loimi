@@ -5,20 +5,29 @@ from dns_server_smoke import CLIENT, SERVER, WIRE, ZONE
 
 
 VIEWS = ZONE + """
-[[dns.zones]]
-name = "split.test"
-ttl = 60
-records = [{name="host", type="A", value="192.0.2.10"}]
-[[dns.zones]]
-name = "split.test"
-ttl = 60
-clients = ["10.14.0.100/32"]
-records = [{name="host", type="A", value="192.0.2.11"}]
-[[dns.zones]]
-name = "private.test"
-ttl = 60
-clients = ["10.14.0.100/32"]
-records = [{name="host", type="A", value="192.0.2.12"}]
+zone "split.test" {
+    ttl 60
+    record "host" {
+        type "A"
+        value "192.0.2.10"
+    }
+}
+zone "split.test" {
+    ttl 60
+    client "10.14.0.100/32"
+    record "host" {
+        type "A"
+        value "192.0.2.11"
+    }
+}
+zone "private.test" {
+    ttl 60
+    client "10.14.0.100/32"
+    record "host" {
+        type "A"
+        value "192.0.2.12"
+    }
+}
 """
 
 PROBE = WIRE + r"""
@@ -65,7 +74,7 @@ if __name__ == "__main__":
     wan.INIT = wan.INIT.replace('wait "$observer"', 'wait "$dns_pid"\nwait "$observer"')
     probe = "ip netns exec client python3 /probe.py\n"
     wan.INIT = wan.INIT.replace(probe, "ip -n client addr add 10.14.0.101/32 dev eth1\n" + probe)
-    wan.CONFIG = wan.CONFIG.replace("[network]", VIEWS + "[network]")
+    wan.CONFIG = wan.CONFIG.replace("dns {", "dns {" + VIEWS)
     wan.PEER = SERVER + wan.PEER
     # Subsequent cache misses confirm the upstream stayed alive throughout the view checks.
     wan.PROBE += PROBE + CLIENT

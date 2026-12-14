@@ -9,7 +9,7 @@ persistence-across-restart works end to end.
 
 Protocol (plain text, one command per line, newline-terminated):
     ping     -> "pong\\n"
-    restart  -> SIGTERM loimi, wait, respawn `loimi serve --config /roles/loimi.toml`,
+    restart  -> SIGTERM loimi, wait, respawn `loimi serve --config /roles/loimi.kdl`,
                 wait until local /healthz answers, then "restarted\\n"
     drift    -> `ip addr del 10.14.0.1/24 dev eth1` then "drifted\\n". NOTE: the
                 v0.3.0 scene no longer uses this verb. In v0.2.0 it drove the
@@ -33,7 +33,7 @@ import time
 HOST = "0.0.0.0"
 PORT = int(os.environ.get("LOIMI_CONTROL_PORT", "8999"))
 HEALTHZ_PORT = int(os.environ.get("LOIMI_MGMT_PORT", "8443"))
-LOIMI_CMD = ["loimi", "serve", "--config", "/roles/loimi.toml"]
+LOIMI_CMD = ["loimi", "serve", "--config", "/roles/loimi.kdl"]
 DRIFT_IFACE = "eth1"
 DRIFT_ADDRESS = os.environ.get("LOIMI_GATEWAY_LAN", "10.14.0.1") + "/" + os.environ.get("LOIMI_LAN_PREFIXLEN", "24")
 

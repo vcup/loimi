@@ -33,7 +33,7 @@ def enable_dns(program, resolver):
 
 
 def main():
-    dual.CONFIG = replace_once(dual.CONFIG, 'dns_upstreams = ["10.13.0.200:53"]', '')
+    dual.CONFIG = replace_once(dual.CONFIG, 'dns-upstream "10.13.0.200:53"', '')
     pack = dual.pack
 
     def pack_dns(root, image):

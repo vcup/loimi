@@ -103,7 +103,10 @@ if __name__ == "__main__":
     wan.INIT = wan.INIT.replace(launch, "ip -n router addr add 10.13.0.201/32 dev lo\n"
                                 "ip netns exec router python3 /peer.py dns &\ndns_pid=$!")
     wan.INIT = wan.INIT.replace('wait "$observer"', 'wait "$dns_pid"\nwait "$observer"')
-    wan.CONFIG = wan.CONFIG.replace('"10.13.0.200:53"', '"10.13.0.200:53", "10.13.0.201:53"')
+    # LAN resolvers override the global list. Exercise failover on that path.
+    primary = 'dns-upstream "10.13.0.200:53"'
+    assert wan.CONFIG.count(primary) == 1
+    wan.CONFIG = wan.CONFIG.replace(primary, primary + '\ndns-upstream "10.13.0.201:53"')
     wan.PEER = SERVER + wan.PEER
     wan.PROBE += CLIENT
     wan.main()

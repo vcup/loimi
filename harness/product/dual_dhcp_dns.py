@@ -51,7 +51,7 @@ HELD_MANAGEMENT = r"""    if expected == ["link0", "link1"]:
 
 
 if __name__ == "__main__":
-    fixed = 'dns_upstreams = ["10.13.0.200:53"]'
+    fixed = 'dns-upstream "10.13.0.200:53"'
     assert fixture.CONFIG.count(fixed) == 1
     fixture.CONFIG = fixture.CONFIG.replace(fixed, "")
     fixture.SETUP = insert(fixture.SETUP, "d.main()", "d.ANSWER_A=d.LISTEN; ")
@@ -90,6 +90,6 @@ if __name__ == "__main__":
     if "--lease-only" in sys.argv:
         sys.argv.remove("--lease-only")
         fixture.INIT = insert(fixture.INIT, 'for phase in control active; do',
-            """python3 -c 'p="/active.toml"; lines=open(p).readlines(); open(p,"w").writelines(l for l in lines if not l.startswith("upstreams ="))'
+            """python3 -c 'p="/active.kdl"; lines=open(p).readlines(); open(p,"w").writelines(l for l in lines if not l.startswith("upstream "))'
 """)
     fixture.main()

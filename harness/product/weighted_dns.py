@@ -18,7 +18,7 @@ CHECK = """    expected = {
 
 
 if __name__ == "__main__":
-    fixed = 'dns_upstreams = ["10.13.0.200:53"]'
+    fixed = 'dns-upstream "10.13.0.200:53"'
     assert fixture.CONFIG.count(fixed) == 1
     fixture.CONFIG = fixture.CONFIG.replace(fixed, "")
     fixture.SETUP = insert(fixture.SETUP, "d.main()", "d.ANSWER_A=d.LISTEN; ")
@@ -36,6 +36,6 @@ if __name__ == "__main__":
     fi
 """
     fixture.INIT = insert(fixture.INIT, 'for phase in control active; do',
-        """sed -i '/^id = "link0"$/a dns_upstreams = ["192.0.2.54:53"]' /active.toml
+        """sed -i '/^uplink "link0" {$/a dns-upstream "192.0.2.54:53"' /active.kdl
 """)
     fixture.main()

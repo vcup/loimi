@@ -59,13 +59,13 @@ for phase in control primary backup restored; do
     if test "$external" = yes; then
         slot=$(python3 /policy.py "$phase")
         echo POLICY "$phase" "$slot"
-        config=/wan$slot.toml
+        config=/wan$slot.kdl
     else
         slot=0
         if test "$phase" = backup; then slot=1; fi
-        config=/multi.toml
+        config=/multi.kdl
     fi
-    if test "$phase" = control; then config=/control.toml; fi
+    if test "$phase" = control; then config=/control.kdl; fi
     if test "$external" = yes || test "$phase" = control || test "$phase" = primary; then
         loimi serve --config "$config" --start-lan &
         pid=$!
@@ -233,20 +233,20 @@ def main():
         backup = CONFIG.replace("wan0", "wan1").replace("192.0.2.", "192.0.3.")
         if args.external_baseline:
             (root / "policy.py").write_text(POLICY)
-            (root / "wan1.toml").write_text(backup)
+            (root / "wan1.kdl").write_text(backup)
         else:
-            prefix, rest = CONFIG.split("[wan]")
-            _, lan = rest.split("[lan]")
+            prefix, rest = CONFIG.split("wan {")
+            _, lan = rest.split("lan {")
             links = []
             for index, config in enumerate((CONFIG, backup)):
-                wan = config.split("[wan]")[1].split("[lan]")[0]
-                links.append(f'[[uplinks]]\nid = "link{index}"\npriority = {10 + index}\n[uplinks.wan]{wan}')
-            lan = lan.replace('["wan0"]', '["wan0", "wan1"]')
-            (root / "multi.toml").write_text(prefix + "".join(links) + "[lan]" + lan)
+                wan = config.split("wan {")[1].split("lan {")[0]
+                links.append(f'uplink "link{index}" {{\npriority {10 + index}\nwan {{{wan}}}\n')
+            lan = lan.replace('wan-interface "wan0"', 'wan-interface "wan0"\nwan-interface "wan1"')
+            (root / "multi.kdl").write_text(prefix + "".join(links) + "lan {" + lan)
         init = INIT.replace("@EXTERNAL@", "yes" if args.external_baseline else "no")
-        control = CONFIG.split("wan_interface =")[0] + "masquerade = false\n"
-        (root / "control.toml").write_text(control)
-        for name, content in (("init.sh", init), ("wan0.toml", CONFIG), ("probe.py", PROBE)):
+        control = CONFIG.split("wan-interface ")[0] + "masquerade #false\n}\n"
+        (root / "control.kdl").write_text(control)
+        for name, content in (("init.sh", init), ("wan0.kdl", CONFIG), ("probe.py", PROBE)):
             (root / name).write_text(content)
         check_guest_runtime(root)
         pack(root, image)

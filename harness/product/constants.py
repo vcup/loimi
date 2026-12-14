@@ -171,44 +171,39 @@ GATEWAY_BINARY = "target/product-vm/loimi"
 # `lease_path` is on tmpfs because the guests have no durable disk; the scene's
 # restart evidence is therefore a *loimi process* restart, which is exactly the
 # recovery path the slice owns (the lease file is re-read by the new process).
-GATEWAY_CONFIG_TOML = f"""\
-version = 1
+GATEWAY_CONFIG_KDL = f"""\
+schema 1
 
-[management]
-listen = "0.0.0.0:{MGMT_PORT}"
-token = "{TOKEN}"
-allow_remote = true
+management {{
+    listen "0.0.0.0:{MGMT_PORT}"
+    token "{TOKEN}"
+    allow-remote #true
+}}
 
-[dns]
-upstreams = ["{UPSTREAM_IP}:{DNS_PORT}"]
-timeout_ms = 2000
+dns {{
+    upstream "{UPSTREAM_IP}:{DNS_PORT}"
+    timeout-ms 2000
+}}
 
-[network]
-state_path = "/run/loimi/state.toml"
+network {{
+    state-path "/run/loimi/state.toml"
+}}
 
-[lan]
-enabled = true
-interface = "eth1"
-address = "{GATEWAY_LAN_IP}/{LAN_SUBNET.prefixlen}"
-pool_start = "{LAN_POOL_START}"
-pool_end = "{LAN_POOL_END}"
-lease_path = "{LAN_LEASES_PATH}"
-# The forwarding ownership record is one per network namespace, not per slice:
-# `net.ipv4.ip_forward` is a single sysctl, so two slices are two writers of one
-# resource. Naming it explicitly keeps the guest's evidence paths readable and
-# pins the path this image is baked with, rather than relying on the default.
-forwarding_state_path = "{LAN_FORWARDING_STATE_PATH}"
-lease_seconds = {LAN_LEASE_SECONDS}
-offer_seconds = {LAN_OFFER_SECONDS}
-dns_upstreams = ["{UPSTREAM_IP}:{DNS_PORT}"]
-masquerade = true
-# Source validation, stated explicitly in both profiles. `auto` would resolve to
-# `rp_filter` here anyway (an ingress is named), but the scene pins the words so
-# the guest's evidence names the policy that ran instead of the one it inherited.
-# eth0 is the management/uplink plane; eth1 is the LAN ingress, which this build
-# never makes strict (a routed LAN client's reverse path leaves elsewhere).
-source_validation = "{SOURCE_VALIDATION_POLICY}"
-wan_interface = ["{WAN_INGRESS}"]
+lan {{
+    enabled #true
+    interface "eth1"
+    address "{GATEWAY_LAN_IP}/{LAN_SUBNET.prefixlen}"
+    pool-start "{LAN_POOL_START}"
+    pool-end "{LAN_POOL_END}"
+    lease-path "{LAN_LEASES_PATH}"
+    forwarding-state-path "{LAN_FORWARDING_STATE_PATH}"
+    lease-seconds {LAN_LEASE_SECONDS}
+    offer-seconds {LAN_OFFER_SECONDS}
+    dns-upstream "{UPSTREAM_IP}:{DNS_PORT}"
+    masquerade #true
+    source-validation "{SOURCE_VALIDATION_POLICY}"
+    wan-interface "{WAN_INGRESS}"
+}}
 """
 
 # Marker contract. Each marker is printed by the role that produces that

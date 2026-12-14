@@ -51,7 +51,7 @@ check_no_filters
 test -z "$(ip -4 route show default)"
 test ! -e /sys/class/net/ppp0
 test ! -e /sys/class/net/ppp1
-loimi serve --config /active.toml --start-lan &
+loimi serve --config /active.kdl --start-lan &
 pid=$!
 ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
 kill -0 "$pid"
@@ -111,10 +111,10 @@ def main():
         prepare_ppp(root)
         template = (root / "etc/ppp/peers/loimi-wan").read_text()
         ac = (root / "ac.py").read_text().replace(' or payload != b"backup"', "")
-        prefix, rest = CONFIG.split("[wan]")
+        prefix, rest = CONFIG.split("wan {")
         ac = ac.replace("if local not in options:",
                         'local += bytes.fromhex("8106c0000235")\n        if local not in options:')
-        lan = rest.split("[lan]")[1].replace('wan_interface = ["wan0"]', "")
+        lan = rest.split("lan {")[1].replace('wan-interface "wan0"', "")
         links = []
         for i in range(2):
             peer = root / f"etc/ppp/peers/loimi-{i}"
@@ -123,16 +123,17 @@ def main():
             # Each AC negotiates its own subnet and reports its slot on the wire.
             program = ac.replace("c00002", f"c0000{2+i}").replace("192.0.2.", f"192.0.{2+i}.")
             (root / f"ac{i}.py").write_text(program.replace('f" 1 {socket', f'f" {i} {{socket'))
-            links.append(f'''[[uplinks]]
-id = "link{i}"
-priority = {10+i}
-weight = {i+1}
-[uplinks.wan]
-mode = "pppoe"
-interface = "ppp{i}"
-peer = "loimi-{i}"
+            links.append(f'''uplink "link{i}" {{
+priority {10+i}
+weight {i+1}
+wan {{
+mode "pppoe"
+interface "ppp{i}"
+peer "loimi-{i}"
+}}
+}}
 ''')
-        (root / "active.toml").write_text(prefix + "".join(links) + "[lan]" + lan)
+        (root / "active.kdl").write_text(prefix + "".join(links) + "lan {" + lan)
         (root / "status.py").write_text(STATUS.replace("@TOKEN@", TOKEN).replace("wan0", "ppp0").replace("wan1", "ppp1"))
         probe = PROBE.split("with socket")[0] + 'address = "10.13.0.200"\n' + PROBE[PROBE.index("flows ="):]
         for name, content in (("init.sh", INIT), ("probe.py", probe.replace("wan0", "ppp0").replace("wan1", "ppp1"))):

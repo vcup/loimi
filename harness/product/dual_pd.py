@@ -46,7 +46,7 @@ ip netns exec isp0 python3 -u /isp0.py &
 isp0=$!
 ip netns exec isp1 python3 -u /isp1.py &
 isp1=$!
-loimi serve --config /wan.toml --start-lan &
+loimi serve --config /wan.kdl --start-lan &
 pid=$!
 trap 'kill $pid $isp0 $isp1 2>/dev/null || :' EXIT
 python3 -u /verify.py "$pid" "$isp0" "$isp1"
@@ -229,14 +229,14 @@ def isp_script(index):
 
 
 def config():
-    prefix, rest = CONFIG.split("[wan]")
-    wan, lan = rest.split("[lan]")
+    prefix, rest = CONFIG.split("wan {")
+    wan, lan = rest.split("lan {")
     links = []
     for i in range(2):
         link = wan.replace("wan0", f"wan{i}").replace("192.0.2.", f"192.0.{2+i}.")
-        links.append(f'[[uplinks]]\nid = "isp{i}"\npriority = {10+i}\nweight = {1+i}\n'
-                     f'[uplinks.wan]\nipv6 = true{link}')
-    return prefix + "".join(links) + "[lan]" + lan.replace('["wan0"]', '["wan0", "wan1"]')
+        links.append(f'uplink "isp{i}" {{\npriority {10+i}\nweight {1+i}\n'
+                     f'wan {{\nipv6 #true{link}}}\n')
+    return prefix + "".join(links) + "lan {" + lan.replace('wan-interface "wan0"', 'wan-interface "wan0"\nwan-interface "wan1"')
 
 
 def main():
@@ -265,7 +265,7 @@ def main():
                     path = Path(line.split()[1])
                     shutil.copy2(path, root / path.name)
                     print("/" + path.name, file=manifest)
-        for name, content in (("init.sh", INIT), ("wan.toml", config()), ("isp0.py", isp_script(0)),
+        for name, content in (("init.sh", INIT), ("wan.kdl", config()), ("isp0.py", isp_script(0)),
                               ("isp1.py", isp_script(1)), ("verify.py", VERIFY), ("client.py", CLIENT)):
             (root / name).write_text(content)
         check_guest_runtime(root)

@@ -2,11 +2,11 @@
 """Isolated KVM: both DHCP uplinks lost, LAN survives, then staged recovery."""
 from dual_dhcp_health import TRANSITIONS, WAIT, fixture, insert
 
-ZONE = '''[[dns.zones]]
-name = "home.arpa"
-ttl = 60
-serial = 1
-records = [{name = "host", type = "A", value = "10.14.0.1"}]
+ZONE = '''zone "home.arpa" {
+ttl 60
+serial 1
+record "host" { type "A"; value "10.14.0.1"; }
+}
 '''
 
 OUTAGE = """        ip -n router1 link set edge down
@@ -39,11 +39,11 @@ LOCAL = r"""if sys.argv[1] == "offline":
 """
 
 if __name__ == "__main__":
-    fixture.CONFIG = insert(fixture.CONFIG, "[network]", ZONE)
+    fixture.CONFIG = insert(fixture.CONFIG, "}\nnetwork {", ZONE)
     fixture.INIT = insert(fixture.INIT, "for phase in control active; do", """
 for i in 0 1; do ip -n router$i link set edge down; done
 test ! -e /tmp/leases.toml
-loimi serve --config /active.toml --start-lan &
+loimi serve --config /active.kdl --start-lan &
 pid=$!
 ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
 python3 /status.py offline

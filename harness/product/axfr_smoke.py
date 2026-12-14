@@ -95,9 +95,13 @@ if __name__ == "__main__":
     wan.INIT = wan.INIT.replace('wait "$observer"', 'wait "$dns_pid"\nwait "$observer"')
     probe = "ip netns exec client python3 /probe.py\n"
     wan.INIT = wan.INIT.replace(probe, "ip -n client addr add 10.14.0.120/32 dev eth1\n" + probe)
-    zone = ZONE.replace("records = [", 'records = [\n    {name="_sip._tcp", type="SRV", value="10 25 5060 host.home.arpa."},')
-    zone += 'allow_transfer = ["10.14.0.100"]\n'
-    wan.CONFIG = wan.CONFIG.replace("[network]", zone + "[network]")
+    zone = ZONE.replace("ttl 60", '''ttl 60
+allow-transfer "10.14.0.100"
+record "_sip._tcp" {
+    type "SRV"
+    value "10 25 5060 host.home.arpa."
+}''')
+    wan.CONFIG = wan.CONFIG.replace("dns {", "dns {" + zone)
     wan.PEER = SERVER + wan.PEER
     # Subsequent cache misses confirm the upstream stayed alive throughout AXFR.
     wan.PROBE += TRANSFER + CLIENT

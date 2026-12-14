@@ -85,9 +85,9 @@ else:
 
 SCENARIO = INIT.split("external=@EXTERNAL@", 1)[0] + r"""
 for phase in control primary backup restored; do
-    config=/multi.toml
+    config=/multi.kdl
     slot=0
-    if test "$phase" = control; then config=/control.toml; fi
+    if test "$phase" = control; then config=/control.kdl; fi
     if test "$phase" = backup; then slot=1; fi
     loimi serve --config "$config" --start-lan &
     pid=$!
@@ -139,19 +139,19 @@ def main():
 
         (root / "await_route.py").write_text(AWAIT_ROUTE)
         backup = CONFIG.replace("wan0", "wan1").replace("192.0.2.", "192.0.3.")
-        prefix, rest = CONFIG.split("[wan]")
-        _, lan = rest.split("[lan]")
+        prefix, rest = CONFIG.split("wan {")
+        _, lan = rest.split("lan {")
         links = []
         for index, config in enumerate((CONFIG, backup)):
-            wan = config.split("[wan]")[1].split("[lan]")[0]
-            links.append(f'[[uplinks]]\nid = "link{index}"\npriority = {10 + index}\n[uplinks.wan]{wan}')
-        lan = lan.replace('["wan0"]', '["wan0", "wan1"]')
-        (root / "multi.toml").write_text(prefix + "".join(links) + "[lan]" + lan)
+            wan = config.split("wan {")[1].split("lan {")[0]
+            links.append(f'uplink "link{index}" {{\npriority {10 + index}\nwan {{{wan}}}\n')
+        lan = lan.replace('wan-interface "wan0"', 'wan-interface "wan0"\nwan-interface "wan1"')
+        (root / "multi.kdl").write_text(prefix + "".join(links) + "lan {" + lan)
         (root / "settings.py").write_text(SETTINGS)
         probe = PROBE.replace('"restored").index', '"restored", "pending-primary", "pending-backup").index')
-        control = CONFIG.split("wan_interface =")[0] + "masquerade = false\n"
-        (root / "control.toml").write_text(control)
-        for name, content in (("init.sh", SCENARIO), ("wan0.toml", CONFIG), ("probe.py", probe)):
+        control = CONFIG.split("wan-interface ")[0] + "masquerade #false\n}\n"
+        (root / "control.kdl").write_text(control)
+        for name, content in (("init.sh", SCENARIO), ("wan0.kdl", CONFIG), ("probe.py", probe)):
             (root / name).write_text(content)
         check_guest_runtime(root)
         pack(root, image)

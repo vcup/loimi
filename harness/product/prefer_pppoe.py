@@ -20,11 +20,11 @@ echo CLEAN_ACTIVE""")
     check = dual.check_guest_runtime
 
     def configure(root):
-        config = root / "active.toml"
-        config.write_text(replace_once(config.read_text(), 'id = "link0"',
-                                       'id = "link0"\nprefer_clients = ["10.14.0.100"]'))
-        config.write_text(replace_once(config.read_text(), 'id = "link1"',
-                                       'id = "link1"\nprefer_clients = ["10.14.0.101"]'))
+        config = root / "active.kdl"
+        config.write_text(replace_once(config.read_text(), 'uplink "link0" {',
+                                       'uplink "link0" {\nprefer-client "10.14.0.100"'))
+        config.write_text(replace_once(config.read_text(), 'uplink "link1" {',
+                                       'uplink "link1" {\nprefer-client "10.14.0.101"'))
         probe = root / "probe.py"
         probe.write_text(replace_once(probe.read_text(), "else all(counts)",
                                       "else counts == [64, 0]"))

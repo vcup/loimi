@@ -84,24 +84,24 @@ def main():
 
         (root / "await_route.py").write_text(AWAIT_ROUTE.replace("+ 10", "+ (45 if slot == 0 else 15)"))
         backup = CONFIG.replace("wan0", "wan1").replace("192.0.2.", "192.0.3.")
-        prefix, rest = CONFIG.split("[wan]")
-        _, lan = rest.split("[lan]")
+        prefix, rest = CONFIG.split("wan {")
+        _, lan = rest.split("lan {")
         links = []
         for index, config in enumerate((CONFIG, backup)):
-            wan = config.split("[wan]")[1].split("[lan]")[0]
-            probe = 'probe = { tcp = "10.13.0.200:8080", failures = 2 }\n' if index == 0 else ""
-            links.append(f'[[uplinks]]\nid = "link{index}"\npriority = {10 + index}\n{probe}[uplinks.wan]{wan}')
-        lan = lan.replace('["wan0"]', '["wan0", "wan1"]')
-        (root / "multi.toml").write_text(prefix + "".join(links) + "[lan]" + lan)
+            wan = config.split("wan {")[1].split("lan {")[0]
+            probe = 'probe { tcp "10.13.0.200:8080"; failures 2; }\n' if index == 0 else ""
+            links.append(f'uplink "link{index}" {{\npriority {10 + index}\n{probe}wan {{{wan}}}\n')
+        lan = lan.replace('wan-interface "wan0"', 'wan-interface "wan0"\nwan-interface "wan1"')
+        (root / "multi.kdl").write_text(prefix + "".join(links) + "lan {" + lan)
         (root / "service.py").write_text(SERVICE)
         start = INIT.index('    case "$phase" in')
         end = INIT.index("    esac", start) + len("    esac")
         init = (INIT[:start] + PHASES + INIT[end:]).replace("@EXTERNAL@", "no")
         client = "    ip netns exec client python3 /probe.py"
         init = init.replace(client, CHECK + client)
-        control = CONFIG.split("wan_interface =")[0] + "masquerade = false\n"
-        (root / "control.toml").write_text(control)
-        for name, content in (("init.sh", init), ("wan0.toml", CONFIG), ("probe.py", PROBE)):
+        control = CONFIG.split("wan-interface ")[0] + "masquerade #false\n}\n"
+        (root / "control.kdl").write_text(control)
+        for name, content in (("init.sh", init), ("wan0.kdl", CONFIG), ("probe.py", PROBE)):
             (root / name).write_text(content)
         check_guest_runtime(root)
         pack(root, image)

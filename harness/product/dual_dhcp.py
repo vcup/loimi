@@ -60,24 +60,25 @@ def main():
         (root / "peer.py").write_text(PEER)
         (root / "status.py").write_text(STATUS.replace("@TOKEN@", TOKEN))
 
-        prefix, rest = CONFIG.split("[wan]")
+        prefix, rest = CONFIG.split("wan {")
 
-        _, lan = rest.split("[lan]")
+        _, lan = rest.split("lan {")
         links = []
         for i in range(2):
             (root / f"dhcp{i}.py").write_text(DHCP.replace("192.0.3.", f"192.0.{2+i}."))
-            links.append(f'''[[uplinks]]
-id = "link{i}"
-priority = {10+i}
-weight = {1+i}
-[uplinks.wan]
-mode = "dhcp"
-interface = "wan{i}"
+            links.append(f'''uplink "link{i}" {{
+priority {10+i}
+weight {1+i}
+wan {{
+mode "dhcp"
+interface "wan{i}"
+}}
+}}
 ''')
-        lan = lan.replace('["wan0"]', '["wan0", "wan1"]')
-        (root / "active.toml").write_text(prefix + "".join(links) + "[lan]" + lan)
-        control = CONFIG.split("wan_interface =")[0] + "masquerade = false\n"
-        (root / "control.toml").write_text(control)
+        lan = lan.replace('wan-interface "wan0"', 'wan-interface "wan0"\nwan-interface "wan1"')
+        (root / "active.kdl").write_text(prefix + "".join(links) + "lan {" + lan)
+        control = CONFIG.split("wan-interface ")[0] + "masquerade #false\n}\n"
+        (root / "control.kdl").write_text(control)
         peer = '    ip netns exec "$ns" python3 /peer.py'
         policy = '        read -r current < "$policy"'
         assert INIT.count(peer) == INIT.count(policy) == 1

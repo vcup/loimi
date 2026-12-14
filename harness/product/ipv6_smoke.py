@@ -12,7 +12,7 @@ from lan_cold_boot import HARNESS, ROOT, VM_BUILDER, copy_extras, load_vm_builde
 
 from wan_smoke import CONFIG, check_guest_runtime
 
-CONFIG = CONFIG.replace("[wan]", "[wan]\nipv6 = true")
+CONFIG = CONFIG.replace("wan {", "wan {\nipv6 #true")
 
 INIT = """#!/bin/sh
 set -eu
@@ -42,7 +42,7 @@ isp=$!
 sleep 2
 kill -0 "$isp"
 test -z "$(ip -n client -6 addr show scope global)"
-loimi serve --config /wan.toml --start-lan &
+loimi serve --config /wan.kdl --start-lan &
 pid=$!
 ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
 i=0
@@ -269,7 +269,7 @@ def main():
                     shutil.copy2(path, root / path.name)
                     print("/" + path.name, file=manifest)
         shutil.copy2(HARNESS / "roles/dhcp_client.py", root / "dhcp_client.py")
-        for name, content in (("init.sh", INIT), ("wan.toml", CONFIG), ("isp.py", ISP), ("client.py", CLIENT)):
+        for name, content in (("init.sh", INIT), ("wan.kdl", CONFIG), ("isp.py", ISP), ("client.py", CLIENT)):
             (root / name).write_text(content)
         check_guest_runtime(root)
         pack(root, image)

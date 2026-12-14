@@ -4,14 +4,18 @@ import wan_smoke as wan
 from dns_smoke import WIRE
 
 ZONE = """
-cache_entries = 32
-[[dns.zones]]
-name = "home.arpa"
-ttl = 60
-records = [
-    {name="host", type="A", value="10.14.0.12"},
-    {name="host", type="AAAA", value="fd00::12"},
-]
+cache-entries 32
+zone "home.arpa" {
+    ttl 60
+    record "host" {
+        type "A"
+        value "10.14.0.12"
+    }
+    record "host" {
+        type "AAAA"
+        value "fd00::12"
+    }
+}
 """
 
 SERVER = WIRE + r"""
@@ -99,7 +103,7 @@ if __name__ == "__main__":
     launch = next(line for line in wan.INIT.splitlines() if "import dns_server" in line)
     wan.INIT = wan.INIT.replace(launch, "ip netns exec router python3 /peer.py dns &\ndns_pid=$!")
     wan.INIT = wan.INIT.replace('wait "$observer"', 'wait "$dns_pid"\nwait "$observer"')
-    wan.CONFIG = wan.CONFIG.replace("[network]", ZONE + "[network]")
+    wan.CONFIG = wan.CONFIG.replace("dns {", "dns {" + ZONE)
     wan.PEER = SERVER + wan.PEER
     wan.PROBE += CLIENT
     wan.MANAGEMENT += r"""

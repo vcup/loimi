@@ -35,7 +35,7 @@ def pair():
 
 
 def start():
-    return sp.Popen(['loimi', 'serve', '--config', '/wan.toml', '--start-lan'])
+    return sp.Popen(['loimi', 'serve', '--config', '/wan.kdl', '--start-lan'])
 
 
 def traffic():
@@ -133,8 +133,8 @@ foreign = chains()
 assert all(len(row) == 2 and all(map(all, row)) for row in foreign), foreign
 for order in ("last", "first"):
     if order == "first":
-        config = Path("/wan.toml")
-        config.write_text(config.read_text().replace("[lan]", '[lan]\ntcx_order = "first"'))
+        config = Path("/wan.kdl")
+        config.write_text(config.read_text().replace("lan {", 'lan {\ntcx-order "first"'))
     proc = start()
     for _ in range(100):
         assert proc.poll() is None, proc.returncode
@@ -195,5 +195,5 @@ if __name__ == '__main__':
     wan.subprocess = SimpleNamespace(run=run, check_output=subprocess.check_output,
                                      DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE)
     wan.PROBE = GUEST
-    wan.INIT = wan.INIT.split('loimi serve --config /control.toml')[0] + 'python3 /probe.py\n'
+    wan.INIT = wan.INIT.split('loimi serve --config /control.kdl')[0] + 'python3 /probe.py\n'
     wan.main()

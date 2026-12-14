@@ -198,7 +198,7 @@ if len(sys.argv) == 1:
 
 if __name__ == "__main__":
     anchor, zone, proofs = signed_zone()
-    wan.CONFIG = wan.CONFIG.replace("[dns]", '[dns]\ndnssec_trust_anchor = "/anchor.key"')
+    wan.CONFIG = wan.CONFIG.replace("dns {", 'dns {\ndnssec-trust-anchor "/anchor.key"')
     launch = next(line for line in wan.INIT.splitlines() if "import dns_server" in line)
     wan.INIT = wan.INIT.replace(launch, f"cat >/anchor.key <<'KEY'\n{anchor}\nKEY\n"
                                         "ip netns exec router python3 /peer.py dns &")

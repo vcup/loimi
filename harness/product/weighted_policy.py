@@ -15,7 +15,7 @@ from wan_smoke import CONFIG, check_guest_runtime
 from weighted_carrier import PROBE
 
 INIT = TOPOLOGY.split("for phase in control active; do")[0] + r"""
-loimi serve --config /control.toml --start-lan &
+loimi serve --config /control.kdl --start-lan &
 p=$!
 ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
 ip netns exec client python3 /control.py control
@@ -25,7 +25,7 @@ check_clean
 for scope in sim outlet group; do
     printf '{"op":"configure","scope":"%s","id":1,"day":1,"offset_minutes":0,"soft":32000,"hard":50000}' "$scope" | loimi local quota --state-dir /tmp/governance
 done
-loimi serve --config /active.toml --start-lan &
+loimi serve --config /active.kdl --start-lan &
 p=$!
 ip -n client -4 addr flush dev eth1 scope global
 ip -n client -4 route flush dev eth1
@@ -34,7 +34,7 @@ python3 /scenario.py "$p"
 kill "$p"
 wait "$p"
 check_clean
-loimi serve --config /active.toml --start-lan &
+loimi serve --config /active.kdl --start-lan &
 next=$!
 python3 /scenario.py "$next" restart
 kill "$next"
@@ -154,19 +154,19 @@ def main():
                     print("/" + path.name, file=manifest)
         for name in ("dhcp_client.py", "dns_server.py"):
             shutil.copy2(HARNESS / "roles" / name, root / name)
-        prefix, rest = CONFIG.split("[wan]")
-        wan, lan = rest.split("[lan]")
+        prefix, rest = CONFIG.split("wan {")
+        wan, lan = rest.split("lan {")
         links = []
         for i in (0, 1):
             link = wan.replace("wan0", f"wan{i}").replace("192.0.2.", f"192.0.{2+i}.")
-            quota = "quota = {sim = 1, outlet = 1, group = 1}\n" if i == 0 else ""
-            links.append(f'[[uplinks]]\nid = "link{i}"\npriority = {10+i}\nweight = {1+i}\n'
-                         f'maintenance_line = {(i+1)*100}\n{quota}[uplinks.wan]{link}')
+            quota = "quota { sim 1; outlet 1; group 1; }\n" if i == 0 else ""
+            links.append(f'uplink "link{i}" {{\npriority {10+i}\nweight {1+i}\n'
+                         f'maintenance-line {(i+1)*100}\n{quota}wan {{{link}}}\n')
         probe = PROBE.replace('"one": 26000,', '"one": 26000, "capped": 31000, "restart": 32000,')
         probe = probe.replace('if stage == "one" else', 'if stage in {"one", "capped", "restart"} else')
         files = {
-            "active.toml": prefix + "".join(links) + "[lan]" + lan.replace('["wan0"]', '["wan0", "wan1"]'),
-            "control.toml": CONFIG.split("wan_interface =")[0] + "masquerade = false\n",
+            "active.kdl": prefix + "".join(links) + "lan {" + lan.replace('wan-interface "wan0"', 'wan-interface "wan0"\nwan-interface "wan1"'),
+            "control.kdl": CONFIG.split("wan-interface ")[0] + "masquerade #false\n}\n",
             "burst.py": BURST, "control.py": CONTROL_PROBE, "init.sh": INIT,
             "peer.py": PEER, "probe.py": probe, "scenario.py": SCENARIO.replace("@TOKEN@", TOKEN),
         }

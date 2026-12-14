@@ -5,8 +5,8 @@ from dual_dhcp_health import TRANSITIONS, WAIT, fixture, insert
 
 POLICY = r"""rules=$(ip -4 rule show)
 initial_routes=$(ip -4 route show table all)
-sed -i '/^id = "link0"$/a prefer_clients = ["10.14.0.100"]' /active.toml
-sed -i '/^id = "link1"$/a prefer_clients = ["10.14.0.101"]' /active.toml
+sed -i '/^uplink "link0" {$/a prefer-client "10.14.0.100"' /active.kdl
+sed -i '/^uplink "link1" {$/a prefer-client "10.14.0.101"' /active.kdl
 """
 
 CLEAN = r"""    test "$(ip -4 rule show)" = "$rules"

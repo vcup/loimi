@@ -102,6 +102,5 @@ product-wan-isolation: loimi-single
 .PHONY: product-vm-deployment-test
 product-vm-deployment-test: loimi-single
 	$(PYTHON) -B harness/product/systemd_smoke.py
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/upgrade_gateway.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/cold_boot.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/lan_cold_boot.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"

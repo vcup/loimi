@@ -37,15 +37,18 @@ exit "$rc"
 
 # This token is a fixture, used solely on loopback in a guest with no NIC.
 TOKEN = "loimi-cold-boot-test-token-0123456789abcdef"
-CONFIG = f'''version = 1
-[management]
-listen = "127.0.0.1:8443"
-token = "{TOKEN}"
-[dns]
-upstreams = ["127.0.0.1:9"]
-timeout_ms = 500
-[network]
-state_path = "/state/network.toml"
+CONFIG = f'''schema 1
+management {{
+listen "127.0.0.1:8443"
+token "{TOKEN}"
+}}
+dns {{
+upstream "127.0.0.1:9"
+timeout-ms 500
+}}
+network {{
+state-path "/state/network.toml"
+}}
 '''
 
 GUEST_CHECKS = f"TOKEN = {TOKEN!r}\nADDRESS = {ADDRESS!r}\nMARKER = {MARKER!r}\n" + '''
@@ -113,7 +116,7 @@ def main():
     require(STATE.is_file() == (phase == "read"), f"unexpected state-file presence on {phase}")
     before = kernel_address_present()
     require(not before, "test address was present before starting Loimi")
-    server = subprocess.Popen(["loimi", "serve", "--config", "/cold-boot.toml"])
+    server = subprocess.Popen(["loimi", "serve", "--config", "/cold-boot.kdl"])
     try:
         wait_ready(server)
         view = api("GET", CONFIG_API)
@@ -180,7 +183,7 @@ def build_initramfs(binary, output, scratch):
     shutil.copy2(binary, scratch / "loimi")
     copy_extras(rootfs, [*extras, scratch / "loimi"], builder)
     include_modules(rootfs)
-    for name, contents in (("init.sh", GUEST_INIT), ("cold-boot.toml", CONFIG),
+    for name, contents in (("init.sh", GUEST_INIT), ("cold-boot.kdl", CONFIG),
                            ("cold-boot-guest.py", GUEST_CHECKS)):
         (rootfs / name).write_text(contents, encoding="utf-8")
     pack(rootfs, output)

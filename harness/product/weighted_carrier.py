@@ -14,7 +14,7 @@ from multi_wan import PEER
 from wan_smoke import CONFIG, check_guest_runtime
 
 INIT = ACTIVE_INIT.split("for phase in control active; do")[0] + """
-loimi serve --config /control.toml --start-lan &
+loimi serve --config /control.kdl --start-lan &
 control=$!
 ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
 ip netns exec client python3 /control.py control
@@ -22,7 +22,7 @@ kill "$control"
 wait "$control"
 check_clean
 
-loimi serve --config /active.toml --start-lan &
+loimi serve --config /active.kdl --start-lan &
 pid=$!
 ip -n client -4 addr flush dev eth1 scope global
 ip -n client -4 route flush dev eth1
@@ -190,17 +190,17 @@ def main():
         for name in ("dhcp_client.py", "dns_server.py"):
             shutil.copy2(HARNESS / "roles" / name, root / name)
 
-        prefix, rest = CONFIG.split("[wan]")
-        wan, lan = rest.split("[lan]")
+        prefix, rest = CONFIG.split("wan {")
+        wan, lan = rest.split("lan {")
         links = []
         for index, weight in enumerate((1, 2)):
             link = wan.replace("wan0", f"wan{index}").replace("192.0.2.", f"192.0.{2+index}.")
-            links.append(f'[[uplinks]]\nid = "link{index}"\npriority = {10 + index}\nweight = {weight}\n[uplinks.wan]{link}')
-        lan = lan.replace('["wan0"]', '["wan0", "wan1"]')
-        control = CONFIG.split("wan_interface =")[0] + "masquerade = false\n"
+            links.append(f'uplink "link{index}" {{\npriority {10 + index}\nweight {weight}\nwan {{{link}}}\n')
+        lan = lan.replace('wan-interface "wan0"', 'wan-interface "wan0"\nwan-interface "wan1"')
+        control = CONFIG.split("wan-interface ")[0] + "masquerade #false\n}\n"
         files = {
-            "active.toml": prefix + "".join(links) + "[lan]" + lan,
-            "control.toml": control,
+            "active.kdl": prefix + "".join(links) + "lan {" + lan,
+            "control.kdl": control,
             "control.py": CONTROL_PROBE,
             "init.sh": INIT,
             "peer.py": PEER,

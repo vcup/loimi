@@ -23,7 +23,7 @@ else:
 
 
 if __name__ == "__main__":
-    fixture.CONFIG = fixture.CONFIG.replace('dns_upstreams = ["10.13.0.200:53"]', "")
+    fixture.CONFIG = fixture.CONFIG.replace('dns-upstream "10.13.0.200:53"', "")
     fixture.SETUP = insert(fixture.SETUP, "d.main()", "d.ANSWER_A=d.LISTEN; ")
     fixture.SETUP += """    if test "$i" = 0; then
         ip -n "$ns" addr add 192.0.2.54/32 dev lo

@@ -4,10 +4,10 @@ import wan_smoke as wan
 from dns_smoke import WIRE
 
 CONFIG = """
-lease_domain = "home.arpa"
-[[dns.routes]]
-domain = "corp.test"
-upstreams = ["10.13.0.200:5353"]
+lease-domain "home.arpa"
+route "corp.test" {
+    upstream "10.13.0.200:5353"
+}
 """
 
 SERVER = WIRE + r"""
@@ -119,7 +119,7 @@ if __name__ == "__main__":
     wan.INIT = wan.INIT.replace(launch, "ip netns exec router python3 /peer.py dns &\ndns_pid=$!")
     wan.INIT = wan.INIT.replace('wait "$observer"', 'wait "$dns_pid"\nwait "$observer"')
     wan.INIT = wan.INIT.replace("/dhcp_client.py ", "/dhcp_client.py --hostname pc-1 ")
-    wan.CONFIG = wan.CONFIG.replace("[network]", CONFIG + "[network]")
+    wan.CONFIG = wan.CONFIG.replace("dns {", "dns {" + CONFIG)
     wan.PEER = SERVER + wan.PEER
     wan.PROBE += CLIENT
     wan.main()

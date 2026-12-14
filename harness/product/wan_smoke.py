@@ -10,30 +10,35 @@ from pathlib import Path
 
 from lan_cold_boot import HARNESS, ROOT, TOKEN, VM_BUILDER, copy_extras, load_vm_builder, pack
 
-CONFIG = f"""version = 1
-[management]
-listen = "127.0.0.1:8443"
-token = "{TOKEN}"
-[dns]
-upstreams = ["10.13.0.200:53"]
-[network]
-state_path = "/tmp/network.toml"
-[wan]
-interface = "wan0"
-address = "192.0.2.2/24"
-gateway = "192.0.2.1"
-[lan]
-enabled = true
-interface = "lan0"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "/tmp/leases.toml"
-forwarding_state_path = "/tmp/forwarding.toml"
-dns_upstreams = ["10.13.0.200:53"]
-wan_interface = ["wan0"]
+CONFIG = f"""schema 1
+management {{
+listen "127.0.0.1:8443"
+token "{TOKEN}"
+}}
+dns {{
+upstream "10.13.0.200:53"
+}}
+network {{
+state-path "/tmp/network.toml"
+}}
+wan {{
+interface "wan0"
+address "192.0.2.2/24"
+gateway "192.0.2.1"
+}}
+lan {{
+enabled #true
+interface "lan0"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "/tmp/leases.toml"
+forwarding-state-path "/tmp/forwarding.toml"
+dns-upstream "10.13.0.200:53"
+wan-interface "wan0"
 
-source_validation = "rp_filter"
+source-validation "rp_filter"
+}}
 """
 
 INIT = """#!/bin/sh
@@ -70,7 +75,7 @@ check_clean() {
     done
 }
 check_clean
-loimi serve --config /control.toml --start-lan &
+loimi serve --config /control.kdl --start-lan &
 pid=$!
 ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
 ip -color=never route show default
@@ -79,7 +84,7 @@ ip netns exec client python3 /probe.py control
 kill "$pid"
 wait "$pid"
 check_clean
-loimi serve --config /wan.toml --start-lan &
+loimi serve --config /wan.kdl --start-lan &
 pid=$!
 ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
 for direction in ingress egress; do
@@ -259,9 +264,9 @@ def main():
             shutil.copy2(HARNESS / "roles" / name, root / name)
         (root / "peer.py").write_text(PEER)
         (root / "management.py").write_text(MANAGEMENT)
-        control = CONFIG.split("wan_interface =")[0] + "masquerade = false\n"
-        (root / "control.toml").write_text(control)
-        for name, content in (("init.sh", INIT), ("wan.toml", CONFIG), ("probe.py", PROBE)):
+        control = CONFIG.split("wan-interface ")[0] + "masquerade #false\n}\n"
+        (root / "control.kdl").write_text(control)
+        for name, content in (("init.sh", INIT), ("wan.kdl", CONFIG), ("probe.py", PROBE)):
             (root / name).write_text(content)
         check_guest_runtime(root)
         pack(root, image)

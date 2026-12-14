@@ -26,7 +26,7 @@ stop_service() {
 }
 start_services healthy
 for phase in control active; do
-    loimi serve --config "/$phase.toml" --start-lan &
+    loimi serve --config "/$phase.kdl" --start-lan &
     pid=$!
     ip -n client -4 addr flush dev eth1 scope global
     ip -n client -4 route flush dev eth1
@@ -199,16 +199,16 @@ def main():
         (root / "peer.py").write_text(PEER)
         (root / "status.py").write_text(STATUS.replace("@TOKEN@", TOKEN))
 
-        prefix, rest = CONFIG.split("[wan]")
-        wan, lan = rest.split("[lan]")
+        prefix, rest = CONFIG.split("wan {")
+        wan, lan = rest.split("lan {")
         links = []
         for index, weight in enumerate((1, 2)):
             link = wan.replace("wan0", f"wan{index}").replace("192.0.2.", f"192.0.{2+index}.")
-            links.append(f'[[uplinks]]\nid = "link{index}"\npriority = {10 + index}\nweight = {weight}\nprobe = {{ tcp = "192.0.{2+index}.1:8080", failures = 2 }}\n[uplinks.wan]{link}')
-        lan = lan.replace('["wan0"]', '["wan0", "wan1"]')
-        (root / "active.toml").write_text(prefix + "".join(links) + "[lan]" + lan)
-        control = CONFIG.split("wan_interface =")[0] + "masquerade = false\n"
-        (root / "control.toml").write_text(control)
+            links.append(f'uplink "link{index}" {{\npriority {10 + index}\nweight {weight}\nprobe {{ tcp "192.0.{2+index}.1:8080"; failures 2; }}\nwan {{{link}}}\n')
+        lan = lan.replace('wan-interface "wan0"', 'wan-interface "wan0"\nwan-interface "wan1"')
+        (root / "active.kdl").write_text(prefix + "".join(links) + "lan {" + lan)
+        control = CONFIG.split("wan-interface ")[0] + "masquerade #false\n}\n"
+        (root / "control.kdl").write_text(control)
         for name, content in (("control.py", ACTIVE_PROBE), ("service.py", SERVICE), ("init.sh", INIT), ("probe.py", PROBE)):
             (root / name).write_text(content)
         check_guest_runtime(root)

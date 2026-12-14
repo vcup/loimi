@@ -15,7 +15,7 @@ trap 'echo SMOKE_FAILED; systemctl reboot --force --force' EXIT
 binary=/usr/local/bin/loimi
 unit=/usr/local/lib/systemd/system/loimi.service
 gateway=${unit%/*}/loimi-gateway.service
-config=/etc/loimi/loimi.toml
+config=/etc/loimi/loimi.kdl
 
 check_service() {
     for i in {1..50}; do
@@ -77,15 +77,16 @@ echo ROLLBACK_PASSED
 systemctl stop loimi
 ip address add 10.77.0.1/24 dev lo
 printf '%s\n' '
-[lan]
-enabled = true
-interface = "lo"
-address = "10.77.0.1/24"
-pool_start = "10.77.0.100"
-pool_end = "10.77.0.120"
-lease_path = "/var/lib/loimi/leases.toml"
-dns_listen = "10.77.0.1:53"
-dns_upstreams = ["10.78.0.1:53"]
+lan {
+enabled #true
+interface "lo"
+address "10.77.0.1/24"
+pool-start "10.77.0.100"
+pool-end "10.77.0.120"
+lease-path "/var/lib/loimi/leases.toml"
+dns-listen "10.77.0.1:53"
+dns-upstream "10.78.0.1:53"
+}
 ' >> "$config"
 forward=/proc/sys/net/ipv4/ip_forward
 test "$(<"$forward")" = 0

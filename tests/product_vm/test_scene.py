@@ -54,28 +54,38 @@ class ConstantsTests(unittest.TestCase):
             first = int(address.split(".")[0])
             self.assertTrue(224 <= first <= 239)
 
+    def test_gateway_bakes_native_kdl(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sys, "path", sys.path.copy()):
+            root = Path(tmp)
+            builder.write_gateway_config(root)
+            config = (root / "roles/loimi.kdl").read_text(encoding="utf-8")
+            self.assertEqual(config, constants.GATEWAY_CONFIG_KDL)
+            self.assertTrue(config.startswith("schema 1\n"))
+            self.assertIn(f'dns-upstream "{constants.UPSTREAM_IP}:{constants.DNS_PORT}"', config)
+            self.assertNotRegex(config, r"\{[A-Z_]+\}")
+
     def test_gateway_config_has_expected_fields(self):
-        self.assertIn("listen = \"0.0.0.0:8443\"", constants.GATEWAY_CONFIG_TOML)
-        self.assertIn(f"token = \"{constants.TOKEN}\"", constants.GATEWAY_CONFIG_TOML)
-        self.assertIn(f'upstreams = ["{constants.UPSTREAM_IP}:53"]', constants.GATEWAY_CONFIG_TOML)
-        self.assertIn("state_path", constants.GATEWAY_CONFIG_TOML)
+        self.assertIn("listen \"0.0.0.0:8443\"", constants.GATEWAY_CONFIG_KDL)
+        self.assertIn(f"token \"{constants.TOKEN}\"", constants.GATEWAY_CONFIG_KDL)
+        self.assertIn(f'upstream "{constants.UPSTREAM_IP}:53"', constants.GATEWAY_CONFIG_KDL)
+        self.assertIn("state-path", constants.GATEWAY_CONFIG_KDL)
 
     def test_gateway_config_enables_a_consistent_lan_slice(self):
         # The scene's whole claim rests on `[lan]` matching the constants the
         # client asserts against; a mismatch would make "the lease is in the
         # pool" meaningless.
-        toml = constants.GATEWAY_CONFIG_TOML
-        self.assertIn("[lan]", toml)
-        self.assertIn("enabled = true", toml)
-        self.assertIn(f'interface = "eth1"', toml)
-        self.assertIn(f'address = "{constants.GATEWAY_LAN_IP}/24"', toml)
-        self.assertIn(f'pool_start = "{constants.LAN_POOL_START}"', toml)
-        self.assertIn(f'pool_end = "{constants.LAN_POOL_END}"', toml)
-        self.assertIn(f"lease_seconds = {constants.LAN_LEASE_SECONDS}", toml)
-        self.assertIn(f'lease_path = "{constants.LAN_LEASES_PATH}"', toml)
+        kdl = constants.GATEWAY_CONFIG_KDL
+        self.assertIn("lan {", kdl)
+        self.assertIn("enabled #true", kdl)
+        self.assertIn(f'interface "eth1"', kdl)
+        self.assertIn(f'address "{constants.GATEWAY_LAN_IP}/24"', kdl)
+        self.assertIn(f'pool-start "{constants.LAN_POOL_START}"', kdl)
+        self.assertIn(f'pool-end "{constants.LAN_POOL_END}"', kdl)
+        self.assertIn(f"lease-seconds {constants.LAN_LEASE_SECONDS}", kdl)
+        self.assertIn(f'lease-path "{constants.LAN_LEASES_PATH}"', kdl)
 
     def test_gateway_requires_masquerade_without_lan_return_route(self):
-        self.assertIn("masquerade = true", constants.GATEWAY_CONFIG_TOML)
+        self.assertIn("masquerade #true", constants.GATEWAY_CONFIG_KDL)
         self.assertEqual(constants.EXPECTED_LAN_PEER, constants.GATEWAY_IP)
         self.assertIsNone(constants.UPSTREAM_RETURN_ROUTE)
 
@@ -790,12 +800,12 @@ class SourceValidationContractTests(unittest.TestCase):
         # forward, so the two names must stay distinct — and the baked config
         # must name the WAN one.
         self.assertNotEqual(constants.WAN_INGRESS, constants.LAN_INGRESS)
-        self.assertIn(f'wan_interface = ["{constants.WAN_INGRESS}"]',
-                      constants.GATEWAY_CONFIG_TOML)
-        self.assertIn(f'interface = "{constants.LAN_INGRESS}"',
-                      constants.GATEWAY_CONFIG_TOML)
-        self.assertIn(f'source_validation = "{constants.SOURCE_VALIDATION_POLICY}"',
-                      constants.GATEWAY_CONFIG_TOML)
+        self.assertIn(f'wan-interface "{constants.WAN_INGRESS}"',
+                      constants.GATEWAY_CONFIG_KDL)
+        self.assertIn(f'interface "{constants.LAN_INGRESS}"',
+                      constants.GATEWAY_CONFIG_KDL)
+        self.assertIn(f'source-validation "{constants.SOURCE_VALIDATION_POLICY}"',
+                      constants.GATEWAY_CONFIG_KDL)
 
     def test_the_injection_route_is_the_target_host_not_the_lan_prefix(self):
         """The injection route must never cover the LAN prefix."""

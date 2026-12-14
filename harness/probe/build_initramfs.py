@@ -91,7 +91,7 @@ def main(argv=None):
         },
         "repository": builder.git_info(ROOT),
         "sources": {str(path.relative_to(ROOT)): sha256(path) for path in sorted(
-            [ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "Makefile", ROOT / "mk/probe.mk",
+            [ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "Makefile", ROOT / "mk/probes/tcx.mk",
              ROOT / "mk/common.mk", ROOT / "probes/Cargo.toml", ROOT / "probes/Cargo.lock",
              *ROOT.glob("probes/**/*.rs"), *ROOT.glob("harness/probe/*.py"),
              *ROOT.glob("harness/probe/*.sh")])},

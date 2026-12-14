@@ -87,11 +87,23 @@ class MakePolicyTests(unittest.TestCase):
         return subprocess.run(["make", *arguments], cwd=ROOT, env=isolated_env(),
                               text=True, capture_output=True, check=False)
 
+    def test_public_completion_and_internal_targets(self):
+        result = self.make("-pRn")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        names = set(re.findall(r"^([a-z][a-z0-9-]*):", result.stdout, re.MULTILINE))
+        self.assertEqual(names, set("help help-all build test check accept verify verify-all major minor patch dev release-plan review-candidate release clean".split()))
+        self.assertEqual(self.make("-n", "product-test").returncode, 0)
+        plan = self.make("-n", "test")
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.assertIn("-p loimi-core -p loimi", plan.stdout)
+        self.assertIn("isolated_pd_routes", plan.stdout)
+        self.assertNotIn("--test network_config", plan.stdout)
+
     def test_short_help_lists_daily_commands(self):
         overview = self.make("help")
         self.assertEqual(overview.returncode, 0, overview.stderr)
         self.assertLessEqual(len(overview.stdout.splitlines()), 12)
-        for target in ("test", "loimi-single", "verify-all", "release", "help-all"):
+        for target in ("build", "test", "check", "accept", "verify-all", "release", "help-all"):
             self.assertIn(target, overview.stdout.split())
 
     def test_help_discovers_every_verification_domain(self):

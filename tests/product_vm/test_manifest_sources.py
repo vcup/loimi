@@ -51,7 +51,7 @@ def compiled_inputs(root):
 def scene_inputs(root):
     relative = [
         "Cargo.toml", "Cargo.lock",
-        "Makefile", "mk/common.mk", "mk/product-vm.mk",
+        "Makefile", "mk/common.mk", "mk/product/vm.mk",
         "harness/vm/build_initramfs.py", "harness/vm/init.c",
         "harness/product/build_initramfs.py", "harness/product/constants.py",
         "harness/product/init.sh", "harness/product/poweroff.c",
@@ -67,7 +67,7 @@ def build_worktree(root):
     """Materialize a miniature worktree with every required source present."""
     files = ["crates/loimi-core/build.rs", "bpf/ownct/ownct.bpf.c",
              "Cargo.toml", "Cargo.lock", "Makefile", "mk/common.mk",
-             "mk/product-vm.mk", "harness/vm/build_initramfs.py",
+             "mk/product/vm.mk", "harness/vm/build_initramfs.py",
              "harness/vm/init.c", "harness/product/build_initramfs.py",
              "harness/product/constants.py", "harness/product/init.sh",
              "harness/product/poweroff.c", "harness/product/orchestrator.py",
@@ -315,7 +315,7 @@ class MakeWiringTests(unittest.TestCase):
     """The cheap manifest gate must run before the expensive KVM round-trip."""
 
     def setUp(self):
-        self.makefile = (ROOT / "mk/product-vm.mk").read_text(encoding="utf-8")
+        self.makefile = (ROOT / "mk/product/vm.mk").read_text(encoding="utf-8")
 
     def test_product_vm_run_depends_on_the_source_gate(self):
         self.assertIn("product-vm-run: product-vm-initramfs .WAIT product-vm-sources",
@@ -331,7 +331,7 @@ class MakeWiringTests(unittest.TestCase):
 
     def test_test_suite_never_invokes_the_source_gate_via_make(self):
         # product-vm-test must stay hypervisor-free; the gate is a separate target.
-        self.assertIn("product-vm-test:\n\t@$(PYTHON) -m unittest discover",
+        self.assertIn("product-vm-test:\n\t@$(PYTHON) tools/parallel_tests.py",
                       self.makefile)
 
     def test_default_build_requires_ownct(self):

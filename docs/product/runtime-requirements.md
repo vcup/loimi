@@ -5,7 +5,7 @@
 | 阶段或功能 | 所需条件 | 依据 |
 | --- | --- | --- |
 | 构建单文件 `make loimi-single` | Make、Rust/Cargo、依赖源码、cc、支持 BPF 目标的 Clang、Linux 与 BPF 头文件，另需下行前端工具 | [对象构建](../../crates/loimi-core/build.rs)、[资源嵌入](../../crates/loimi/build.rs) |
-| 单独构建 WebUI `make webui-build` | Python 3、Trunk、Rust 的 `wasm32-unknown-unknown` 目标及匹配的 wasm-bindgen 工具，输出 `webui/dist` | [前端规则](../../mk/webui.mk) |
+| 单独构建 WebUI `make webui-build` | Python 3、Trunk、Rust 的 `wasm32-unknown-unknown` 目标及匹配的 wasm-bindgen 工具，输出 `webui/dist` | [前端规则](../../mk/product/webui.mk) |
 | 安装现成二进制 | `/bin/sh`、GNU coreutils（含 `stat -c`、`mktemp`、`install`、`mv -fT`）、随附两个 unit 和目标目录写权限 | [安装脚本](../../packaging/install.sh) |
 | 启动历史 x86-64 样本 | glibc 加载器、libc、libm、libgcc_s，具体 SONAME 见下 | 本地 ELF 核对 |
 | 使用随附网关服务 | 支持 `LoadCredential` 的 systemd、0600 配置、可写状态目录。以 root 调整转发 sysctl，权限边界含 `CAP_BPF`、`CAP_NET_ADMIN`、`CAP_NET_BIND_SERVICE`、`CAP_NET_RAW` | [网关 unit](../../packaging/loimi-gateway.service) |

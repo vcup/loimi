@@ -65,7 +65,7 @@ def required_scene_sources(role):
     """
     root = ROOT.resolve()
     candidates = [
-        "Cargo.toml", "Cargo.lock", "Makefile", "mk/common.mk", "mk/product-vm.mk",
+        "Cargo.toml", "Cargo.lock", "Makefile", "mk/common.mk", "mk/product/vm.mk",
         "harness/vm/build_initramfs.py", "harness/vm/init.c",
         "harness/product/build_initramfs.py",
         "harness/product/constants.py", "harness/product/init.sh",

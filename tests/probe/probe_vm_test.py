@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class ProbeVmManifestTests(unittest.TestCase):
@@ -26,7 +26,7 @@ class ProbeVmManifestTests(unittest.TestCase):
                 current = hashlib.sha256((ROOT / relative).read_bytes()).hexdigest()
                 self.assertEqual(expected, current, f"manifest source drift: {relative}")
         for required in ("Cargo.toml", "Cargo.lock", "probes/Cargo.toml", "probes/Cargo.lock",
-                         "mk/probe.mk", "harness/probe/vm.sh",
+                         "mk/probes/tcx.mk", "harness/probe/vm.sh",
                          "harness/probe/build_initramfs.py", "probes/loimi-bpf-probe/src/runner.rs",
                          "probes/loimi-probe-ebpf/src/main.rs", "probes/loimi-probe-init/src/main.rs",
                          "probes/loimi-probe-init/src/lib.rs"):

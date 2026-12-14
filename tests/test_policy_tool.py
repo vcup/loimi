@@ -34,7 +34,7 @@ class PolicyToolTests(unittest.TestCase):
         )
 
     def mutate_fragment(self, old, new):
-        path = self.root / "mk" / "static.mk"
+        path = self.root / "mk/verify/static.mk"
         text = path.read_text(encoding="utf-8")
         self.assertIn(old, text)
         path.write_text(text.replace(old, new, 1), encoding="utf-8")

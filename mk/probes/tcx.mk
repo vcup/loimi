@@ -54,12 +54,12 @@ probe-initramfs: probe-build
 
 probe-vm: probe-build
 	@PROBE_VM_INITRAMFS="$(PROBE_VM_INITRAMFS)" bash harness/probe/vm.sh
-	@PROBE_MANIFEST_PATH="$(PROBE_VM_INITRAMFS).manifest.json" $(PYTHON) tests/probe_vm_test.py -v
+	@PROBE_MANIFEST_PATH="$(PROBE_VM_INITRAMFS).manifest.json" $(PYTHON) tests/probe/probe_vm_test.py -v
 
 .PHONY: probe-workspace-test
 probe-workspace-test:
 	@$(PROBE_CARGO) test $(PROBE_LOCKED_FLAGS) --workspace
 
 probe-test: probe-build probe-workspace-test
-	@PROBE_REQUIRE_BUILD=1 $(PYTHON) tests/probe_cli_test.py -v
-	@$(PYTHON) -m unittest discover -s tests/probe -v
+	@PROBE_REQUIRE_BUILD=1 $(PYTHON) tests/probe/probe_cli_test.py -v
+	@$(PYTHON) tools/parallel_tests.py -s tests/probe -v

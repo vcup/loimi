@@ -238,7 +238,7 @@ class VersionCliTests(unittest.TestCase):
             self.write_probes(root, "0.4.1")
             (root / "tools").mkdir()
             shutil.copy(TOOL, root / "tools")
-            shutil.copy(ROOT / "mk/version.mk", root / "Makefile")
+            shutil.copy(ROOT / "mk/release/version.mk", root / "Makefile")
             env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, MAKEFLAGS="")
 
             def run(*args, ok=True):

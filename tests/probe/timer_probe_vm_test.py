@@ -6,7 +6,7 @@ import re
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class TimerProbeVmTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class TimerProbeVmTests(unittest.TestCase):
         self.assertEqual(set(manifest["repository"]), {"head", "dirty"})
         required_sources = {
             "Cargo.toml", "Cargo.lock", "probes/Cargo.toml", "probes/Cargo.lock",
-            "Makefile", "mk/timer-probe.mk", "mk/common.mk",
+            "Makefile", "mk/probes/timer.mk", "mk/common.mk",
             "harness/timer-probe/vm.sh", "harness/timer-probe/build_initramfs.py",
             "harness/probe/toolchain.sh",
             "probes/loimi-timer-probe/Cargo.toml", "probes/loimi-timer-probe/src/main.rs",

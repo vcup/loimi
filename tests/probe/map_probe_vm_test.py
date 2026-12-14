@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class MapProbeVmTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class MapProbeVmTests(unittest.TestCase):
         self.assertEqual(set(manifest["repository"]), {"head", "dirty"})
         required_sources = {
             "Cargo.toml", "Cargo.lock", "probes/Cargo.toml", "probes/Cargo.lock",
-            "Makefile", "mk/map-probe.mk", "mk/common.mk",
+            "Makefile", "mk/probes/map.mk", "mk/common.mk",
             "harness/map-probe/vm.sh", "harness/map-probe/build_initramfs.py",
             "harness/probe/toolchain.sh",
             "probes/loimi-map-probe/Cargo.toml", "probes/loimi-map-probe/src/main.rs",

@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "target" / "probes" / "debug" / "loimi-bpf-probe"
 OBJECT = ROOT / "target" / "probes" / "bpfel-unknown-none" / "release" / "loimi-probe-ebpf"
 
@@ -171,8 +171,8 @@ class ProbeMakeTests(unittest.TestCase):
             "tools/version.py --root . check",  # version
             "cargo clippy --manifest-path probes/Cargo.toml",  # TCX
             "cargo test --locked -p loimi-core -p loimi",
-            "python3 -m unittest discover -s tests/webui -v",  # WebUI
-            "python3 -m unittest discover -s tests/product_vm -p 'test_*.py' -v",  # 3-VM product
+            "python3 tools/parallel_tests.py -s tests/webui -v",  # WebUI
+            "python3 tools/parallel_tests.py -s tests/product_vm -p 'test_*.py' -v",  # 3-VM product
             "harness/map-probe/vm.sh",          # map
             "harness/timer-probe/vm.sh",        # timer
         )
@@ -198,7 +198,7 @@ class ProbeMakeTests(unittest.TestCase):
         self.assertNotIn("probe_vm_test.py", probe.stdout)
         self.assertNotIn("PROBE_VM_CHECKS", probe.stdout)
         vm = self.make("-n", "probe-vm")
-        self.assertIn("tests/probe_vm_test.py", vm.stdout)
+        self.assertIn("tests/probe/probe_vm_test.py", vm.stdout)
 
     def test_toolchain_rejects_wrong_bpf_linker_version(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -26,9 +26,9 @@ endif
 $(eval $(call probe_rules,map-probe,MAP_PROBE,loimi-map-probe,map-probe-toolchain,map-probe probe timer-probe))
 
 map-probe-test: map-probe-build probe-workspace-test
-	@MAP_PROBE_REQUIRE_BUILD=1 $(PYTHON) tests/map_probe_cli_test.py -v
+	@MAP_PROBE_REQUIRE_BUILD=1 $(PYTHON) tests/probe/map_probe_cli_test.py -v
 map-probe-vm: map-probe-build
 	@MAP_PROBE_VM_INITRAMFS="$(MAP_PROBE_VM_INITRAMFS)" bash harness/map-probe/vm.sh
 	@MAP_PROBE_MANIFEST_PATH="$(MAP_PROBE_VM_INITRAMFS).manifest.json" \
 		MAP_PROBE_SUMMARY_PATH="artifacts/map-probe/$(VERIFY_RUN_ID)-lifecycle.json" \
-		$(PYTHON) tests/map_probe_vm_test.py -v
+		$(PYTHON) tests/probe/map_probe_vm_test.py -v

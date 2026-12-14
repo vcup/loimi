@@ -28,6 +28,12 @@ make version-bump VERSION_BUMP=patch  # 默认同步 VERSION/CHANGELOG/Cargo wor
 
 `make version-bump` 仅修改文件，供手动编辑和签名使用。若提交成功但标签创建失败，核对 HEAD 后手动补建附注标签，避免重复升版。保持该版本提交为 HEAD，运行 `make release-plan` 核对本地标签和远端状态，再生成候选并取得批准。`make release` 校验版本、执行 `product-single-test` 和 `verify-all`，随后原子推送分支和已有标签。重签后若标签偏移，发布会停止。
 
+## 构建和测试
+
+`make` 显示常用命令，`make help-all` 展开领域入口。使用 `make build` 构建网关与独立界面包，`make test` 运行本地测试，`make check` 执行静态检查和 lint，`make accept` 运行单文件与三机验收。
+
+根 Makefile 提供补全入口。[依赖图](./mk/graph.mk) 按产品、验证、探针和发布加载配方。Python 测试使用 Linux fork，默认最多四个进程。可用 `python3 tools/parallel_tests.py -s tests -p 'test_*.py' -j 2` 单独运行。Rust 由测试框架调度，可通过 `RUST_TEST_THREADS` 调整。Make 的 `-j` 只控制目标并发。
+
 ## 设计评审入口
 
 - [完整交付路线图](./ROADMAP.md)：当前成熟度、先完善整个设计图景，再推进技术验证、全功能实现及迁移发布的依赖与退出条件。

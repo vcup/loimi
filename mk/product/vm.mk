@@ -1,5 +1,4 @@
 # v0.4.0 DHCP/DNS/forwarding gateway/client/upstream 3-VM product scene (Makefile fragment).
-# The lead integrates `include mk/product-vm.mk` into the root Makefile.
 CARGO ?= cargo
 PRODUCT_VM_PREFIX ?= loimi-product
 PRODUCT_VM_URI ?= qemu:///session
@@ -87,7 +86,7 @@ product-vm-down:
 		--state-dir "$(PRODUCT_VM_STATE_DIR)" --serial-dir "$(PRODUCT_VM_SERIAL_DIR)"
 
 product-vm-test:
-	@$(PYTHON) -m unittest discover -s tests/product_vm -p 'test_*.py' -v
+	@$(PYTHON) tools/parallel_tests.py -s tests/product_vm -p 'test_*.py' -v
 
 product-vm-verify: product-vm-test product-vm-run
 

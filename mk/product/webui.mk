@@ -33,7 +33,7 @@ webui-package: webui-build
 	$(WEBUI_PYTHON) tests/webui/package_dist.py $(WEBUI_DIST) target/loimi-webui.tar.gz
 
 webui-test:
-	python3 -m unittest discover -s tests/webui -v
+	python3 tools/parallel_tests.py -s tests/webui -v
 	$(WEBUI_RUSTFLAGS) $(WEBUI_CARGO) test --locked -p loimi-webui
 
 # Formatting is checked across the whole workspace, not just this crate: rustfmt

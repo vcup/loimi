@@ -32,12 +32,15 @@ def main(argv=None):
         root_text = ""
     else:
         root_text = entry.read_text(encoding="utf-8")
+    graph = root / "mk/graph.mk"
+    if "$(eval include mk/graph.mk)" in root_text.splitlines() and graph.is_file():
+        root_text += "\n" + graph.read_text(encoding="utf-8")
     fragments = []
     for pattern in policy.get("fragments", []):
         fragments.extend(sorted(root.glob(pattern)))
     if not fragments:
         errors.append("no Makefile fragments match makefile_policy.fragments")
-    fragment_text = "\n".join(path.read_text(encoding="utf-8") for path in fragments)
+    fragment_text = root_text + "\n" + "\n".join(path.read_text(encoding="utf-8") for path in fragments)
     for path in fragments:
         include = f"include {path.relative_to(root)}"
         if include not in root_text:

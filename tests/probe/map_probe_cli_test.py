@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "target/probes/debug/loimi-map-probe"
 OBJECT = ROOT / "target/probes/bpfel-unknown-none/release/loimi-map-probe-ebpf"
 
@@ -165,7 +165,7 @@ class MapProbeMakeTests(unittest.TestCase):
         self.assertIn("tools/libvirt_vm.py", vm_script)
         self.assertIn("lifecycle", vm_script)
         self.assertIn("map-generation-run-lifecycle.json", result.stdout)
-        self.assertIn("tests/map_probe_vm_test.py", result.stdout)
+        self.assertIn("tests/probe/map_probe_vm_test.py", result.stdout)
 
     def test_verify_all_appends_map_probe_verification(self):
         result = self.make("-n", "verify-all")

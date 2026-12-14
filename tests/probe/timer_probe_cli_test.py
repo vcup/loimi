@@ -6,7 +6,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "target/probes/debug/loimi-timer-probe"
 OBJECT = ROOT / "target/probes/bpfel-unknown-none/release/loimi-timer-probe-ebpf"
 
@@ -179,7 +179,7 @@ class TimerProbeMakeTests(unittest.TestCase):
         self.assertIn("tools/libvirt_vm.py", script)
         self.assertIn("lifecycle", script)
         self.assertIn("timer-run-lifecycle.json", result.stdout)
-        self.assertIn("tests/timer_probe_vm_test.py", result.stdout)
+        self.assertIn("tests/probe/timer_probe_vm_test.py", result.stdout)
 
     def test_verify_all_appends_timer_probe_verification(self):
         result = self.make("-n", "verify-all")

@@ -85,7 +85,7 @@ class PublicBuildTest(unittest.TestCase):
         self.assertEqual(recipe.returncode, 0, recipe.stderr)
         self.assertIn("fmt --all -- --check", recipe.stdout)
         self.assertIn("clippy --locked -p loimi-webui --target wasm32-unknown-unknown", recipe.stdout)
-        self.assertIn("unittest discover -s tests/webui", recipe.stdout)
+        self.assertIn("tools/parallel_tests.py -s tests/webui", recipe.stdout)
         self.assertIn("tests/webui/browser_test.py", recipe.stdout)
 
     def test_make_build_invokes_trunk_and_tokens(self):

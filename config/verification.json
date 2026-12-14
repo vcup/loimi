@@ -42,7 +42,7 @@
     "first_class": true,
     "entry": "Makefile",
     "fragments": [
-      "mk/*.mk"
+      "mk/**/*.mk"
     ],
     "domains": [
       "static",
@@ -51,7 +51,7 @@
       "vm"
     ],
     "rules": [
-      "根 Makefile 是一级代码，按领域包含 mk/*.mk；目标、依赖、变量与入口必须可读、可审查、可维护。",
+      "根 Makefile 是一级代码，按领域包含 mk/**/*.mk；目标、依赖、变量与入口必须可读、可审查、可维护。",
       "每个公开验证目标声明 .PHONY，make help 可发现，配方不在shell中隐藏业务逻辑或静默跳过必需检查。",
       "make verify 按配置串联 static/integration/build/vm；任一必需项失败、不可用或被阻塞时汇总非零退出。",
       "scripts/verify-all.sh 只是 exec make verify 的薄包装，不复制验证逻辑。",

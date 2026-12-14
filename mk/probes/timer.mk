@@ -18,9 +18,9 @@ timer-probe-help:
 $(eval $(call probe_rules,timer-probe,TIMER_PROBE,loimi-timer-probe,probe-toolchain,timer-probe map-probe probe))
 
 timer-probe-test: timer-probe-build probe-workspace-test
-	@TIMER_PROBE_REQUIRE_BUILD=1 $(PYTHON) tests/timer_probe_cli_test.py -v
+	@TIMER_PROBE_REQUIRE_BUILD=1 $(PYTHON) tests/probe/timer_probe_cli_test.py -v
 timer-probe-vm: timer-probe-build
 	@TIMER_PROBE_VM_INITRAMFS="$(TIMER_PROBE_VM_INITRAMFS)" bash harness/timer-probe/vm.sh
 	@TIMER_PROBE_MANIFEST_PATH="$(TIMER_PROBE_VM_INITRAMFS).manifest.json" \
 		TIMER_PROBE_SUMMARY_PATH="artifacts/timer-probe/$(VERIFY_RUN_ID)-lifecycle.json" \
-		$(PYTHON) tests/timer_probe_vm_test.py -v
+		$(PYTHON) tests/probe/timer_probe_vm_test.py -v

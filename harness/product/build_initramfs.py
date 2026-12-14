@@ -77,7 +77,7 @@ def collect_sources(role):
     if role not in ("gateway", "client", "upstream"):
         raise ValueError(f"unknown role: {role}")
     sources = [ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "Makefile",
-               ROOT / "mk/common.mk", ROOT / "mk/product-vm.mk",
+               ROOT / "mk/common.mk", ROOT / "mk/product/vm.mk",
                ROOT / "harness/vm/build_initramfs.py", ROOT / "harness/vm/init.c",
                ROOT / "harness/product/poweroff.c", ROOT / "harness/product/init.sh",
                ROOT / "harness/product/constants.py",

@@ -7,28 +7,27 @@ endif
 
 # Keep explicit -j settings and inherited jobservers. Limit memory-heavy suites.
 ifeq ($(filter -j% --jobserver%,$(MAKEFLAGS)),)
-ifneq ($(filter test verify-all verify-integration verify-static webui-verify product-single-test,$(MAKECMDGOALS)),)
+ifneq ($(filter build check accept test verify-all verify-integration verify-static webui-verify product-single-test,$(MAKECMDGOALS)),)
 MAKEFLAGS += -j$(shell nproc | awk '{ print ($$1 < 4 ? $$1 : 4) }') --output-sync=target
 endif
 endif
 
-include mk/common.mk
-include mk/version.mk
-include mk/product.mk
-include mk/webui.mk
-include mk/product-vm.mk
-include mk/static.mk
-include mk/integration.mk
-include mk/build.mk
-include mk/vm.mk
-include mk/verify.mk
-include mk/review.mk
-include mk/probe.mk
-include mk/map-probe.mk
-include mk/timer-probe.mk
+.DEFAULT_GOAL := help
+.PHONY: help help-all build test check accept verify verify-all major minor patch dev release-plan review-candidate release clean
+# Zsh scans literal rules for targets and skips .PHONY declarations.
+help-all build test check accept verify verify-all major minor patch dev release-plan review-candidate release clean:
+help:
+	@printf '%s\n' 'Loimi verification targets' \
+	  '  Build      build (gateway + UI)  check (format and lint)' \
+	  '  Test       test (local suites)  product-test (Rust)  webui-test (UI)' \
+	  '  Accept     accept (single binary, browser and 3 VMs)' \
+	  '  Verify     verify (ordered gates)  verify-all (gates, product, UI, probes and VMs)' \
+	  '  Version    major | minor | patch | dev (signed commit + local tag)' \
+	  '  Publish    release-plan -> review-candidate -> approvals -> release' \
+	  '  Details    help-all  verify-help  product-help  product-vm-help  webui-help  version-help'
 
-verify-all: verify version-check probe-verify product-test webui-verify product-vm-verify map-probe-verify timer-probe-verify
-
-.PHONY: test help-all
-test: product-test webui-test verify-tests test-contracts test-guest-integration
-help-all: verify-help review-candidate-help version-help product-help product-vm-help webui-help probe-help map-probe-help timer-probe-help
+# Load the shared graph only for actual tasks. Completion reads the public database.
+ifneq ($(filter-out help Makefile,$(MAKECMDGOALS)),)
+# Zsh follows literal includes even inside inactive conditionals.
+$(eval include mk/graph.mk)
+endif

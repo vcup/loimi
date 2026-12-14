@@ -123,7 +123,7 @@ exit 0
             self.assertIn("--exclude loimi-webui", report["scope_note"])
             self.assertIn("webui-build wasm32 target", report["scope_note"])
 
-            webui_makefile = (ROOT / "mk" / "webui.mk").read_text(encoding="utf-8")
+            webui_makefile = (ROOT / "mk/product/webui.mk").read_text(encoding="utf-8")
             self.assertIn("build --locked -p loimi-webui --target $(WEBUI_TARGET)", webui_makefile)
             self.assertIn("WEBUI_TARGET := wasm32-unknown-unknown", webui_makefile)
 

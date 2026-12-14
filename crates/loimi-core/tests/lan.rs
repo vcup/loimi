@@ -1428,26 +1428,17 @@ fn every_reply_copies_giaddr_from_the_client_frame() {
 /// Fields captured from one `tracing` event, keyed by field name.
 type CapturedFields = std::collections::BTreeMap<String, String>;
 
-/// A `tracing` subscriber that records the level and every field of each event.
-///
-/// It is installed **once per process** as the global default rather than per test
-/// through `with_default`. The reason is a property of `tracing` itself: callsite
-/// interest is cached process-wide, and `rebuild_interest_cache` re-registers every
-/// callsite against whichever dispatchers happen to exist at that instant. Two
-/// capture tests running in parallel can therefore each rebuild the cache while the
-/// other has a thread-local subscriber installed, leaving a callsite cached as
-/// `never` for everyone. A per-thread recorder makes that race produce a *missing*
-/// log line, which reads exactly like the observability bug these tests exist to
-/// catch. One global recorder cannot race with itself, and events emitted by other
-/// tests are harmless because every assertion filters by its own marker.
-#[derive(Clone, Default)]
-struct EventRecorder {
-    events: Arc<Mutex<Vec<CapturedFields>>>,
+/// One subscriber keeps callsite interest stable. DHCP emits synchronously,
+/// so only the calling thread needs to collect fields.
+struct EventRecorder;
+
+thread_local! {
+    static EVENTS: std::cell::RefCell<Option<Vec<CapturedFields>>> = const { std::cell::RefCell::new(None) };
 }
 
 impl EventRecorder {
     fn messages(&self) -> Vec<CapturedFields> {
-        self.events.lock().unwrap().clone()
+        EVENTS.with_borrow(|events| events.clone().unwrap())
     }
 
     /// Captured events whose `client` field carries `marker`.
@@ -1504,65 +1495,32 @@ impl tracing::Subscriber for EventRecorder {
     fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
-        let mut collector = FieldCollector::default();
-        event.record(&mut collector);
-        collector
-            .fields
-            .insert("level".into(), event.metadata().level().to_string());
-        self.events.lock().unwrap().push(collector.fields);
+        EVENTS.with_borrow_mut(|events| {
+            let Some(events) = events else { return };
+            let mut collector = FieldCollector::default();
+            event.record(&mut collector);
+            collector
+                .fields
+                .insert("level".into(), event.metadata().level().to_string());
+            events.push(collector.fields);
+        });
     }
 
     fn enter(&self, _span: &tracing::span::Id) {}
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
-/// The process-wide recorder, installed on first use.
-///
-/// `set_global_default` can only succeed once, so the `OnceLock` holds the single
-/// recorder every capturing test shares.
-fn recorder() -> &'static EventRecorder {
-    static RECORDER: std::sync::OnceLock<EventRecorder> = std::sync::OnceLock::new();
-    RECORDER.get_or_init(|| {
-        let recorder = EventRecorder::default();
-        let dispatch = tracing::Dispatch::new(recorder.clone());
-        // A failure here means another test already installed a global default;
-        // that would make every assertion below read as "the core logs nothing",
-        // so it is reported as the fixture fault it is.
-        tracing::dispatcher::set_global_default(dispatch)
-            .expect("the LAN test binary installs exactly one global tracing recorder");
-        recorder
-    })
-}
-
-/// Runs `body` with the recorder installed and the callsite interest cache fresh,
-/// serialised against the other capture tests.
-///
-/// Both halves are needed, and neither is defensive padding — each answers a race
-/// this binary can actually reach while cargo runs its tests in parallel threads:
-///
-/// * **The cache rebuild.** `tracing` caches, per callsite and *process-wide*,
-///   whether any subscriber is interested, and the answer it caches is destroyed
-///   by timing: a DHCP event emitted by an unrelated test *before* this recorder
-///   was installed caches `Interest::never` for that callsite, and every later
-///   emit then takes the macro's fast path and produces no event at all. That is
-///   invisible from the source (the `tracing::info!` is right there) and it reads
-///   exactly like the N1 observability bug these tests exist to catch, so it must
-///   be repaired rather than tolerated. `rebuild_interest_cache` re-asks every
-///   registered callsite against the current dispatchers, which is now the
-///   recorder. Rebuilding inside this helper — not once at install time — is what
-///   makes it independent of which test ran first.
-/// * **The lock.** The rebuild is global, and it resolves a single-dispatch case
-///   through the calling thread's own default. Serialising the capture tests keeps
-///   one test's rebuild from landing between another test's rebuild and its emit.
-///
-/// Other tests emitting DHCP events during these sections are harmless: each
-/// assertion filters on its own client marker.
 fn capture_events(body: impl FnOnce(&EventRecorder)) {
-    static CAPTURE: Mutex<()> = Mutex::new(());
-    let _serialised = CAPTURE.lock().unwrap_or_else(|poison| poison.into_inner());
-    let recorder = recorder();
-    tracing::callsite::rebuild_interest_cache();
-    body(recorder);
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        tracing::subscriber::set_global_default(EventRecorder)
+            .expect("the LAN test binary installs exactly one global tracing recorder");
+        // Earlier DHCP tests may have cached Interest::never before installation.
+        tracing::callsite::rebuild_interest_cache();
+    });
+    EVENTS.set(Some(Vec::new()));
+    body(&EventRecorder);
+    EVENTS.set(None);
 }
 
 /// N1: a silent REQUEST names the client and the reason in a log event.
@@ -2368,11 +2326,30 @@ fn a_response_whose_question_differs_is_not_forwarded() {
     }
 }
 
+/// UDP and TCP have independent ephemeral port pools. Reserve both together.
+fn dns_sockets() -> (UdpSocket, TcpListener) {
+    for _ in 0..32 {
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        match TcpListener::bind(udp.local_addr().unwrap()) {
+            Ok(tcp) => return (udp, tcp),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(error) => panic!("bind DNS TCP listener: {error}"),
+        }
+    }
+    panic!("no shared UDP/TCP loopback port available");
+}
+
+/// Keep the port reserved but reject packets from any other socket.
+fn refused_upstream() -> UdpSocket {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket.connect(socket.local_addr().unwrap()).unwrap();
+    socket
+}
+
 #[test]
 fn retries_over_tcp_when_the_udp_response_is_truncated() {
-    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (udp, tcp) = dns_sockets();
     let address = udp.local_addr().unwrap();
-    let tcp = TcpListener::bind(address).unwrap();
     udp.set_read_timeout(Some(std::time::Duration::from_secs(5)))
         .unwrap();
     let query = dns_query(0x4444, "example.test");
@@ -2666,9 +2643,8 @@ fn a_name_longer_than_255_octets_is_a_formerr() {
 /// responder's payload size, not a copy of the client's advertisement.
 #[test]
 fn a_local_servfail_echoes_the_clients_opt_record() {
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let probe = refused_upstream();
     let address = probe.local_addr().unwrap();
-    drop(probe);
     let query = with_opt(&dns_query(0x5678, "example.test"), 1232, true);
     let (forwarder, _) = forwarder_for(address);
     let outcome = forwarder.forward(DnsTransport::Udp, &query).unwrap();
@@ -2703,9 +2679,8 @@ fn a_local_servfail_echoes_the_clients_opt_record() {
 /// response."
 #[test]
 fn a_local_servfail_without_a_client_opt_carries_no_opt() {
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let probe = refused_upstream();
     let address = probe.local_addr().unwrap();
-    drop(probe);
     let query = dns_query(0x6789, "example.test");
     let (forwarder, _) = forwarder_for(address);
     let outcome = forwarder.forward(DnsTransport::Udp, &query).unwrap();
@@ -2769,9 +2744,8 @@ fn an_unsupported_edns_version_is_answered_badvers() {
 /// is never set by a forwarder that verifies nothing.
 #[test]
 fn a_local_servfail_copies_cd_and_never_sets_ad() {
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let probe = refused_upstream();
     let address = probe.local_addr().unwrap();
-    drop(probe);
     let mut query = dns_query(0x89ab, "example.test");
     query[3] |= 0x10; // CD in the query
     let (forwarder, _) = forwarder_for(address);
@@ -3333,10 +3307,8 @@ fn a_client_that_closes_early_does_not_disturb_the_next_connection() {
 
 #[test]
 fn an_unreachable_upstream_still_answers_the_client_with_servfail() {
-    // Port 9 (discard) is unbound here, so the connection is refused immediately.
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let probe = refused_upstream();
     let address = probe.local_addr().unwrap();
-    drop(probe);
     let (forwarder, _) = forwarder_for(address);
     let query = dns_query(0x5555, "example.test");
     let started = std::time::Instant::now();
@@ -4186,9 +4158,8 @@ mod lifecycle {
         let runtime = SocketLanRuntime::new();
         // Hold the DNS address with a TCP listener so the runtime's TCP bind fails
         // deterministically; the sockets stay alive until the call returns.
-        let dns_udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (dns_udp, dns_tcp) = dns_sockets();
         let dns = dns_udp.local_addr().unwrap();
-        let dns_tcp = TcpListener::bind(dns).unwrap();
         let dhcp = SocketAddr::from(([127, 0, 0, 1], 0));
         let outcome = runtime.start(loimi_core::lan::LanHandlers {
             dhcp: Arc::new(NoopDhcp),

@@ -1,6 +1,5 @@
 use loimi_core::{Config, DnsResolver, Error};
 use std::net::{TcpListener, UdpSocket};
-use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 fn config(upstream: String) -> Config {
@@ -91,26 +90,6 @@ fn spawn_answer_server() -> (String, std::thread::JoinHandle<()>) {
     (address, thread)
 }
 
-/// Serializes selection of the shared UDP/TCP port across fixtures.
-///
-/// A UDP socket bound to port 0 gets a port from the kernel's ephemeral range, and
-/// the resolver's own outbound connects draw local ports from that same range. A
-/// connect that lands on the fixture's port makes the matching `TcpListener` bind
-/// fail with `AddrInUse`. Two guards cover that: this mutex keeps fixtures from
-/// competing for the port, and `TcpUdpFixture::bind` retries because connects issued
-/// by another already-running test can still take the port between the two binds.
-///
-/// The guard is held only while a fixture binds and hands its sockets to server
-/// threads: it is never held across an `await`, and the bind path never waits on a
-/// thread, so no test can deadlock against it.
-static UDP_TCP_FIXTURE_LOCK: Mutex<()> = Mutex::new(());
-
-fn fixture_guard() -> MutexGuard<'static, ()> {
-    UDP_TCP_FIXTURE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// A UDP socket and a TCP listener sharing one loopback port, which the resolver
 /// needs to exercise its truncation fallback: it resolves over UDP and retries the
 /// same upstream address over TCP.
@@ -121,32 +100,28 @@ struct TcpUdpFixture {
 }
 
 impl TcpUdpFixture {
-    /// Binds a fresh port, retrying until `wait` expires, and returns the guard that
-    /// keeps other fixtures away. The caller drops the guard once the sockets belong
-    /// to their server threads.
-    fn bind(wait: Duration) -> (Self, MutexGuard<'static, ()>) {
-        let guard = fixture_guard();
+    /// Reserve TCP first so concurrent outbound connections cannot take its port.
+    fn bind(wait: Duration) -> Self {
         let deadline = Instant::now() + wait;
         let (udp, tcp, address) = loop {
             match Self::try_bind() {
                 Ok(bound) => break bound,
-                Err(error) => {
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
                     if Instant::now() >= deadline {
                         panic!("UDP/TCP fixture could not bind within {wait:?}: {error}");
                     }
-                    // The rejected UDP socket was dropped by `try_bind`, so the port
-                    // it held is already released when the kernel is asked again.
                     std::thread::sleep(Duration::from_millis(2));
                 }
+                Err(error) => panic!("UDP/TCP fixture bind failed: {error}"),
             }
         };
-        (Self { address, udp, tcp }, guard)
+        Self { address, udp, tcp }
     }
 
     fn try_bind() -> std::io::Result<(UdpSocket, TcpListener, String)> {
-        let udp = UdpSocket::bind(("127.0.0.1", 0))?;
-        let port = udp.local_addr()?.port();
-        let tcp = TcpListener::bind(("127.0.0.1", port))?;
+        let tcp = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = tcp.local_addr()?.port();
+        let udp = UdpSocket::bind(("127.0.0.1", port))?;
         tcp.set_nonblocking(true)?;
         Ok((udp, tcp, format!("127.0.0.1:{port}")))
     }
@@ -189,7 +164,7 @@ async fn resolves_aaaa_over_udp_with_upstream_ttl() {
 }
 
 fn spawn_tcp_fallback_server(
-    (fixture, guard): (TcpUdpFixture, MutexGuard<'static, ()>),
+    fixture: TcpUdpFixture,
     respond: impl Fn(&[u8]) -> Vec<u8> + Send + 'static,
 ) -> (
     String,
@@ -237,7 +212,6 @@ fn spawn_tcp_fallback_server(
             .unwrap();
         stream.write_all(&response).unwrap();
     });
-    drop(guard);
     (upstream, udp_thread, tcp_thread)
 }
 
@@ -352,16 +326,20 @@ async fn tcp_fallback_transaction_id_mismatch_is_protocol_error() {
     tcp_server.join().unwrap();
 }
 
-/// Regression for the port race: repeated fixture lifecycles must select a shared
-/// UDP/TCP port without `AddrInUse`, and a released fixture must free that port.
-#[tokio::test]
-async fn tcp_udp_fixture_rebinds_after_release() {
-    for _ in 0..25 {
-        let (fixture, guard) = TcpUdpFixture::bind(Duration::from_secs(2));
-        let port = fixture.tcp.local_addr().unwrap().port();
-        assert_eq!(fixture.udp.local_addr().unwrap().port(), port);
-        drop(fixture);
-        drop(guard);
+#[test]
+fn concurrent_tcp_udp_fixtures_have_distinct_ports() {
+    let workers: Vec<_> = (0..25)
+        .map(|_| std::thread::spawn(|| TcpUdpFixture::bind(Duration::from_secs(2))))
+        .collect();
+    let fixtures: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+    let mut ports = std::collections::HashSet::new();
+    for fixture in &fixtures {
+        let addr = fixture.tcp.local_addr().unwrap();
+        assert_eq!(fixture.udp.local_addr().unwrap(), addr);
+        assert!(ports.insert(addr.port()));
+    }
+    drop(fixtures);
+    for port in ports {
         TcpListener::bind(("127.0.0.1", port)).expect("released TCP port must be reusable");
     }
 }

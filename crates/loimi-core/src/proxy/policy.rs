@@ -28,6 +28,7 @@ pub enum Strategy {
     #[default]
     Fallback,
     RoundRobin,
+    MinLatency,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,6 +156,7 @@ struct Observations {
     issued: u64,
     applied: u64,
     until: Option<Instant>,
+    sample: Option<(Instant, Duration)>,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Health {
@@ -163,11 +165,17 @@ pub(super) struct Health {
 }
 impl Health {
     pub(super) fn report(&self, success: bool) {
+        self.record(success, None);
+    }
+    pub(super) fn record(&self, success: bool, rtt: Option<Duration>) {
         let mut state = self.state.lock().unwrap();
         if self.seq < state.applied {
             return;
         }
         state.applied = self.seq;
+        if !success || rtt.is_some() {
+            state.sample = rtt.map(|v| (Instant::now(), v));
+        }
         state.until = (!success).then(|| Instant::now() + Duration::from_secs(30));
     }
 }
@@ -304,8 +312,22 @@ impl Policy {
                 % ready.len();
             ready.rotate_left(offset);
         }
+        if pool.group.strategy == Strategy::MinLatency {
+            ready.sort_by_cached_key(|n| {
+                self.latency(n, network, destination)
+                    .unwrap_or(Duration::MAX)
+            });
+        }
         ready.append(&mut deferred);
         ready.into_iter().cloned().map(Action::Node).collect()
+    }
+    pub(super) fn latency(&self, node: &str, net: Network, dst: SocketAddr) -> Option<Duration> {
+        self.failed[node][lane(net, dst)]
+            .lock()
+            .unwrap()
+            .sample
+            .filter(|(when, _)| when.elapsed() < Duration::from_secs(120))
+            .map(|(_, d)| d)
     }
     pub(super) fn health(&self, node: &str, net: Network, dst: SocketAddr) -> Health {
         let state = self.failed[node][lane(net, dst)].clone();
@@ -324,71 +346,7 @@ impl Policy {
             .any(|m| m.rule.domain.is_some() || m.rule.domain_suffix.is_some())
     }
 }
-/// Best effort only. Fragmented ClientHello across TLS records, ECH and
-/// non-HTTP plaintext can leave the domain unavailable.
-pub fn sniff_domain(data: &[u8]) -> Option<String> {
-    if data.starts_with(&[22, 3]) {
-        return sni(data);
-    }
-    let end = data.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let mut lines = std::str::from_utf8(&data[..end]).ok()?.split("\r\n");
-    let request = lines.next()?;
-    if !request.ends_with(" HTTP/1.1") && !request.ends_with(" HTTP/1.0") {
-        return None;
-    }
-    let mut host = None;
-    for line in lines {
-        let (key, value) = line.split_once(':')?;
-        if key.eq_ignore_ascii_case("host") {
-            if host.is_some() {
-                return None;
-            }
-            let name = match value.trim().split_once(':') {
-                Some((name, port)) => {
-                    port.parse::<u16>().ok()?;
-                    name
-                }
-                None => value.trim(),
-            };
-            host = Some(normalize(name)?);
-        }
-    }
-    host
-}
-fn vector<'a>(data: &mut &'a [u8], width: usize) -> Option<&'a [u8]> {
-    let size = data
-        .split_off(..width)?
-        .iter()
-        .fold(0usize, |n, b| n * 256 + usize::from(*b));
-    data.split_off(..size)
-}
-fn sni(data: &[u8]) -> Option<String> {
-    let mut record = vector(&mut data.get(3..)?, 2)?;
-    if record.split_off_first()? != &1 {
-        return None;
-    }
-    let mut hello = vector(&mut record, 3)?.get(34..)?;
-    vector(&mut hello, 1)?;
-    vector(&mut hello, 2)?;
-    vector(&mut hello, 1)?;
-    let mut extensions = vector(&mut hello, 2)?;
-    let mut result = None;
-    while !extensions.is_empty() {
-        let kind = extensions.split_off(..2)?;
-        let mut ext = vector(&mut extensions, 2)?;
-        if kind == [0, 0] {
-            let mut list = vector(&mut ext, 2)?;
-            if result.is_some() || !ext.is_empty() || list.split_off_first()? != &0 {
-                return None;
-            }
-            result = Some(normalize(std::str::from_utf8(vector(&mut list, 2)?).ok()?)?);
-            if !list.is_empty() {
-                return None;
-            }
-        }
-    }
-    result
-}
+pub use super::sniff::sniff_domain;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,6 +411,17 @@ mod tests {
         ] {
             assert_eq!(p.route(Udp, addr(), target, None)[0], Node(expected.into()));
         }
+        let fastest = make(nodes.clone(), Strategy::MinLatency);
+        fastest
+            .health("a", Tcp, addr())
+            .record(true, Some(Duration::from_millis(90)));
+        fastest
+            .health("b", Tcp, addr())
+            .record(true, Some(Duration::from_millis(10)));
+        assert_eq!(first(&fastest, Tcp), Node("b".into()));
+        assert_eq!(first(&fastest, Udp), Node("a".into()));
+        fastest.health("b", Tcp, addr()).report(false);
+        assert_eq!(first(&fastest, Tcp), Node("a".into()));
         let rr = make(nodes.clone(), Strategy::RoundRobin);
         assert_ne!(first(&rr, Tcp), first(&rr, Tcp));
         assert_eq!(first(&make(vec![], Strategy::Fallback), Tcp), Reject);

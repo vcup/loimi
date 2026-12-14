@@ -1,0 +1,180 @@
+//! Measure an application response through the same dialer as a client flow.
+use super::transport::{Node, connect_tcp, connect_udp};
+use hickory_net::proto::{
+    op::{Message, MessageType, Query, ResponseCode},
+    rr::{Name, RecordType},
+};
+use std::{net::SocketAddr, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time::{Instant, timeout},
+};
+
+type Sample = Result<Duration, &'static str>;
+
+fn connect_error(error: std::io::Error) -> &'static str {
+    if error.kind() == std::io::ErrorKind::TimedOut {
+        "timeout"
+    } else {
+        "connect"
+    }
+}
+
+async fn measure(
+    limit: Duration,
+    operation: impl Future<Output = Result<(), &'static str>>,
+) -> Sample {
+    let start = Instant::now();
+    timeout(limit, operation).await.map_err(|_| "timeout")??;
+    Ok(start.elapsed())
+}
+
+pub(super) async fn http(node: &Node, target: SocketAddr, limit: Duration) -> Sample {
+    measure(limit, async {
+        let mut tunnel = connect_tcp(Some(node), target, limit)
+            .await
+            .map_err(connect_error)?;
+        let request = format!("GET / HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n");
+        tunnel
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|_| "write")?;
+        let mut head = Vec::new();
+        while head.len() < 16384 {
+            head.push(tunnel.read_u8().await.map_err(|_| "read")?);
+            if head.ends_with(b"\r\n\r\n") {
+                let valid = (head.starts_with(b"HTTP/1.1 2") || head.starts_with(b"HTTP/1.0 2"))
+                    && head[10..12].iter().all(u8::is_ascii_digit)
+                    && matches!(head[12], b' ' | b'\r');
+                return valid.then_some(()).ok_or("invalid-response");
+            }
+        }
+        Err("invalid-response")
+    })
+    .await
+}
+
+pub(super) async fn dns(node: &Node, target: SocketAddr, limit: Duration) -> Sample {
+    measure(limit, async {
+        let session = connect_udp(Some(node), target, limit)
+            .await
+            .map_err(connect_error)?;
+        let mut query = Message::query();
+        query.metadata.recursion_desired = true;
+        query
+            .queries
+            .push(Query::query(Name::root(), RecordType::NS));
+        let bytes = query.to_vec().map_err(|_| "write")?;
+        session.send(&bytes).await.map_err(|_| "write")?;
+        let mut packet = vec![0; 65536];
+        let len = session.recv(&mut packet).await.map_err(|_| "read")?;
+        let reply = Message::from_vec(&packet[..len]).map_err(|_| "invalid-response")?;
+        let meta = &reply.metadata;
+        let valid = meta.id == query.metadata.id
+            && meta.message_type == MessageType::Response
+            && meta.op_code == query.metadata.op_code
+            && !meta.truncation
+            && meta.response_code == ResponseCode::NoError
+            && reply.queries == query.queries
+            && reply
+                .answers
+                .iter()
+                .any(|r| r.name == Name::root() && r.data.record_type() == RecordType::NS);
+        valid.then_some(()).ok_or("invalid-response")
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::{TcpListener, UdpSocket};
+    const LIMIT: Duration = Duration::from_secs(2);
+    async fn proxy(protocol: &str) -> (TcpListener, Node) {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let node=serde_json::from_value(serde_json::json!({"name":"test","host":"127.0.0.1","port":server.local_addr().unwrap().port(),"protocol":protocol})).unwrap();
+        (server, node)
+    }
+    #[tokio::test]
+    async fn http_requires_response_after_connect() {
+        for code in [204, 503] {
+            let (server, node) = proxy("http").await;
+            let target = "127.0.0.1:8080".parse().unwrap();
+            let peer = async {
+                let (mut s, _) = server.accept().await.unwrap();
+                for (expect, response) in [
+                    (
+                        "CONNECT 127.0.0.1:8080 HTTP/1.1",
+                        "HTTP/1.1 200 OK\r\n\r\n".to_owned(),
+                    ),
+                    ("GET / HTTP/1.1", format!("HTTP/1.1 {code} Status\r\n\r\n")),
+                ] {
+                    let mut data = Vec::new();
+                    while !data.ends_with(b"\r\n\r\n") {
+                        data.push(s.read_u8().await.unwrap());
+                    }
+                    assert!(data.starts_with(expect.as_bytes()));
+                    s.write_all(response.as_bytes()).await.unwrap();
+                }
+            };
+            let (sample, ()) = tokio::join!(http(&node, target, LIMIT), peer);
+            if code == 204 {
+                assert!(sample.is_ok())
+            } else {
+                assert_eq!(sample, Err("invalid-response"))
+            }
+        }
+    }
+    #[tokio::test]
+    async fn stalled_tunnel_has_no_latency_sample() {
+        let (_listener, node) = proxy("http").await;
+        let sample = http(
+            &node,
+            "127.0.0.1:80".parse().unwrap(),
+            Duration::from_millis(40),
+        )
+        .await;
+        assert_eq!(sample, Err("timeout"));
+    }
+    #[tokio::test]
+    async fn dns_checks_identity_through_socks_udp() {
+        for wrong_id in [false, true] {
+            let (server, node) = proxy("socks5").await;
+            let peer = async {
+                let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let (mut s, _) = server.accept().await.unwrap();
+                let mut request = [0; 10];
+                s.read_exact(&mut request[..3]).await.unwrap();
+                assert_eq!(&request[..3], &[5, 1, 0]);
+                s.write_all(&[5, 0]).await.unwrap();
+                s.read_exact(&mut request).await.unwrap();
+                assert_eq!(request[1], 3);
+                s.write_all(&[5, 0, 0, 1, 127, 0, 0, 1]).await.unwrap();
+                s.write_u16(relay.local_addr().unwrap().port())
+                    .await
+                    .unwrap();
+                let mut data = [0; 512];
+                let (len, client) = relay.recv_from(&mut data).await.unwrap();
+                assert_eq!(&data[..10], &[0, 0, 0, 1, 127, 0, 0, 1, 0, 53]);
+                let mut packet = data[..len].to_vec();
+                packet[10] ^= u8::from(wrong_id);
+                packet[12] = 0x81;
+                packet[13] = 0x80;
+                packet[17] = 1;
+                packet.extend_from_slice(&[0, 0, 2, 0, 1, 0, 0, 0, 60, 0, 4, 2, 110, 115, 0]);
+                relay.send_to(&packet, client).await.unwrap();
+                let _ = s.read_u8().await;
+            };
+            let (sample, ()) = timeout(LIMIT * 2, async {
+                tokio::join!(dns(&node, "127.0.0.1:53".parse().unwrap(), LIMIT), peer)
+            })
+            .await
+            .unwrap();
+            if wrong_id {
+                assert_eq!(sample, Err("invalid-response"))
+            } else {
+                assert!(sample.is_ok(), "{sample:?}")
+            }
+        }
+    }
+}

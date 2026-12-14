@@ -1642,7 +1642,8 @@ dns { upstream "192.0.2.1:53"; }
             serde_json::from_slice::<Value>(&body).unwrap(),
             json!({
                 "schema_version": 1, "running": false, "nodes": 0,
-                "tcp_sessions": 0, "udp_sessions": 0, "subscriptions": []
+                "tcp_sessions": 0, "udp_sessions": 0, "subscriptions": [],
+                "probe_success": 0, "probe_failure": 0
             })
         );
     }

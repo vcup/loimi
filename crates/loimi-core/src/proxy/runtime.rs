@@ -63,16 +63,22 @@ impl Imported {
     }
     fn route(
         &self,
+        policy: &Policy,
         network: Network,
         source: SocketAddr,
         destination: SocketAddr,
         domain: Option<&str>,
     ) -> Vec<Action> {
+        let latency = |name: &str| {
+            self.names
+                .get(name)
+                .and_then(|key| policy.latency(key, network, destination))
+        };
         let selected = if let Some(group) = &self.group {
-            self.groups.resolve(group)
+            self.groups.resolve_with(group, latency)
         } else {
             match self.rules.route(network, source, destination, domain) {
-                Some(Action::Group(g)) => self.groups.resolve(g),
+                Some(Action::Group(g)) => self.groups.resolve_with(g, latency),
                 Some(a) => vec![a.clone()],
                 None => vec![Action::Reject],
             }
@@ -165,7 +171,7 @@ impl Routes {
         if let Action::Group(g) = action
             && let Some(remote) = self.imported.get(g)
         {
-            return remote.route(net, client, target, domain);
+            return remote.route(&self.policy, net, client, target, domain);
         }
         self.policy.expand(action, net, target)
     }
@@ -205,10 +211,10 @@ async fn tcp(routes: Arc<Routes>, mut inbound: TcpStream, flow: Flow) {
     let domain = if routes.policy.needs_domain()
         || routes.imported.values().any(|r| r.rules.needs_domain())
     {
-        prefix.reserve(16384);
+        prefix.reserve(super::sniff::LIMIT);
         timeout(Duration::from_millis(750), async {
-            while prefix.len() < 16384 {
-                let remaining = 16384 - prefix.len();
+            while prefix.len() < super::sniff::LIMIT {
+                let remaining = super::sniff::LIMIT - prefix.len();
                 if (&mut inbound)
                     .take(remaining as u64)
                     .read_buf(&mut prefix)
@@ -484,6 +490,8 @@ struct Status {
     udp: AtomicUsize,
     feeds: Mutex<Vec<FeedStatus>>,
     fixed: usize,
+    probe_success: AtomicUsize,
+    probe_failure: AtomicUsize,
 }
 pub fn request_refresh(name: &str) -> Result<(), String> {
     let status = CURRENT.lock().unwrap().upgrade().ok_or("proxy offline")?;
@@ -511,7 +519,44 @@ pub fn snapshot() -> Value {
             .iter()
             .filter_map(|f| f["nodes"].as_u64())
             .sum::<u64>();
-    json!({"running":running,"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
+    json!({"running":running,"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
+}
+async fn probe_round(
+    routes: Arc<Routes>,
+    http: Vec<SocketAddr>,
+    dns: Vec<SocketAddr>,
+    status: Arc<Status>,
+) {
+    let mut jobs = Vec::new();
+    for (name, node) in &routes.nodes {
+        for &target in &http {
+            jobs.push((name, node, Network::Tcp, target));
+        }
+        if node.supports_udp() {
+            for &target in &dns {
+                jobs.push((name, node, Network::Udp, target));
+            }
+        }
+    }
+    futures::stream::iter(jobs)
+        .for_each_concurrent(8, |(name, node, net, target)| {
+            let health = routes.policy.health(name, net, target);
+            let status = &status;
+            async move {
+                let result = match net {
+                    Network::Tcp => super::active::http(node, target, CONNECT).await,
+                    Network::Udp => super::active::dns(node, target, CONNECT).await,
+                };
+                health.record(result.is_ok(), result.ok());
+                let count = if result.is_ok() {
+                    &status.probe_success
+                } else {
+                    &status.probe_failure
+                };
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+        })
+        .await;
 }
 pub struct Runtime {
     capture: Capture,
@@ -570,11 +615,16 @@ impl Runtime {
         let mut sessions = FuturesUnordered::new();
         let mut queues = HashMap::<Flow, mpsc::Sender<Vec<u8>>>::new();
         let mut buf = vec![0; 65536];
+        let mut probes = FuturesUnordered::new();
+        let mut tick = tokio::time::interval(Duration::from_secs(30));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut refresh_addresses = tokio::time::interval(Duration::from_millis(250));
         loop {
             self.status.tcp.store(streams.len(), Ordering::Relaxed);
             self.status.udp.store(sessions.len(), Ordering::Relaxed);
             tokio::select! {
+                _=tick.tick(), if probes.is_empty() && (!self.cfg.probe_http.is_empty()||!self.cfg.probe_dns.is_empty())=>probes.push(probe_round(self.catalog.routes.clone(),self.cfg.probe_http.clone(),self.cfg.probe_dns.clone(),self.status.clone())),
+                Some(())=probes.next()=>{}
                 _ = refresh_addresses.tick() => self.capture.refresh()?,
                 incoming = self.capture.accept(), if streams.len() < TCP_LIMIT => {
                     let (socket, client, target) = incoming?;
@@ -622,6 +672,8 @@ mod tests {
     };
     fn config(default: Action) -> ProxyConfig {
         ProxyConfig {
+            probe_http: vec![],
+            probe_dns: vec![],
             nodes: vec![],
             groups: vec![],
             rules: vec![],
@@ -640,6 +692,8 @@ mod tests {
             username: None,
             password: None,
             obfs_host: None,
+            udp: None,
+            tfo: None,
             interface: None,
             resolver: None,
         };
@@ -692,6 +746,8 @@ mod tests {
                 username: None,
                 password: None,
                 obfs_host: None,
+                udp: None,
+                tfo: None,
                 interface: None,
                 resolver: None,
             });
@@ -788,6 +844,8 @@ mod tests {
             username: None,
             password: None,
             obfs_host: None,
+            udp: None,
+            tfo: None,
             interface: None,
             resolver: None,
         };

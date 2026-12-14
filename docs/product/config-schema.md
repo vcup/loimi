@@ -14,6 +14,10 @@
 | `root/wan` | 子节点块 | 0..1 |
 | `root/uplink` | 线路 ID + 子节点块 | 0..n |
 | `root/proxy` | 子节点块 | 0..1 |
+| `proxy/probe-http` | IP:端口 | 0..n |
+| `proxy/probe-dns` | IP:端口 | 0..n |
+| `node/udp` | `#true` / `#false` | 0..1 |
+| `node/tfo` | `#true` / `#false` | 0..1 |
 | `proxy/node` | 名称 + 子节点块 | 0..n |
 | `node/protocol` | 字符串 | 1 |
 | `node/host` | 字符串 | 1 |

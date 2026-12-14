@@ -26,6 +26,10 @@ pub struct Node {
     pub interface: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolver: Option<std::net::SocketAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tfo: Option<bool>,
     pub protocol: Protocol,
     pub host: String,
     pub port: u16,
@@ -44,7 +48,7 @@ impl fmt::Debug for Node {
 }
 impl Node {
     pub fn supports_udp(&self) -> bool {
-        self.protocol != Protocol::Http
+        self.protocol != Protocol::Http && self.udp != Some(false)
     }
     pub fn validate(&self) -> io::Result<()> {
         super::egress::validate(
@@ -66,7 +70,9 @@ impl Node {
                 && match (&self.username, &self.password) {
                     (None, None) => true,
                     (Some(u), Some(p)) => {
-                        valid(u) && valid(p) && (self.supports_udp() || !u.contains(':'))
+                        valid(u)
+                            && valid(p)
+                            && (self.protocol != Protocol::Http || !u.contains(':'))
                     }
                     _ => false,
                 }
@@ -90,10 +96,19 @@ impl Node {
     }
     async fn open(&self) -> io::Result<TcpStream> {
         self.validate()?;
-        if let Some(d) = &self.interface {
+        // CONNECT can carry credentials. Never send it as replayable early data.
+        let fast_open = self.tfo == Some(true) && self.protocol != Protocol::Http;
+        if self.interface.is_some() || fast_open {
             let mut error = invalid();
-            for ip in super::egress::resolve(&self.host, self.port, Some(d), self.resolver).await? {
-                match super::egress::tcp(ip, d).await {
+            for ip in super::egress::resolve(
+                &self.host,
+                self.port,
+                self.interface.as_deref(),
+                self.resolver,
+            )
+            .await?
+            {
+                match super::egress::dial(ip, self.interface.as_deref(), fast_open).await {
                     Ok(s) => return Ok(s),
                     Err(err) => error = err,
                 }
@@ -258,14 +273,14 @@ pub async fn connect_udp(
     timeout(limit, async {
         let mut header = Vec::new();
         let (remote, control) = if let Some(n) = node {
+            if !n.supports_udp() {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
             if n.protocol == Protocol::Shadowsocks {
                 n.validate()?;
                 return Ok(UdpSession::Shadowsocks(Box::new(
                     super::ss::udp(n, target).await?,
                 )));
-            }
-            if !n.supports_udp() {
-                return Err(io::ErrorKind::Unsupported.into());
             }
             let mut s = n.open().await?;
             let peer = s.peer_addr()?;
@@ -351,6 +366,8 @@ mod tests {
                 port: server.local_addr().unwrap().port(),
                 username: Some("u".into()),
                 password: Some("p".into()),
+                udp: None,
+                tfo: None,
                 obfs_host: None,
                 interface: None,
                 resolver: None,
@@ -469,6 +486,38 @@ mod tests {
                 .kind(),
             io::ErrorKind::TimedOut
         );
+    }
+    #[tokio::test]
+    async fn node_flags_gate_transport() {
+        use std::os::fd::AsRawFd;
+        for protocol in [Protocol::Http, Protocol::Socks5, Protocol::Shadowsocks] {
+            let (mut n, server) = proxy(protocol).await;
+            if protocol == Protocol::Shadowsocks {
+                n.username = None;
+            }
+            n.udp = Some(false);
+            n.tfo = Some(true);
+            assert!(
+                matches!(connect_udp(Some(&n),server.local_addr().unwrap(),LIMIT).await,Err(e) if e.kind()==io::ErrorKind::Unsupported)
+            );
+            let socket = timeout(LIMIT, n.open()).await.unwrap().unwrap();
+            let mut enabled: libc::c_int = -1;
+            let mut size = std::mem::size_of_val(&enabled) as libc::socklen_t;
+            // SAFETY: output buffer and size are live and correctly sized.
+            assert_eq!(
+                unsafe {
+                    libc::getsockopt(
+                        socket.as_raw_fd(),
+                        libc::IPPROTO_TCP,
+                        libc::TCP_FASTOPEN_CONNECT,
+                        (&mut enabled as *mut libc::c_int).cast(),
+                        &mut size,
+                    )
+                },
+                0
+            );
+            assert_eq!(enabled, i32::from(protocol != Protocol::Http));
+        }
     }
     #[tokio::test]
     async fn direct() {

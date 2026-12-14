@@ -9,6 +9,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProxyConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probe_http: Vec<std::net::SocketAddr>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probe_dns: Vec<std::net::SocketAddr>,
     #[serde(default)]
     pub nodes: Vec<Node>,
     #[serde(default)]
@@ -22,6 +26,19 @@ pub struct ProxyConfig {
 
 impl ProxyConfig {
     pub fn validate(&self) -> Result<(), Error> {
+        for targets in [&self.probe_http, &self.probe_dns] {
+            if targets.len() > 2
+                || targets
+                    .iter()
+                    .any(|a| a.port() == 0 || a.ip().is_multicast() || a.ip().is_unspecified())
+                || (targets.len() == 2 && targets[0].is_ipv4() == targets[1].is_ipv4())
+            {
+                return Err(Error::new(
+                    "config_proxy",
+                    "one unicast probe per address family required",
+                ));
+            }
+        }
         let mut names = Vec::new();
         for node in &self.nodes {
             node.validate()

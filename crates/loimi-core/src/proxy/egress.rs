@@ -24,12 +24,38 @@ pub(super) fn validate(
     Ok(())
 }
 pub(super) async fn tcp(addr: SocketAddr, device: &str) -> io::Result<TcpStream> {
+    dial(addr, Some(device), false).await
+}
+pub(super) async fn dial(
+    addr: SocketAddr,
+    device: Option<&str>,
+    fast_open: bool,
+) -> io::Result<TcpStream> {
     let socket = if addr.is_ipv4() {
         TcpSocket::new_v4()?
     } else {
         TcpSocket::new_v6()?
     };
-    socket2::SockRef::from(&socket).bind_device(Some(device.as_bytes()))?;
+    if let Some(device) = device {
+        socket2::SockRef::from(&socket).bind_device(Some(device.as_bytes()))?;
+    }
+    if fast_open {
+        use std::os::fd::AsRawFd;
+        let enabled: libc::c_int = 1;
+        // SAFETY: socket and the integer option remain live for this call.
+        if unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                libc::TCP_FASTOPEN_CONNECT,
+                (&enabled as *const libc::c_int).cast(),
+                std::mem::size_of_val(&enabled) as _,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
     socket.connect(addr).await
 }
 pub(super) async fn udp(addr: SocketAddr, device: Option<&str>) -> io::Result<UdpSocket> {

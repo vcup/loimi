@@ -205,6 +205,8 @@ mod tests {
             protocol: Protocol::Shadowsocks,
             username: None,
             password: Some("synthetic".into()),
+            udp: None,
+            tfo: None,
             obfs_host: None,
             interface: None,
             resolver: None,

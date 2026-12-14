@@ -83,6 +83,8 @@ fn node(
         interface: None,
         resolver: None,
         obfs_host,
+        udp: None,
+        tfo: None,
     })
 }
 #[derive(Deserialize)]
@@ -150,6 +152,8 @@ struct Proxy {
     username: Option<String>,
     password: Option<String>,
     tls: Option<bool>,
+    udp: Option<bool>,
+    tfo: Option<bool>,
     r#type: String,
     plugin: Option<String>,
     plugin_opts: Option<Options>,
@@ -183,6 +187,8 @@ impl Proxy {
                 password: self.password,
                 interface: None,
                 resolver: None,
+                udp: self.udp,
+                tfo: self.tfo,
                 obfs_host: None,
             });
         }
@@ -194,14 +200,17 @@ impl Proxy {
             (Some("obfs"), Some(opts)) if opts.mode == "http" => Some(opts.host),
             _ => return None,
         };
-        node(
+        let mut n = node(
             self.name,
             self.server,
             self.port,
             &self.cipher?,
             self.password?,
             host,
-        )
+        )?;
+        n.udp = self.udp;
+        n.tfo = self.tfo;
+        Some(n)
     }
 }
 fn fields<'a>(items: impl Iterator<Item = &'a str>) -> Option<HashMap<&'a str, &'a str>> {
@@ -224,7 +233,7 @@ fn obfs(values: &mut HashMap<&str, &str>) -> Option<Option<String>> {
 fn quantumult(line: &str) -> Option<Node> {
     let mut f = fields(line.split(','))?;
     let (host, port) = f.remove("shadowsocks")?.rsplit_once(':')?;
-    let n = node(
+    let mut n = node(
         f.remove("tag")?.into(),
         host.trim_matches(['[', ']']).into(),
         port.parse().ok()?,
@@ -232,9 +241,9 @@ fn quantumult(line: &str) -> Option<Node> {
         f.remove("password")?.into(),
         obfs(&mut f)?,
     )?;
-    f.keys()
-        .all(|k| matches!(*k, "fast-open" | "udp-relay"))
-        .then_some(n)
+    n.udp = f.remove("udp-relay").map(str::parse).transpose().ok()?;
+    n.tfo = f.remove("fast-open").map(str::parse).transpose().ok()?;
+    f.is_empty().then_some(n)
 }
 fn percent(s: &str) -> Option<String> {
     percent_encoding::percent_decode_str(s)
@@ -334,11 +343,29 @@ mod tests {
         ] {
             assert!(parse(bad.as_bytes()).is_err());
         }
-        for s in [&uri, &status, quantum, yaml] {
+        for s in [&uri, &status, yaml] {
             for feed in [s.to_string(), STANDARD.encode(s)] {
                 assert_eq!(parse(feed.as_bytes()).unwrap(), expected)
             }
         }
+    }
+    #[test]
+    fn transport_options() {
+        let yaml = "proxies: [{name: edge, type: ss, server: example.org, port: 443, cipher: aes-128-gcm, password: example, udp: false, tfo: true}]";
+        let q = "shadowsocks=example.org:443,method=aes-128-gcm,password=example,fast-open=true,udp-relay=false,tag=edge";
+        for text in [yaml, q] {
+            let n = parse(text.as_bytes()).unwrap().remove(0);
+            assert!(!n.supports_udp());
+            assert_eq!(n.tfo, Some(true));
+            assert!(parse(text.replace("false", "typo").as_bytes()).is_err());
+        }
+        let q = q.replace(
+            "fast-open=true,udp-relay=false",
+            "fast-open=false,udp-relay=true",
+        );
+        let n = parse(STANDARD.encode(q).as_bytes()).unwrap().remove(0);
+        assert!(n.supports_udp());
+        assert_eq!(n.tfo, Some(false));
     }
     #[test]
     fn unnamed_sip_uses_authority_without_credentials() {

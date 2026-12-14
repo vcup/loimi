@@ -14,8 +14,10 @@ endif
 
 .DEFAULT_GOAL := help
 .PHONY: help help-all build test check accept verify verify-all major minor patch dev release-plan review-candidate release clean
+.PHONY: changelog changelog-preview changelog-check changelog-install
 # Zsh scans literal rules for targets and skips .PHONY declarations.
 help-all build test check accept verify verify-all major minor patch dev release-plan review-candidate release clean:
+changelog changelog-preview changelog-check changelog-install:
 help:
 	@printf '%s\n' 'Loimi verification targets' \
 	  '  Build      build (gateway + UI)  check (format and lint)' \
@@ -23,6 +25,7 @@ help:
 	  '  Accept     accept (single binary, browser and 3 VMs)' \
 	  '  Verify     verify (ordered gates)  verify-all (gates, product, UI and VMs)' \
 	  '  Version    major | minor | patch | dev (signed commit + local tag)' \
+	  '  Changelog  changelog-preview | changelog | changelog-check | changelog-install' \
 	  '  Publish    release-plan -> review-candidate -> approvals -> release' \
 	  '  Details    help-all  verify-help  product-help  product-vm-help  webui-help  version-help'
 

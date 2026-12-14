@@ -4,6 +4,7 @@
 import argparse
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -67,9 +68,14 @@ def check_release(root):
 
 
 def next_version(version, part):
-    if "-" in version or "+" in version:
-        raise ValueError("bump requires a stable version without prerelease or build metadata")
-    major, minor, patch = map(int, version.split("."))
+    base, marker, dev = version.partition("-dev.")
+    if not SEMVER.fullmatch(version) or "-" in base or "+" in base or (marker and not dev.isdecimal()):
+        raise ValueError("expected a stable version or a -dev.N prerelease")
+    major, minor, patch = map(int, base.split("."))
+    if part == "dev":
+        return f"{base}-dev.{int(dev) + 1}" if dev else f"{major}.{minor}.{patch + 1}-dev.1"
+    if part == "patch" and dev:
+        return base
     if part == "major":
         return f"{major + 1}.0.0"
     if part == "minor":
@@ -217,7 +223,33 @@ def replace_files(updates):
             temporary.unlink(missing_ok=True)
 
 
-def bump_release(root, part, include_cargo=True):
+def commit_release(root, updates, bumped):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+
+    head = git("rev-parse", "HEAD")
+    if git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"):
+        raise ValueError("version commit requires a clean working tree and index")
+    paths = [str(path.relative_to(root)) for path in updates]
+    git("ls-files", "--error-unmatch", "--", *paths)
+    originals = {path: path.read_bytes() for path in updates}
+    replace_files(updates)
+    try:
+        _, errors = check_release(root)
+        if errors:
+            raise ValueError("; ".join(errors))
+        subprocess.run(["git", "commit", "--only", "-m", f"Release v{bumped}", "--", *paths],
+                       cwd=root, check=True)
+    except BaseException:
+        # Preserve edits by hooks and never undo a commit that already landed.
+        if git("rev-parse", "HEAD") == head:
+            for path, text in updates.items():
+                if path.is_file() and path.read_bytes() == text.encode("utf-8"):
+                    os.replace(stage_text(path, originals[path]), path)
+        raise
+
+
+def bump_release(root, part, include_cargo=True, commit=False):
     version, errors = check_release(root)
     if errors:
         raise ValueError("; ".join(errors))
@@ -238,7 +270,10 @@ def bump_release(root, part, include_cargo=True):
         updates.update(cargo_updates(root, version, bumped))
         if (root / "probes/Cargo.toml").is_file():
             updates.update(cargo_updates(root, version, bumped, prefix="probes/"))
-    replace_files(updates)
+    if commit:
+        commit_release(root, updates, bumped)
+    else:
+        replace_files(updates)
     return bumped
 
 
@@ -249,7 +284,8 @@ def main(argv=None):
     commands.add_parser("show", help="print VERSION")
     commands.add_parser("check", help="check VERSION, Cargo metadata and CHANGELOG agree")
     bump = commands.add_parser("bump", help="bump release files and synchronize Cargo metadata")
-    bump.add_argument("part", choices=("major", "minor", "patch"))
+    bump.add_argument("part", choices=("major", "minor", "patch", "dev"))
+    bump.add_argument("--commit", action="store_true")
     bump.add_argument("--no-cargo", action="store_true",
                       help="leave Cargo.toml and Cargo.lock unchanged")
     args = parser.parse_args(argv)
@@ -257,10 +293,10 @@ def main(argv=None):
         if args.command == "check":
             version, errors = check_release(args.root)
         elif args.command == "bump":
-            version, errors = bump_release(args.root, args.part, include_cargo=not args.no_cargo), []
+            version, errors = bump_release(args.root, args.part, include_cargo=not args.no_cargo, commit=args.commit), []
         else:
             version, errors = read_version(args.root), []
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
     if errors:
         for error in errors:

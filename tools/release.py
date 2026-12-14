@@ -15,7 +15,7 @@ def candidate():
     commit = git("rev-parse", "HEAD")
     version = read_version(ROOT)
     previous = git("show", f"{commit}^:VERSION")
-    allowed = {next_version(previous, part) for part in ("major", "minor", "patch")}
+    allowed = {next_version(previous, part) for part in ("major", "minor", "patch", "dev")}
     if git("show", f"{commit}:VERSION") != version or version not in allowed:
         raise SystemExit("Create the version bump commit before publishing")
     tag = f"v{version}"

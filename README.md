@@ -24,7 +24,7 @@ make version-bump VERSION_BUMP=patch  # 默认同步 VERSION/CHANGELOG/Cargo wor
 
 发布前在干净提交上运行 `make review-candidate`，由三位独立审查者分别核验集成与证据、WebUI 与无障碍、运行时与 API 测试。报告绑定同一版本、提交和差异摘要，必须全部批准且无阻断项。不限定模型。`make verify-all`、产品验收与版本检查均通过后才能发布。
 
-维护者运行 `make version-bump VERSION_BUMP=patch` 后编辑变更日志，自行创建并签署版本提交。保持该提交为 `master` 的 HEAD，运行 `make release-plan` 检查版本变更和标签可用性，再按上述流程生成候选并取得批准。运行 `make release` 会依次执行 `version-check`、`product-single-test` 和 `verify-all`，确认提交未变后创建附注标签，原子推送分支和标签到 `origin`。推送中断时可重用指向相同提交的本地标签。
+在干净工作树上单独运行 `make major`、`make minor`、`make patch` 或 `make dev`，即可同步版本、变更日志和 Cargo 元数据并按 Git 配置自动提交。`make dev` 从 `0.4.1` 生成 `0.4.2-dev.1`，再次执行递增开发序号，`make patch` 将其转为 `0.4.2`。这些命令不推送。要先手动编辑变更日志，可用 `make version-bump` 后自行提交。保持该提交为 `master` 的 HEAD，运行 `make release-plan` 检查版本变更和标签可用性，再按上述流程生成候选并取得批准。运行 `make release` 会依次执行 `version-check`、`product-single-test` 和 `verify-all`，确认提交未变后创建附注标签，原子推送分支和标签到 `origin`。推送中断时可重用指向相同提交的本地标签。
 
 ## 设计评审入口
 

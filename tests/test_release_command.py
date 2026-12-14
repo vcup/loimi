@@ -52,3 +52,6 @@ class ReleaseCommand(unittest.TestCase):
             self.assertIn(commit + "\trefs/heads/master", refs)
             self.assertIn(commit + "\trefs/tags/v0.4.1^{}", refs)
             run(*cmd, "--publish", ok=False)
+            version.write_text("0.4.2-dev.1\n")
+            run("git", "commit", "-am", "dev")
+            self.assertIn("v0.4.2-dev.1", run(*cmd))

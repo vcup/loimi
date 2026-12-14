@@ -1,5 +1,7 @@
 """Version commands are exercised through their public CLI seam."""
 
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -228,6 +230,44 @@ class VersionCliTests(unittest.TestCase):
                 result = self.run_version(root, "bump", part)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual((root / "VERSION").read_bytes(), before)
+
+    def test_make_commits_and_signing_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_release(root, "0.4.1")
+            self.write_probes(root, "0.4.1")
+            (root / "tools").mkdir()
+            shutil.copy(TOOL, root / "tools")
+            shutil.copy(ROOT / "mk/version.mk", root / "Makefile")
+            env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, MAKEFLAGS="")
+
+            def run(*args, ok=True):
+                p = subprocess.run(args, cwd=root, env=env, text=True, capture_output=True)
+                self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
+                return p.stdout.strip()
+
+            run("git", "init")
+            run("git", "config", "user.name", "Test")
+            run("git", "config", "user.email", "test@example.invalid")
+            run("git", "add", ".")
+            run("git", "commit", "-m", "base")
+            for part, expected in (("dev", "0.4.2-dev.1"), ("dev", "0.4.2-dev.2"),
+                                   ("patch", "0.4.2"), ("minor", "0.5.0"), ("major", "1.0.0")):
+                run("make", part)
+                self.assertEqual(run("git", "show", "HEAD:VERSION"), expected)
+                self.assertEqual(run("git", "status", "--porcelain"), "")
+            head = run("git", "rev-parse", "HEAD")
+            run("git", "config", "commit.gpgsign", "true")
+            run("git", "config", "gpg.program", "false")
+            run("make", "patch", ok=False)
+            self.assertEqual(run("git", "status", "--porcelain"), "")
+            run("git", "config", "commit.gpgsign", "false")
+            (root / "scratch").touch()
+            run("make", "dev", ok=False)
+            run("git", "add", "scratch")
+            run("make", "dev", ok=False)
+            self.assertEqual(run("git", "status", "--porcelain"), "A  scratch")
+            self.assertEqual(run("git", "rev-parse", "HEAD"), head)
 
     def test_show_prints_the_version_file(self):
         with tempfile.TemporaryDirectory() as temporary:

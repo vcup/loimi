@@ -863,7 +863,7 @@ fn Authenticated(app: AppContext) -> impl IntoView {
     let reload: Arc<dyn Fn()> = Arc::new(move || app.reload.update(|n| *n += 1));
     view! {
         {move || match app.route.get().as_str() {
-            "/overview" | "/" => view! { <Overview app reload=reload.clone()/> }.into_view(),
+            "/overview" | "/" => view! { <Overview app reload=reload.clone()/> <crate::proxy_ui::ProxyStatus app/> }.into_view(),
             "/network/interfaces" => view! { <NetworkView app reload=reload.clone()/> }.into_view(),
             "/dns/resolve" => view! { <DnsView/> }.into_view(),
             "/wan" => view! { <crate::wan_ui::WanView app/> <crate::maintenance_ui::Maintenance/> }.into_view(),

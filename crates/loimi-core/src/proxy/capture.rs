@@ -1,4 +1,7 @@
 //! TCX ingress hands the unchanged packet to a transparent local socket.
+#[cfg(test)]
+#[path = "../../../../bpf/proxy/src/handoff.rs"]
+mod handoff;
 use aya::{
     Ebpf,
     maps::Array,

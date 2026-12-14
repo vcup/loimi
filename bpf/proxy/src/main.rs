@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+mod handoff;
 use aya_ebpf::{
     helpers::{
         bpf_sk_assign, bpf_sk_lookup_tcp, bpf_sk_lookup_udp, bpf_sk_release, bpf_skc_lookup_tcp,
@@ -53,7 +54,13 @@ fn classify(ctx: &TcContext) -> Result<i32, i64> {
             }
             let proto = ctx.load::<u8>(20)?;
             if matches!(proto, 0 | 43 | 44 | 60) {
-                return Ok(DROP);
+                return Ok(
+                    if handoff::icmpv6_after_options(proto, |at| ctx.load(at))? {
+                        NEXT
+                    } else {
+                        DROP
+                    },
+                );
             }
             if !matches!(proto, 6 | 17) {
                 return Ok(NEXT);
@@ -94,7 +101,7 @@ fn classify(ctx: &TcContext) -> Result<i32, i64> {
             core::ptr::null_mut()
         };
         if !sk.is_null() {
-            if (*sk).state == 10 {
+            if handoff::listener((*sk).state) {
                 bpf_sk_release(sk.cast());
                 sk = core::ptr::null_mut();
             }
@@ -116,6 +123,11 @@ fn classify(ctx: &TcContext) -> Result<i32, i64> {
                 bpf_sk_lookup_udp(ctx.as_ptr(), ptr, len, u64::MAX, 0)
             };
             if sk.is_null() {
+                return Ok(DROP);
+            }
+            // Only the original tuple may reuse a child or request socket.
+            if tcp && !handoff::listener((*sk).state) {
+                bpf_sk_release(sk.cast());
                 return Ok(DROP);
             }
         }

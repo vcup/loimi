@@ -283,7 +283,7 @@ def lan_status(state="运行中", reason="lan_running", nat_state="运行中",
                     ["source_validation_resolved"])
         if resolved == SOURCE_VALIDATION_OFF:
             source_validation_reason = (
-                'source_validation_off: lan.source_validation = "off" states that this gateway does not '
+                'source_validation_off: lan.source-validation "off" states that this gateway does not '
                 'verify source addresses; the reverse-path gap of the public-standard '
                 'audit (P0-A) applies')
         elif source_validation_strict:
@@ -495,7 +495,7 @@ RECORD_REFUSALS = {
         "repair_state_path",
         "the record names another network namespace incarnation, so this gateway "
         "owns no forwarding here and wrote no sysctl; restarting or retrying changes "
-        "nothing while the path still names that file. Point lan.forwarding_state_path "
+        "nothing while the path still names that file. Point lan.forwarding-state-path "
         "at this incarnation's own record or, once you have confirmed nobody owns it, "
         "delete the stale file and start again"),
     "source_validation_foreign_namespace": (
@@ -663,7 +663,7 @@ class Api:
     # How many reads of an operation still report a non-terminal phase.
     applying_reads = 1
     # ---- v0.3.0 LAN surface ----
-    # The lifecycle word the fixture's `/lan/status` reports, and whether `[lan]`
+    # The lifecycle word the fixture's `/lan/status` reports, and whether `lan`
     # is configured. They are independent on purpose: a configured-but-stopped
     # slice reports 已停用 + lan_disabled, which is the exact case a UI could
     # mistake for "no LAN configured".
@@ -2312,7 +2312,7 @@ def main():
               lan_row("restored（最近一次启动从租约账本恢复的租约数）") == "1")
         check("the plan projection is labelled as configuration, not observation",
               "配置事实，不是观测" in driver.page_source
-              and "lease_path（配置文件所有，只读）" in driver.page_source
+              and "lease-path（配置文件所有，只读）" in driver.page_source
               and "/var/lib/loimi/leases.toml" in driver.page_source)
         check("the plan lists the pool, the LAN DNS listener and its own upstreams",
               "10.14.0.0/24" in driver.page_source and "10.14.0.1:53" in driver.page_source
@@ -2388,10 +2388,10 @@ def main():
               "计数器" in driver.find_element(By.ID, "lan-nat-source-note").text
               and "InReceives" in driver.find_element(By.ID, "lan-nat-source-note").text)
         check("the plan's source-validation row is configuration, naming policy and ingress",
-              "rp_filter" in (lan_row("source_validation（配置的源地址校验策略）") or "")
-              and "ingress：wan0" in (lan_row("source_validation（配置的源地址校验策略）") or ""))
+              "rp_filter" in (lan_row("source-validation（配置的源地址校验策略）") or "")
+              and "ingress：wan0" in (lan_row("source-validation（配置的源地址校验策略）") or ""))
         check("the plan row does not claim a source-validation gap it does not have",
-              "具名缺口" not in (lan_row("source_validation（配置的源地址校验策略）") or ""))
+              "具名缺口" not in (lan_row("source-validation（配置的源地址校验策略）") or ""))
         check("the plan requests rewriting", "流量验证" in lan_row("masquerade（是否要求地址改写）"))
         check("DHCP counters keep every wire name, including zeros",
               all(lan_counter_row(name) is not None
@@ -2514,11 +2514,11 @@ def main():
               "尚未" in (lan_source("interfaces") or "")
               and lan_source("interfaces") != Api.lan_forwarding_owner)
         check("the forward-only profile's plan row shows auto and its resolution, not a gap",
-              (lan_row("source_validation（配置的源地址校验策略）") or "").startswith("auto")
+              (lan_row("source-validation（配置的源地址校验策略）") or "").startswith("auto")
               and "解析为 off" in
-              (lan_row("source_validation（配置的源地址校验策略）") or "")
+              (lan_row("source-validation（配置的源地址校验策略）") or "")
               and "具名缺口" not in
-              (lan_row("source_validation（配置的源地址校验策略）") or ""))
+              (lan_row("source-validation（配置的源地址校验策略）") or ""))
         # An explicit `off` is the second configuration that produces the same
         # verdict: the observation keeps reporting what was asked for, so the card
         # must stay in the `off` arm without claiming auto.
@@ -2536,7 +2536,7 @@ def main():
               and driver.find_elements(By.ID, "lan-nat-source-note"))
         check("the explicit-off plan row does not show a resolution arrow it does not need",
               "解析为" not in
-              (lan_row("source_validation（配置的源地址校验策略）") or ""))
+              (lan_row("source-validation（配置的源地址校验策略）") or ""))
         check_accessible_names("LAN view (source validation off)")
         # Back to the configured escape-hatch policy for the rest of this profile.
         Api.lan_source_validation = SOURCE_VALIDATION_RP_FILTER
@@ -2737,7 +2737,7 @@ def main():
                   and must_not not in (lan_forwarding_note() or "")
                   and "不是网关的结论" in lan_forwarding_note())
             check(f"the namespace refusal names the key that moves the record ({kind})",
-                  "lan.forwarding_state_path" in (lan_nat_reason_note() or "")
+                  "lan.forwarding-state-path" in (lan_nat_reason_note() or "")
                   and "netns_id" in (lan_nat_reason_note() or ""))
             # B8: the identity is a triple. A note that named only the B7 pair would
             # describe the identity the reused-inode measurement refuted, and the
@@ -2841,7 +2841,7 @@ def main():
               FORWARDING_FOREIGN_NAMESPACE in lifecycle_nested
               # The word's own next step (name the record path), not the residue's:
               # the paragraph may not fall back to the envelope's gloss.
-              and "lan.forwarding_state_path" in lifecycle_nested
+              and "lan.forwarding-state-path" in lifecycle_nested
               and bool(driver.find_elements(By.ID, "lan-reason-note")))
         check("the lifecycle nested gloss names the kind it explains",
               "原因文本里嵌套的具名类别" in lifecycle_nested)
@@ -3545,8 +3545,8 @@ def main():
               and driver.find_element(By.ID, "lan-plan").is_displayed())
         check("the core's initial reason is shown but not rewritten",
               "lan_disabled" in driver.page_source
-              and "配置里没有 [lan]" not in driver.find_element(By.ID, "lan-reason-note").text)
-        check("the initial reason does not let the view decide whether [lan] exists",
+              and "LAN 未启用" not in driver.find_element(By.ID, "lan-reason-note").text)
+        check("the initial reason does not let the view decide whether lan exists",
               "配置过但从未启动" in driver.find_element(By.ID, "lan-reason-note").text
               and "/api/v1/lan/config" in driver.find_element(By.ID, "lan-reason-note").text)
 
@@ -3594,7 +3594,7 @@ def main():
         check("an unconfigured slice offers no lifecycle control at all",
               not driver.find_element(By.ID, "lan-start").is_enabled()
               and not driver.find_element(By.ID, "lan-stop").is_enabled()
-              and "没有 [lan]" in driver.find_element(By.ID, "lan-start-reason").text)
+              and "LAN 未启用" in driver.find_element(By.ID, "lan-start-reason").text)
         check("an unconfigured slice renders no plan, no NAT and no invented pool",
               not driver.find_elements(By.ID, "lan-plan")
               and not driver.find_elements(By.ID, "lan-nat")

@@ -155,7 +155,7 @@ class LanSurfaceTest(unittest.TestCase):
     """The LAN view may only call the verbs `crates/loimi/src/lan_api.rs` publishes.
 
     `lan_api` is deliberately asymmetric: `GET` status/config/leases and `POST`
-    start/stop, and **no write verb for configuration** — `[lan]` is file-owned,
+    start/stop, and **no write verb for configuration** — `lan` is file-owned,
     and a `PUT` here would create a second, unvalidated configuration owner. A view
     that invented one would pass a browser test against a permissive fixture, so
     the request set is pinned at the source instead.
@@ -454,7 +454,7 @@ class ForwardingRecordShapeTest(unittest.TestCase):
 
     `net.ipv4.ip_forward` is one sysctl for the whole network namespace, so
     `forwarding == "1"` says nothing about *who* set it. Core keeps one ownership
-    record per namespace (`lan.forwarding_state_path`) and reports the owner it
+    record per namespace (`lan.forwarding-state-path`) and reports the owner it
     names as `NatStatus.forwarding_owner`; the plan projects the record's path as
     `LanPlanView.forwarding_state_path`. Both are new wire fields, and both are
     checked here against the gateway's own declarations so the client, the view
@@ -731,7 +731,7 @@ class SourceValidationShapeTest(unittest.TestCase):
         # The default is `auto`, not `off`: the note must say how a slice arrives in
         # this state, or it would claim to be the only default policy word. Core is
         # the authority for which word is the default.
-        for phrase in ("默认", "auto", "wan_interface", "P0-A", "不是「没有数据」",
+        for phrase in ("默认", "auto", "wan-interface", "P0-A", "不是「没有数据」",
                        "不把它读成受保护"):
             self.assertIn(phrase, note, phrase)
         # The unenforced note must not pick one cause: which one it is, is the
@@ -774,7 +774,7 @@ class SourceValidationShapeTest(unittest.TestCase):
     def test_the_plan_row_is_configuration_and_flags_the_named_gap(self):
         lan = self.CLIENT.read_text()
         rows = lan.split("pub fn plan_rows(", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn('"source_validation（配置的源地址校验策略）"', rows)
+        self.assertIn('"source-validation（配置的源地址校验策略）"', rows)
         self.assertIn("source_validation_row(plan)", rows)
         row = lan.split("pub fn source_validation_row(", 1)[1].split("\n}\n", 1)[0]
         # `rp_filter` with no ingress is the named gap `apply` refuses, so the row
@@ -1567,7 +1567,7 @@ class LanReasonNoteContractTest(unittest.TestCase):
         # per-slice file: one `ip_forward` per namespace means one record, and a
         # note pointing at `<lease_path>.forwarding` would send the operator to a
         # file this build refuses.
-        self.assertIn("lan.forwarding_state_path", notes["nat_residual"])
+        self.assertIn("lan.forwarding-state-path", notes["nat_residual"])
         self.assertIn("每命名空间化身一份", notes["nat_residual"])
         # The record it names is the incarnation's, and the default name says so.
         self.assertIn("forwarding-<inode>-<cookie>.toml", notes["nat_residual"])
@@ -1577,7 +1577,7 @@ class LanReasonNoteContractTest(unittest.TestCase):
         """The record's own vocabulary, one note per kind, named by core.
 
         The record moved from a per-slice `<lease_path>.forwarding` file to one
-        file per network namespace (`lan.forwarding_state_path`), and its failures
+        file per network namespace (`lan.forwarding-state-path`), and its failures
         are named on the record's side: a foreign record, the pre-global file it
         refuses to adopt, an unreadable record, the sysctl itself, a failed write
         and a readback that disagreed. A slice that owns no nftables object at all
@@ -1599,7 +1599,7 @@ class LanReasonNoteContractTest(unittest.TestCase):
         foreign = notes["forwarding_foreign"]
         for phrase in ("属于别的切片", "零 sysctl 写", "不接管", "owner"):
             self.assertIn(phrase, foreign)
-        self.assertIn("lan.forwarding_state_path", foreign,
+        self.assertIn("lan.forwarding-state-path", foreign,
                       "the note names the namespace record, not the lease book")
         # The pre-global file is refused by name and is still readable evidence.
         legacy = notes["forwarding_legacy_baseline"]
@@ -1696,7 +1696,7 @@ class LanReasonNoteContractTest(unittest.TestCase):
         # Restoring forwarding is the *namespace record's* job. A note pointing at
         # `<lease_path>.forwarding` would name the pre-global shape this build
         # refuses, so the record path is what it must name.
-        self.assertIn("lan.forwarding_state_path",
+        self.assertIn("lan.forwarding-state-path",
                       notes["nat_forwarding_enabled_elsewhere"])
         self.assertIn("一个字节也不写",
                       notes["nat_forwarding_enabled_elsewhere"])
@@ -1819,7 +1819,7 @@ class LanReasonNoteContractTest(unittest.TestCase):
                 # is unactionable.
                 self.assertIn("netns_id", notes[across_namespaces])
                 self.assertIn("boot_id", notes[across_namespaces])
-                self.assertIn("lan.forwarding_state_path", notes[across_namespaces])
+                self.assertIn("lan.forwarding-state-path", notes[across_namespaces])
         # The no-namespace word is neither of the other two: nothing in the file
         # names a namespace incarnation, so no incarnation can claim it, and the
         # next step is the file's deletion rather than a search for its holder.
@@ -1865,7 +1865,7 @@ class LanReasonNoteContractTest(unittest.TestCase):
                 self.assertIn("同一次启动", note,
                               "the reused-inode case is the one B7 could not see")
                 # The remedy is still the path, and the record is still evidence.
-                self.assertIn("lan.forwarding_state_path", note)
+                self.assertIn("lan.forwarding-state-path", note)
                 self.assertIn("绝不接管", note)
         # The default *name* carries both numbers: that is what makes two
         # incarnations two paths rather than one path and a refusal. Each half

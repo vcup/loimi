@@ -71,7 +71,7 @@ class ConstantsTests(unittest.TestCase):
         self.assertIn("state-path", constants.GATEWAY_CONFIG_KDL)
 
     def test_gateway_config_enables_a_consistent_lan_slice(self):
-        # The scene's whole claim rests on `[lan]` matching the constants the
+        # The scene's whole claim rests on `lan` matching the constants the
         # client asserts against; a mismatch would make "the lease is in the
         # pool" meaningless.
         kdl = constants.GATEWAY_CONFIG_KDL

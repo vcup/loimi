@@ -126,7 +126,7 @@ RECORD_OWNERS = ("ours", "absent", "foreign")
 # The refusal a record written in **another network namespace** produces (B7).
 #
 # It is a *separate* word on the wire -- the operator's next step differs (stop the
-# sibling slice in this namespace, versus point `lan.forwarding_state_path` at this
+# sibling slice in this namespace, versus point `lan.forwarding-state-path` at this
 # namespace's own record) -- and a *separate* dimension in the `forwarding_owner`
 # half, which is where the record's own domain lives.
 #
@@ -187,7 +187,7 @@ NAT_OBSERVATIONS = ("owned",) + FOREIGN_TABLES + ("absent", "unreadable",
 # this gateway can treat as its own. Modelling that external write is what keeps
 # "forwarding == 1 never proves ownership" a non-vacuous rule.
 EXTERNAL_FORWARDING = ("0", "1")
-# The **namespace's** forwarding ownership record (`lan.forwarding_state_path`):
+# The **namespace's** forwarding ownership record (`lan.forwarding-state-path`):
 # whose pre-state `net.ipv4.ip_forward` must return to.
 #
 # This is deliberately not a per-slice value. `ip_forward` is one sysctl for the
@@ -855,7 +855,7 @@ class LifecycleState:
     # but the value it must eventually put back is the file's, not the `1` it
     # happens to read now.
     baseline: str | None = None
-    # Whose pre-state the **namespace** record holds (`lan.forwarding_state_path`).
+    # Whose pre-state the **namespace** record holds (`lan.forwarding-state-path`).
     #
     # This is the dimension a per-slice `<lease_path>.forwarding` file cannot
     # express: `ip_forward` is one sysctl for the whole namespace, so "this lineage
@@ -4157,7 +4157,7 @@ def request_event_exercises_mutant(mutant, item):
 # =========================================================================
 #
 # This half models `config.rs`'s `LanConfig::validate`, because B6 is a defect the
-# *service* can never exhibit: a relative `lan.lease_path` is refused before a
+# *service* can never exhibit: a relative `lan.lease-path` is refused before a
 # `LanPlan` exists, so there is no lifecycle transition in which the collision
 # could happen. What can happen is the configuration being accepted, and that is
 # where the model sits.
@@ -4220,7 +4220,7 @@ CONFIG_REASONS = ("none", "config_lan_lease_path_relative")
 
 @dataclass(frozen=True)
 class ConfigState:
-    """One `[lan].lease_path` spelling and what the configuration stage did with it.
+    """One `lan.lease-path` spelling and what the configuration stage did with it.
 
     `identity` is the lock/digest key (a function of the spelling alone) and
     `file` is the file the process would open (a function of the spelling and the
@@ -4245,7 +4245,7 @@ class ConfigState:
     # B7: the record path the plan resolves, and the namespace it belongs to.
     #
     # B6 refused a spelling whose identity does not determine the *lease* file. B7 is
-    # the same shape one resource over: with no `lan.forwarding_state_path`, the
+    # the same shape one resource over: with no `lan.forwarding-state-path`, the
     # record path is a function of the network namespace, so a plan that resolved the
     # default *before* knowing its namespace would give every namespace one record --
     # and two namespaces sharing a record is the adoption B7 measured. The half
@@ -4652,7 +4652,7 @@ def config_event_exercises_mutant(mutant, item):
 # `net.ipv4.ip_forward` is **one** sysctl for a network namespace while a slice is one
 # lease file, so two slices are two writers of one resource and the cross-process lease
 # lock cannot order them -- it is keyed by lease file. The ownership truth is therefore
-# one record per namespace (`lan.forwarding_state_path`), and *this* half models the
+# one record per namespace (`lan.forwarding-state-path`), and *this* half models the
 # record's own protocol: who may claim it, what it stores, what a release owes, and what
 # every non-owner is told.
 #

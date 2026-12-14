@@ -32,7 +32,7 @@
   up、没有地址**，并就地断言这一点（`LOIMI_CLIENT_LAN_ADDRESSLESS=True`）——
   否则 DHCP 证据不成立。
 - **网关运行 loimi**：`loimi serve --config /roles/loimi.kdl`（管理 API + DNS
-  resolver + v0.2 网络写入 seam + v0.3 `[lan]` 切片），上游指向 `upstream:53`，
+  resolver + v0.2 网络写入 seam + v0.3 `lan` 切片），上游指向 `upstream:53`，
   租约账本落在 `/run/loimi/leases.toml`（tmpfs）。
 - **LAN 切片生命周期由 API 驱动**：`GET /api/v1/lan/status` 在 `start` 前必须报
   `已停用/lan_disabled`（配置已存在但**未服务**），`POST /api/v1/lan/start` 才取得

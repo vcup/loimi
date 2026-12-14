@@ -2080,10 +2080,10 @@ class ForwardingOwnershipTests(unittest.TestCase):
 
 
 class ConfigGateTests(unittest.TestCase):
-    """`config.rs` `[lan].lease_path`: the spelling is the slice's identity (B6).
+    """`config.rs` `lan.lease-path`: the spelling is the slice's identity (B6).
 
     The expected values below are written from the contract, not from the model's
-    tables: an enabled `[lan]` section must name an absolute lease file, because the
+    tables: an enabled `lan` section must name an absolute lease file, because the
     cross-process lock (`<lease_path>.lock`) and the resource owner comment digest
     are both functions of the spelling *as configured* while `open(2)` resolves it
     against the working directory. The two facts the fixture states independently
@@ -2142,7 +2142,7 @@ class ConfigGateTests(unittest.TestCase):
         """B7's config half: the record path is resolved in the plan's namespace.
 
         B6 refused a spelling whose identity does not determine the *lease* file.
-        B7 is the same shape one resource over: with no `lan.forwarding_state_path`
+        B7 is the same shape one resource over: with no `lan.forwarding-state-path`
         the record path is a function of the network namespace, so a plan that
         resolved the default before knowing its namespace would hand every namespace
         one record -- and two namespaces sharing a record is the adoption B7 measured.

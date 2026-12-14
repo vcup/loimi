@@ -73,7 +73,7 @@ LAN_HTTP_PORT = 8080
 # The gateway's LAN ingress. Named once, because the WAN ingress must never be
 # this interface: strict reverse-path filtering on the LAN side would drop the
 # traffic the slice exists to forward (a routed LAN client's reverse path leaves
-# through the WAN side). The baked `[lan]` config uses the literal `eth1`; this
+# through the WAN side). The baked `lan` config uses the literal `eth1`; this
 # constant is what the guests and the tests compare against.
 LAN_INGRESS = "eth1"
 
@@ -163,7 +163,7 @@ GATEWAY_BINARY = "target/product-vm/loimi"
 
 # loimi guest configuration (baked into the gateway initramfs).
 #
-# `[lan]` is enabled from the start: the LAN slice is configured but *not*
+# `lan` is enabled from the start: the LAN slice is configured but *not*
 # running, so `GET /api/v1/lan/status` reports 已停用 / lan_disabled until the
 # scene calls `POST /api/v1/lan/start`. That distinction is part of the
 # evidence: "configured but stopped" must not be reported as "healthy".

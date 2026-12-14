@@ -236,6 +236,10 @@ if mode in ("ready", "stale", "restored"):
                 assert feed["account"]["remaining_bytes"] == 800
             profile = feeds["profile"]["profile"]
             assert profile["rules"] == profile["proxy_groups"] == 1 and profile["dns"]
+            if mode == "restored" and any(f["last_error"] is None for f in feeds.values()):
+                continue
+            for f in feeds.values():
+                assert f.pop("last_error") == {"ready": None, "stale": "parse", "restored": "download"}[mode]
             if mode == "stale":
                 with open("/tmp/stale.json", "w") as saved:
                     json.dump(feeds, saved)

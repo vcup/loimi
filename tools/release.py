@@ -20,7 +20,9 @@ def candidate():
         raise SystemExit("Create the version bump commit before publishing")
     tag = f"v{version}"
     ref = f"refs/tags/{tag}"
-    if git("tag", "--list", tag) and git("rev-parse", f"{ref}^{{commit}}") != commit:
+    if not git("tag", "--list", tag) or git("cat-file", "-t", ref) != "tag":
+        raise SystemExit(f"Missing annotated tag {tag}")
+    if git("rev-parse", f"{ref}^{{commit}}") != commit:
         raise SystemExit(f"Conflicting local tag {tag}")
     if git("ls-remote", "--refs", "origin", ref):
         raise SystemExit(f"Already published: {tag}")
@@ -40,8 +42,6 @@ def main():
         subprocess.run(["make", target], cwd=ROOT, check=True)
         if candidate() != (commit, tag):
             raise SystemExit("Candidate changed during verification")
-    if not git("tag", "--list", tag):
-        git("tag", "-a", tag, commit, "-m", f"Loimi {tag}")
     ref = f"refs/tags/{tag}"
     obj = git("rev-parse", ref)
     if git("cat-file", "-t", obj) != "tag" or git("rev-parse", f"{obj}^{{commit}}") != commit:

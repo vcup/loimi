@@ -28,7 +28,7 @@ release:
 	$(PYTHON) tools/release.py --publish
 
 version-help:
-	@echo '  make major|minor|patch|dev  Bump and commit a clean checkout'
+	@echo '  make major|minor|patch|dev  Sign a version commit and tag it locally'
 	@printf '%s\n' '  make release-plan       Check version commit and tag availability' '  make release            Verify and atomically publish master and its version tag'
 	@printf '%s\n' \
 	  '  make version-show       Print the release version' \

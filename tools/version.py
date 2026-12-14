@@ -228,6 +228,9 @@ def commit_release(root, updates, bumped):
         return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
 
     head = git("rev-parse", "HEAD")
+    tag = f"v{bumped}"
+    if git("tag", "--list", tag):
+        raise ValueError(f"Tag {tag} already exists")
     if git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"):
         raise ValueError("version commit requires a clean working tree and index")
     paths = [str(path.relative_to(root)) for path in updates]
@@ -238,7 +241,12 @@ def commit_release(root, updates, bumped):
         _, errors = check_release(root)
         if errors:
             raise ValueError("; ".join(errors))
-        subprocess.run(["git", "commit", "--only", "-m", f"Release v{bumped}", "--", *paths],
+        subprocess.run(["git", "commit", "-S", "--only", "-m", f"chore(release): {tag}", "--", *paths],
+                       cwd=root, check=True)
+        commit = git("rev-parse", "HEAD")
+        if git("show", f"{commit}:VERSION") != bumped:
+            raise ValueError("Version commit changed before tagging")
+        subprocess.run(["git", "tag", "-a", tag, commit, "-m", f"Loimi {tag}"],
                        cwd=root, check=True)
     except BaseException:
         # Preserve edits by hooks and never undo a commit that already landed.

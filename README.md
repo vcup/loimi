@@ -24,7 +24,9 @@ make version-bump VERSION_BUMP=patch  # 默认同步 VERSION/CHANGELOG/Cargo wor
 
 发布前在干净提交上运行 `make review-candidate`，由三位独立审查者分别核验集成与证据、WebUI 与无障碍、运行时与 API 测试。报告绑定同一版本、提交和差异摘要，必须全部批准且无阻断项。不限定模型。`make verify-all`、产品验收与版本检查均通过后才能发布。
 
-在干净工作树上单独运行 `make major`、`make minor`、`make patch` 或 `make dev`，即可同步版本、变更日志和 Cargo 元数据并按 Git 配置自动提交。`make dev` 从 `0.4.1` 生成 `0.4.2-dev.1`，再次执行递增开发序号，`make patch` 将其转为 `0.4.2`。这些命令不推送。要先手动编辑变更日志，可用 `make version-bump` 后自行提交。保持该提交为 `master` 的 HEAD，运行 `make release-plan` 检查版本变更和标签可用性，再按上述流程生成候选并取得批准。运行 `make release` 会依次执行 `version-check`、`product-single-test` 和 `verify-all`，确认提交未变后创建附注标签，原子推送分支和标签到 `origin`。推送中断时可重用指向相同提交的本地标签。
+先完成开发提交的 rebase 和重签，再在干净的 `master` 上从交互终端单独运行 `make major`、`make minor`、`make patch` 或 `make dev`。脚本同步版本、变更日志和 Cargo 元数据，调用 `git commit -S` 等待签名授权，成功后在该提交上创建本地附注标签。`make dev` 从 `0.4.1` 生成 `0.4.2-dev.1`，再次执行递增开发序号，`make patch` 将其转为 `0.4.2`。这些命令不推送。
+
+`make version-bump` 仅修改文件，供手动编辑和签名使用。若提交成功但标签创建失败，核对 HEAD 后手动补建附注标签，避免重复升版。保持该版本提交为 HEAD，运行 `make release-plan` 核对本地标签和远端状态，再生成候选并取得批准。`make release` 校验版本、执行 `product-single-test` 和 `verify-all`，随后原子推送分支和已有标签。重签后若标签偏移，发布会停止。
 
 ## 设计评审入口
 

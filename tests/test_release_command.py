@@ -40,8 +40,9 @@ class ReleaseCommand(unittest.TestCase):
             run("git", "commit", "--amend", "-am", "release")
             commit = run("git", "rev-parse", "HEAD")
             cmd = ("python3", "tools/release.py")
+            run(*cmd, ok=False)
+            run("git", "tag", "-a", "v0.4.1", "-m", "release")
             run(*cmd)
-            self.assertEqual(run("git", "tag"), "")
             fail = root.parent / "fail"
             fail.touch()
             run(*cmd, "--publish", ok=False)
@@ -54,4 +55,7 @@ class ReleaseCommand(unittest.TestCase):
             run(*cmd, "--publish", ok=False)
             version.write_text("0.4.2-dev.1\n")
             run("git", "commit", "-am", "dev")
+            run("git", "tag", "-a", "v0.4.2-dev.1", "-m", "dev")
             self.assertIn("v0.4.2-dev.1", run(*cmd))
+            run("git", "commit", "--amend", "-m", "rewritten")
+            run(*cmd, ok=False)

@@ -1,7 +1,7 @@
 //! Live LAN smoke probe: exercises the production seams against a real kernel.
 //!
 //! Run inside a throwaway network namespace, e.g.
-//! `unshare -rn -- target/debug/examples/lan_live_probe <config.toml>`.
+//! `unshare -rn -- target/debug/examples/lan_live_probe <config.kdl>`.
 //! This checks LAN lifecycle and sockets only. NAT requires separate traffic tests.
 
 use loimi_core::{
@@ -16,7 +16,7 @@ use std::{net::UdpSocket, sync::Arc, time::Duration};
 fn main() {
     let path = std::env::args()
         .nth(1)
-        .expect("usage: lan_live_probe <config.toml>");
+        .expect("usage: lan_live_probe <config.kdl>");
     let text = std::fs::read_to_string(&path).expect("config readable");
     let config = Config::parse(&text).expect("config valid");
     let plan = LanPlan::from_config(&config)

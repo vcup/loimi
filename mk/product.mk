@@ -1,15 +1,11 @@
 # Rust production backend: public core, HTTP API, and CLI seams.
 CARGO ?= cargo
-# Run isolated LAN port tests sequentially.
-PRODUCT_TEST_ARGS ?= --test-threads=1
-.PHONY: product-test product-test-default product-help packaging-test
+.PHONY: product-test product-help packaging-test
 packaging-test: loimi-single
 	TMPDIR="$(CURDIR)/target" sh packaging/test-install.sh target/release/loimi
 
-product-test: product-test-default
-product-test-default:
-	$(CARGO) test --locked -p loimi-core -- $(PRODUCT_TEST_ARGS)
-	$(CARGO) test --locked -p loimi -- $(PRODUCT_TEST_ARGS)
+product-test:
+	$(CARGO) test --locked -p loimi-core -p loimi
 .PHONY: loimi-single
 loimi-single: webui-build
 	$(CARGO) build --locked --release -p loimi

@@ -9,4 +9,4 @@ test-contracts:
 	$(CARGO) test --locked --release --manifest-path tests/contracts/Cargo.toml
 	$(CARGO) test --locked -p loimi-core --test network_config --test network_contract
 	$(CARGO) test --locked -p loimi-core --lib -- --ignored isolated_pd_routes isolated_same_address
-	$(CARGO) test --locked -p loimi --test product network_ -- --test-threads=1
+	$(CARGO) test --locked -p loimi --test product network_

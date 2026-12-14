@@ -325,6 +325,21 @@ fn execute_command(
         Command::ProxyStatus => {
             client::request(address, token, "GET", "/api/v1/proxy/status", None)
         }
+        Command::ProxyGroups => {
+            client::request(address, token, "GET", "/api/v1/proxy/groups", None)
+        }
+        Command::ProxySelect {
+            subscription,
+            group,
+            member,
+            ..
+        } => client::request(
+            address,
+            token,
+            "POST",
+            "/api/v1/proxy/groups/select",
+            Some(json!({"subscription":subscription,"group":group,"member":member})),
+        ),
         Command::ProxyRefresh { name } => client::request(
             address,
             token,
@@ -604,6 +619,12 @@ mod tests {
     }
 
     #[test]
+    fn proxy_select_requires_exactly_one_action() {
+        assert!(Cli::try_parse_from(["loimi", "proxy-select", "s", "g"]).is_err());
+        assert!(Cli::try_parse_from(["loimi", "proxy-select", "s", "g", "n", "--reset"]).is_err());
+    }
+
+    #[test]
     fn proxy_status_reads_the_daemon() {
         let cli = Cli::try_parse_from(["loimi", "proxy-status", "--config", "loimi.kdl"]).unwrap();
         assert!(matches!(cli.command, Command::ProxyStatus));
@@ -627,6 +648,23 @@ mod tests {
         .map(|(action, method, path, body)| (Command::Lan { action }, method, path, body));
         for (command, method, path, body) in lan.chain([
             (Command::ProxyStatus, "GET", "/api/v1/proxy/status", None),
+            (Command::ProxyGroups, "GET", "/api/v1/proxy/groups", None),
+            (
+                Cli::try_parse_from(["loimi", "proxy-select", "remote", "组 A", "节点 / B"])
+                    .unwrap()
+                    .command,
+                "POST",
+                "/api/v1/proxy/groups/select",
+                Some(json!({"subscription":"remote","group":"组 A","member":"节点 / B"})),
+            ),
+            (
+                Cli::try_parse_from(["loimi", "proxy-select", "remote", "组 A", "--reset"])
+                    .unwrap()
+                    .command,
+                "POST",
+                "/api/v1/proxy/groups/select",
+                Some(json!({"subscription":"remote","group":"组 A","member":null})),
+            ),
             (
                 Command::ProxyRefresh {
                     name: "远程 / A".into(),

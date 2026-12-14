@@ -56,6 +56,17 @@ pub enum Command {
     WanStatus,
     /// Read live proxy sessions and subscription status from the management API.
     ProxyStatus,
+    /// Show available subscription groups and the current choices.
+    ProxyGroups,
+    /// Choose a group member, or reset the group to automatic selection.
+    ProxySelect {
+        subscription: String,
+        group: String,
+        #[arg(required_unless_present = "reset")]
+        member: Option<String>,
+        #[arg(long, conflicts_with = "member")]
+        reset: bool,
+    },
     /// Queue an immediate refresh of a named proxy subscription.
     ProxyRefresh { name: String },
     /// Read the management API status over HTTP.

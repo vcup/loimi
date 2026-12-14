@@ -420,6 +420,8 @@ fn management_router(
     let api = Router::new()
         .route("/api/v1/status", get(status))
         .route("/api/v1/proxy/status", get(proxy_status))
+        .route("/api/v1/proxy/groups", get(proxy_groups))
+        .route("/api/v1/proxy/groups/select", post(proxy_select))
         .route("/api/v1/proxy/subscriptions/refresh", post(proxy_refresh))
         .route("/api/v1/wan/status", get(crate::wan_api::status))
         .route(
@@ -587,6 +589,42 @@ async fn proxy_refresh(
     loimi_core::proxy::runtime::request_refresh(&request.name)
         .map_err(|message| ApiError::new(StatusCode::CONFLICT, "proxy_refresh", message))?;
     Ok(Json(json!({"schema_version":1,"status":"queued"})))
+}
+
+async fn proxy_groups() -> Json<Value> {
+    Json(loimi_core::proxy::runtime::group_choices())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProxySelect {
+    subscription: String,
+    group: String,
+    member: Option<String>,
+}
+
+async fn proxy_select(
+    body: Result<Json<ProxySelect>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(request) = body.map_err(json_rejection)?;
+    if [&request.subscription, &request.group]
+        .into_iter()
+        .chain(request.member.iter())
+        .any(|s| s.trim().is_empty() || s.contains(char::is_control))
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "proxy_select",
+            "invalid subscription, group or member",
+        ));
+    }
+    loimi_core::proxy::runtime::select_member(
+        &request.subscription,
+        &request.group,
+        request.member.as_deref(),
+    )
+    .map_err(|message| ApiError::new(StatusCode::CONFLICT, "proxy_select", message))?;
+    Ok(proxy_groups().await)
 }
 
 async fn proxy_status() -> Json<Value> {
@@ -1617,6 +1655,65 @@ dns { upstream "192.0.2.1:53"; }
                 .await
                 .unwrap();
             assert_eq!(response.status(), expected);
+        }
+        for (authorized, payload, expected) in [
+            (false, None, StatusCode::UNAUTHORIZED),
+            (true, None, StatusCode::OK),
+            (false, Some(json!({})), StatusCode::UNAUTHORIZED),
+            (
+                true,
+                Some(json!({"subscription":"s","group":"g","member":" "})),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                true,
+                Some(json!({"subscription":"s","group":"g","members":[]})),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                true,
+                Some(json!({"subscription":"s","group":"g","member":null})),
+                StatusCode::CONFLICT,
+            ),
+            (
+                true,
+                Some(json!({"subscription":"s","group":"g","member":"n"})),
+                StatusCode::CONFLICT,
+            ),
+        ] {
+            let (mut req, body) = if let Some(payload) = payload {
+                (
+                    axum::http::Request::post("/api/v1/proxy/groups/select")
+                        .header(header::CONTENT_TYPE, "application/json"),
+                    axum::body::Body::from(payload.to_string()),
+                )
+            } else {
+                (
+                    axum::http::Request::get("/api/v1/proxy/groups"),
+                    axum::body::Body::empty(),
+                )
+            };
+            if authorized {
+                req = req.header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", config.management.token),
+                );
+            }
+            let response = router
+                .clone()
+                .oneshot(req.body(body).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+            if expected == StatusCode::OK {
+                let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&bytes).unwrap(),
+                    json!({"schema_version":1,"groups":[]})
+                );
+            }
         }
         let request = || axum::http::Request::get("/api/v1/proxy/status");
         let empty = axum::body::Body::empty;

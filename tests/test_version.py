@@ -12,6 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools" / "version.py"
+LOCAL_CLIFF = ROOT / "target/release-tools/bin/git-cliff"
+CLIFF = os.environ.get("GIT_CLIFF", str(LOCAL_CLIFF) if LOCAL_CLIFF.exists() else "git-cliff")
 
 
 class VersionCliTests(unittest.TestCase):
@@ -19,9 +21,11 @@ class VersionCliTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(TOOL), "--root", str(root), *arguments],
             cwd=ROOT, text=True, capture_output=True, check=False,
+            env=dict(os.environ, GIT_CLIFF=CLIFF),
         )
 
     def write_release(self, root, version="1.2.3"):
+        shutil.copy(ROOT / "cliff.toml", root)
         (root / "VERSION").write_text(version + "\n", encoding="utf-8")
         (root / "Cargo.toml").write_text(
             '[workspace]\nmembers = ["crates/demo"]\n\n'
@@ -37,6 +41,17 @@ class VersionCliTests(unittest.TestCase):
             f"# Changelog\n\n## [{version}] - 2026-12-08\n\n### Added\n- Release.\n",
             encoding="utf-8")
 
+    def seed_history(self, root):
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+                           cwd=root, check=True, capture_output=True)
+        git("init")
+        git("add", ".")
+        git("commit", "-m", "feat: historical entry")
+        git("tag", "v1.2.3")
+        git("commit", "--allow-empty", "-m", "fix: retain DNS settings")
+
     def add_workspace_dependencies(self, root, version):
         manifest = root / "Cargo.toml"
         manifest.write_text(
@@ -49,6 +64,7 @@ class VersionCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.write_release(root)
+            self.seed_history(root)
             self.add_workspace_dependencies(root, "1.2.3")
             result = self.run_version(root, "bump", "minor")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -117,12 +133,15 @@ class VersionCliTests(unittest.TestCase):
             with self.subTest(part=part), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 self.write_release(root)
+                self.seed_history(root)
                 result = self.run_version(root, "bump", part)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual((root / "VERSION").read_text(encoding="utf-8"), expected + "\n")
                 changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
-                self.assertIn(f"## [{expected}] - ", changelog)
-                self.assertIn("## [1.2.3] - 2026-12-08", changelog)
+                self.assertIn(f"## [{expected}]", changelog)
+                self.assertIn("retain dns settings", changelog.lower())
+                self.assertEqual(changelog.lower().count("historical entry"), 1)
+                self.assertIn("## [1.2.3]", changelog)
                 self.assertIn(f'version = "{expected}"', (root / "Cargo.toml").read_text(encoding="utf-8"))
                 lock = (root / "Cargo.lock").read_text(encoding="utf-8")
                 self.assertIn(f'name = "demo"\nversion = "{expected}"', lock)
@@ -135,12 +154,13 @@ class VersionCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.write_release(root)
+            self.seed_history(root)
             manifest = (root / "Cargo.toml").read_bytes()
             lock = (root / "Cargo.lock").read_bytes()
             result = self.run_version(root, "bump", "patch", "--no-cargo")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual((root / "VERSION").read_text(encoding="utf-8"), "1.2.4\n")
-            self.assertIn("## [1.2.4] - ", (root / "CHANGELOG.md").read_text(encoding="utf-8"))
+            self.assertIn("## [1.2.4]", (root / "CHANGELOG.md").read_text(encoding="utf-8"))
             self.assertEqual((root / "Cargo.toml").read_bytes(), manifest)
             self.assertEqual((root / "Cargo.lock").read_bytes(), lock)
             checked = self.run_version(root, "check")
@@ -151,6 +171,7 @@ class VersionCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.write_release(root)
+            self.seed_history(root)
             (root / "Cargo.toml").write_text(
                 '[workspace]\nmembers = ["crates/demo"]\n'
                 'package = { version = "1.2.3" }\n', encoding="utf-8")
@@ -180,7 +201,7 @@ class VersionCliTests(unittest.TestCase):
             (root / "tools").mkdir()
             shutil.copy(TOOL, root / "tools")
             shutil.copy(ROOT / "mk/release/version.mk", root / "Makefile")
-            env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, MAKEFLAGS="")
+            env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, MAKEFLAGS="", GIT_CLIFF=CLIFF)
 
             def run(*args, ok=True):
                 p = subprocess.run(args, cwd=root, env=env, text=True, capture_output=True)
@@ -192,6 +213,7 @@ class VersionCliTests(unittest.TestCase):
             run("git", "config", "user.email", "test@example.invalid")
             run("git", "add", ".")
             run("git", "commit", "-m", "base")
+            run("git", "tag", "v0.4.1")
             run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "test-key")
             run("git", "config", "gpg.format", "ssh")
             run("git", "config", "user.signingkey", str(root / ".git/test-key"))
@@ -199,11 +221,25 @@ class VersionCliTests(unittest.TestCase):
                 (root / ("test-key" + suffix)).rename(root / ".git" / ("test-key" + suffix))
             for part, expected in (("dev", "0.4.2-dev.1"), ("dev", "0.4.2-dev.2"),
                                    ("patch", "0.4.2"), ("minor", "0.5.0"), ("major", "1.0.0")):
+                run("git", "commit", "--allow-empty", "-m", f"feat: deliver {expected}")
+                preview = run("make", "changelog-preview")
+                self.assertIn(f"deliver {expected}", preview)
+                self.assertEqual(preview.count("deliver "), 1)
                 run("make", part)
+                run("make", "changelog-check")
+                self.assertNotIn("deliver ", run("make", "changelog-preview"))
                 self.assertEqual(run("git", "show", "HEAD:VERSION"), expected)
                 self.assertEqual(run("git", "rev-parse", f"v{expected}^{{}}"), run("git", "rev-parse", "HEAD"))
                 self.assertIn("BEGIN SSH SIGNATURE", run("git", "cat-file", "commit", "HEAD"))
                 self.assertEqual(run("git", "status", "--porcelain"), "")
+            history = root / "CHANGELOG.md"
+            original = history.read_bytes()
+            run("make", "changelog", "GIT_CLIFF=false", ok=False)
+            self.assertEqual(history.read_bytes(), original)
+            history.write_text("drift\n", encoding="utf-8")
+            run("make", "changelog-check", ok=False)
+            run("make", "changelog")
+            self.assertEqual(history.read_bytes(), original)
             head = run("git", "rev-parse", "HEAD")
             run("git", "config", "commit.gpgsign", "true")
             run("git", "config", "gpg.ssh.program", "false")

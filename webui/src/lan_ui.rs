@@ -450,7 +450,7 @@ fn Lifecycle(app: AppContext, value: LanStatus, configured: bool) -> impl IntoVi
             })}
             <h3>"生命周期操作"</h3>
             <p class="meta">
-                "唯一可写面是网关公布的两个生命周期动词；LAN 配置由 loimi.toml 所有，本视图不提供配置写入。"
+                "唯一可写面是网关公布的两个生命周期动词；LAN 配置由 loimi.kdl 所有，本视图不提供配置写入。"
             </p>
             {move || app.lan_unknown.get().map(|unknown| view! {
                 // The unknown-outcome card: the state itself, the sentence naming the
@@ -521,7 +521,7 @@ fn Lifecycle(app: AppContext, value: LanStatus, configured: bool) -> impl IntoVi
                     <strong>{band_headline(answer_owed)}</strong>
                     <p>{band_detail(answer_owed)}</p>
                     <code class="cli" id="lan-readonly-cli">{command}</code>
-                    <p class="meta">"只读核对状态：loimi lan status --config loimi.toml"</p>
+                    <p class="meta">"只读核对状态：loimi lan status --config loimi.kdl"</p>
                 </div></div>
                 }
             })}
@@ -1108,7 +1108,7 @@ pub(crate) fn LanView(app: AppContext, reload: Arc<dyn Fn()>) -> impl IntoView {
                         }
                     }}
                     <p class="meta">
-                        "来源：GET /api/v1/lan/status、/config、/leases。LAN 配置由 loimi.toml 所有；本视图不提供 PUT。"
+                        "来源：GET /api/v1/lan/status、/config、/leases。LAN 配置由 loimi.kdl 所有；本视图不提供 PUT。"
                     </p>
                 </div> }.into_view()
             }

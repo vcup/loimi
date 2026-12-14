@@ -544,9 +544,9 @@ pub const UNNAMED_REFUSAL: &str =
 /// `--config` is the global flag with the same default the UI documents. The band
 /// must never name a verb the gateway would refuse: that would hand the operator
 /// the "retry and it will work" path the design forbids in `需恢复`.
-pub const LAN_CLI_START: &str = "loimi lan start --config loimi.toml";
-pub const LAN_CLI_STOP: &str = "loimi lan stop --config loimi.toml";
-pub const LAN_CLI_STATUS: &str = "loimi lan status --config loimi.toml";
+pub const LAN_CLI_START: &str = "loimi lan start --config loimi.kdl";
+pub const LAN_CLI_STOP: &str = "loimi lan stop --config loimi.kdl";
+pub const LAN_CLI_STATUS: &str = "loimi lan status --config loimi.kdl";
 
 /// A lifecycle control's visible label.
 ///
@@ -3668,7 +3668,7 @@ mod tests {
         // Every alternative is a command the CLI actually publishes.
         for command in [LAN_CLI_START, LAN_CLI_STOP, LAN_CLI_STATUS] {
             assert!(command.starts_with("loimi lan "), "{command}");
-            assert!(command.ends_with("--config loimi.toml"), "{command}");
+            assert!(command.ends_with("--config loimi.kdl"), "{command}");
         }
     }
 

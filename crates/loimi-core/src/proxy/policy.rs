@@ -138,14 +138,32 @@ impl Matcher {
 #[derive(Debug)]
 struct Pool {
     group: Group,
-    cursor: Arc<[AtomicUsize; 2]>,
+    cursor: Arc<[AtomicUsize; 6]>,
 }
+// Keep independent passive observations for each target family and traffic class.
+fn lane(net: Network, dst: SocketAddr) -> usize {
+    usize::from(dst.is_ipv6()) * 3
+        + match net {
+            Network::Tcp => 0,
+            Network::Udp if dst.port() == 53 => 1,
+            Network::Udp => 2,
+        }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Health(Mutex<Option<Instant>>);
+impl Health {
+    pub(super) fn report(&self, success: bool) {
+        *self.0.lock().unwrap() = (!success).then(|| Instant::now() + Duration::from_secs(30));
+    }
+}
+
 #[derive(Debug)]
 pub struct Policy {
     rules: Vec<Matcher>,
     default: Action,
     groups: HashMap<String, Pool>,
-    failed: HashMap<String, Arc<[Mutex<Option<Instant>>; 2]>>,
+    failed: HashMap<String, [Arc<Health>; 6]>,
 }
 impl Policy {
     pub fn compile(
@@ -245,24 +263,22 @@ impl Policy {
         let now = Instant::now();
         let (mut ready, mut deferred): (Vec<_>, Vec<_>) =
             pool.group.members.iter().partition(|n| {
-                self.failed[*n][network as usize]
+                self.failed[*n][lane(network, destination)]
+                    .0
                     .lock()
                     .unwrap()
                     .is_none_or(|until| until <= now)
             });
         if pool.group.strategy == Strategy::RoundRobin && !ready.is_empty() {
-            let offset =
-                pool.cursor[network as usize].fetch_add(1, Ordering::Relaxed) % ready.len();
+            let offset = pool.cursor[lane(network, destination)].fetch_add(1, Ordering::Relaxed)
+                % ready.len();
             ready.rotate_left(offset);
         }
         ready.append(&mut deferred);
         ready.into_iter().cloned().map(Action::Node).collect()
     }
-    pub fn report(&self, node: &str, network: Network, success: bool) {
-        if let Some(state) = self.failed.get(node) {
-            *state[network as usize].lock().unwrap() =
-                (!success).then(|| Instant::now() + Duration::from_secs(30));
-        }
+    pub(super) fn health(&self, node: &str, net: Network, dst: SocketAddr) -> Arc<Health> {
+        self.failed[node][lane(net, dst)].clone()
     }
 }
 impl Policy {
@@ -383,11 +399,20 @@ mod tests {
         };
         let p = make(nodes.clone(), Strategy::Fallback);
         let first = |p: &Policy, n| p.route(n, addr(), addr(), None).remove(0);
-        p.report("a", Tcp, false);
+        p.health("a", Tcp, addr()).report(false);
         assert_eq!(first(&p, Tcp), Node("b".into()));
         assert_eq!(first(&p, Udp), Node("a".into()));
-        p.report("a", Tcp, true);
+        p.health("a", Tcp, addr()).report(true);
         assert_eq!(first(&p, Tcp), Node("a".into()));
+        let dns = "[2001:db8::1]:53".parse().unwrap();
+        p.health("a", Udp, dns).report(false);
+        for (target, expected) in [
+            (dns, "b"),
+            (addr(), "a"),
+            ("192.0.2.1:53".parse().unwrap(), "a"),
+        ] {
+            assert_eq!(p.route(Udp, addr(), target, None)[0], Node(expected.into()));
+        }
         let rr = make(nodes.clone(), Strategy::RoundRobin);
         assert_ne!(first(&rr, Tcp), first(&rr, Tcp));
         assert_eq!(first(&make(vec![], Strategy::Fallback), Tcp), Reject);

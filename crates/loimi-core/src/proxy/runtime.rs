@@ -63,10 +63,12 @@ impl Routes {
         (client, target): Flow,
         domain: Option<&str>,
         connect: impl AsyncFn(Option<&Node>, SocketAddr, Duration) -> io::Result<T>,
-    ) -> Option<T> {
+    ) -> Option<(T, Option<Arc<policy::Health>>)> {
         for action in self.policy.route(net, client, target, domain) {
             let name = match action {
-                Action::Direct => return connect(None, target, CONNECT).await.ok(),
+                Action::Direct => {
+                    return connect(None, target, CONNECT).await.ok().map(|s| (s, None));
+                }
                 Action::Node(name) => name,
                 _ => return None,
             };
@@ -75,10 +77,11 @@ impl Routes {
                 continue;
             }
             let result = connect(Some(node), target, CONNECT).await;
-            self.policy.report(&name, net, result.is_ok());
+            let health = self.policy.health(&name, net, target);
             if let Ok(socket) = result {
-                return Some(socket);
+                return Some((socket, Some(health)));
             }
+            health.report(false);
         }
         None
     }
@@ -115,7 +118,7 @@ async fn tcp(routes: Arc<Routes>, mut inbound: TcpStream, flow: Flow) {
     } else {
         None
     };
-    if let Ok(Some(mut outbound)) = timeout(
+    if let Ok(Some((mut outbound, health))) = timeout(
         Duration::from_secs(20),
         routes.dial(
             Network::Tcp,
@@ -127,6 +130,11 @@ async fn tcp(routes: Arc<Routes>, mut inbound: TcpStream, flow: Flow) {
     .await
     {
         drop(routes);
+        if let Some(health) = health {
+            // Once a relay can have sent application data, never retry another node.
+            let _ = relay(&mut inbound, &mut outbound, prefix, &health).await;
+            return;
+        }
         if outbound.write_all(&prefix).await.is_err() {
             return;
         }
@@ -135,13 +143,75 @@ async fn tcp(routes: Arc<Routes>, mut inbound: TcpStream, flow: Flow) {
     }
 }
 
+const FIRST_REPLY: Duration = Duration::from_secs(20);
+
+async fn relay(
+    inbound: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
+    outbound: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
+    prefix: Vec<u8>,
+    health: &policy::Health,
+) -> io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut client_read, mut client_write) = tokio::io::split(inbound);
+    let (mut upstream_read, mut upstream_write) = tokio::io::split(outbound);
+    let failed = |_: &io::Error| health.report(false);
+    let sent = tokio::sync::Notify::new();
+    let upload = async {
+        if !prefix.is_empty() {
+            sent.notify_one();
+        }
+        upstream_write
+            .write_all(&prefix)
+            .await
+            .inspect_err(failed)?;
+        drop(prefix);
+        let mut buf = vec![0; 8192];
+        loop {
+            let n = client_read.read(&mut buf).await?;
+            if n == 0 {
+                return upstream_write.shutdown().await.inspect_err(failed);
+            }
+            sent.notify_one();
+            upstream_write
+                .write_all(&buf[..n])
+                .await
+                .inspect_err(failed)?;
+        }
+    };
+    let download = async {
+        let mut buf = vec![0; 8192];
+        // An idle client is not a failed node. Slow replies demote the node
+        // for subsequent connections without interrupting a live upload.
+        let slow = async {
+            sent.notified().await;
+            sleep(FIRST_REPLY).await;
+        };
+        let mut n = tokio::select! {
+            read=upstream_read.read(&mut buf)=>read,
+            _=slow=>{health.report(false);upstream_read.read(&mut buf).await}
+        }
+        .inspect_err(failed)?;
+        health.report(n > 0);
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        while n > 0 {
+            client_write.write_all(&buf[..n]).await?;
+            n = upstream_read.read(&mut buf).await.inspect_err(failed)?;
+        }
+        client_write.shutdown().await
+    };
+    tokio::try_join!(upload, download)?;
+    Ok(())
+}
+
 async fn udp(
     capture: &Capture,
     routes: Arc<Routes>,
     flow: Flow,
     mut queue: mpsc::Receiver<Vec<u8>>,
 ) -> Flow {
-    let Ok(Some(session)) = timeout(
+    let Ok(Some((session, mut health))) = timeout(
         Duration::from_secs(20),
         routes.dial(Network::Udp, flow, None, transport::connect_udp),
     )
@@ -151,11 +221,31 @@ async fn udp(
     };
     drop(routes);
     let mut buffer = vec![0; 65536];
+    let first = sleep(FIRST_REPLY);
+    tokio::pin!(first);
+    let observer = health.clone();
     loop {
         tokio::select! {
-        packet=queue.recv()=>{let Some(packet)=packet else {break}; if session.send(&packet).await.is_err(){break}},
-        result=session.recv(&mut buffer)=>{let Ok(n)=result else{break}; if capture.reply(flow.1,flow.0,&buffer[..n]).await.is_err(){break}},
-        _=sleep(Duration::from_secs(60))=>break
+            packet=queue.recv()=>{
+                let Some(packet)=packet else {break};
+                if session.send(&packet).await.is_err(){
+                    if let Some(h)=&observer{h.report(false)}
+                    break;
+                }
+            }
+            result=session.recv(&mut buffer)=>{
+                let Ok(n)=result else{
+                    if let Some(h)=&observer{h.report(false)}
+                    break;
+                };
+                if let Some(h)=health.take(){h.report(true)}
+                if capture.reply(flow.1,flow.0,&buffer[..n]).await.is_err(){break}
+            }
+            _=&mut first, if health.is_some()=>{
+                if let Some(h)=health.take(){h.report(false)}
+                break;
+            }
+            _=sleep(Duration::from_secs(60))=>break
         }
     }
     flow
@@ -351,18 +441,70 @@ mod tests {
         let route = |c: &Catalog, net| c.routes.policy.route(net, addr, addr, None);
         let old = catalog.routes.clone();
         assert_eq!(route(&catalog, Network::Tcp)[0], Action::Node(first.into()));
-        old.policy.report(first, Network::Udp, false);
+        old.policy.health(first, Network::Udp, addr).report(false);
         catalog.update(&cfg, 0, Ok(vec![node("0")])).unwrap();
         assert_eq!(catalog.routes.nodes.len(), 3);
         let second = Action::Node("second".into());
         assert_eq!(route(&catalog, Network::Tcp)[0], second);
         assert_eq!(route(&catalog, Network::Udp)[0], second);
-        old.policy.report(first, Network::Udp, true);
+        old.policy.health(first, Network::Udp, addr).report(true);
         // The degraded lookup already advanced the UDP cursor once.
         assert_eq!(route(&catalog, Network::Udp)[0], second);
         assert_eq!(route(&catalog, Network::Udp)[0], Action::Node(first.into()));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn first_reply_decides_health() {
+        let mut cfg = config(Action::Group("pool".into()));
+        for name in ["first", "second"] {
+            cfg.nodes.push(Node {
+                name: name.into(),
+                protocol: transport::Protocol::Http,
+                host: "127.0.0.1".into(),
+                port: 80,
+                username: None,
+                password: None,
+                obfs_host: None,
+            });
+        }
+        cfg.groups.push(Group {
+            name: "pool".into(),
+            members: vec!["first".into(), "second".into()],
+            strategy: Strategy::Fallback,
+        });
+        let routes = Catalog::new(&cfg).unwrap().routes;
+        let addr = "192.0.2.1:443".parse().unwrap();
+        let preferred = || routes.policy.route(Network::Tcp, addr, addr, None)[0].clone();
+        let health = routes.policy.health("first", Network::Tcp, addr);
+        for outcome in ["eof", "reply", "timeout"] {
+            let (mut client, mut inbound) = tokio::io::duplex(32);
+            let (mut outbound, mut server) = tokio::io::duplex(32);
+            let transfer = relay(&mut inbound, &mut outbound, b"once".to_vec(), &health);
+            let peer = async {
+                client.shutdown().await.unwrap();
+                let mut request = vec![];
+                server.read_to_end(&mut request).await.unwrap();
+                assert_eq!(request, b"once");
+                if outcome == "reply" {
+                    assert_eq!(preferred(), Action::Node("second".into()));
+                    server.write_all(b"ok").await.unwrap();
+                } else if outcome == "timeout" {
+                    sleep(FIRST_REPLY + Duration::from_secs(1)).await;
+                    assert_eq!(preferred(), Action::Node("second".into()));
+                    server.write_all(b"late").await.unwrap();
+                }
+                server.shutdown().await.unwrap();
+            };
+            let (result, _) = tokio::join!(transfer, peer);
+            if outcome != "eof" {
+                result.unwrap();
+                assert_eq!(preferred(), Action::Node("first".into()));
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+                assert_eq!(preferred(), Action::Node("second".into()));
+            }
+        }
+    }
     #[test]
     fn failed_refresh_preserves_last_routes() {
         let mut cfg = config(Action::Group("feed".into()));

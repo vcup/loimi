@@ -2,21 +2,7 @@
 
 由 git-cliff 按 Git 标签生成。早期手写发布记录见[历史存档](docs/product/changelog-archive.md)。
 
-## [Unreleased]
-
-### 文档
-
-- **release** · explain changelog generation and archive historical notes
-- **changelog** · regenerate release history from Git tags
-
-### 新增
-
-- **release** · generate and verify changelogs with git-cliff
-
-### 测试
-
-- **release** · verify changelog reproducibility across signed releases
-## [0.5.0]
+## [0.5.1]
 
 ### 修复
 
@@ -24,6 +10,8 @@
 - **config** · name KDL nodes in gateway diagnostics
 - **cli** · describe WAN and LAN configuration as KDL nodes
 - **webui** · display KDL field names and explain disabled LAN state
+- **make** · expose changelog targets in shell completion and help
+- **release** · verify remote refs before retrying an atomic push
 
 ### 变更
 
@@ -35,11 +23,16 @@
 - document schema 1 and native KDL deployment
 - align gateway acceptance and fixture notes with KDL
 - **agents** · defer compatibility planning until after v2.0.0
+- **release** · explain changelog generation and archive historical notes
+- **changelog** · regenerate release history from Git tags
+- **release** · explain version selection, approvals and recovery
 
 ### 新增
 
 - **config** · parse and emit schema 1 documents with KDL v2
 - **cli** · bootstrap loimi.kdl and use it by default
+- **release** · generate and verify changelogs with git-cliff
+- **release** · show local version status and prepare reviews on major, minor, patch and dev
 
 ### 测试
 
@@ -49,6 +42,8 @@
 - **webui** · launch browser fixtures with KDL configurations
 - **docs** · check published configuration examples and schema paths
 - **webui** · assert KDL labels in LAN guidance
+- **release** · verify changelog reproducibility across signed releases
+- **make** · cover changelog completion in Make and Zsh
 ## [0.4.3]
 
 ### 修复

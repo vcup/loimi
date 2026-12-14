@@ -16,7 +16,15 @@ version-check:
 version-bump:
 	$(PYTHON) tools/version.py --root . bump "$(VERSION_BUMP)" $(VERSION_BUMP_FLAGS)
 
+.PHONY: release-plan release
+release-plan:
+	$(PYTHON) tools/release.py
+
+release:
+	$(PYTHON) tools/release.py --publish
+
 version-help:
+	@printf '%s\n' '  make release-plan       Check user-created version commit and tag availability' '  make release            Verify and atomically publish master and its version tag'
 	@printf '%s\n' \
 	  '  make version-show       Print the release version' \
 	  '  make version-check      Check VERSION, Cargo metadata and CHANGELOG agree' \

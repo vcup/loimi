@@ -14,7 +14,7 @@
 
 实际部署先从[配置预检与首次启动](./docs/product/gateway-quickstart.md)开始。
 
-当前工程版本为 [`VERSION`](./VERSION) 中的 **0.4.0**（候选，尚未发布），变更由[变更日志](./CHANGELOG.md)管理。版本遵循 SemVer；`v0.x` 表示工程迭代版本，用于标识源码、生产切片、探针与验证证据的快照，不承诺稳定 API、配置格式或数据迁移兼容，也不表示完整产品验收。当前公开合同为配置 `version=1`、API/观测响应 `schema_version=1`、健康检查携带包版本与 `source_revision`；CLI 失败输出具名 `stage` 的结构化错误。**`v1.0.0` 只有在路线图 R1–R6 与最终完成判据全部满足、完整设计功能真实兑现并取得发布证据后才能发布**；达到某个探针、生产切片或内部演示节点不得提前升级主版本。
+当前工程版本以 [`VERSION`](./VERSION) 为准，变更由[变更日志](./CHANGELOG.md)管理。版本遵循 SemVer；`v0.x` 表示工程迭代版本，用于标识源码、生产切片、探针与验证证据的快照，不承诺稳定 API、配置格式或数据迁移兼容，也不表示完整产品验收。当前公开合同为配置 `version=1`、API/观测响应 `schema_version=1`、健康检查携带包版本与 `source_revision`；CLI 失败输出具名 `stage` 的结构化错误。**`v1.0.0` 只有在路线图 R1–R6 与最终完成判据全部满足、完整设计功能真实兑现并取得发布证据后才能发布**；达到某个探针、生产切片或内部演示节点不得提前升级主版本。
 
 ```bash
 make version-show                 # 读取 VERSION
@@ -23,6 +23,8 @@ make version-bump VERSION_BUMP=patch  # 默认同步 VERSION/CHANGELOG/Cargo wor
 ```
 
 发布前在干净提交上运行 `make review-candidate`，由三位独立审查者分别核验集成与证据、WebUI 与无障碍、运行时与 API 测试。报告绑定同一版本、提交和差异摘要，必须全部批准且无阻断项。不限定模型。`make verify-all`、产品验收与版本检查均通过后才能发布。
+
+维护者运行 `make version-bump VERSION_BUMP=patch` 后编辑变更日志，自行创建并签署版本提交。保持该提交为 `master` 的 HEAD，运行 `make release-plan` 检查版本变更和标签可用性，再按上述流程生成候选并取得批准。运行 `make release` 会依次执行 `version-check`、`product-single-test` 和 `verify-all`，确认提交未变后创建附注标签，原子推送分支和标签到 `origin`。推送中断时可重用指向相同提交的本地标签。
 
 ## 设计评审入口
 

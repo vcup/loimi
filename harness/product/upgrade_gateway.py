@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 import wan_smoke as wan
 
-OLD = "bb2974694778a8bcdd257bad9abf53e519df3a50"
+OLD_TREE = "8a18e024d8b2455b13325b85a64e4bba8651fcd3"
 LEGACY = wan.CONFIG.split("[wan]")[0] + "[lan]" + wan.CONFIG.split("[lan]")[1] + "masquerade=false\n"
 CHECK = f"TOKEN = {wan.TOKEN!r}\n" + r'''
 import http.client, time, sys
@@ -43,9 +43,11 @@ check_clean
 def main():
     with tempfile.TemporaryDirectory(dir=wan.ROOT / "target") as directory:
         work = Path(directory)
-        assert subprocess.check_output(["git", "rev-parse", "v0.3.0^{}"], text=True).strip() == OLD
+        revision = subprocess.check_output(["git", "rev-parse", "v0.3.0^{commit}"], text=True).strip()
+        if subprocess.check_output(["git", "rev-parse", revision + "^{tree}"], text=True).strip() != OLD_TREE:
+            raise SystemExit("v0.3.0 source tree mismatch")
         archive = work / "src.tar"
-        subprocess.run(["git", "archive", "-o", archive, OLD], check=True)
+        subprocess.run(["git", "archive", "-o", archive, revision], check=True)
         subprocess.run(["tar", "xf", archive, "-C", work], check=True)
         subprocess.run(["cargo", "build", "--locked", "--release", "-p", "loimi", "--target-dir", wan.ROOT / "target/upgrade-v030-build"], cwd=work, check=True)
         old = wan.ROOT / "target/upgrade-v030-build/release/loimi"
@@ -54,7 +56,7 @@ def main():
             shutil.copy2(old, root / "previous")
             (root / "legacy.toml").write_text(LEGACY)
             (root / "legacy.py").write_text(CHECK)
-            print("OLD", OLD, hashlib.sha256(old.read_bytes()).hexdigest(), flush=True)
+            print("OLD", revision, hashlib.sha256(old.read_bytes()).hexdigest(), flush=True)
             original(root, image)
         wan.pack = package
         wan.INIT = wan.INIT.replace("check_clean\nloimi serve --config /control", "check_clean\n" + PHASE + "loimi serve --config /control") + PHASE + "echo ROLLBACK_OK\n"

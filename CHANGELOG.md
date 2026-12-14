@@ -2,6 +2,12 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。日期表示工程发布日期，不代表产品成熟度或验收完成。
 
+## [0.4.1] - 2026-12-14
+
+### Changed
+
+- Bump version to 0.4.1.
+
 ## [0.4.0] - 2026-12-14
 
 **候选构建，未正式发布。** 验收与已知限制见[候选记录](docs/product/release-gaps.md)。

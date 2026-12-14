@@ -17,7 +17,7 @@ class ReleaseCommand(unittest.TestCase):
             def run(*args, ok=True):
                 p = subprocess.run(args, cwd=root, env=env, capture_output=True, text=True)
                 self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
-                return p.stdout.strip()
+                return p.stdout.strip() if ok else p.stderr.strip()
 
             run("git", "init", "-b", "master")
             run("git", "config", "user.name", "Test")
@@ -28,7 +28,11 @@ class ReleaseCommand(unittest.TestCase):
             (root / "tools").mkdir()
             for name in ("release.py", "version.py"):
                 shutil.copy(source / "tools" / name, root / "tools")
-            (root / "Makefile").write_text("version-check product-single-test verify-all:\n\t@test ! -f ../fail\n")
+            (root / "Makefile").write_text(
+                "version-check product-single-test verify-all:\n"
+                "\t@echo $@ >> ../steps\n"
+                "\t@test ! -f ../fail-$@\n"
+                "\t@if test $@ = product-single-test && test -f ../retag; then git tag -fa v0.4.1 -m replaced; fi\n")
             version = root / "VERSION"
             probe = root / "probes/example/main.rs"
             probe.parent.mkdir(parents=True)
@@ -59,19 +63,52 @@ class ReleaseCommand(unittest.TestCase):
             run(*cmd, ok=False)
             run("git", "tag", "-a", "v0.4.1", "-m", "release")
             run(*cmd)
-            fail = root.parent / "fail"
+            steps = root.parent / "steps"
+            fail = root.parent / "fail-verify-all"
             fail.touch()
-            run(*cmd, "--publish", ok=False)
+            self.assertIn("retry make release", run(*cmd, "--publish", ok=False))
             self.assertEqual(run("git", "ls-remote", "origin"), "")
             fail.unlink()
+            retag = root.parent / "retag"
+            retag.touch()
+            self.assertIn("Candidate changed", run(*cmd, "--publish", ok=False))
+            self.assertEqual(run("git", "ls-remote", "origin"), "")
+            retag.unlink()
+            reject = root.parent / "remote/hooks/pre-receive"
+            reject.write_text("#!/bin/sh\nexit 1\n")
+            reject.chmod(0o755)
+            self.assertIn("retry make release without bumping", run(*cmd, "--publish", ok=False))
+            self.assertEqual(run("git", "ls-remote", "origin"), "")
+            reject.unlink()
+            steps.write_text("")
             run(*cmd, "--publish")
+            self.assertEqual(steps.read_text().splitlines(), ["version-check", "product-single-test", "verify-all"])
             refs = run("git", "ls-remote", "origin")
             self.assertIn(commit + "\trefs/heads/master", refs)
             self.assertIn(commit + "\trefs/tags/v0.4.1^{}", refs)
-            run(*cmd, "--publish", ok=False)
+            steps.write_text("")
+            hook = root / ".git/hooks/pre-push"
+            hook.write_text("#!/bin/sh\ntouch ../pushed\nexit 1\n")
+            hook.chmod(0o755)
+            self.assertIn("Already published", run(*cmd, "--publish"))
+            self.assertEqual(steps.read_text().splitlines(), ["version-check"])
+            self.assertFalse((root.parent / "pushed").exists())
+            run("git", "--git-dir=../remote", "update-ref", "refs/heads/master", commit + "^")
+            self.assertIn("conflicts", run(*cmd, "--publish", ok=False))
+            run("git", "--git-dir=../remote", "update-ref", "refs/heads/master", commit)
+            run("git", "tag", "-fa", "v0.4.1", "-m", "different annotation")
+            self.assertIn("conflicts", run(*cmd, "--publish", ok=False))
+            self.assertFalse((root.parent / "pushed").exists())
             version.write_text("0.4.2-dev.1\n")
             run("git", "commit", "-am", "dev")
             run("git", "tag", "-a", "v0.4.2-dev.1", "-m", "dev")
             self.assertIn("v0.4.2-dev.1", run(*cmd))
+            tree = run("git", "rev-parse", "HEAD^{tree}")
+            divergent = run("git", "commit-tree", tree, "-m", "unrelated")
+            run("git", "push", "--no-verify", "origin", f"{divergent}:refs/heads/alternate")
+            run("git", "--git-dir=../remote", "update-ref", "refs/heads/master", divergent)
+            self.assertIn("fast-forward", run(*cmd, "--publish", ok=False))
+            self.assertFalse((root.parent / "pushed").exists())
+            run("git", "--git-dir=../remote", "update-ref", "refs/heads/master", commit)
             run("git", "commit", "--amend", "-m", "rewritten")
             run(*cmd, ok=False)

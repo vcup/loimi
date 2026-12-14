@@ -60,6 +60,7 @@
   .wan-fields :is(input, select) { width: 100%; min-width: 0; }
   .wan-view { overflow-wrap: anywhere; }
   .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--primitive-dimension-space-12); margin-block: var(--primitive-dimension-space-12) var(--semantic-space-section); }
+  .toolbar input[type="search"] { min-width: 0; max-width: 100%; }
   .observation { flex-basis: 100%; }
   .card, .credential { background: var(--semantic-color-surface-card); border: var(--component-card-border-width-light) solid var(--semantic-color-line-subtle); border-radius: var(--component-card-radius); padding: var(--semantic-space-card); margin-block-end: var(--primitive-dimension-card-gap); }
   :root[style*="dark"] .card, :root[style*="dark"] .credential, :root[style*="dark"] .drawer { border-width: var(--component-card-border-width-dark); }

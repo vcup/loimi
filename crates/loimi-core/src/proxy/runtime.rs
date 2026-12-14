@@ -175,7 +175,7 @@ impl Routes {
         (client, target): Flow,
         domain: Option<&str>,
         connect: impl AsyncFn(Option<&Node>, SocketAddr, Duration) -> io::Result<T>,
-    ) -> Option<(T, Option<Arc<policy::Health>>)> {
+    ) -> Option<(T, Option<policy::Health>)> {
         for action in self.route(net, client, target, domain) {
             let name = match action {
                 Action::Direct => {
@@ -188,8 +188,8 @@ impl Routes {
             if net == Network::Udp && !node.supports_udp() {
                 continue;
             }
-            let result = connect(Some(node), target, CONNECT).await;
             let health = self.policy.health(&name, net, target);
+            let result = connect(Some(node), target, CONNECT).await;
             if let Ok(socket) = result {
                 return Some((socket, Some(health)));
             }

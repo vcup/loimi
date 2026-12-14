@@ -151,10 +151,24 @@ fn lane(net: Network, dst: SocketAddr) -> usize {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Health(Mutex<Option<Instant>>);
+struct Observations {
+    issued: u64,
+    applied: u64,
+    until: Option<Instant>,
+}
+#[derive(Clone, Debug)]
+pub(super) struct Health {
+    state: Arc<Mutex<Observations>>,
+    seq: u64,
+}
 impl Health {
     pub(super) fn report(&self, success: bool) {
-        *self.0.lock().unwrap() = (!success).then(|| Instant::now() + Duration::from_secs(30));
+        let mut state = self.state.lock().unwrap();
+        if self.seq < state.applied {
+            return;
+        }
+        state.applied = self.seq;
+        state.until = (!success).then(|| Instant::now() + Duration::from_secs(30));
     }
 }
 
@@ -163,7 +177,7 @@ pub struct Policy {
     rules: Vec<Matcher>,
     default: Action,
     groups: HashMap<String, Pool>,
-    failed: HashMap<String, [Arc<Health>; 6]>,
+    failed: HashMap<String, [Arc<Mutex<Observations>>; 6]>,
 }
 impl Policy {
     pub fn compile(
@@ -280,9 +294,9 @@ impl Policy {
         let (mut ready, mut deferred): (Vec<_>, Vec<_>) =
             pool.group.members.iter().partition(|n| {
                 self.failed[*n][lane(network, destination)]
-                    .0
                     .lock()
                     .unwrap()
+                    .until
                     .is_none_or(|until| until <= now)
             });
         if pool.group.strategy == Strategy::RoundRobin && !ready.is_empty() {
@@ -293,8 +307,14 @@ impl Policy {
         ready.append(&mut deferred);
         ready.into_iter().cloned().map(Action::Node).collect()
     }
-    pub(super) fn health(&self, node: &str, net: Network, dst: SocketAddr) -> Arc<Health> {
-        self.failed[node][lane(net, dst)].clone()
+    pub(super) fn health(&self, node: &str, net: Network, dst: SocketAddr) -> Health {
+        let state = self.failed[node][lane(net, dst)].clone();
+        let seq = {
+            let mut observations = state.lock().unwrap();
+            observations.issued += 1;
+            observations.issued
+        };
+        Health { state, seq }
     }
 }
 impl Policy {
@@ -415,10 +435,14 @@ mod tests {
         };
         let p = make(nodes.clone(), Strategy::Fallback);
         let first = |p: &Policy, n| p.route(n, addr(), addr(), None).remove(0);
-        p.health("a", Tcp, addr()).report(false);
+        let older = p.health("a", Tcp, addr());
+        let newer = p.health("a", Tcp, addr());
+        newer.report(false);
+        older.report(true);
         assert_eq!(first(&p, Tcp), Node("b".into()));
         assert_eq!(first(&p, Udp), Node("a".into()));
-        p.health("a", Tcp, addr()).report(true);
+        newer.report(true);
+        older.report(false);
         assert_eq!(first(&p, Tcp), Node("a".into()));
         let dns = "[2001:db8::1]:53".parse().unwrap();
         p.health("a", Udp, dns).report(false);

@@ -24,22 +24,30 @@ probe-help:
 probe-toolchain:
 	@PROBE_OFFLINE="$(PROBE_OFFLINE)" PROBE_TOOLCHAIN_DIR="$(PROBE_TOOLCHAIN_DIR)" bash harness/probe/toolchain.sh
 
-probe-build: probe-toolchain
-	@RUSTC_BOOTSTRAP=1 RUSTFLAGS='$(PROBE_RUSTFLAGS)' \
-		__CARGO_TESTS_ONLY_SRC_ROOT="$(PROBE_RUST_SRC_ROOT)" \
-		$(PROBE_CARGO) build $(PROBE_LOCKED_FLAGS) --release --target bpfel-unknown-none -p loimi-probe-ebpf -Z build-std=core
-	@$(PROBE_CARGO) build $(PROBE_LOCKED_FLAGS) -p loimi-bpf-probe
-	@$(PROBE_CARGO) build $(PROBE_LOCKED_FLAGS) --release -p loimi-bpf-probe
-	@RUSTFLAGS='-C target-feature=+crt-static' $(PROBE_CARGO) build $(PROBE_LOCKED_FLAGS) --release -p loimi-probe-init
+# $(1): target prefix, $(2): variable prefix, $(3): host crate,
+# $(4): toolchain target, $(5): ordered workspace exclusions.
+define probe_rules
+$(1)-build: $(4)
+	@RUSTC_BOOTSTRAP=1 RUSTFLAGS='$($(2)_RUSTFLAGS)' \
+		__CARGO_TESTS_ONLY_SRC_ROOT="$($(2)_RUST_SRC_ROOT)" \
+		$$(PROBE_CARGO) build $$(PROBE_LOCKED_FLAGS) --release --target bpfel-unknown-none -p loimi-$(1)-ebpf -Z build-std=core
+	@$$(PROBE_CARGO) build $$(PROBE_LOCKED_FLAGS) -p $(3)
+	@$$(PROBE_CARGO) build $$(PROBE_LOCKED_FLAGS) --release -p $(3)$(if $(filter-out probe,$(1)), -p loimi-$(1)-init)
+	@RUSTFLAGS='-C target-feature=+crt-static' $$(PROBE_CARGO) build $$(PROBE_LOCKED_FLAGS) --release -p loimi-$(1)-init
 
-probe-inspect: probe-build
-	@$(PROBE_BINARY) inspect --object $(PROBE_BPF_OBJECT)
+$(1)-inspect: $(1)-build
+	@$($(2)_BINARY) inspect --object $($(2)_BPF_OBJECT)
 
-probe-clippy: probe-toolchain
-	@$(PROBE_CARGO) clippy $(PROBE_LOCKED_FLAGS) --workspace --exclude loimi-probe-ebpf --exclude loimi-map-probe-ebpf --exclude loimi-timer-probe-ebpf --all-targets -- -D warnings
-	@RUSTC_BOOTSTRAP=1 RUSTFLAGS='$(PROBE_RUSTFLAGS)' \
-		__CARGO_TESTS_ONLY_SRC_ROOT="$(PROBE_RUST_SRC_ROOT)" \
-		$(PROBE_CARGO) clippy $(PROBE_LOCKED_FLAGS) -p loimi-probe-ebpf -Z build-std=core --target bpfel-unknown-none -- -D warnings
+$(1)-clippy: $(4)
+	@$$(PROBE_CARGO) clippy $$(PROBE_LOCKED_FLAGS) --workspace $(foreach p,$(5),--exclude loimi-$(p)-ebpf) --all-targets -- -D warnings
+	@RUSTC_BOOTSTRAP=1 RUSTFLAGS='$($(2)_RUSTFLAGS)' \
+		__CARGO_TESTS_ONLY_SRC_ROOT="$($(2)_RUST_SRC_ROOT)" \
+		$$(PROBE_CARGO) clippy $$(PROBE_LOCKED_FLAGS) -p loimi-$(1)-ebpf -Z build-std=core --target bpfel-unknown-none -- -D warnings
+
+$(1)-verify: $(1)-clippy $(1)-test $(1)-inspect $(1)-vm
+endef
+
+$(eval $(call probe_rules,probe,PROBE,loimi-bpf-probe,probe-toolchain,probe map-probe timer-probe))
 
 probe-initramfs: probe-build
 	@$(PYTHON) harness/probe/build_initramfs.py --output "$(PROBE_TEST_INITRAMFS)"
@@ -48,9 +56,10 @@ probe-vm: probe-build
 	@PROBE_VM_INITRAMFS="$(PROBE_VM_INITRAMFS)" bash harness/probe/vm.sh
 	@PROBE_MANIFEST_PATH="$(PROBE_VM_INITRAMFS).manifest.json" $(PYTHON) tests/probe_vm_test.py -v
 
-probe-test: probe-build
+.PHONY: probe-workspace-test
+probe-workspace-test:
 	@$(PROBE_CARGO) test $(PROBE_LOCKED_FLAGS) --workspace
+
+probe-test: probe-build probe-workspace-test
 	@PROBE_REQUIRE_BUILD=1 $(PYTHON) tests/probe_cli_test.py -v
 	@$(PYTHON) -m unittest discover -s tests/probe -v
-
-probe-verify: probe-clippy probe-test probe-inspect probe-vm

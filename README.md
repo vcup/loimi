@@ -8,7 +8,7 @@
 
 **网关基础功能不要求设备安装 CA。** “信赖网络”是在指定范围内信任 CA 的客户端关系视图，不是全局设备类型；同设备不同应用也可能不同。依赖相应 TLS 明文的功能按终结条件启用；其他协议的高级能力不因此受限，无需拓扑分离。
 
-**v0.4.0 基础网关正在开发中。** 网关模式下，声明 `[wan]` 并省略 `[lan]` 的 `nat_backend` 和 `masquerade` 时，默认使用 eBPF NAT 和 ownct 连接跟踪。单独配置 LAN 默认只转发。静态 WAN 会自动补回缺失的默认路由，`mode = "dhcp"` 使用内建 DHCPv4 客户端。默认构建将 WebUI 与 ownct eBPF 对象嵌入单个 `loimi` 可执行文件，WebUI 也可独立打包，见[部署指南](./docs/product/gateway-quickstart.md)。发布进度以[验收清单](./docs/product/v0.4.0-acceptance.md)为准。历史 LAN 切片见 [v0.3.0 发布记录](./docs/product/v0.3.0-release-record.md)。
+**基础网关。** 网关模式下，声明 `[wan]` 时默认启用内置 eBPF NAT 和 ownct 连接跟踪。设置 `[lan]` 的 `masquerade = false` 可关闭地址转换。单独配置 LAN 默认只转发。静态 WAN 会自动补回缺失的默认路由，`mode = "dhcp"` 使用内建 DHCPv4 客户端。默认构建将 WebUI 与 ownct eBPF 对象嵌入单个 `loimi` 可执行文件，WebUI 也可独立打包，见[部署指南](./docs/product/gateway-quickstart.md)。发布进度以[验收清单](./docs/product/v0.4.0-acceptance.md)为准。历史 LAN 切片见 [v0.3.0 发布记录](./docs/product/v0.3.0-release-record.md)。
 
 ## 版本与发布合同
 

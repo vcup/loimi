@@ -82,7 +82,9 @@ interface = "wan0"
 
 在安装器配置中追加上面任选一个 `[wan]` 和下面的 `[lan]`。按实际网络替换接口、地址和 DNS。确保 eth1 已启用、LAN 无其他 DHCP 服务，且 DNS 可经 wan0 到达。示例适用于对称路由。
 
-声明 `[wan]` 并省略 `masquerade` 和 `nat_backend` 时，默认启用 eBPF NAT 和 ownct 连接跟踪。升级时删除旧配置中的这两项以使用默认值。仅配置 `[lan]` 时若未显式启用 NAT，则只转发。
+声明 `[wan]` 时默认启用内置 eBPF NAT 和 ownct 连接跟踪。仅配置 `[lan]` 时默认只转发。
+
+升级时删除 `[lan]` 下的旧 `nat_backend` 字段。旧值为 `none` 时显式设置 `masquerade = false`，避免升级后意外启用地址转换。旧值为 `ebpf` 时保留 `masquerade = true`。启动前重新执行配置预检。
 
 ```toml
 [lan]

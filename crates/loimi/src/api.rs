@@ -420,6 +420,7 @@ fn management_router(
     let api = Router::new()
         .route("/api/v1/status", get(status))
         .route("/api/v1/proxy/status", get(proxy_status))
+        .route("/api/v1/proxy/subscriptions/refresh", post(proxy_refresh))
         .route("/api/v1/wan/status", get(crate::wan_api::status))
         .route(
             "/api/v1/wan/apply",
@@ -564,6 +565,28 @@ async fn request_tracing(request: axum::extract::Request, next: Next) -> Respons
     let response = next.run(request).await;
     tracing::info!(method = %method, path = %path, status = response.status().as_u16(), "management request");
     response
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProxyRefresh {
+    name: String,
+}
+
+async fn proxy_refresh(
+    body: Result<Json<ProxyRefresh>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(request) = body.map_err(json_rejection)?;
+    if request.name.trim().is_empty() || request.name.contains(char::is_control) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "proxy_refresh",
+            "invalid subscription name",
+        ));
+    }
+    loimi_core::proxy::runtime::request_refresh(&request.name)
+        .map_err(|message| ApiError::new(StatusCode::CONFLICT, "proxy_refresh", message))?;
+    Ok(Json(json!({"schema_version":1,"status":"queued"})))
 }
 
 async fn proxy_status() -> Json<Value> {
@@ -1570,6 +1593,31 @@ dns { upstream "192.0.2.1:53"; }
         .unwrap();
         config.network.state_path = dir.path().join("ledger");
         let router = build_router(&config).unwrap();
+        for (authorized, payload, expected) in [
+            (false, "invalid", StatusCode::UNAUTHORIZED),
+            (true, r#"{"name":"  "}"#, StatusCode::BAD_REQUEST),
+            (
+                true,
+                r#"{"name":"feed","url":"ignored"}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (true, r#"{"name":"feed"}"#, StatusCode::CONFLICT),
+        ] {
+            let mut refresh = axum::http::Request::post("/api/v1/proxy/subscriptions/refresh")
+                .header(header::CONTENT_TYPE, "application/json");
+            if authorized {
+                refresh = refresh.header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", config.management.token),
+                );
+            }
+            let response = router
+                .clone()
+                .oneshot(refresh.body(axum::body::Body::from(payload)).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+        }
         let request = || axum::http::Request::get("/api/v1/proxy/status");
         let empty = axum::body::Body::empty;
         let unauthorized = router

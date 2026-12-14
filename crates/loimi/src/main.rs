@@ -325,6 +325,13 @@ fn execute_command(
         Command::ProxyStatus => {
             client::request(address, token, "GET", "/api/v1/proxy/status", None)
         }
+        Command::ProxyRefresh { name } => client::request(
+            address,
+            token,
+            "POST",
+            "/api/v1/proxy/subscriptions/refresh",
+            Some(serde_json::json!({"name":name})),
+        ),
         Command::InterfaceConfig { id, action } => {
             let encoded_id = percent_encode_path_component(&id);
             let path = format!("/api/v1/network/interfaces/{encoded_id}/config");
@@ -590,14 +597,21 @@ mod tests {
     }
 
     #[test]
+    fn proxy_refresh_requires_a_subscription_name() {
+        assert!(Cli::try_parse_from(["loimi", "proxy-refresh"]).is_err());
+        let cli = Cli::try_parse_from(["loimi", "proxy-refresh", "远程 / A"]).unwrap();
+        assert!(matches!(cli.command, Command::ProxyRefresh {name} if name == "远程 / A"));
+    }
+
+    #[test]
     fn proxy_status_reads_the_daemon() {
         let cli = Cli::try_parse_from(["loimi", "proxy-status", "--config", "loimi.kdl"]).unwrap();
         assert!(matches!(cli.command, Command::ProxyStatus));
     }
 
     #[test]
-    fn every_lan_command_maps_to_its_management_endpoint() {
-        for (action, method, path, body) in [
+    fn lan_and_proxy_commands_map_to_management_endpoints() {
+        let lan = [
             (LanAction::Status, "GET", "/api/v1/lan/status", None),
             (LanAction::Config, "GET", "/api/v1/lan/config", None),
             (LanAction::Leases, "GET", "/api/v1/lan/leases", None),
@@ -608,7 +622,20 @@ mod tests {
                 Some(json!({})),
             ),
             (LanAction::Stop, "POST", "/api/v1/lan/stop", Some(json!({}))),
-        ] {
+        ]
+        .into_iter()
+        .map(|(action, method, path, body)| (Command::Lan { action }, method, path, body));
+        for (command, method, path, body) in lan.chain([
+            (Command::ProxyStatus, "GET", "/api/v1/proxy/status", None),
+            (
+                Command::ProxyRefresh {
+                    name: "远程 / A".into(),
+                },
+                "POST",
+                "/api/v1/proxy/subscriptions/refresh",
+                Some(json!({"name":"远程 / A"})),
+            ),
+        ]) {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
             let responder = std::thread::spawn(move || {
@@ -646,7 +673,7 @@ mod tests {
                 .unwrap();
                 String::from_utf8(request).unwrap()
             });
-            let _ = execute_command(address, "token", Command::Lan { action });
+            execute_command(address, "token", command).unwrap();
             let request = responder.join().unwrap();
             assert!(request.starts_with(&format!("{method} {path} HTTP/1.1\r\n")));
             if let Some(body) = body {

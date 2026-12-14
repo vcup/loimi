@@ -56,6 +56,8 @@ pub enum Command {
     WanStatus,
     /// Read live proxy sessions and subscription status from the management API.
     ProxyStatus,
+    /// Queue an immediate refresh of a named proxy subscription.
+    ProxyRefresh { name: String },
     /// Read the management API status over HTTP.
     Status,
     /// Read or save one interface's desired configuration.

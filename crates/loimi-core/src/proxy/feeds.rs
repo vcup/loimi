@@ -42,6 +42,17 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
                 }
             })
             .collect()
+    } else if text.starts_with('{') && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok() {
+        serde_json::from_str::<ObjectFeed>(text)
+            .ok()
+            .and_then(|feed| match feed {
+                ObjectFeed::Sip008 {
+                    version: 1,
+                    servers,
+                } => servers.into_iter().map(Server::into_node).collect(),
+                ObjectFeed::Sip008 { .. } => None,
+                ObjectFeed::Clash(c) => c.proxies.into_iter().map(Proxy::into_node).collect(),
+            })
     } else {
         serde_yaml_ng::from_str::<Clash>(text)
             .ok()
@@ -71,6 +82,57 @@ fn node(
         username: None,
         obfs_host,
     })
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ObjectFeed {
+    Sip008 { version: u32, servers: Vec<Server> },
+    Clash(Clash),
+}
+#[derive(Deserialize)]
+struct Server {
+    server: String,
+    server_port: u16,
+    method: String,
+    password: String,
+    #[serde(default)]
+    remarks: String,
+    #[serde(default)]
+    plugin: String,
+    #[serde(default)]
+    plugin_opts: String,
+}
+impl Server {
+    fn into_node(self) -> Option<Node> {
+        let host = self.server.trim_matches(['[', ']']).to_owned();
+        let name = if !self.remarks.trim().is_empty() {
+            self.remarks
+        } else if host.contains(':') {
+            format!("[{host}]:{}", self.server_port)
+        } else {
+            format!("{host}:{}", self.server_port)
+        };
+        let obfs_host = match (self.plugin.as_str(), self.plugin_opts.as_str()) {
+            ("", "") => None,
+            (plugin, opts) => Some(plugin_host(plugin, opts)?),
+        };
+        node(
+            name,
+            host,
+            self.server_port,
+            &self.method,
+            self.password,
+            obfs_host,
+        )
+    }
+}
+fn plugin_host(plugin: &str, opts: &str) -> Option<String> {
+    if !matches!(plugin, "simple-obfs" | "obfs-local") {
+        return None;
+    }
+    let mut opts = fields(opts.split(';'))?;
+    let host = obfs(&mut opts)??;
+    opts.is_empty().then_some(host)
 }
 #[derive(Deserialize)]
 struct Clash {
@@ -164,15 +226,8 @@ fn sip(line: &str) -> Option<Node> {
         if k != "plugin" || obfs_host.is_some() {
             return None;
         }
-        let mut args = v.split(';');
-        if !matches!(args.next()?, "simple-obfs" | "obfs-local") {
-            return None;
-        }
-        let mut opts = fields(args)?;
-        obfs_host = Some(obfs(&mut opts)??);
-        if !opts.is_empty() {
-            return None;
-        }
+        let (plugin, opts) = v.split_once(';')?;
+        obfs_host = Some(plugin_host(plugin, opts)?);
     }
     let label = percent(url.fragment().unwrap_or_default())?;
     let name = if label.trim().is_empty() {
@@ -192,6 +247,45 @@ fn sip(line: &str) -> Option<Node> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sip008_equivalent_and_atomic() {
+        use serde_json::json;
+        let s = json!({"server":"example.org","server_port":443,"method":"aes-128-gcm","password":"hidden","remarks":"edge","plugin":"obfs-local","plugin_opts":"obfs=http;obfs-host=mask.example"});
+        let run = |v: serde_json::Value| parse(v.to_string().as_bytes());
+        let auth = URL_SAFE_NO_PAD.encode("aes-128-gcm:hidden");
+        let uri = format!(
+            "ss://{auth}@example.org:443/?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dmask.example#edge"
+        );
+        assert_eq!(
+            run(json!({"version":1,"servers":[s]})).unwrap(),
+            parse(uri.as_bytes()).unwrap()
+        );
+        let plain = json!({"server":"2001:db8::1","server_port":1080,"method":"aes-128-gcm","password":"hidden"});
+        let nodes = run(json!({"version":1,"servers":[plain]})).unwrap();
+        assert_eq!(nodes[0].name, "[2001:db8::1]:1080");
+        assert!(nodes[0].obfs_host.is_none());
+        for invalid in [
+            json!({"version":2,"servers":[s]}),
+            json!({"version":1,"servers":[]}),
+            json!({"servers":[s]}),
+        ] {
+            assert!(run(invalid).is_err());
+        }
+        for (key, bad) in [
+            ("method", json!("unsupported")),
+            ("plugin", json!("other")),
+            ("plugin_opts", json!("obfs=tls")),
+            ("server_port", json!(65536)),
+        ] {
+            let mut broken = s.clone();
+            broken[key] = bad;
+            assert!(
+                !run(json!({"version":1,"servers":[s,broken]}))
+                    .unwrap_err()
+                    .contains("hidden")
+            );
+        }
+    }
     #[test]
     fn formats() {
         let auth = URL_SAFE_NO_PAD.encode("aes-128-gcm:example");

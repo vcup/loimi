@@ -1,0 +1,33 @@
+[changelog]
+header = """
+# Loimi 更新日志
+
+由 git-cliff 按 Git 标签生成。早期手写发布记录见[历史存档](docs/product/changelog-archive.md)。
+"""
+body = """
+{% if version %}## [{{ version | trim_start_matches(pat="v") }}]{% else %}## [{{ get_env(name="LOIMI_NEXT_VERSION", default="Unreleased") }}]{% endif %}
+{% for group, entries in commits | group_by(attribute="group") -%}
+{% if group != "Release" %}
+### {{ group }}
+
+{% for commit in entries -%}
+- {% if commit.breaking %}**破坏性变更** {% endif %}{% if commit.scope %}**{{ commit.scope }}** · {% endif %}{{ commit.message | split(pat="\\n") | first | trim }}
+{% endfor %}{% endif -%}
+{% endfor -%}
+"""
+trim = false
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+tag_pattern = '^v[0-9]+[.][0-9]+[.][0-9]+(-dev[.][0-9]+)?$'
+topo_order = false
+commit_parsers = [
+  { message = '^chore[(]release[)]: v', group = "Release" },
+  { message = "^feat", group = "新增" },
+  { message = "^fix", group = "修复" },
+  { message = "^perf", group = "性能" },
+  { message = "^docs", group = "文档" },
+  { message = "^test", group = "测试" },
+  { message = ".*", group = "变更" },
+]

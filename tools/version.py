@@ -8,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -258,18 +257,14 @@ def bump_release(root, part, include_cargo=True, commit=False):
     if errors:
         raise ValueError("; ".join(errors))
     bumped = next_version(version, part)
-    changelog_path = root / "CHANGELOG.md"
-    changelog = changelog_path.read_text(encoding="utf-8")
-    if re.search(rf"^## \[{re.escape(bumped)}\](?:\s|$)", changelog, re.MULTILINE):
-        raise ValueError(f"CHANGELOG.md already contains release {bumped}")
-    release = (f"## [{bumped}] - {datetime.now(timezone.utc).date().isoformat()}\n\n"
-               f"### Changed\n\n- Bump version to {bumped}.\n\n")
-    heading = re.search(r"^## \[", changelog, re.MULTILINE)
-    if heading:
-        changelog = changelog[:heading.start()] + release + changelog[heading.start():]
-    else:
-        changelog = changelog.rstrip() + "\n\n" + release
-    updates = {root / "VERSION": bumped + "\n", changelog_path: changelog}
+    # Render the prospective release commit before publishing any files.
+    changelog = subprocess.check_output(
+        [os.environ.get("GIT_CLIFF", "git-cliff"), "--config", "cliff.toml",
+         "--with-commit", f"chore(release): v{bumped}"],
+        cwd=root, encoding="utf-8", env=dict(os.environ, LOIMI_NEXT_VERSION=bumped))
+    if changelog.splitlines().count(f"## [{bumped}]") != 1:
+        raise ValueError(f"git-cliff did not produce one release for {bumped}")
+    updates = {root / "VERSION": bumped + "\n", root / "CHANGELOG.md": changelog}
     if include_cargo:
         updates.update(cargo_updates(root, version, bumped))
     if commit:

@@ -9,6 +9,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProxyConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_target: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_endpoint: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fake_ip_range: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -34,6 +38,9 @@ pub struct ProxyConfig {
 
 impl ProxyConfig {
     pub fn validate(&self) -> Result<(), Error> {
+        for cidr in self.deny_target.iter().chain(&self.deny_endpoint) {
+            super::policy::Prefix::parse(cidr).map_err(|e| Error::new("config_proxy", e))?;
+        }
         if let Some(range) = &self.fake_ip_range {
             super::fake_ip::Pool::with_filters(range, &self.fake_ip_filter)
                 .map_err(|e| Error::new("config_proxy", e))?;

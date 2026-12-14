@@ -150,14 +150,8 @@ pub struct Datagrams {
 }
 pub(super) async fn udp(n: &Node, target: SocketAddr) -> io::Result<Datagrams> {
     let mut cfg = config(n)?;
-    if let Some(d) = n.interface.as_deref() {
-        let ip = super::egress::resolve(&n.host, n.port, Some(d), n.resolver)
-            .await?
-            .into_iter()
-            .next()
-            .ok_or(io::ErrorKind::InvalidInput)?;
-        cfg.set_addr(ServerAddr::SocketAddr(ip));
-    }
+    let remote = n.endpoints(&n.host, n.port).await?[0];
+    cfg.set_addr(ServerAddr::SocketAddr(remote));
     let opts = shadowsocks::net::ConnectOpts {
         bind_interface: n.interface.clone(),
         ..Default::default()
@@ -200,6 +194,7 @@ mod tests {
     fn node(port: u16) -> Node {
         Node {
             name: "fixture".into(),
+            denied: Default::default(),
             host: "127.0.0.1".into(),
             port,
             protocol: Protocol::Shadowsocks,

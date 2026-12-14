@@ -100,6 +100,7 @@ impl Imported {
     }
 }
 struct Routes {
+    targets: Vec<policy::Prefix>,
     pool: Option<Arc<super::fake_ip::Pool>>,
     imported: HashMap<String, Imported>,
     policy: Policy,
@@ -145,9 +146,20 @@ impl Routes {
                 strategy: Strategy::Fallback,
             });
         }
+        let parse = |list: &[String]| {
+            list.iter()
+                .map(|s| policy::Prefix::parse(s))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let denied = Arc::new(parse(&cfg.deny_endpoint)?);
+        for node in nodes.values_mut() {
+            node.denied = denied.clone();
+        }
+        let targets = parse(&cfg.deny_target)?;
         let names = nodes.keys().cloned().collect::<Vec<_>>();
         let policy = Policy::compile(&cfg.rules, &cfg.default, &groups, &names)?;
         Ok(Self {
+            targets,
             pool: None,
             policy,
             nodes,
@@ -183,6 +195,12 @@ impl Routes {
         }
         self.policy.expand(action, net, target)
     }
+    fn allowed(&self, target: SocketAddr) -> bool {
+        !self
+            .targets
+            .iter()
+            .any(|p| p.contains(target.ip()) || p.contains(target.ip().to_canonical()))
+    }
     async fn dial<T>(
         &self,
         net: Network,
@@ -204,6 +222,9 @@ impl Routes {
             None
         };
         for action in self.route(net, client, target, mapping.as_deref().or(domain)) {
+            if !self.allowed(target) {
+                return None;
+            }
             let name = match action {
                 Action::Direct => {
                     return connect(None, target, CONNECT).await.ok().map(|s| (s, None));
@@ -217,6 +238,9 @@ impl Routes {
             }
             let health = self.policy.health(&name, net, target);
             let result = connect(Some(node), target, CONNECT).await;
+            if result.as_ref().is_err_and(transport::endpoint_denied) {
+                continue;
+            }
             if let Ok(socket) = result {
                 return Some((socket, Some(health)));
             }
@@ -488,6 +512,7 @@ pub fn dns_profiles() -> Vec<Arc<super::remote_dns::RemoteDns>> {
         .collect()
 }
 struct FeedStatus {
+    last_error: Option<&'static str>,
     choices: Option<Arc<RemoteGroups>>,
     key: Vec<u8>,
     picks: HashMap<String, String>,
@@ -505,6 +530,7 @@ impl FeedStatus {
     fn pending(feed: &Subscription) -> Self {
         Self {
             name: feed.name.clone(),
+            last_error: None,
             count: 0,
             choices: None,
             key: pick_key(feed),
@@ -519,11 +545,12 @@ impl FeedStatus {
         }
     }
     fn view(&self) -> Value {
-        json!({"name":self.name,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now()),"profile":self.profile})
+        json!({"name":self.name,"last_error":self.last_error,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now()),"profile":self.profile})
     }
     fn apply(&mut self, candidate: &Candidate, cached: bool, state: &'static str) {
         self.dns.clone_from(&candidate.dns);
         self.count = candidate.nodes.len();
+        self.last_error = None;
         self.state = state;
         self.cached = cached;
         self.metadata = candidate.source.metadata.clone();
@@ -643,11 +670,15 @@ async fn probe_round(
     let mut jobs = Vec::new();
     for (name, node) in &routes.nodes {
         for &target in &http {
-            jobs.push((name, node, Network::Tcp, target));
+            if routes.allowed(target) {
+                jobs.push((name, node, Network::Tcp, target));
+            }
         }
         if node.supports_udp() {
             for &target in &dns {
-                jobs.push((name, node, Network::Udp, target));
+                if routes.allowed(target) {
+                    jobs.push((name, node, Network::Udp, target));
+                }
             }
         }
     }
@@ -660,6 +691,9 @@ async fn probe_round(
                     Network::Tcp => super::active::http(node, target, CONNECT).await,
                     Network::Udp => super::active::dns(node, target, CONNECT).await,
                 };
+                if result == Err("endpoint-denied") {
+                    return;
+                }
                 health.record(result.is_ok(), result.ok());
                 let count = if result.is_ok() {
                     &status.probe_success
@@ -772,6 +806,7 @@ impl Runtime {
                 Some(flow) = sessions.next() => { queues.remove(&flow); }
                 Some((index, result)) = feeds.next() => {
                     let feed=&self.cfg.subscriptions[index];
+                    let failure=result.as_ref().err().map(|e|super::subscription::failure_kind(e)).unwrap_or("policy");
                     let accepted=result.ok().filter(|c| self.catalog.update(&self.cfg,index,Ok(c.nodes.clone()),&c.profile).is_ok());
                     let mut delay=feed.interval_secs;
                     if let Some(candidate)=accepted {
@@ -784,6 +819,7 @@ impl Runtime {
                         delay=delay.min(1u64<<failures[index]);
                         failures[index]=(failures[index]+1).min(8);
                         let mut entries=self.status.feeds.lock().unwrap();
+                        entries[index].last_error=Some(failure);
                         entries[index].state=if entries[index].count==0{"failed"}else{"stale"};
                         tracing::warn!(index,"proxy subscription refresh failed; retaining previous routes");
                     }
@@ -803,6 +839,8 @@ mod tests {
     };
     fn config(default: Action) -> ProxyConfig {
         ProxyConfig {
+            deny_target: vec![],
+            deny_endpoint: vec![],
             fake_ip_range: None,
             fake_ip_filter: Vec::new(),
             geoip: None,
@@ -817,6 +855,16 @@ mod tests {
         }
     }
     #[test]
+    fn endpoint_constraints_cover_mapped_addresses() {
+        let mut cfg = config(Action::Direct);
+        cfg.deny_target.push("192.0.2.0/24".into());
+        let routes = Catalog::new(&cfg).unwrap().routes;
+        for dst in ["192.0.2.1:80", "[::ffff:192.0.2.1]:443"] {
+            assert!(!routes.allowed(dst.parse().unwrap()));
+        }
+        assert!(routes.allowed("192.0.3.1:80".parse().unwrap()));
+    }
+    #[test]
     fn refresh_keeps_rotation_and_health_despite_name_collision() {
         let mut cfg = config(Action::Group("pool".into()));
         let node = |name: &str| Node {
@@ -827,6 +875,7 @@ mod tests {
             username: None,
             password: None,
             obfs_host: None,
+            denied: Default::default(),
             udp: None,
             tfo: None,
             interface: None,
@@ -881,6 +930,7 @@ mod tests {
                 username: None,
                 password: None,
                 obfs_host: None,
+                denied: Default::default(),
                 udp: None,
                 tfo: None,
                 interface: None,
@@ -979,6 +1029,7 @@ mod tests {
             username: None,
             password: None,
             obfs_host: None,
+            denied: Default::default(),
             udp: None,
             tfo: None,
             interface: None,

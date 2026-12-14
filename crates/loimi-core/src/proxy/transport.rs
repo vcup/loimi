@@ -22,6 +22,8 @@ pub enum Protocol {
 #[serde(deny_unknown_fields)]
 pub struct Node {
     pub name: String,
+    #[serde(skip)]
+    pub(super) denied: std::sync::Arc<Vec<super::policy::Prefix>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,29 +100,55 @@ impl Node {
         self.validate()?;
         // CONNECT can carry credentials. Never send it as replayable early data.
         let fast_open = self.tfo == Some(true) && self.protocol != Protocol::Http;
-        if self.interface.is_some() || fast_open {
-            let mut error = invalid();
-            for ip in super::egress::resolve(
-                &self.host,
-                self.port,
-                self.interface.as_deref(),
-                self.resolver,
-            )
-            .await?
-            {
-                match super::egress::dial(ip, self.interface.as_deref(), fast_open).await {
-                    Ok(s) => return Ok(s),
-                    Err(err) => error = err,
-                }
+        let mut error = invalid();
+        for addr in self.endpoints(&self.host, self.port).await? {
+            match super::egress::dial(addr, self.interface.as_deref(), fast_open).await {
+                Ok(s) => return Ok(s),
+                Err(e) => error = e,
             }
-            return Err(error);
         }
-        TcpStream::connect((self.host.as_str(), self.port)).await
+        Err(error)
+    }
+    fn allowed(&self, ip: IpAddr) -> bool {
+        !self
+            .denied
+            .iter()
+            .any(|prefix| prefix.contains(ip) || prefix.contains(ip.to_canonical()))
+    }
+    // Resolve once and pass only checked numeric addresses to each transport.
+    pub(super) async fn endpoints(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        let addresses =
+            super::egress::resolve(host, port, self.interface.as_deref(), self.resolver).await?;
+        self.filter_candidates(addresses)
+    }
+    fn filter_candidates(&self, mut addresses: Vec<SocketAddr>) -> io::Result<Vec<SocketAddr>> {
+        if addresses.is_empty() {
+            return Err(invalid());
+        }
+        addresses.retain(|a| self.allowed(a.ip()));
+        if addresses.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                EndpointDenied,
+            ));
+        }
+        Ok(addresses)
     }
 }
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid proxy reply")
+}
+#[derive(Debug)]
+struct EndpointDenied;
+impl fmt::Display for EndpointDenied {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("endpoint denied by local policy")
+    }
+}
+impl std::error::Error for EndpointDenied {}
+pub(super) fn endpoint_denied(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<EndpointDenied>())
 }
 fn denied() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "proxy request rejected")
@@ -246,7 +274,8 @@ async fn socks(s: &mut TcpStream, n: &Node, cmd: u8, target: SocketAddr) -> io::
                 return s.peer_addr();
             }
             let host = std::str::from_utf8(&domain).map_err(|_| invalid())?;
-            return super::egress::resolve(host, port, n.interface.as_deref(), n.resolver)
+            return n
+                .endpoints(host, port)
                 .await?
                 .into_iter()
                 .next()
@@ -292,6 +321,12 @@ pub async fn connect_udp(
             let mut relay = socks(&mut s, n, 3, wildcard).await?;
             if relay.ip().is_unspecified() {
                 relay.set_ip(peer.ip())
+            }
+            if !n.allowed(relay.ip()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    EndpointDenied,
+                ));
             }
             if relay.port() == 0 {
                 return Err(invalid());
@@ -361,6 +396,7 @@ mod tests {
         (
             Node {
                 name: "test".into(),
+                denied: Default::default(),
                 protocol,
                 host: "127.0.0.1".into(),
                 port: server.local_addr().unwrap().port(),
@@ -374,6 +410,53 @@ mod tests {
             },
             server,
         )
+    }
+    #[tokio::test]
+    async fn denied_endpoints_are_not_dialed() {
+        let (mut node, _server) = proxy(Protocol::Socks5).await;
+        let target = "192.0.2.1:53".parse().unwrap();
+        node.denied = ["127.0.0.0/8", "::1"]
+            .map(|cidr| super::super::policy::Prefix::parse(cidr).unwrap())
+            .to_vec()
+            .into();
+        let public = "192.0.2.1:443".parse().unwrap();
+        let mixed = vec![
+            "[::ffff:127.0.0.1]:443".parse().unwrap(),
+            public,
+            "[::1]:443".parse().unwrap(),
+        ];
+        assert_eq!(node.filter_candidates(mixed).unwrap(), vec![public]);
+        for host in ["127.0.0.1", "::ffff:127.0.0.1", "localhost"] {
+            node.host = host.into();
+            assert_eq!(
+                node.open().await.unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        node.protocol = Protocol::Shadowsocks;
+        node.username = None;
+        assert!(
+            matches!(connect_udp(Some(&node),target,LIMIT).await,Err(e) if e.kind()==io::ErrorKind::PermissionDenied)
+        );
+    }
+    #[tokio::test]
+    async fn denied_udp_relay_is_not_used() {
+        for mut response in [
+            vec![5, 0, 0, 1, 127, 0, 0, 2],
+            vec![5, 0, 0, 3, 9, 49, 50, 55, 46, 48, 46, 48, 46, 50],
+        ] {
+            let (mut node, server) = proxy(Protocol::Socks5).await;
+            node.denied = vec![super::super::policy::Prefix::parse("127.0.0.2").unwrap()].into();
+            response.extend([0, 53]);
+            let task = tokio::spawn(async move {
+                let mut peer = authenticate(server).await;
+                expect(&mut peer, &[5, 3, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+                peer.write_all(&response).await.unwrap();
+            });
+            let result = connect_udp(Some(&node), "192.0.2.1:53".parse().unwrap(), LIMIT).await;
+            assert!(matches!(result,Err(e) if e.kind()==io::ErrorKind::PermissionDenied));
+            task.await.unwrap();
+        }
     }
     async fn expect(s: &mut (impl tokio::io::AsyncRead + Unpin), bytes: &[u8]) {
         let mut got = vec![0; bytes.len()];

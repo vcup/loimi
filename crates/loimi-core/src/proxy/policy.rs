@@ -50,7 +50,7 @@ pub struct Rule {
     pub domain_suffix: Option<String>,
     pub action: Action,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Prefix(IpAddr, u32);
 impl Prefix {
     pub(super) fn parse(text: &str) -> Result<Self, String> {

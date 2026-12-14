@@ -16,6 +16,8 @@
 | `root/proxy` | 子节点块 | 0..1 |
 | `proxy/fake-ip-range` | 字符串 | 0..1 |
 | `proxy/fake-ip-filter` | 字符串 | 0..n |
+| `proxy/deny-target` | 字符串 | 0..n |
+| `proxy/deny-endpoint` | 字符串 | 0..n |
 | `proxy/geoip` | 字符串 | 0..1 |
 | `proxy/geosite` | 字符串 | 0..1 |
 | `proxy/probe-http` | IP:端口 | 0..n |

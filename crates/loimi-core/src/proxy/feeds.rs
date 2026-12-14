@@ -22,6 +22,9 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
         None
     };
     let text = decoded.as_deref().unwrap_or(raw).trim();
+    if text.is_empty() {
+        return Err("empty subscription".into());
+    }
     let result: Option<Vec<Node>> = if ["ss://", "STATUS=", "shadowsocks="]
         .iter()
         .any(|s| text.starts_with(s))
@@ -58,9 +61,9 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
             .ok()
             .and_then(|c| c.proxies.into_iter().map(Proxy::into_node).collect())
     };
-    result
-        .filter(|v| (1..=1024).contains(&v.len()))
-        .ok_or_else(|| "invalid or unsupported subscription format".into())
+    let nodes = result.ok_or("invalid or unsupported subscription format")?;
+    super::subscription::validate_count(nodes.len())?;
+    Ok(nodes)
 }
 fn node(
     name: String,
@@ -82,6 +85,7 @@ fn node(
         username: None,
         interface: None,
         resolver: None,
+        denied: Default::default(),
         obfs_host,
         udp: None,
         tfo: None,
@@ -187,6 +191,7 @@ impl Proxy {
                 password: self.password,
                 interface: None,
                 resolver: None,
+                denied: Default::default(),
                 udp: self.udp,
                 tfo: self.tfo,
                 obfs_host: None,

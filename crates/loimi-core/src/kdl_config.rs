@@ -86,6 +86,8 @@ const FIELDS: &[Field] = &[
         true,
         false,
     ),
+    Field::new("proxy", "deny-target", "deny_target", Text, true, false),
+    Field::new("proxy", "deny-endpoint", "deny_endpoint", Text, true, false),
     Field::new("proxy", "geoip", "geoip", Text, false, false),
     Field::new("proxy", "geosite", "geosite", Text, false, false),
     Field::new("proxy", "probe-http", "probe_http", Socket, true, false),

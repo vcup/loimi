@@ -205,19 +205,48 @@ impl Subscription {
     }
 }
 
+/// Only fixed categories may enter public diagnostics.
+pub(super) fn failure_kind(error: &str) -> &'static str {
+    match error {
+        "subscription DNS failed"
+        | "cannot initialize subscription client"
+        | "subscription request failed"
+        | "subscription body read failed" => "download",
+        e if e.starts_with("subscription HTTP status ") => "download",
+        "empty subscription" => "empty",
+        "invalid subscription node"
+        | "duplicate subscription node name"
+        | "invalid bound subscription node" => "invalid_node",
+        "subscription exceeds byte limit" | "subscription exceeds node limit" => "limit",
+        "invalid rule provider" => "provider",
+        _ => "parse",
+    }
+}
+pub(super) fn validate_count(count: usize) -> Result<(), String> {
+    match count {
+        0 => Err("empty subscription".into()),
+        1..=MAX_NODES => Ok(()),
+        _ => Err("subscription exceeds node limit".into()),
+    }
+}
+
 fn parse_nodes(body: &[u8]) -> Result<Vec<Node>, String> {
     let body = body
         .strip_prefix(&[0xef, 0xbb, 0xbf])
         .unwrap_or(body)
         .trim_ascii();
     let nodes: Vec<Node> = if body.starts_with(b"[") {
-        serde_json::from_slice(body).map_err(|_| "invalid subscription JSON")?
+        serde_json::from_slice(body).map_err(|e| {
+            if e.is_data() {
+                "invalid subscription node"
+            } else {
+                "invalid subscription JSON"
+            }
+        })?
     } else {
         super::feeds::parse(body)?
     };
-    if !(1..=MAX_NODES).contains(&nodes.len()) {
-        return Err("invalid subscription node count".into());
-    }
+    validate_count(nodes.len())?;
     let mut names = HashSet::new();
     for node in &nodes {
         node.validate().map_err(|_| "invalid subscription node")?;
@@ -267,6 +296,28 @@ mod tests {
         assert!(sub.validate().is_err());
     }
 
+    #[test]
+    fn status_reports_only_safe_failure_categories() {
+        for (input, expected) in [
+            ("", "empty"),
+            ("[]", "empty"),
+            ("proxies: []", "empty"),
+            ("[", "parse"),
+            (r#"[{"secret":1}]"#, "invalid_node"),
+        ] {
+            let error = parse_nodes(input.as_bytes()).unwrap_err();
+            assert_eq!(failure_kind(&error), expected);
+        }
+        let excessive = format!("[{}]", vec![NODE; MAX_NODES + 1].join(","));
+        assert_eq!(
+            failure_kind(&parse_nodes(excessive.as_bytes()).unwrap_err()),
+            "limit"
+        );
+        assert_eq!(failure_kind("invalid rule provider"), "provider");
+        assert_eq!(failure_kind("subscription HTTP status 403"), "download");
+        assert_eq!(failure_kind("subscription DNS failed"), "download");
+        assert_eq!(failure_kind("url?secret=hidden"), "parse");
+    }
     #[test]
     fn rejects_entire_invalid_feed() {
         for text in [

@@ -28,7 +28,11 @@ HTTP CONNECT 仅用于 TCP。SOCKS5 支持 TCP 和 UDP，UDP 需要上游支持 
 
 ## 订阅和诊断
 
-订阅返回 JSON 数组，每次刷新整体替换同名组。推荐使用 HTTPS。示例响应如下。
+每次刷新整体替换同名组。推荐使用 HTTPS。Loimi 根据响应内容识别原生 JSON 数组、Clash 系列 YAML 的 `proxies`、SIP002 节点列表和 Quantumult X 节点行，支持外层 Base64 以及 Shadowrocket 的首行 `STATUS=`。只导入节点，保留本地规则和组策略。
+
+外部格式目前支持 Shadowsocks AES-128-GCM，可带 HTTP obfs。手动设置时使用 `protocol "shadowsocks"`、`password` 和可选的 `obfs-host`。HTTP obfs 仅作用于 TCP。订阅更新成功表示节点信息通过校验，实际连通性需另行验证。
+
+原生 JSON 示例
 
 ```json
 [{"name":"remote-a","protocol":"socks5","host":"192.0.2.4","port":1080}]

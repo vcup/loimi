@@ -20,6 +20,7 @@
 | `node/port` | U16 | 1 |
 | `node/username` | 敏感字符串 | 0..1 |
 | `node/password` | 敏感字符串 | 0..1 |
+| `node/obfs-host` | 字符串 | 0..1 |
 | `proxy/subscription` | 名称 + 子节点块 | 0..n |
 | `subscription/url` | 敏感字符串 | 1 |
 | `subscription/interval-secs` | U64 | 1 |

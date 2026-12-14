@@ -5,12 +5,12 @@ After=network.target
 [Service]
 Type=exec
 DynamicUser=yes
-LoadCredential=loimi.toml:/etc/loimi/loimi.toml
+LoadCredential=loimi.kdl:/etc/loimi/loimi.kdl
 StateDirectory=loimi
 StateDirectoryMode=0700
 UMask=0077
-ExecStartPre=/usr/local/bin/loimi --config %d/loimi.toml check-config
-ExecStart=/usr/local/bin/loimi --config %d/loimi.toml serve
+ExecStartPre=/usr/local/bin/loimi --config %d/loimi.kdl check-config
+ExecStart=/usr/local/bin/loimi --config %d/loimi.kdl serve
 Restart=on-failure
 RestartSec=5s
 

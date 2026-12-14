@@ -10,7 +10,7 @@ esac
 }
 root=${DESTDIR%/}
 dir=$root/etc/loimi
-config=$dir/loimi.toml
+config=$dir/loimi.kdl
 unit_source=$(dirname "$0")/loimi.service
 gateway_source=$(dirname "$0")/loimi-gateway.service
 for source in "$unit_source" "$gateway_source"; do
@@ -59,13 +59,13 @@ else
     # Publish only a complete file, without replacing concurrent edits.
     config_tmp=$(mktemp "$dir/.config.XXXXXXXX")
     {
-        printf 'version = 1\n[management]\nlisten = "127.0.0.1:8787"\ntoken = "'
+        printf 'schema 1\n\nmanagement {\n    listen "127.0.0.1:8787"\n    token "'
         bytes=$(od -An -N32 -tx1 -v /dev/urandom)
         token=$(printf %s "$bytes" | tr -d '[:space:]')
         [ "${#token}" -eq 64 ] || exit 1
-        printf '%s"\n' "$token"
-        printf '[dns]\nupstreams = ["1.1.1.1:53"]\n'
-        printf '[network]\nstate_path = "/var/lib/loimi/network-state.toml"\n'
+        printf '%s"\n}\n' "$token"
+        printf '\ndns {\n    upstream "1.1.1.1:53"\n}\n'
+        printf '\nnetwork {\n    state-path "/var/lib/loimi/network-state.toml"\n}\n'
     } > "$config_tmp"
 fi
 bin_dir=$root/usr/local/bin

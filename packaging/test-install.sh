@@ -8,7 +8,7 @@ stage=$(mktemp -d -- "$temp_root/loimi-install-test.XXXXXXXX")
 case "$stage" in "$temp_root"/loimi-install-test.*) ;; *) exit 1 ;; esac
 trap 'rm -rf -- "$stage"' EXIT
 export DESTDIR=$stage
-config=$stage/etc/loimi/loimi.toml
+config=$stage/etc/loimi/loimi.kdl
 bin=$stage/usr/local/bin/loimi
 unit=$stage/usr/local/lib/systemd/system/loimi.service
 gateway=${unit%/*}/loimi-gateway.service
@@ -21,7 +21,7 @@ cmp "$1" "$bin"
 test "$(find "$stage" -type f | wc -l)" -eq 4
 test ! -d "$stage/etc/systemd"
 test "$(stat -c %a "$config")" = 600
-printf "\n# administrator edit\n" >> "$config"
+printf "\n// administrator edit\n" >> "$config"
 before=$(sha256sum "$config" "$bin" "$unit" "$gateway")
 sh "$here/install.sh" "$1"
 test "$before" = "$(sha256sum "$config" "$bin" "$unit" "$gateway")"
@@ -42,7 +42,7 @@ test "$inodes" = "$(stat -c %i "$bin" "$unit" "$gateway")"
 test "$before" = "$(sha256sum "$config" "$bin" "$unit" "$gateway")"
 
 cp "$config" "$stage/config.backup"
-printf "version = []\n" > "$config"
+printf "schema []\n" > "$config"
 invalid=$(sha256sum "$config" "$bin" "$unit" "$gateway")
 if sh "$here/install.sh" "$1" >"$stage/preflight.log" 2>&1; then
     echo "Candidate accepted malformed existing configuration" >&2

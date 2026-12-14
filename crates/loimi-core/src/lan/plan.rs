@@ -197,6 +197,7 @@ pub struct LanPlan {
     dns_upstreams: Vec<SocketAddr>,
     dns_timeout_ms: u64,
     masquerade: bool,
+    pub(super) tcx_order: crate::config::TcxOrder,
     pub(super) nat_wans: Vec<(String, Option<Ipv4Addr>)>,
     /// The policy word **as configured** (`auto`, `rp_filter` or `off`). Kept apart
     /// from the resolved value because a reader must be able to tell "asked for
@@ -224,6 +225,7 @@ pub struct LanPlanView {
     pub dns_listen: String,
     pub dns_upstreams: Vec<String>,
     pub masquerade: bool,
+    pub tcx_order: crate::config::TcxOrder,
     pub lease_path: String,
     /// Where this network namespace keeps the forwarding ownership record. Not a
     /// per-slice path: see [`crate::lan::forwarding`] for why the record is global
@@ -341,6 +343,7 @@ impl LanPlan {
             dns_listen,
             dns_upstreams,
             dns_timeout_ms: lan.dns_timeout_ms.unwrap_or(DEFAULT_DNS_TIMEOUT_MS),
+            tcx_order: lan.tcx_order,
             masquerade: lan.masquerade.unwrap_or(!nat_wans.is_empty()),
             nat_wans,
             configured_source_validation: SourceValidationPolicy::parse(
@@ -500,6 +503,7 @@ impl LanPlan {
             offer_seconds: self.offer_seconds,
             dns_listen: self.dns_listen.to_string(),
             dns_upstreams: self.dns_upstreams.iter().map(ToString::to_string).collect(),
+            tcx_order: self.tcx_order,
             masquerade: self.masquerade,
             lease_path: self.lease_path.display().to_string(),
             forwarding_state_path: self.forwarding_state_path.display().to_string(),

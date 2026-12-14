@@ -172,8 +172,16 @@ pub trait NatController: Send + Sync {
 pub const NAT_UNAVAILABLE: &str = "nat_unavailable";
 
 pub fn nat_controller(plan: &LanPlan) -> Result<Arc<dyn NatController>, Error> {
+    let order = plan.tcx_order;
+    nat_controller_with_order(plan, move || Ok(order))
+}
+
+pub fn nat_controller_with_order(
+    plan: &LanPlan,
+    order: impl Fn() -> Result<crate::config::TcxOrder, Error> + Send + Sync + 'static,
+) -> Result<Arc<dyn NatController>, Error> {
     if plan.masquerade() {
-        Ok(Arc::new(ebpf::Backend::new(plan)?))
+        Ok(Arc::new(ebpf::Backend::new(plan, Box::new(order))?))
     } else {
         Ok(Arc::new(Forwarding::new(plan)))
     }

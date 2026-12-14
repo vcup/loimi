@@ -632,6 +632,7 @@ type Prefixes = Arc<Mutex<std::collections::BTreeSet<Ipv6Addr>>>;
 pub(crate) struct MultiWan {
     prefixes: Prefixes,
     lan: String,
+    tcx_order: crate::config::TcxOrder,
     links: Vec<Option<(String, u16)>>,
     weighted: WeightedDefault,
     ppp: Vec<bool>,
@@ -646,6 +647,7 @@ impl std::fmt::Debug for MultiWan {
 impl MultiWan {
     pub(crate) fn new(config: &crate::Config) -> Self {
         Self {
+            tcx_order: config.lan.tcx_order,
             lan: config.lan.interface.clone().unwrap_or_default(),
             ppp: config
                 .uplinks
@@ -699,7 +701,8 @@ impl MultiWan {
             if self.services.contains_key(&i) {
                 continue;
             }
-            let service = Ipv6Service::start_on(dev, &self.lan, Some(self.prefixes.clone()))?;
+            let service =
+                Ipv6Service::start_on(dev, &self.lan, Some(self.prefixes.clone()), self.tcx_order)?;
             if self.services.is_empty() {
                 self.downstream.set(&self.lan, "accept_ra", "0")?;
                 forwarding(&mut self.downstream, &self.lan)?;
@@ -768,10 +771,15 @@ impl Ipv6Service {
             .map(|(pd, t)| pd.aged(t.elapsed().as_secs() as u32))
             .filter(|pd| pd.valid_secs > 0)
     }
-    pub fn start(wan: &str, lan: &str) -> io::Result<Self> {
-        Self::start_on(wan, lan, None)
+    pub fn start(wan: &str, lan: &str, order: crate::config::TcxOrder) -> io::Result<Self> {
+        Self::start_on(wan, lan, None, order)
     }
-    fn start_on(wan: &str, lan: &str, prefixes: Option<Prefixes>) -> io::Result<Self> {
+    fn start_on(
+        wan: &str,
+        lan: &str,
+        prefixes: Option<Prefixes>,
+        order: crate::config::TcxOrder,
+    ) -> io::Result<Self> {
         let multi = prefixes.is_some();
         if wan == lan {
             return Err(io::Error::other("distinct WAN and LAN required"));
@@ -826,7 +834,7 @@ impl Ipv6Service {
         if !device.owned()? {
             return Err(io::Error::other("WAN interface replaced"));
         }
-        crate::ownct::quarantine_v6(wan)?;
+        crate::ownct::quarantine_v6(wan, order)?;
         let policy = Policy(device.clone());
         let mut settings = Settings::default();
         settings.set(wan, "accept_ra", "2")?;
@@ -868,7 +876,7 @@ impl Ipv6Service {
                         return;
                     }
                     if owned
-                        && let Err(e) = crate::ownct::quarantine_v6(&wan)
+                        && let Err(e) = crate::ownct::quarantine_v6(&wan, order)
                         && !matches!(e.raw_os_error(), Some(libc::ENODEV | libc::ENXIO))
                     {
                         state.cleanup_failed.store(true, Ordering::Release);
@@ -1031,7 +1039,7 @@ impl Ipv6Service {
                             } else {
                                 Ok(())
                             })
-                            .and_then(|()| crate::ownct::install_v6(&wan, v.prefix))
+                            .and_then(|()| crate::ownct::install_v6(&wan, v.prefix, order))
                         {
                             tracing::error!(%e,"IPv6 policy install failed");
                             if let Some(prefixes) = &prefixes {

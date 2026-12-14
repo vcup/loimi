@@ -40,6 +40,7 @@ webui-test:
 # canonicalizes the wasm-only modules too, and a drift in any member fails here.
 webui-fmt:
 	$(WEBUI_RUSTFLAGS) $(WEBUI_CARGO) fmt --all -- --check
+	$(WEBUI_CARGO) fmt --manifest-path bpf/ownct/Cargo.toml -- --check
 
 # Two targets, because they compile different code: the workspace host build never
 # reaches `ui`/`write_ui` (they are wasm-only), and the wasm build never reaches the

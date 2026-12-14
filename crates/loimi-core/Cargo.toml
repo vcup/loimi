@@ -10,6 +10,7 @@ name = "network_contract"
 path = "../../tests/network_contract/service.rs"
 
 [dependencies]
+aya = "=0.16.0"
 futures = "0.3"
 hickory-net = { version = "=0.26.4", features = ["dnssec-ring"] }
 libc.workspace = true

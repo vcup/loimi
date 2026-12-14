@@ -28,7 +28,7 @@ product-vm-help:
 	  '               PRODUCT_VM_GATEWAY_INITRAMFS, PRODUCT_VM_CLIENT_INITRAMFS,' \
 	  '               PRODUCT_VM_UPSTREAM_INITRAMFS, PRODUCT_VM_STATE_DIR,' \
 	  '               PRODUCT_VM_SERIAL_DIR, PRODUCT_VM_TIMEOUT, VERIFY_RUN_ID' \
-	  '  NAT profile: ebpf (ownct)'
+	  '  NAT: built-in ownct on TCX (Linux 6.6+)'
 
 product-build: loimi-single
 	@mkdir -p "$(dir $(PRODUCT_VM_GATEWAY_BINARY))"

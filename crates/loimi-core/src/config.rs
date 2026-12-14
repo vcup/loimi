@@ -50,6 +50,26 @@ pub enum WanMode {
     Pppoe,
 }
 
+/// Insertion position relative to existing TCX links on both WAN hooks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TcxOrder {
+    First,
+    #[default]
+    Last,
+}
+
+#[test]
+fn tcx_order_config() {
+    let parse = toml::from_str::<LanConfig>;
+    assert_eq!(parse("").unwrap().tcx_order, TcxOrder::Last);
+    assert_eq!(
+        parse("tcx_order = 'first'").unwrap().tcx_order,
+        TcxOrder::First
+    );
+    assert!(parse("tcx_order = 'middle'").is_err());
+}
+
 /// LAN slice contract. Disabled by default; an enabled section must fully
 /// describe the interface, gateway address, pool and durable lease file so a
 /// half-configured gateway can never start serving DHCP.
@@ -95,6 +115,8 @@ pub struct LanConfig {
     /// Defaults to true when a WAN is configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub masquerade: Option<bool>,
+    #[serde(default)]
+    pub tcx_order: TcxOrder,
     /// Source-address validation for **forwarded** traffic: `"rp_filter"` (strict
     /// reverse-path filtering on the ingress named by `wan_interface`) or `"off"`.
     ///

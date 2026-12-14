@@ -5,7 +5,10 @@ use super::{
 use crate::ownct;
 use std::{io, net::Ipv4Addr, os::fd::AsRawFd};
 
+type Order = Box<dyn Fn() -> Result<crate::config::TcxOrder, Error> + Send + Sync>;
+
 pub(super) struct Backend {
+    order: Order,
     base: Forwarding,
     wans: Vec<(String, Option<Ipv4Addr>)>,
 }
@@ -37,7 +40,7 @@ fn primary_ipv4(wan: &str) -> io::Result<Ipv4Addr> {
 }
 
 impl Backend {
-    pub(super) fn new(plan: &LanPlan) -> Result<Self, Error> {
+    pub(super) fn new(plan: &LanPlan, order: Order) -> Result<Self, Error> {
         let mut wans = plan.nat_wans.clone();
         if wans.is_empty() {
             let [wan] = plan.wan_interfaces() else {
@@ -51,6 +54,7 @@ impl Backend {
             return Err(failure("requires a distinct WAN and masquerade=true"));
         }
         Ok(Self {
+            order,
             base: Forwarding::new(&plan.forwarding_only()),
             wans,
         })
@@ -128,9 +132,10 @@ impl NatController for Backend {
             targets.push((wan, public));
         }
         let plan = &self.base.plan;
+        let order = (self.order)()?;
         let result = (|| {
             for (wan, public) in targets {
-                ownct::install(wan, plan.pool().network(), plan.prefixlen(), public)
+                ownct::install(wan, plan.pool().network(), plan.prefixlen(), public, order)
                     .map_err(failure)?;
             }
             for (wan, _) in &self.wans {

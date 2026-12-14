@@ -13,6 +13,28 @@
 | `root/lan` | 子节点块 | 0..1 |
 | `root/wan` | 子节点块 | 0..1 |
 | `root/uplink` | 线路 ID + 子节点块 | 0..n |
+| `root/proxy` | 子节点块 | 0..1 |
+| `proxy/node` | 名称 + 子节点块 | 0..n |
+| `node/protocol` | 字符串 | 1 |
+| `node/host` | 字符串 | 1 |
+| `node/port` | U16 | 1 |
+| `node/username` | 敏感字符串 | 0..1 |
+| `node/password` | 敏感字符串 | 0..1 |
+| `proxy/subscription` | 名称 + 子节点块 | 0..n |
+| `subscription/url` | 敏感字符串 | 1 |
+| `subscription/interval-secs` | U64 | 1 |
+| `proxy/group` | 名称 + 子节点块 | 0..n |
+| `group/strategy` | 字符串 | 1 |
+| `group/member` | 字符串 | 1..n |
+| `proxy/rule` | 子节点块 | 0..n |
+| `rule/source` | 字符串 | 0..1 |
+| `rule/destination` | 字符串 | 0..1 |
+| `rule/network` | 字符串 | 0..1 |
+| `rule/port` | 字符串 | 0..1 |
+| `rule/domain` | 字符串 | 0..1 |
+| `rule/domain-suffix` | 字符串 | 0..1 |
+| `rule/action` | 字符串 | 1 |
+| `proxy/default` | 字符串 | 1 |
 | `management/listen` | IP:端口 | 1 |
 | `management/token` | 敏感字符串 | 1 |
 | `management/allow-remote` | `#true` / `#false` | 0..1 |

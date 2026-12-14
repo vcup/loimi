@@ -16,21 +16,22 @@
 
 当前工程版本以 [`VERSION`](./VERSION) 为准，变更由[变更日志](./CHANGELOG.md)管理。版本遵循 SemVer；`v0.x` 表示工程迭代版本，用于标识源码、生产切片、探针与验证证据的快照，不承诺稳定 API、配置格式或数据迁移兼容，也不表示完整产品验收。当前公开合同为配置 `schema 1`、API/观测响应 `schema_version=1`、健康检查携带包版本与 `source_revision`；CLI 失败输出具名 `stage` 的结构化错误。**`v1.0.0` 只有在路线图 R1–R6 与最终完成判据全部满足、完整设计功能真实兑现并取得发布证据后才能发布**；达到某个探针、生产切片或内部演示节点不得提前升级主版本。
 
-```bash
-make version-show                 # 读取 VERSION
-make version-check                # 校验 VERSION、生产 Cargo workspace/lock 与 CHANGELOG 一致
-make version-bump VERSION_BUMP=patch  # 默认同步 VERSION/CHANGELOG/Cargo workspace/lock，并自动复检
-```
+### 查看和发布
 
-发布前在干净提交上运行 `make review-candidate`，由三位独立审查者分别核验集成与证据、WebUI 与无障碍、运行时与 API 测试。报告绑定同一版本、提交和差异摘要，必须全部批准且无阻断项。不限定模型。`make verify-all`、产品验收与版本检查均通过后才能发布。
+`make version` 在本地显示工作树、当前标签、下一版本号和已提交的待发布变更。它不会连接远端，也不是升版的前置步骤。
 
-[git-cliff](https://git-cliff.org/) 按 Git 标签和提交生成[更新日志](CHANGELOG.md)。使用完整克隆并获取标签。`make changelog-install` 在工作区安装 2.14.2，也可使用系统的 `git-cliff` 或通过 `GIT_CLIFF` 指定绝对路径。
+| 场景 | 操作 |
+| --- | --- |
+| 本地升版 | 单独运行 `make major`、`make minor`、`make patch` 或 `make dev` |
+| 独立审查全部批准后 | `make release` 校验候选和日志，执行产品验收与 `verify-all`，原子推送分支和附注标签 |
 
-`make changelog-preview` 预览未发布的提交。`make changelog` 按[项目模板](cliff.toml)重建整份日志。`make changelog-check` 比较日志与当前历史，发布计划和发布都会执行该检查。升版自动生成日志，开发版标签独立分组。旧版原始说明见[存档](docs/product/changelog-archive.md)。
+例如在 `0.5.0` 执行 `make dev` 得到 `0.5.1-dev.1`。再次选择 `dev` 得到 `0.5.1-dev.2`，选择 `patch` 转为 `0.5.1`。签名仍需可用的密钥。
 
-先完成开发提交的 rebase 和重签，再在干净的 `master` 上从交互终端单独运行 `make major`、`make minor`、`make patch` 或 `make dev`。脚本同步版本、变更日志和 Cargo 元数据，调用 `git commit -S` 等待签名授权，成功后在该提交上创建本地附注标签。`make dev` 从 `0.4.1` 生成 `0.4.2-dev.1`，再次执行递增开发序号，`make patch` 将其转为 `0.4.2`。这些命令不推送。
+**升版只改本地。** 在完整克隆中获取标签，完成开发提交的整理和重签，在干净的 `master` 上运行升版命令。它同步版本、Cargo 元数据和[更新日志](CHANGELOG.md)，签名提交、创建附注标签并生成审查收据。按[独立复审流程](docs/verification-orchestration.md#1-独立复审)交给三位独立审查者。收据只记录候选身份。三份报告均须批准且无阻断项。保留该提交为 HEAD，直到发布完成。
 
-`make version-bump` 仅修改文件，供手动编辑和签名使用。若提交成功但标签创建失败，核对 HEAD 后手动补建附注标签，避免重复升版。保持该版本提交为 HEAD，运行 `make release-plan` 核对本地标签和远端状态，再生成候选并取得批准。`make release` 校验版本、执行 `product-single-test` 和 `verify-all`，随后原子推送分支和已有标签。重签后若标签偏移，发布会停止。
+**失败后先看 `make version`。** 签名失败且未产生提交时，修复签名环境后重试升版。若提交已成功但标签缺失，核对 HEAD 和版本号后补建对应附注标签。若仅收据生成失败，执行 `make review-candidate`。网络中断后直接重试 `make release`，远端分支和标签都与候选完全相同时会跳过推送。
+
+**工具与维护。** 首次使用可通过 `make changelog-install` 安装 [git-cliff](https://git-cliff.org/) 2.14.2，或使用系统安装及 `GIT_CLIFF` 绝对路径。日常无需手动生成日志。`make version-help` 列出维护命令。日志按[项目模板](cliff.toml)和实际标签分组，早期说明见[历史存档](docs/product/changelog-archive.md)。
 
 ## 构建和测试
 

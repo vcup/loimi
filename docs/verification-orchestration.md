@@ -6,7 +6,7 @@
 
 ## 1. 独立复审
 
-在干净、非浅克隆的仓库生成 `make review-candidate`。`config/review-manifest.json` 规定视角，不存放旧版本批准。无需特定模型。三个不同的独立审查者分别检查集成与证据、WebUI 与无障碍、运行时与 API 测试。提交历史中的作者、提交者与共同作者不能自批。
+在干净、非浅克隆的仓库执行 `make major`、`make minor`、`make patch` 或 `make dev` 后自动生成候选收据。若仅生成收据失败，在相同的干净 HEAD 上运行 `make review-candidate` 重试。`config/review-manifest.json` 规定视角，不存放旧版本批准。无需特定模型。三个不同的独立审查者分别检查集成与证据、WebUI 与无障碍、运行时与 API 测试。提交历史中的作者、提交者与共同作者不能自批。
 
 在 `artifacts/review/` 下分别收取 `integration-evidence.json`、`webui-accessibility.json`、`runtime-api-tests.json`。每份含 `schema_version: 1`，`perspective` 为文件名去掉扩展名，`reviewer` 为审查者小写邮箱，`candidate` 包含 VERSION 的 `version` 和候选凭据的 `commit`、`diff_sha256`。只有真实批准才能写 `status: approved` 和整数 `blockers: 0`。`evidence` 是非空数组，元素为相对 `evidence/` 子树的 `path`（含 `evidence/` 前缀）和文件 `sha256`；各视角证据集合不能完全相同。重新提交后重新取证。
 
@@ -35,7 +35,7 @@
 ```bash
 make verify                 # 通用基座必需检查：static/integration/build/vm
 make version-check          # VERSION、生产 Cargo workspace/lock 与 CHANGELOG 一致性
-make review-candidate       # 提交 approved manifest 后，为干净 HEAD 生成候选 receipt
+make review-candidate       # 仅在需要重新生成审查收据时使用
 make product-test           # loimi-core/loimi 生产后端测试
 make webui-verify           # Leptos 构建、wire-contract 测试与真实浏览器验收
 make product-vm-verify      # gateway/client/upstream 三 VM 场景与证据门禁

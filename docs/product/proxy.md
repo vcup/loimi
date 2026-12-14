@@ -26,9 +26,22 @@ TCP 可从 HTTP Host 或 TLS ClientHello SNI 获取域名。`domain` 匹配完�
 
 HTTP CONNECT 仅用于 TCP。SOCKS5 支持 TCP 和 UDP，UDP 需要上游支持 UDP ASSOCIATE。认证时在节点内同时指定 `username` 和 `password`。两种代理握手均不提供传输加密，应使用可信网络。`fallback` 按顺序选择成员，`round-robin` 轮换起点，失败节点按传输协议暂时降级。
 
+节点和订阅可用 `interface` 绑定 Linux 出口网卡。使用域名时同时指定 `resolver`，填写 DNS 服务器 IP 和端口。绑定失败会报错，节点组仍可尝试下一个成员。省略绑定时按系统路由选路。订阅内的节点继承本地订阅设置。
+
+```kdl
+subscription "remote" {
+    url "https://example.com/nodes"
+    interval-secs 600
+    interface "wan1"
+    resolver "192.0.2.53:53"
+}
+```
+
+节点组按目标 IPv4、IPv6 分别记录 TCP、UDP 53 和其他 UDP 的健康与轮询位置。TCP 发出数据后 20 秒没有首个响应会降低后续选路优先级，原连接继续等待，迟到响应可以恢复健康。已经发送的业务数据不会自动重放。UDP 53 会话在首包等待 20 秒后降级并关闭。普通 UDP 允许单向传输。
+
 ## 订阅和诊断
 
-每次刷新整体替换同名组。推荐使用 HTTPS。Loimi 根据响应内容识别原生 JSON 数组、Clash 系列 YAML 的 `proxies`、SIP002 节点列表和 Quantumult X 节点行，支持外层 Base64 以及 Shadowrocket 的首行 `STATUS=`。只导入节点，保留本地规则和组策略。
+每次刷新整体替换同名组。推荐使用 HTTPS。Loimi 根据响应内容识别原生 JSON 数组、SIP008 v1 的 `servers`、Clash 系列 YAML 的 `proxies`、SIP002 节点列表和 Quantumult X 节点行，支持外层 Base64 以及 Shadowrocket 的首行 `STATUS=`。只导入节点，保留本地规则和组策略。
 
 外部格式目前支持 Shadowsocks AES-128-GCM，可带 HTTP obfs。手动设置时使用 `protocol "shadowsocks"`、`password` 和可选的 `obfs-host`。HTTP obfs 仅作用于 TCP。订阅更新成功表示节点信息通过校验，实际连通性需另行验证。
 
@@ -38,6 +51,6 @@ HTTP CONNECT 仅用于 TCP。SOCKS5 支持 TCP 和 UDP，UDP 需要上游支持 
 [{"name":"remote-a","protocol":"socks5","host":"192.0.2.4","port":1080}]
 ```
 
-单次请求最多 15 秒、1 MiB、1024 个节点，不跟随重定向。空数组、重复名称和非法节点会使整次刷新失败。首次成功前组内无可用节点。后续失败时保留内存中的上次结果，重启后重新获取。
+绑定网卡时，下载前的域名解析另限 2 秒。单次 HTTP 请求最多 15 秒、1 MiB、1024 个节点，不跟随重定向。空数组、重复名称和非法节点会使整次刷新失败。首次成功前组内无可用节点。后续失败时保留内存中的上次结果，重启后重新获取。
 
 用 `loimi proxy-status --config loimi.kdl` 或带管理令牌的 `GET /api/v1/proxy/status` 查看运行状态、节点数、TCP 和 UDP 会话数。订阅状态 `pending` 表示等待首次结果，`ready` 表示已更新，`failed` 表示尚无有效数据，`stale` 表示沿用上次结果。

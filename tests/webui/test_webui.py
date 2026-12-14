@@ -216,7 +216,7 @@ class LanSurfaceTest(unittest.TestCase):
         self.assertIn("LAN_CLI_START", lan)
         view = (ROOT / "webui/src/lan_ui.rs").read_text()
         self.assertIn("cli_alternative(", view, "the band must call the derived alternative")
-        self.assertNotIn("loimi lan start --config loimi.toml", view,
+        self.assertNotIn("loimi lan start --config loimi.kdl", view,
                          "the band's command belongs in lan.rs, not hardcoded in the view")
 
     def test_the_band_names_the_verb_the_cli_actually_publishes(self):

@@ -3680,7 +3680,7 @@ def main():
               driver.find_element(By.ID, "lan-refresh").is_enabled()
               and set(enabled_control_ids("main")) <= {"lan-refresh"})
         check("below 1024 the band's local alternative is the verb a running slice allows",
-              lan_band_cli() == "loimi lan stop --config loimi.toml"
+              lan_band_cli() == "loimi lan stop --config loimi.kdl"
               and "loimi lan start" not in driver.find_element(By.ID, "lan-readonly-below-1024").text)
         check("below 1024 the withheld control's own reason says both causes",
               "<1024" in lan_control_text("lan-start", "reason")
@@ -3708,7 +3708,7 @@ def main():
         driver.get(base + "/lan")
         wait.until(EC.presence_of_element_located((By.ID, "lan-readonly-below-1024")))
         check("below 1024 a recovery slice's local alternative is stop, never start",
-              lan_band_cli() == "loimi lan stop --config loimi.toml"
+              lan_band_cli() == "loimi lan stop --config loimi.kdl"
               and "loimi lan start" not in driver.find_element(By.ID, "lan-readonly-below-1024").text)
 
         # A stopped slice is the case where start *is* the legal verb.
@@ -3717,7 +3717,7 @@ def main():
         driver.get(base + "/lan")
         wait.until(EC.presence_of_element_located((By.ID, "lan-readonly-below-1024")))
         check("below 1024 a stopped slice's local alternative is start",
-              lan_band_cli() == "loimi lan start --config loimi.toml")
+              lan_band_cli() == "loimi lan start --config loimi.kdl")
 
         # No lifecycle at all: neither verb would be accepted by the gateway, so the
         # band names only the read-only observation.
@@ -3725,7 +3725,7 @@ def main():
         driver.get(base + "/lan")
         wait.until(EC.presence_of_element_located((By.ID, "lan-readonly-below-1024")))
         check("below 1024 an unconfigured slice is offered only status",
-              lan_band_cli() == "loimi lan status --config loimi.toml"
+              lan_band_cli() == "loimi lan status --config loimi.kdl"
               and "loimi lan start" not in driver.find_element(By.ID, "lan-readonly-below-1024").text
               and "loimi lan stop" not in driver.find_element(By.ID, "lan-readonly-below-1024").text)
         Api.lan_enabled = True
@@ -3823,7 +3823,7 @@ def main():
                 # The fixture's slice is running at every width, so the band's verb is
                 # stop here: a width sweep must not resurrect the hardcoded `start`.
                 check(f"LAN band names the running slice's own verb at {width}px",
-                      lan_band_cli() == "loimi lan stop --config loimi.toml"
+                      lan_band_cli() == "loimi lan stop --config loimi.kdl"
                       and "loimi lan start" not in driver.find_element(By.ID, "lan-readonly-below-1024").text)
             else:
                 check(f"LAN lifecycle offers the allowed verb at {width}px",

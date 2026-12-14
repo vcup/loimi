@@ -204,42 +204,38 @@ def main():
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        config = Path(tmp) / "gateway.toml"
+        config = Path(tmp) / "gateway.kdl"
         config.touch(mode=0o600)
-        common = f'''version=1
-[management]
-listen="127.0.0.1:{port}"
-token="{TOKEN}"
-[dns]
-upstreams=["192.0.2.1:53"]
-[network]
-state_path="{tmp}/ledger"
-[lan]
-enabled=true
-interface="lan0"
-address="10.14.0.1/24"
-pool_start="10.14.0.100"
-pool_end="10.14.0.110"
-lease_path="{tmp}/leases.toml"
-forwarding_state_path="{tmp}/forwarding.toml"
-dns_listen="10.14.0.1:5353"
+        common = f'''schema 1
+management {{
+    listen "127.0.0.1:{port}"
+    token "{TOKEN}"
+}}
+dns {{ upstream "192.0.2.1:53"; }}
+network {{ state-path "{tmp}/ledger"; }}
+lan {{
+    enabled #true
+    interface "lan0"
+    address "10.14.0.1/24"
+    pool-start "10.14.0.100"
+    pool-end "10.14.0.110"
+    lease-path "{tmp}/leases.toml"
+    forwarding-state-path "{tmp}/forwarding.toml"
+    dns-listen "10.14.0.1:5353"
+    masquerade #false
+}}
 '''
         config.write_text(common + '''
-[[uplinks]]
-id="primary"
-priority=10
-probe={tcp="192.0.2.1:8080", failures=2}
-dns_upstreams=["192.0.2.5:53"]
-[uplinks.wan]
-interface="wan0"
-mode="dhcp"
-[[uplinks]]
-id="backup"
-priority=20
-[uplinks.wan]
-interface="wan1"
-mode="pppoe"
-peer="private-peer"
+uplink "primary" {
+    priority 10
+    probe { tcp "192.0.2.1:8080"; failures 2; }
+    dns-upstream "192.0.2.5:53"
+    wan { interface "wan0"; mode "dhcp"; }
+}
+uplink "backup" {
+    priority 20
+    wan { interface "wan1"; mode "pppoe"; peer "private-peer"; }
+}
 ''')
         binary = Path(os.environ.get("LOIMI_TEST_BINARY", ROOT / "target/release/loimi"))
         command = [binary, "serve", "--config", config]
@@ -263,12 +259,12 @@ peer="private-peer"
                 service.terminate()
                 assert service.wait(timeout=10) == 0
                 config.write_text(common + '''
-masquerade=false
-[wan]
-interface="wan0"
-mode="static"
-address="192.0.2.2/24"
-gateway="192.0.2.1"
+wan {
+    interface "wan0"
+    mode "static"
+    address "192.0.2.2/24"
+    gateway "192.0.2.1"
+}
 ''')
                 service = subprocess.Popen([*command, "--start-lan"])
                 WebDriverWait(None, 5).until(ready)

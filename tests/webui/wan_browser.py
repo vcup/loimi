@@ -273,26 +273,26 @@ def main():
     global uplink_peer
     uplink_peer = connect_gateway()
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Front) as httpd:
-        config = Path(tmp) / "gateway.toml"
+        config = Path(tmp) / "gateway.kdl"
         settings = Path(tmp) / "network.toml.wan-settings.json"
-        config.write_text(f'''version = 1
-[management]
-listen = "127.0.0.1:8787"
-token = "{TOKEN}"
-[dns]
-upstreams = ["192.0.2.1:53"]
-[network]
-state_path = "{tmp}/network.toml"
-[lan]
-enabled = true
-interface = "lan0"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{tmp}/leases.toml"
-forwarding_state_path = "{tmp}/forwarding.toml"
-dns_listen = "10.14.0.1:5353"
-masquerade = false
+        config.write_text(f'''schema 1
+management {{
+    listen "127.0.0.1:8787"
+    token "{TOKEN}"
+}}
+dns {{ upstream "192.0.2.1:53"; }}
+network {{ state-path "{tmp}/network.toml"; }}
+lan {{
+    enabled #true
+    interface "lan0"
+    address "10.14.0.1/24"
+    pool-start "10.14.0.100"
+    pool-end "10.14.0.110"
+    lease-path "{tmp}/leases.toml"
+    forwarding-state-path "{tmp}/forwarding.toml"
+    dns-listen "10.14.0.1:5353"
+    masquerade #false
+}}
 ''')
         service = None
         live = False

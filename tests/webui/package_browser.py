@@ -67,16 +67,15 @@ def main():
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
                 site.backend = sock.getsockname()[1]
-            Path(tmp, "gateway.toml").write_text(f'''version = 1
-[management]
-listen = "127.0.0.1:{site.backend}"
-token = "{token}"
-[dns]
-upstreams = ["192.0.2.1:53"]
-[network]
-state_path = "{tmp}/network.toml"
+            Path(tmp, "gateway.kdl").write_text(f'''schema 1
+management {{
+    listen "127.0.0.1:{site.backend}"
+    token "{token}"
+}}
+dns {{ upstream "192.0.2.1:53"; }}
+network {{ state-path "{tmp}/network.toml"; }}
 ''')
-            command = [ROOT / "target/release/loimi", "serve", "--config", "gateway.toml"]
+            command = [ROOT / "target/release/loimi", "serve", "--config", "gateway.kdl"]
             with subprocess.Popen(command, cwd=tmp, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL) as service:
                 threading.Thread(target=site.serve_forever, daemon=True).start()

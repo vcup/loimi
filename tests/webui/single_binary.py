@@ -77,16 +77,15 @@ def main():
     with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
         shutil.copy(args.binary, Path(tmp) / "loimi")
         token = secrets.token_hex(24)
-        (Path(tmp) / "gateway.toml").write_text(f'''version = 1
-[management]
-listen = "127.0.0.1:8787"
-token = "{token}"
-[dns]
-upstreams = ["192.0.2.1:53"]
-[network]
-state_path = "{tmp}/network.toml"
+        (Path(tmp) / "gateway.kdl").write_text(f'''schema 1
+management {{
+    listen "127.0.0.1:8787"
+    token "{token}"
+}}
+dns {{ upstream "192.0.2.1:53"; }}
+network {{ state-path "{tmp}/network.toml"; }}
 ''')
-        with subprocess.Popen(["./loimi", "serve", "--config", "gateway.toml"], cwd=tmp,
+        with subprocess.Popen(["./loimi", "serve", "--config", "gateway.kdl"], cwd=tmp,
                               env={"HOME": tmp, "PATH": os.defpath}) as service:
             def ready(_):
                 if service.poll() is not None:

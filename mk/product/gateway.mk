@@ -14,6 +14,7 @@ loimi-single: webui-build
 .PHONY: product-single-test product-vm-proxy-test
 product-vm-proxy-test: loimi-single
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/proxy_smoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
+	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_dns_failure.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 
 product-single-test: product-vm-proxy-test packaging-test webui-package product-vm-wan-test product-vm-deployment-test product-vm-ownct-load product-wan-isolation
 	$(PYTHON) -B tests/single_boot.py target/release/loimi

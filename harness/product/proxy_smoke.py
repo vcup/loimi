@@ -5,7 +5,7 @@ import wan_smoke as wan
 CONFIG = wan.CONFIG + """proxy {
     node "up" { protocol "http"; host "192.0.2.1"; port 3128; }
     node "su" { protocol "socks5"; host "192.0.2.1"; port 1080; }
-    subscription "feed" { url "http://192.0.2.1:8088/secret-key"; interval-secs 1; }
+    subscription "feed" { url "http://192.0.2.1:8088/secret-key"; interface "wan1"; interval-secs 1; }
     rule { port "9091"; action "direct"; }
     rule { port "9092"; action "reject"; }
     rule { port "9093"; action "group:feed"; }
@@ -17,6 +17,15 @@ CONFIG = wan.CONFIG + """proxy {
 
 INIT = wan.INIT.split("ip netns exec router python3")[0] + """
 ip -6 addr add 2001:db8:1::1/64 dev lan0 nodad
+# The connected wan0 /24 wins unless the socket explicitly selects wan1.
+ip link add wan1 type veth peer name second netns router
+ip addr add 198.51.100.2/24 dev wan1
+ip link set wan1 up
+ip -n router addr add 198.51.100.1/24 dev second
+ip -n router link set second up
+ip route add 192.0.2.0/24 via 198.51.100.1 dev wan1 metric 500
+# Replies from the same address can arrive on either WAN.
+echo 2 > /proc/sys/net/ipv4/conf/wan1/rp_filter
 ip netns exec router python3 /peer.py &
 observer=$!
 check_clean() {
@@ -41,6 +50,17 @@ ip -n client -6 route add default via 2001:db8:1::1
 ip -n client -6 route get 2001:db8:2::1
 python3 /tcx.py lan0 ingress 1
 client() { ip netns exec client python3 /probe.py "$@"; }
+# Another hop past the LAN client generates real ICMP errors on LAN ingress.
+ip -n client link add small type veth peer name sink
+ip -n client link set sink up
+ip -n client link set small mtu 1280 up
+ip -n client addr add 198.18.0.1/24 dev small
+ip -n client -6 addr add 2001:db8:3::1/64 dev small nodad
+ip netns exec client sh -c 'echo 1 > /proc/sys/net/ipv4/ip_forward; echo 1 > /proc/sys/net/ipv6/conf/all/forwarding'
+ip route add 198.18.0.0/24 via 10.14.0.100
+ip -6 route add 2001:db8:3::/64 via 2001:db8:1::2
+python3 /probe.py pmtu
+client hop
 client direct
 client reject
 ip addr add 10.13.0.200/32 dev lo
@@ -95,6 +115,7 @@ subscription = socket.create_server((wan, 8088))
 def refresh():
     while True:
         with subscription.accept()[0] as conn:
+            assert conn.getpeername()[0] == "198.51.100.2"
             with conn.makefile("rb") as stream:
                 assert stream.readline().startswith(b"GET /secret-key ")
                 while (header := stream.readline()) != b"\r\n":
@@ -112,6 +133,8 @@ for _ in range(2):
         conn.sendall(b"origin")
 for _ in range(2):
     with feed.accept()[0] as conn:
+        assert conn.getpeername()[0] == "198.51.100.2"
+        print("BOUND_EXIT_OK", flush=True)
         with conn.makefile("rb") as stream:
             assert stream.readline() == b"CONNECT 10.13.0.200:9093 HTTP/1.1\r\n"
             while (header := stream.readline()) != b"\r\n":
@@ -120,6 +143,21 @@ for _ in range(2):
             assert stream.read(4) == b"feed"
             conn.sendall(b"subscribed")
     open("/tmp/invalid", "w").close()
+# Accept both tunnels before responding, then reply in reverse order.
+pending = []
+for _ in range(2):
+    conn = http.accept()[0]
+    stream = conn.makefile("rb")
+    authority = stream.readline().split()[1]
+    while (header := stream.readline()) != b"\r\n":
+        assert header
+    conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+    assert stream.readline() == authority + b"\n"
+    pending.append((conn, stream, authority))
+for conn, stream, authority in reversed(pending):
+    conn.sendall(authority + b"\n")
+    stream.close()
+    conn.close()
 controls = []
 for host, family, atyp in [("10.13.0.200", socket.AF_INET, 1), ("2001:db8:2::1", socket.AF_INET6, 4)]:
     with http.accept()[0] as conn:
@@ -180,6 +218,34 @@ if mode in ("ready", "stale"):
             print("STATUS", mode, flush=True)
             sys.exit(0)
     raise RuntimeError("subscription did not reach " + mode)
+if mode == "hop":
+    with socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6) as ping:
+        ping.settimeout(3)
+        ping.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_HOPOPTS, bytes([58, 0, 1, 4, 0, 0, 0, 0]))
+        ping.connect(("2001:db8:1::1", 0))
+        ping.send(bytes([128, 0, 0, 0, 0, 1, 0, 2]) + b"hbh")
+        reply = ping.recv(256)
+        assert reply[0] == 129 and reply[4:] == bytes([0, 1, 0, 2]) + b"hbh"
+    print("HBH_OK", flush=True)
+    sys.exit(0)
+if mode == "pmtu":
+    # IP_MTU / IPV6_MTU reflect the kernel response to fragmentation-needed / PTB.
+    for family, level, discover, mtu, target in [
+        (socket.AF_INET, socket.IPPROTO_IP, 10, 14, "198.18.0.2"),
+        (socket.AF_INET6, socket.IPPROTO_IPV6, 23, 24, "2001:db8:3::2"),
+    ]:
+        with socket.socket(family, socket.SOCK_DGRAM) as probe:
+            probe.setsockopt(level, discover, 2)  # IP_PMTUDISC_DO
+            probe.connect((target, 9999))
+            assert probe.getsockopt(level, mtu) == 1500
+            probe.send(bytes(1400))
+            for _ in range(100):
+                if probe.getsockopt(level, mtu) == 1280:
+                    break
+                time.sleep(.01)
+            assert probe.getsockopt(level, mtu) == 1280, target
+    print("PMTU_OK", flush=True)
+    sys.exit(0)
 if mode == "local-server":
     with socket.create_server((origin, 9092)) as server:
         server.settimeout(6)
@@ -203,6 +269,21 @@ if mode:
             assert conn.makefile("rb").read(len(expected)) == expected
     print("POLICY", mode, flush=True)
     sys.exit(0)
+
+pending = []
+for host in (origin, "10.13.0.201"):
+    conn = socket.socket()
+    conn.settimeout(5)
+    conn.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    conn.bind(("10.14.0.100", 40200))
+    conn.connect((host, 9090))
+    data = f"{host}:9090\n".encode()
+    conn.sendall(data)
+    pending.append((conn, data))
+for conn, data in pending:
+    with conn, conn.makefile("rb") as stream:
+        assert stream.readline() == data
+print("SHARED_PORT_OK", flush=True)
 
 for family, host in [(socket.AF_INET, "10.13.0.200"), (socket.AF_INET6, "2001:db8:2::1")]:
     for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
@@ -235,6 +316,7 @@ if __name__ == "__main__":
     lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
     required = {"CLEAN_PROXY", "NO_DIRECT_LEAK", "LOIMI_VM_RESULT=0"}
     required.update({"STATUS ready", "STATUS stale", "DYNAMIC_LOCAL_OK", "REFRESH_RESTART_OK"})
+    required.update({"PMTU_OK", "SHARED_PORT_OK", "BOUND_EXIT_OK", "HBH_OK"})
     missing = required.difference(lines)
     if missing or sum(line.startswith("PROXIED ") for line in lines) != 4:
         raise SystemExit("\n".join(lines[-50:]))

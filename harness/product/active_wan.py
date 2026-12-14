@@ -90,7 +90,7 @@ for phase in control active; do
     ip netns exec client python3 /probe.py "$phase"
     if test "$phase" = active && test -f /online_apply.py; then
         python3 /online_apply.py
-        ip netns exec client python3 /probe.py "$phase"
+        ip netns exec client python3 /probe.py active
     fi
     kill -0 "$pid"
     echo VERIFIED "$phase" "$pid"

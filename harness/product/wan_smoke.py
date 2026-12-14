@@ -65,8 +65,7 @@ check_clean() {
     test -z "$routes"
     for dev in lan0 wan0; do
         for direction in ingress egress; do
-            filters=$(tc filter show dev "$dev" "$direction")
-            test -z "$filters"
+            python3 /tcx.py "$dev" "$direction" 0
         done
     done
 }
@@ -84,8 +83,7 @@ loimi serve --config /wan.toml --start-lan &
 pid=$!
 ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
 for direction in ingress egress; do
-    filters=$(tc filter show dev wan0 "$direction")
-    case "$filters" in *bpf*) ;; *) exit 1 ;; esac
+    python3 /tcx.py wan0 "$direction" 1
 done
 if ip -n router route get 10.14.0.100; then exit 1; fi
 ip netns exec client python3 /probe.py
@@ -160,14 +158,11 @@ import ctypes as ct
 import struct
 from socket import inet_aton
 
-bpf = ct.CDLL("libbpf.so.1")
+import tcx
 maps = {}
-mid = ct.c_uint()
-while bpf.bpf_map_get_next_id(mid, ct.byref(mid)) == 0:
-    fd = bpf.bpf_map_get_fd_by_id(mid)
-    info = ct.create_string_buffer(256)
-    size = ct.c_uint(len(info))
-    assert bpf.bpf_obj_get_info_by_fd(fd, info, ct.byref(size)) == 0
+for mid in tcx.map_ids():
+    fd = tcx.map_fd(mid)
+    info = tcx.map_info(fd)
     name = info.raw[24:40].rstrip(b"\0")
     if name in (b"forward", b"reverse"):
         assert struct.unpack_from("=II", info.raw, 8) == (16, 2 if name == b"forward" else 24)
@@ -175,15 +170,15 @@ while bpf.bpf_map_get_next_id(mid, ct.byref(mid)) == 0:
 
 # ownct tuple stores addresses and ports in network order and protocol as u32.
 inside = ct.create_string_buffer(16)
-assert bpf.bpf_map_get_next_key(maps[b"forward"], None, inside) == 0
+assert tcx.first_key(maps[b"forward"], inside) == 0
 key = inside.raw
 assert key[:8] == inet_aton("10.14.0.100") + inet_aton(address)
 assert key[10:] == struct.pack("!H", 8080) + struct.pack("=I", 6)
 port = ct.create_string_buffer(2)
-assert bpf.bpf_map_lookup_elem(maps[b"forward"], inside, port) == 0
+assert tcx.lookup(maps[b"forward"], inside, port) == 0
 wire = inet_aton(peer) + key[4:8] + port.raw + key[10:]
 binding = ct.create_string_buffer(24)
-assert bpf.bpf_map_lookup_elem(maps[b"reverse"], wire, binding) == 0
+assert tcx.lookup(maps[b"reverse"], wire, binding) == 0
 assert binding.raw[:16] == key
 
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
@@ -230,9 +225,6 @@ print("UDP_ICMP_PEER", src[0])
 """
 
 def check_guest_runtime(root):
-    # tc normally brings in libbpf via copy_extras; ownct loads it dynamically.
-    if not (root / "usr/lib/libbpf.so.1").is_file():
-        raise RuntimeError("guest requires libbpf.so.1 for ownct")
     for path in root.rglob("*"):
         if path.suffix == ".wasm" or path.name in {"ownct.bpf.o", "webui", "index.html"}:
             raise RuntimeError(f"unexpected external gateway asset: {path}")
@@ -253,10 +245,10 @@ def main():
                         "--init-c", str(HARNESS / "poweroff.c")], check=True, timeout=90)
         root = work / "rootfs"
         shutil.copy2(args.binary, work / "loimi")
-        extras = [Path(shutil.which(name)) for name in ("ip", "insmod", "mount", "tc")]
+        extras = [Path(shutil.which(name)) for name in ("ip", "insmod", "mount")]
         copy_extras(root, [*extras, work / "loimi"], load_vm_builder())
         modules = subprocess.check_output(["modprobe", "--show-depends", "--ignore-install", "-a",
-                                           "veth", "sch_ingress", "cls_bpf"], text=True)
+                                           "veth"], text=True)
         with (root / "modules.list").open("w") as manifest:
             for line in modules.splitlines():
                 if line.startswith("insmod "):

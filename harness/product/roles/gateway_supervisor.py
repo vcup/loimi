@@ -115,8 +115,8 @@ def main() -> int:
                     probe = subprocess.run([sys.executable, "/roles/ownct_probe.py"])
                     conn.sendall(b"matched\n" if probe.returncode == 0 else b"missing\n")
                 elif command == "clean":
-                    filters = [subprocess.check_output(["tc", "filter", "show", "dev", "eth0", d])
-                               for d in ("ingress", "egress")]
+                    import tcx
+                    filters = [tcx.programs("eth0", d) for d in tcx.HOOK]
                     conn.sendall(b"dirty\n" if any(filters) else b"clean\n")
                 elif command == "restart":
                     proc, reply = handle_restart(proc)

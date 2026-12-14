@@ -43,8 +43,7 @@ echo NO_RETURN_ROUTE
 check_no_filters() {
     for dev in lan0 wan0 wan1; do
         for direction in ingress egress; do
-            filters=$(tc filter show dev "$dev" "$direction")
-            test -z "$filters"
+            python3 /tcx.py "$dev" "$direction" 0
         done
     done
 }
@@ -96,10 +95,10 @@ def main():
                         "--init-c", str(HARNESS / "poweroff.c")], check=True, timeout=90)
         root = work / "rootfs"
         shutil.copy2(args.binary, work / "loimi")
-        extras = [Path(shutil.which(name)) for name in ("ip", "insmod", "mount", "tc")]
+        extras = [Path(shutil.which(name)) for name in ("ip", "insmod", "mount")]
         copy_extras(root, [*extras, work / "loimi"], load_vm_builder())
         modules = subprocess.check_output(["modprobe", "--show-depends", "--ignore-install", "-a",
-                                           "veth", "sch_ingress", "cls_bpf", "pppoe"], text=True)
+                                           "veth", "pppoe"], text=True)
         with (root / "modules.list").open("w") as manifest:
             for line in modules.splitlines():
                 if line.startswith("insmod "):

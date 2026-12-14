@@ -47,10 +47,8 @@ fi
 echo "LOIMI_PRODUCT_GATEWAY_IFACE_UP=True"
 echo "LOIMI_PRODUCT_GATEWAY_LAN_IFACE_UP=True"
 
-while read -r module; do insmod "$module"; done < /modules.list
 for direction in ingress egress; do
-    filters=$(tc filter show dev eth0 "$direction")
-    test -z "$filters"
+    python3 /tcx.py eth0 "$direction" 0
 done
 if grep -Eq "^(nf_tables|nf_conntrack|ip_tables) " /proc/modules; then exit 1; fi
 

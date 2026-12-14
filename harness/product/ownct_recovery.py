@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise ownct crash recovery and foreign slot refusal inside KVM."""
+"""Exercise ownct crash recovery and foreign link coexistence inside KVM."""
 
 import subprocess
 from types import SimpleNamespace
@@ -18,16 +18,19 @@ import subprocess as sp
 import time
 
 
+import tcx
+
+
 def filters():
-    return tuple(json.loads(sp.check_output([
-        'tc', '-j', 'filter', 'show', 'dev', 'wan0', point,
-    ])) for point in ('ingress', 'egress'))
+    return tuple(tcx.programs("wan0", point) for point in tcx.HOOK)
 
 
 def pair():
-    return tuple(next((row['options']['prog']['id'] for row in rows
-                       if row.get('pref') == 42420 and 'prog' in row.get('options', {})), None)
-                 for rows in filters())
+    result = []
+    for ids in filters():
+        assert len(ids) <= 1, ids
+        result.append(ids[0] if ids else None)
+    return tuple(result)
 
 
 def start():
@@ -59,52 +62,65 @@ sp.run(['ip', 'netns', 'exec', 'client', 'python3', '/dhcp_client.py',
 traffic()
 first.kill()
 assert first.wait(timeout=5) == -signal.SIGKILL
-assert pair() == old, (old, pair())
+assert pair() == (None, None), (old, pair())
 second = start()
 fresh = wait_pair(second, old)
 traffic()
 print('RECOVERY_REPLACED', old, fresh, flush=True)
 
-# Replace one proven product slot with a newly loaded same-name foreign program.
-# Leave the other slot and the product's journal intact to test a stale claim.
 second.kill()
 assert second.wait(timeout=5) == -signal.SIGKILL
-assert pair() == fresh
+assert pair() == (None, None)
 
-class Hook(ct.Structure):
-    _fields_ = [('size', ct.c_size_t), ('index', ct.c_int),
-                ('point', ct.c_uint), ('parent', ct.c_uint)]
-
-class Options(ct.Structure):
-    _fields_ = [('size', ct.c_size_t), ('fd', ct.c_int), ('flags', ct.c_uint),
-                ('id', ct.c_uint), ('handle', ct.c_uint), ('priority', ct.c_uint)]
-
-bpf = ct.CDLL('libbpf.so.1', use_errno=True)
-bpf.bpf_prog_load.argtypes = [ct.c_int, ct.c_char_p, ct.c_char_p, ct.c_void_p,
-                             ct.c_size_t, ct.c_void_p]
-code = ct.create_string_buffer(struct.pack('=BBhiBBhi', 0xb7, 0, 0, 0, 0x95, 0, 0, 0))
-fd = bpf.bpf_prog_load(3, b'ownct_in', b'GPL', code, 2, None)
-assert fd >= 0, (fd, ct.get_errno())
+# Same-name foreign programs return TCX_NEXT so subsequent programs can run.
 import socket
-hook = Hook(ct.sizeof(Hook), socket.if_nametoindex('wan0'), 1, 0)
-opts = Options(ct.sizeof(Options), fd, 1, 0, 0x10ad, 42420)
-assert bpf.bpf_tc_attach(ct.byref(hook), ct.byref(opts)) == 0
-os.close(fd)
-foreign = pair()
-assert foreign == (opts.id, fresh[1]) and foreign[0] != fresh[0], foreign
-before = filters()
-refused = sp.run(['loimi', 'serve', '--config', '/wan.toml', '--start-lan'],
-                 stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=10)
-assert refused.returncode != 0 and 'foreign tc program' in refused.stdout, refused.stdout
-assert filters() == before, (before, filters())
-print('RECOVERY_REFUSED', foreign, flush=True)
+code = ct.create_string_buffer(struct.pack("=BBhiBBhi", 0xb7, 0, 0, -1, 0x95, 0, 0, 0))
+license_buf = ct.create_string_buffer(b"GPL")
+links = []
+for hook, name in zip(tcx.HOOK.values(), (b"ownct_in", b"ownct_out")):
+    attr = struct.pack("=IIQQ24x16s4xI", 3, 2, ct.addressof(code), ct.addressof(license_buf),
+                       name, hook)
+    fd = tcx.call(5, attr)  # BPF_PROG_LOAD
+    links.append(tcx.call(28, struct.pack("=IIII", fd, socket.if_nametoindex("wan0"), hook, 0)))
+    os.close(fd)
 
-# Remove just the foreign hook; the resulting half-pair must also recover.
-sp.run(['tc', 'filter', 'del', 'dev', 'wan0', 'ingress', 'protocol', 'all',
-        'pref', '42420', 'handle', '0x10ad', 'bpf'], check=True)
-assert pair() == (None, fresh[1])
+
+def chains():
+    return tuple(tcx.attachments("wan0", point) for point in tcx.HOOK)
+
+
+foreign = chains()
+assert all(len(row) == 1 and all(row[0]) for row in foreign), foreign
+for order in ("last", "first"):
+    if order == "first":
+        config = Path("/wan.toml")
+        config.write_text(config.read_text().replace("[lan]", '[lan]\ntcx_order = "first"'))
+    proc = start()
+    for _ in range(100):
+        assert proc.poll() is None, proc.returncode
+        current = chains()
+        if all(len(row) == 2 for row in current):
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError((order, current))
+    for row, original in zip(current, foreign):
+        assert row[0 if order == "last" else 1] == original[0], (order, row, original)
+    traffic()
+    if order == "last":
+        proc.kill()
+        assert proc.wait(timeout=5) == -signal.SIGKILL
+    else:
+        proc.terminate()
+        assert proc.wait(timeout=10) == 0
+    assert chains() == foreign, (foreign, chains())
+    print("RECOVERY_COEXIST", order, current, flush=True)
+
+for link in links:
+    os.close(link)
+assert pair() == (None, None)
 third = start()
-wait_pair(third, (None, fresh[1]))
+wait_pair(third, fresh)
 traffic()
 third.terminate()
 assert third.wait(timeout=10) == 0
@@ -121,7 +137,8 @@ def run(command, **kwargs):
     result = subprocess.run(command, **kwargs)
     if command[0] == 'qemu-system-x86_64':
         lines = result.stdout.splitlines()
-        for prefix in ('RECOVERY_REPLACED ', 'RECOVERY_REFUSED ', 'RECOVERY_CLEAN',
+        for prefix in ('RECOVERY_REPLACED ', 'RECOVERY_COEXIST last ',
+                       'RECOVERY_COEXIST first ', 'RECOVERY_CLEAN',
                        'LOIMI_VM_RESULT=0'):
             if not any(line.startswith(prefix) for line in lines):
                 raise SystemExit('\n'.join(lines[-80:]))

@@ -20,8 +20,8 @@ for suffix in (53, 54):
 ids = {}
 for dev in ("lan0", "wan0", "wan1"):
     for direction in ("ingress", "egress"):
-        filters = subprocess.check_output(["tc", "filter", "show", "dev", dev, direction], text=True)
-        programs = re.findall(r"\bid (\d+)", filters)
+        import tcx
+        programs = tcx.programs(dev, direction)
         if programs:
             ids[dev + direction] = sorted(map(int, programs))
 print("ONLINE programs", stage, ids, flush=True)

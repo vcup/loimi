@@ -91,7 +91,7 @@ def collect_sources(role):
     if role == "gateway":
         # Only the gateway initramfs embeds the loimi binary and its library
         # closure, so only that manifest binds the Rust crate sources.
-        sources += crate_sources() + [ROOT / "crates/loimi-core/build.rs", ROOT / "bpf/ownct/ownct.bpf.c"]
+        sources += crate_sources() + [ROOT / "crates/loimi-core/build.rs", ROOT / "bpf/ownct/Cargo.toml", ROOT / "bpf/ownct/Cargo.lock", ROOT / "bpf/ownct/src/main.rs"]
     missing = [path for path in sources if not path.is_file()]
     if missing:
         raise SystemExit("manifest source missing: " + ", ".join(str(p) for p in missing))
@@ -113,6 +113,7 @@ def pack(rootfs, output):
 
 def copy_extras(rootfs, binaries, builder):
     """Copy extra binaries and their dynamic-library closure into rootfs."""
+    shutil.copy2(HARNESS / "roles/tcx.py", rootfs / "tcx.py")
     present = [p for p in binaries if p.is_file()]
     links = builder.ldd_closure([os.path.realpath(p) for p in present])
     libdir = rootfs / "usr/lib"
@@ -263,15 +264,6 @@ def main(argv=None):
     gateway_bytes = None
     ownct_sha256 = None
     if args.role == "gateway":
-        copy_extras(rootfs, [Path(shutil.which("tc"))], builder)
-        modules = subprocess.check_output(["modprobe", "--show-depends", "--ignore-install",
-                                           "-a", "sch_ingress", "cls_bpf"], text=True)
-        with (rootfs / "modules.list").open("w") as manifest:
-            for line in modules.splitlines():
-                if line.startswith("insmod "):
-                    path = Path(line.split()[1])
-                    shutil.copy2(path, rootfs / path.name)
-                    print("/" + path.name, file=manifest)
         if not gateway_binary.is_file():
             raise SystemExit(f"missing {gateway_binary}; run make product-build first")
         copy_extras(rootfs, [gateway_binary], builder)

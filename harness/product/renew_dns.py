@@ -10,8 +10,8 @@ snapshot() {
 ids = {}
 for dev in ("wan0", "wan1"):
     for hook in ("ingress", "egress"):
-        out = subprocess.check_output(["tc", "filter", "show", "dev", dev, hook], text=True)
-        ids[dev, hook] = re.findall(r" id ([0-9]+)", out)
+        import tcx
+        ids[dev, hook] = tcx.programs(dev, hook)
     assert ids[dev, "ingress"] or ids[dev, "egress"], ids
 print("ONLINE BPF", ids, flush=True)
 if sys.argv[1] == "active":
@@ -76,7 +76,7 @@ mapping = None
             time.sleep(0.1)
 ''')
     fixture.INIT = insert(fixture.INIT, "for phase in control active; do", SNAPSHOT)
-    # Collect DNS and tc evidence even when a held mapping changes.
+    # Collect DNS and TCX evidence even when a held mapping changes.
     probe = '    ip netns exec client python3 /probe.py "$phase"'
     assert fixture.INIT.count(probe) == 1
     fixture.INIT = fixture.INIT.replace(probe, '''    failed=0

@@ -65,7 +65,7 @@ def scene_inputs(root):
 
 def build_worktree(root):
     """Materialize a miniature worktree with every required source present."""
-    files = ["crates/loimi-core/build.rs", "bpf/ownct/ownct.bpf.c",
+    files = ["crates/loimi-core/build.rs", "bpf/ownct/Cargo.toml", "bpf/ownct/Cargo.lock", "bpf/ownct/src/main.rs",
              "Cargo.toml", "Cargo.lock", "Makefile", "mk/common.mk",
              "mk/product/vm.mk", "harness/vm/build_initramfs.py",
              "harness/vm/init.c", "harness/product/build_initramfs.py",
@@ -157,7 +157,7 @@ class ManifestSourceTests(unittest.TestCase):
         for role in ("gateway", "client", "upstream"):
             image = self.root / f"{role}.img"
             image.write_bytes(role.encode())
-            values = (compiled_inputs(self.root) + ["crates/loimi-core/build.rs", "bpf/ownct/ownct.bpf.c"]
+            values = (compiled_inputs(self.root) + ["crates/loimi-core/build.rs", "bpf/ownct/Cargo.toml", "bpf/ownct/Cargo.lock", "bpf/ownct/src/main.rs"]
                       if role == "gateway" else [])
             values = sorted(set(values) | set(scene_inputs(self.root)))
             self.digests[role] = {relative: sha256((self.root / relative).read_bytes())
@@ -190,7 +190,7 @@ class ManifestSourceTests(unittest.TestCase):
 
     def test_gateway_requires_ownct_sources(self):
         sources = self.manifests["gateway"][1]["sources"]
-        for name in ("crates/loimi-core/build.rs", "bpf/ownct/ownct.bpf.c"):
+        for name in ("crates/loimi-core/build.rs", "bpf/ownct/Cargo.toml", "bpf/ownct/Cargo.lock", "bpf/ownct/src/main.rs"):
             digest = sources.pop(name)
             self.write("gateway")
             self.assertIn(name, self.failure_reason())

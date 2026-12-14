@@ -36,14 +36,14 @@ ip link set eth1 up
 [[ ! -e /sys/class/net/ppp0 && -z $(ip -4 route show default) ]]
 if [[ -e /managed ]]; then
     ip link set lo up
-    for module in veth sch_ingress cls_bpf; do insmod /$module.ko.zst; done
+    for module in veth; do insmod /$module.ko.zst; done
     ip netns add client
     ip link add lan0 type veth peer name eth1 netns client
     ip addr add 10.77.0.1/24 dev lan0
     ip link set lan0 up
     ip route add 255.255.255.255/32 dev lan0
     ip -n client link set eth1 address 02:00:00:00:14:64 up
-    [[ -z $(tc filter show dev lan0 ingress) ]]
+    python3 /tcx.py lan0 ingress 0
     if [[ -e /reject-first ]]; then
         ip -color=never -4 monitor route &
         monitor=$!
@@ -104,14 +104,11 @@ import ctypes as ct
 import struct
 from socket import inet_aton
 
-bpf = ct.CDLL("libbpf.so.1")
+import tcx
 maps = {}
-mid = ct.c_uint()
-while bpf.bpf_map_get_next_id(mid, ct.byref(mid)) == 0:
-    fd = bpf.bpf_map_get_fd_by_id(mid)
-    info = ct.create_string_buffer(256)
-    size = ct.c_uint(len(info))
-    assert bpf.bpf_obj_get_info_by_fd(fd, info, ct.byref(size)) == 0
+for mid in tcx.map_ids():
+    fd = tcx.map_fd(mid)
+    info = tcx.map_info(fd)
     name = info.raw[24:40].rstrip(b"\0")
     if name in (b"forward", b"reverse"):
         assert struct.unpack_from("=II", info.raw, 8) == (16, 2 if name == b"forward" else 24)
@@ -123,7 +120,7 @@ def unique_binding(name, key, size):
     hits = []
     for fd in maps[name]:
         value = ct.create_string_buffer(size)
-        if bpf.bpf_map_lookup_elem(fd, key, value) == 0:
+        if tcx.lookup(fd, key, value) == 0:
             hits.append(value)
     assert len(hits) == 1, (name, len(maps[name]), len(hits))
     return hits[0]
@@ -217,8 +214,7 @@ if [[ -e /managed ]]; then
     [[ ! -e /sys/class/net/ppp0 && -z $(ip -4 route show default) ]]
     [[ ! -e /ipv6 || -z $(ip -6 -o addr show dev lan0 scope global) ]]
     for direction in ingress egress; do
-        filters=$(tc filter show dev lan0 "$direction")
-        [[ -z $filters ]]
+        python3 /tcx.py lan0 "$direction" 0
     done
     python3 -c 'import glob; assert not glob.glob("/run/loimi-ppp-*")'
     echo MANAGED_STOP_OK
@@ -233,6 +229,7 @@ def prepare(root, wan_status, managed, ipv6):
         (root / "ipv6").touch()
     if managed:
         (root / "managed").touch()
+        shutil.copy(HARNESS / "roles/tcx.py", root)
         shutil.copy(HARNESS / "roles/dhcp_client.py", root)
         stdlib = Path(os.__file__).parent
         shutil.copytree(stdlib, root / "usr/lib" / stdlib.name,
@@ -272,12 +269,12 @@ wan_interface = ["ppp0"]
     (root / "var/run").symlink_to("../run")
     modules = "e1000 slhc ppp_generic pppox pppoe"
     if managed:
-        modules += " veth sch_ingress cls_bpf"
+        modules += " veth"
     for name in modules.split():
         module = subprocess.check_output(["modinfo", "-n", name], text=True).strip()
         shutil.copy(module, root / f"{name}.ko.zst")
     plugin, = Path("/usr/lib/pppd").glob("*/pppoe.so")
-    extras = ["/usr/bin/tc", "/usr/bin/python3", "/usr/lib/libffi.so.8"] if managed else []
+    extras = ["/usr/bin/python3", "/usr/lib/libffi.so.8"] if managed else []
     for source in (*extras, "/usr/bin/curl", "/usr/bin/insmod", "/usr/bin/pppd", "/usr/lib/ossl-modules/legacy.so", str(plugin)):
         libs = subprocess.check_output(["ldd", source], text=True)
         for path in [source, *re.findall(r"(/[^ ]+) [(]", libs)]:

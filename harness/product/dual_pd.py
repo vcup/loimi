@@ -36,11 +36,11 @@ for i in 0 1; do
     for lan in 100 200 300; do
         if ip -n isp$i -6 route get 2001:db8:$lan::a; then exit 1; fi
     done
-    test -z "$(tc filter show dev wan$i ingress)"
-    test -z "$(tc filter show dev wan$i egress)"
+    python3 /tcx.py wan$i ingress 0
+    python3 /tcx.py wan$i egress 0
 done
-test -z "$(tc filter show dev lan0 ingress)"
-test -z "$(tc filter show dev lan0 egress)"
+python3 /tcx.py lan0 ingress 0
+python3 /tcx.py lan0 egress 0
 echo NO_PREINSTALLED_RETURN_OR_FILTERS
 ip netns exec isp0 python3 -u /isp0.py &
 isp0=$!
@@ -53,8 +53,8 @@ python3 -u /verify.py "$pid" "$isp0" "$isp1"
 kill "$pid"
 wait "$pid"
 for dev in lan0 wan0 wan1; do
-    test -z "$(tc filter show dev "$dev" ingress)"
-    test -z "$(tc filter show dev "$dev" egress)"
+    python3 /tcx.py "$dev" ingress 0
+    python3 /tcx.py "$dev" egress 0
 done
 echo DUAL_PD_OK
 """
@@ -255,10 +255,10 @@ def main():
         binary = Path(shutil.copy2(args.binary, work / "loimi"))
         with binary.open("rb") as source:
             print("CANDIDATE", args.binary, hashlib.file_digest(source, "sha256").hexdigest(), flush=True)
-        extras = [Path(shutil.which(name)) for name in ("ip", "insmod", "mount", "tc")]
+        extras = [Path(shutil.which(name)) for name in ("ip", "insmod", "mount")]
         copy_extras(root, [*extras, binary], load_vm_builder())
         modules = subprocess.check_output(["modprobe", "--show-depends", "--ignore-install", "-a",
-                                           "veth", "sch_ingress", "cls_bpf"], text=True)
+                                           "veth"], text=True)
         with (root / "modules.list").open("w") as manifest:
             for line in modules.splitlines():
                 if line.startswith("insmod "):

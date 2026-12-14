@@ -77,7 +77,7 @@ def required_scene_sources(role):
     required = {relative for relative in candidates if (root / relative).is_file()}
     if role == "gateway":
         required |= compiled_crate_sources()
-        required.update({"crates/loimi-core/build.rs", "bpf/ownct/ownct.bpf.c"})
+        required.update({"crates/loimi-core/build.rs", "bpf/ownct/Cargo.toml", "bpf/ownct/Cargo.lock", "bpf/ownct/src/main.rs"})
     return required
 
 

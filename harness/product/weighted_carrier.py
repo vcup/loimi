@@ -107,17 +107,14 @@ if stage == "zero":
             print("OFFLINE_UDP_TIMEOUT")
             sys.exit(0)
 
-bpf = ct.CDLL("libbpf.so.1")
+import tcx
 with ExitStack() as stack:
     maps = {b"forward": [], b"reverse": []}
-    mid = ct.c_uint()
-    while bpf.bpf_map_get_next_id(mid, ct.byref(mid)) == 0:
-        fd = bpf.bpf_map_get_fd_by_id(mid)
-        assert fd >= 0, mid.value
+    for mid in tcx.map_ids():
+        fd = tcx.map_fd(mid)
+        assert fd >= 0, mid
         stack.callback(os.close, fd)
-        info = ct.create_string_buffer(256)
-        size = ct.c_uint(len(info))
-        assert bpf.bpf_obj_get_info_by_fd(fd, info, ct.byref(size)) == 0
+        info = tcx.map_info(fd)
         name = info.raw[24:40].rstrip(b"\0")
         if name in maps:
             assert struct.unpack_from("=II", info.raw, 8) == (16, 2 if name == b"forward" else 24)
@@ -128,7 +125,7 @@ with ExitStack() as stack:
         found = []
         for fd in maps[name]:
             value = ct.create_string_buffer(size)
-            if bpf.bpf_map_lookup_elem(fd, key, value) == 0:
+            if tcx.lookup(fd, key, value) == 0:
                 found.append(value.raw)
         assert len(found) == 1, (name, key, found)
         return found[0]
@@ -180,10 +177,10 @@ def main():
                         "--init-c", str(HARNESS / "poweroff.c")], check=True, timeout=90)
         root = work / "rootfs"
         shutil.copy2(args.binary, work / "loimi")
-        extras = [Path(shutil.which(name)) for name in ("ip", "insmod", "mount", "tc")]
+        extras = [Path(shutil.which(name)) for name in ("ip", "insmod", "mount")]
         copy_extras(root, [*extras, work / "loimi"], load_vm_builder())
         modules = subprocess.check_output(["modprobe", "--show-depends", "--ignore-install", "-a",
-                                           "veth", "sch_ingress", "cls_bpf"], text=True)
+                                           "veth"], text=True)
         with (root / "modules.list").open("w") as manifest:
             for line in modules.splitlines():
                 if line.startswith("insmod "):

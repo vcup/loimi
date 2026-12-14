@@ -46,10 +46,10 @@ def receive(sock, data):
 def mapping(sock, translated):
     ip, number = sock.getsockname()
     key = inet_aton(ip) + inet_aton(address) + struct.pack("!HH", number, 9000) + struct.pack("=I", 17)
-    assert bpf.bpf_map_lookup_elem(maps[b"forward"], key, port) == 0
+    assert tcx.lookup(maps[b"forward"], key, port) == 0
     assert port.raw == translated
     wire = inet_aton(peer) + key[4:8] + translated + key[10:]
-    assert bpf.bpf_map_lookup_elem(maps[b"reverse"], wire, binding) == 0
+    assert tcx.lookup(maps[b"reverse"], wire, binding) == 0
     assert binding.raw[:16] == key
 
 a = client("10.14.0.100", 55000)

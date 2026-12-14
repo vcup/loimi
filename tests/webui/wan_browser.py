@@ -60,6 +60,14 @@ def exercise(driver, url, restart, *, settings, live=False):
     if not live:
         one("#credential").send_keys(TOKEN, Keys.ENTER)
     see("已读取网关配置")
+    if not live:
+        click("读取 TCX 配置")
+        see("已保存的 TCX 顺序为 last")
+        for order in ("first", "last"):
+            Select(one("#tcx-order")).select_by_value(order)
+            click("保存 TCX 顺序")
+            see(f"已保存的 TCX 顺序为 {order}")
+            assert one("#tcx-order").get_attribute("value") == order
     Select(one(".wan-fields select")).select_by_value("static")
     one(".wan-fields input").send_keys("wan0")
     one("[placeholder='192.0.2.2/24']").send_keys("192.0.2.2/24")

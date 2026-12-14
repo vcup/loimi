@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[path = "tcx.rs"]
+pub(crate) mod tcx;
 #[path = "wan_apply.rs"]
 pub(crate) mod wan_apply;
 
@@ -442,6 +444,7 @@ fn management_router(
         .route("/api/v1/dns/resolve", post(resolve))
         .route("/api/v1/lan/status", get(lan_status))
         .route("/api/v1/lan/config", get(lan_config))
+        .route("/api/v1/lan/tcx-order", get(tcx::get).put(tcx::put))
         .route("/api/v1/lan/leases", get(lan_leases))
         .route("/api/v1/lan/start", post(lan_start))
         .route("/api/v1/lan/stop", post(lan_stop))
@@ -978,6 +981,7 @@ fn same_ppp_link(previous: &Value, current: &Value) -> bool {
 }
 
 fn reconcile_ppp_ipv6(
+    config: &Config,
     interface: &str,
     lan: &str,
     state: &Value,
@@ -996,7 +1000,14 @@ fn reconcile_ppp_ipv6(
         tracing::warn!(%error, "PPP IPv6 cleanup reported an error");
     }
     if ready && service.is_none() {
-        match loimi_core::ipv6::Ipv6Service::start(interface, lan) {
+        let order = match tcx::desired(config) {
+            Ok(order) => order,
+            Err(error) => {
+                tracing::warn!(%error, "cannot read TCX order");
+                return;
+            }
+        };
+        match loimi_core::ipv6::Ipv6Service::start(interface, lan, order) {
             Ok(active) => {
                 tracing::info!(%interface, "PPP IPv6 service started");
                 *service = Some((identity.clone(), active));
@@ -1219,7 +1230,7 @@ async fn serve_access(
             .as_deref()
             .ok_or_else(|| Error::new("ipv6", "missing LAN interface"))?;
         Some(
-            loimi_core::ipv6::Ipv6Service::start(&w.interface, lan)
+            loimi_core::ipv6::Ipv6Service::start(&w.interface, lan, tcx::desired(&effective)?)
                 .map_err(|err| Error::new("ipv6", err.to_string()))?,
         )
     } else {
@@ -1405,7 +1416,7 @@ async fn serve_access(
                                     reload = true; let _ = drain.send(()); break serving.await;
                                 };
                                 if let Some(lan) = &ppp_ipv6_lan {
-                                    reconcile_ppp_ipv6(interface, lan, &state, ppp.as_ref(), &mut ppp_ipv6);
+                                    reconcile_ppp_ipv6(&effective, interface, lan, &state, ppp.as_ref(), &mut ppp_ipv6);
                                 }
                             }
                         }

@@ -245,6 +245,8 @@ fn supervise(
         }
         return lan.stop().map(|_| ());
     }
+    let mut config = config;
+    config.lan.tcx_order = super::tcx::desired(&config)?;
     let mut active = Active::prepare_projected(&config, leased, &published.slots)?;
     if let Err(error) = lan.start() {
         // A refused start does not grant ownership of the LAN.

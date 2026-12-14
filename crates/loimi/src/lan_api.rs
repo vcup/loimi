@@ -75,6 +75,10 @@ impl LanSurface {
     /// named failure (`config_lan`, …) rather than a management endpoint that
     /// silently pretends the slice is absent.
     pub fn new(config: &Config) -> Result<Self, Error> {
+        let mut effective = config.clone();
+        effective.lan.tcx_order = crate::api::tcx::desired(config)?;
+        let source = config.clone();
+        let config = &effective;
         let plan = LanPlan::from_config(config).map_err(|error| {
             // `LanConfig::validate` names the stage but not a kind; a management
             // surface owes its clients a `kind` so they can classify the failure
@@ -90,7 +94,9 @@ impl LanSurface {
                 config,
                 LanDependencies {
                     runtime: Arc::new(loimi_core::lan::SocketLanRuntime::new()),
-                    nat: loimi_core::lan::nat_controller(plan)?,
+                    nat: loimi_core::lan::backend::nat_controller_with_order(plan, move || {
+                        crate::api::tcx::desired(&source)
+                    })?,
                     leases: Arc::new(TomlLeaseStore::new(plan.lease_path())),
                     clock: Arc::new(loimi_core::lan::SystemClock),
                 },

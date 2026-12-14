@@ -619,5 +619,101 @@ pub(crate) fn WanView(app: AppContext) -> impl IntoView {
                 note.set("已载入运行配置，保存后撤销待生效的更改。".into());
             }>"载入运行配置"</button>
         <button type="button" class="button secondary" disabled=move ||busy.get()||previous.with(Option::is_none) on:click=move |_|if let Some(v)=previous.get_untracked(){fill(v);note.set("已载入上次写入前的配置，保存后回滚。".into());}>"载入上次配置"</button></div>
-        </form></Show></div>}
+        </form></Show><TcxOrder app=app busy=busy/></div>}
+}
+
+#[derive(serde::Deserialize)]
+struct OrderStatus {
+    schema_version: u32,
+    tcx_order: String,
+}
+impl api::Contract for OrderStatus {
+    fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+}
+
+async fn order_request(
+    token: &str,
+    next: Option<(&str, &str)>,
+) -> Result<OrderStatus, api::ApiFailure> {
+    const PATH: &str = "/api/v1/lan/tcx-order";
+    let auth = format!("Bearer {token}");
+    let request = match next {
+        Some((expected, order)) => Request::put(PATH)
+            .header("Authorization", &auth)
+            .json(&json!({"expected":expected,"tcx_order":order})),
+        None => Request::get(PATH).header("Authorization", &auth).build(),
+    };
+    api::json(request.map_err(|_| api::ApiFailure {
+        network: true,
+        status: None,
+        envelope: None,
+    })?)
+    .await
+}
+
+#[component]
+fn TcxOrder(app: AppContext, busy: RwSignal<bool>) -> impl IntoView {
+    let saved = RwSignal::new(String::new());
+    let draft = RwSignal::new(String::new());
+    let note = RwSignal::new(String::new());
+    let sync = move |write: bool| {
+        let Some(token) = app.token.get_untracked() else {
+            return;
+        };
+        if busy.get_untracked() {
+            return;
+        }
+        let expected = saved.get_untracked();
+        let next = draft.get_untracked();
+        busy.set(true);
+        note.set(
+            if write {
+                "正在保存并读回…"
+            } else {
+                "正在读取…"
+            }
+            .into(),
+        );
+        spawn_local(async move {
+            let result = async {
+                if write {
+                    order_request(&token, Some((&expected, &next))).await?;
+                }
+                order_request(&token, None).await
+            }
+            .await;
+            if busy.try_set(false).is_some() || app.token.get_untracked().as_ref() != Some(&token) {
+                return;
+            }
+            saved.set(String::new());
+            match result {
+                Ok(status) if matches!(status.tcx_order.as_str(), "first" | "last") => {
+                    let order = status.tcx_order;
+                    note.set(if write && next != order {
+                        format!("读回不一致，当前配置为 {order}。请核对并发修改。")
+                    } else {
+                        format!("已保存的 TCX 顺序为 {order}。")
+                    });
+                    saved.set(order.clone());
+                    draft.set(order);
+                }
+                Ok(_) => note.set("未知 TCX 顺序，请检查网关版本。".into()),
+                Err(err) => {
+                    note.set(format!("{}。未确认 TCX 配置，请重新读取。", reason(&err)));
+                    handle_failure(app, err);
+                }
+            }
+        });
+    };
+    view! {<section class="card"><h2>"WAN 的 TCX 挂载顺序"</h2>
+    <p id="tcx-help">"置前时，后续程序可能看到转换后的地址。置后时，前面的程序若终止处理，loimi 将收不到该包。请自行核对其他程序的规则并处理冲突。"</p>
+    <p>"入站和出站共用此设置。保存后当前挂载不会自动重排。请重启 loimi 以确保新顺序生效。其他程序后续挂载仍可能改变顺序。"</p>
+    <div class="toolbar">
+    <button type="button" class="button secondary" disabled=busy on:click=move |_|sync(false)>"读取 TCX 配置"</button>
+    <label>"挂载位置"<select id="tcx-order" aria-describedby="tcx-help" disabled=move ||busy.get()||saved.get().is_empty() prop:value=draft on:change=move |e|draft.set(event_target_value(&e))>
+    <option value="" disabled>"请先读取"</option><option value="first">"置前（first）"</option><option value="last">"置后（last，默认）"</option></select></label>
+    <button type="button" class="button primary" disabled=move ||busy.get()||saved.get().is_empty()||saved.get()==draft.get() on:click=move |_|sync(true)>"保存 TCX 顺序"</button>
+    </div><p role="status">{note}</p></section>}
 }

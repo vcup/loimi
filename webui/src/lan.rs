@@ -172,6 +172,8 @@ pub struct LanPlanView {
     pub dns_listen: String,
     pub dns_upstreams: Vec<String>,
     pub masquerade: bool,
+    #[serde(default)]
+    pub tcx_order: String,
     pub lease_path: String,
     /// Where this network namespace keeps the forwarding ownership record.
     ///

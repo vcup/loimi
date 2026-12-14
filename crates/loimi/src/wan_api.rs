@@ -55,7 +55,7 @@ impl Settings {
     }
 }
 
-fn read_private(file: &std::path::Path) -> Result<Option<Vec<u8>>, Error> {
+pub(crate) fn read_private(file: &std::path::Path) -> Result<Option<Vec<u8>>, Error> {
     let failed = || Error::new("wan_override", "cannot read private WAN configuration");
     let mut input = match File::options()
         .read(true)
@@ -197,7 +197,7 @@ fn update_settings(desired: &mut Config, update: Update, online: bool) -> Result
     desired.validate().map_err(|_| invalid())
 }
 
-fn lock_directory(file: &std::path::Path) -> Result<File, ApiError> {
+pub(crate) fn lock_directory(file: &std::path::Path) -> Result<File, ApiError> {
     let parent = file
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -208,7 +208,10 @@ fn lock_directory(file: &std::path::Path) -> Result<File, ApiError> {
 }
 
 // Open a unique sibling (no stale PID file after a crash) and publish by rename.
-fn stage(file: &std::path::Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, ApiError> {
+pub(crate) fn stage(
+    file: &std::path::Path,
+    bytes: &[u8],
+) -> Result<tempfile::NamedTempFile, ApiError> {
     if bytes.len() > 65536 {
         return Err(invalid());
     }

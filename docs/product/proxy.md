@@ -41,9 +41,18 @@ subscription "remote" {
 
 ## 订阅和诊断
 
-每次刷新整体替换同名组。推荐使用 HTTPS。Loimi 根据响应内容识别原生 JSON 数组、SIP008 v1 的 `servers`、Clash 系列 YAML 的 `proxies`、SIP002 节点列表和 Quantumult X 节点行，支持外层 Base64 以及 Shadowrocket 的首行 `STATUS=`。只导入节点，保留本地规则和组策略。
+每次刷新整体替换同名组。推荐使用 HTTPS。Loimi 根据响应内容识别原生 JSON 数组、SIP008 v1 的 `servers`、Clash 系列 YAML 的 `proxies`、SIP002 节点列表和 Quantumult X 节点行，支持外层 Base64 以及 Shadowrocket 的首行 `STATUS=`。默认使用节点池。配置快照保留附带信息，订阅不能写回 KDL。
 
-外部格式目前支持 Shadowsocks AES-128-GCM，可带 HTTP obfs。手动设置时使用 `protocol "shadowsocks"`、`password` 和可选的 `obfs-host`。HTTP obfs 仅作用于 TCP。订阅更新成功表示节点信息通过校验，实际连通性需另行验证。
+本地规则用 `group:remote` 选择上例的订阅后，可在该订阅块中启用以下选项。
+
+- `policy "group:香港"` 只使用该订阅内指定的组。`policy "rules"` 按订阅规则顺序选路。两者任选其一。缺少所选组或规则时拒绝本次更新。
+- `allow-direct #true` 允许上述策略返回直连。默认拒绝远端直连。无匹配规则时拒绝。LAN 客户端没有进程信息，跳过进程名规则。遇到依赖尚未加载的地理数据或规则集时拒绝。
+- `provider-url "https://example.org/domain.yaml"` 按完整地址授权下载一个规则源，可重复。支持 domain、ipcidr、classical 的 YAML 和文本格式。最多 32 个源，每源最多 1 MiB、5 万项，合计最多 3 MiB。忽略远端文件路径。
+- `import-dns #true` 独立授权 LAN DNS 使用订阅 hosts 和 nameserver-policy。本地权威区和条件转发优先，策略只能选择本地已有的默认上游。这个选项作用于 LAN DNS 查询，范围不限于 `group:remote` 的流量。
+
+首包没有可识别域名时，Loimi 会查询当前 DNS 服务为该客户端保留的应答。仅使用目标 IP 唯一有效的域名，按 TTL 到期。
+
+Clash 支持明文 HTTP CONNECT 和 SOCKS5。外部格式还支持 Shadowsocks AES-128-GCM，可带 HTTP obfs。手动设置时使用 `protocol "shadowsocks"`、`password` 和可选的 `obfs-host`。HTTP obfs 仅作用于 TCP。订阅更新成功表示节点信息通过校验，实际连通性需另行验证。
 
 原生 JSON 示例
 
@@ -51,6 +60,8 @@ subscription "remote" {
 [{"name":"remote-a","protocol":"socks5","host":"192.0.2.4","port":1080}]
 ```
 
-绑定网卡时，下载前的域名解析另限 2 秒。单次 HTTP 请求最多 15 秒、1 MiB、1024 个节点，不跟随重定向。空数组、重复名称和非法节点会使整次刷新失败。首次成功前组内无可用节点。后续失败时保留内存中的上次结果，重启后重新获取。
+绑定网卡时，下载前的域名解析另限 2 秒。单次 HTTP 请求最多 15 秒、1 MiB、1024 个节点，不跟随重定向。空数组、重复名称和非法节点会使整次刷新失败。首次成功前组内无可用节点。刷新失败时沿用上次有效结果。私有快照目录在本地网络状态文件名后追加 `.subscriptions`，权限为 `0700`。快照含原文和凭据，文件权限为 `0600`，未加密。重启时按订阅配置身份重新校验并以 `stale` 状态恢复，随后联网刷新。`cached` 指示当前结果是否已落盘。
 
 用 `loimi proxy-status --config loimi.kdl` 或带管理令牌的 `GET /api/v1/proxy/status` 查看运行状态、节点数、TCP 和 UDP 会话数。订阅状态 `pending` 表示等待首次结果，`ready` 表示已更新，`failed` 表示尚无有效数据，`stale` 表示沿用上次结果。
+
+使用 `loimi proxy-refresh remote --config loimi.kdl` 或向 `POST /api/v1/proxy/subscriptions/refresh` 发送 `{"name":"remote"}` 请求刷新。`queued` 表示请求已排队。请查看获取时间和状态确认结果。用量和到期摘要来自订阅，未知值保留为空。

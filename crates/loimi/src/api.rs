@@ -1014,13 +1014,19 @@ async fn serve_management(
     app: Router,
     shutdown: impl Future<Output = ()>,
 ) -> std::io::Result<()> {
+    use hyper::service::{Service, service_fn};
     use hyper_util::{
         rt::{TokioIo, TokioTimer},
         service::TowerToHyperService,
     };
     use std::time::Duration;
-    use tokio::{sync::watch, task::JoinSet, time};
+    use tokio::{
+        sync::{Notify, watch},
+        task::JoinSet,
+        time,
+    };
 
+    const FIRST_REQUEST_GRACE: Duration = Duration::from_millis(500);
     const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
     let (drain, draining) = watch::channel(());
     let mut connections = JoinSet::new();
@@ -1044,6 +1050,11 @@ async fn serve_management(
         let mut draining = draining.clone();
         let service = TowerToHyperService::new(app.clone());
         connections.spawn(async move {
+            let first_request = Notify::new();
+            let service = service_fn(|request| {
+                first_request.notify_one();
+                service.call(request)
+            });
             let connection = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
                 .serve_connection(TokioIo::new(socket), service);
@@ -1051,8 +1062,17 @@ async fn serve_management(
             let outcome = tokio::select! {
                 outcome = &mut connection => outcome,
                 _ = draining.changed() => {
-                    connection.as_mut().graceful_shutdown();
-                    connection.await
+                    // Hyper would close an accepted socket that has not started
+                    // its first request. Give it a bounded chance to enter HTTP
+                    // before disabling keep-alive on this generation.
+                    tokio::select! {
+                        biased;
+                        _ = time::timeout(FIRST_REQUEST_GRACE, first_request.notified()) => {
+                            connection.as_mut().graceful_shutdown();
+                            connection.await
+                        }
+                        outcome = &mut connection => outcome,
+                    }
                 }
             };
             if let Err(error) = outcome {

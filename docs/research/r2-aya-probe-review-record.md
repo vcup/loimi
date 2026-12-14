@@ -1,5 +1,7 @@
 # R2 Rust/Aya TC 探针独立复审记录
 
+> 历史记录。R2 的 TCX ingress、map-in-map 和 `bpf_timer` 独立探针均已退役，相关路径与命令仅适用于当时的源码。
+
 状态：**四模型最终批准；首条 R2 工具链/TC 探针通过。** 本记录保留复审发现、修复与最终裁决，不把探针通过外推为完整 G0–G6 或 R2 完成。技术事实见[Aya 工具链实测](./r2-aya-toolchain.md)，当前运行证据见[真实 KVM 报告](./r2-aya-tc-probe-run.md)。
 
 ## 1. 模型与轮次

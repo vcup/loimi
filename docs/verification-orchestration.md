@@ -34,22 +34,19 @@
 
 ```bash
 make verify                 # 通用基座必需检查：static/integration/build/vm
-make version-check          # VERSION、生产/probes Cargo workspace/lock 与 CHANGELOG 一致性
+make version-check          # VERSION、生产 Cargo workspace/lock 与 CHANGELOG 一致性
 make review-candidate       # 提交 approved manifest 后，为干净 HEAD 生成候选 receipt
 make product-test           # loimi-core/loimi 生产后端测试
 make webui-verify           # Leptos 构建、wire-contract 测试与真实浏览器验收
 make product-vm-verify      # gateway/client/upstream 三 VM 场景与证据门禁
-make probe-verify           # TCX ingress 探针：probe-clippy/test/inspect/vm
-make map-probe-verify       # map-in-map 探针：map-probe-clippy/test/inspect/vm
-make timer-probe-verify     # bpf_timer 探针：timer-probe-clippy/test/inspect/vm
-make verify-all             # 聚合八个必需前置
+make verify-all             # 聚合五个必需前置
 ./scripts/verify-all.sh      # make verify-all 的薄包装
 make help                    # 查看入口与用途
 ```
 
-`make verify` 只覆盖通用基座的 static/integration/build/vm 四类检查，**不包含**生产后端、WebUI、三 VM 或 Rust 探针。`make verify-all` 有八个必需前置，按 Makefile 声明顺序为 `verify`、`version-check`、`probe-verify`、`product-test`、`webui-verify`、`product-vm-verify`、`map-probe-verify` 与 `timer-probe-verify`；`scripts/verify-all.sh` 以 `exec make verify-all "$@"` 转发，因此也覆盖完整八层，而不是只转发到 `make verify`。
+`make verify` 只覆盖通用基座的 static/integration/build/vm 四类检查，**不包含**生产后端、WebUI、三 VM。`make verify-all` 有五个必需前置，按 Makefile 声明顺序为 `verify`、`version-check`、`product-test`、`webui-verify` 与 `product-vm-verify`；`scripts/verify-all.sh` 以 `exec make verify-all "$@"` 转发，因此也覆盖完整五层，而不是只转发到 `make verify`。
 
-诊断时可单独运行各层入口，但**分项通过不等于完整验证通过**。通用基座结论取 `make verify` 的聚合报告；完整工程结论取 `make verify-all` 或 `scripts/verify-all.sh` 的运行结果，并同时保留通用聚合报告、后端测试、WebUI 测试/浏览器产物、三 VM 生命周期与串口证据、三条探针各项证据。八个前置中任一目标失败、不可用、被阻塞或缺少本轮证据都会使 `make verify-all` 整体非零，不能用另一层通过代替。`verify-all` 已包含 `make version-check`，但仍不替代独立审查、候选 receipt 或发布授权，也不自动授予打 tag 许可。
+诊断时可单独运行各层入口，但**分项通过不等于完整验证通过**。通用基座结论取 `make verify` 的聚合报告；完整工程结论取 `make verify-all` 或 `scripts/verify-all.sh` 的运行结果，并同时保留通用聚合报告、后端测试、WebUI 测试/浏览器产物、三 VM 生命周期与串口证据。五个前置中任一目标失败、不可用、被阻塞或缺少本轮证据都会使 `make verify-all` 整体非零，不能用另一层通过代替。`verify-all` 已包含 `make version-check`，但仍不替代独立审查、候选 receipt 或发布授权，也不自动授予打 tag 许可。
 
 每次 make 调用若未显式提供 `VERIFY_RUN_ID`，都会生成一个唯一值并导出给子进程。默认 initramfs、serial、state 与 VM evidence 路径都包含该 run id，因此裸 `make verify-vm` 或 `make verify` 可以连续重跑，不会覆盖上一轮产物或证据。需要关联多轮结果时应显式复用同一个 `VERIFY_RUN_ID`；自定义 serial 路径仍必须事先不存在，helper 拒绝覆盖，不能借 run id 语义改写这一保护。
 
@@ -77,37 +74,13 @@ make help                    # 查看入口与用途
 
 网关、上游和客户端通过隔离二层网络通信。`make product-vm-verify` 核验真实 DHCP、DNS、转换源地址与 ownct 双向映射，重启恢复和停止后拒绝转发。禁止上游 LAN 回程与预装 NAT。
 
-### 4.4 Rust/Aya TC 探针范围
-探针默认允许获取锁定依赖。缓存完备时可显式设置 `PROBE_OFFLINE=1`。
+### 4.4 已退役的 R2 探针
 
-R2 首条探针是独立于通用四类检查的 Rust/Aya TCX ingress 验证。`make probe-verify` 依次运行：
-
-- `make probe-clippy`：分别检查 host targets 与 `bpfel-unknown-none` eBPF target；
-- `make probe-test`：Rust workspace 测试及公开 CLI/Make 探针测试；
-- `make probe-inspect`：检查 eBPF ELF/BTF/maps/sections/license/hash；
-- `make probe-vm`：构建探针 initramfs，在显式 URI/VM 名管理的 direct-boot libvirt 客户机中执行真实 KVM 测试，并校验结果与清理证据。
+以下实测仅证明当时环境中的指定路径，不参与当前验证。
 
 首条探针的真实 KVM 通过证据与边界见[实测报告](research/r2-aya-tc-probe-run.md)。该报告只证明当前环境中 TCX ingress 的加载、attach、计数和 detach 路径；不证明 CO-RE 跨内核可移植性、其他 TC 挂载点、并发或完整产品数据面，也不等于 G0–G2 全量 gate 或 R2 整体完成。探针通过不能替代通用 `make verify`，通用基座通过也不能替代探针检查。
 
-### 4.5 Rust/Aya map-in-map 双槽探针范围
-
-R2 第二条探针使用 `make map-probe-verify`，依次运行：
-
-- `make map-probe-clippy`：分别检查 host targets 与 `bpfel-unknown-none` eBPF target；
-- `make map-probe-test`：Rust workspace 测试及公开 CLI/Make map probe 测试；
-- `make map-probe-inspect`：检查 ELF/BTF、`ArrayOfMaps` outer、inner 模板形状与哈希；
-- `make map-probe-vm`：构建 map-probe initramfs，在显式 URI/VM 名管理的 direct-boot libvirt 客户机中执行真实 KVM 双槽测试，并校验结果与清理证据。
-
 该探针验证 `ArrayOfMaps<PerCpuArray<u64,1>,2>` 的两个 distinct inner map 装槽、TCX ingress 计数、slot0→slot1 切换后旧槽在静默观测窗口内冻结/新槽增长，以及 detach 后双槽冻结。真实 KVM 通过证据与边界见[实测报告](research/r2-map-in-map-run.md)，四模型 findings、修复与批准见[独立复审记录](research/r2-map-in-map-review-record.md)。该结果只闭合记录环境中的 map-in-map primitive 探针，不证明生产代际切换、配置 reload 原子性、旧 reader 可见性或旧槽回收安全，也不证明跨内核 CO-RE、其他挂载点、并发、完整产品数据面、G0–G2 全量 gate 或 R2 整体完成。两条探针均不能替代通用 `make verify`。
-
-### 4.6 Rust/Aya bpf_timer 回调探针范围
-
-R2 第三条探针使用固定入口 `make timer-probe-verify`，依次运行：
-
-- `make timer-probe-clippy`：分别检查 host targets 与 `bpfel-unknown-none` eBPF target；
-- `make timer-probe-test`：Rust workspace 测试及公开 CLI/Make timer probe 测试；
-- `make timer-probe-inspect`：检查 ELF/BTF、timer map value 尺寸、callback 形状与对象哈希；
-- `make timer-probe-vm`：构建 timer initramfs，在显式 URI/VM 名管理的 direct-boot libvirt 客户机中执行真实 KVM 生命周期测试，并校验结果与清理证据。
 
 该探针验证 `bpf_timer` 未初始化时零增量、arm 边沿（control=2）、callback 自续期带来的周期增长、cancel 冻结、re-arm 后再增长、arm 后失败经真实控制流量 stop ACK 清理，以及 detach 后计数不变。真实 KVM 通过证据见[实测报告](research/r2-bpf-timer-run.md)，四模型 findings、修复与批准见[独立复审记录](research/r2-bpf-timer-review-record.md)。**当前状态：四模型已最终批准 `timer-step5-final-kvm-1` 候选；primitive 真实 KVM 已通过，R2 未完成。** 该结果不证明生产周期刷新一致性、配置 reload 交互、多 timer 调度抖动、其他挂载点、并发、跨内核 CO-RE、完整产品数据面、G0–G2 全量 gate 或 R2 整体完成。三条探针均不能替代通用 `make verify`。
 

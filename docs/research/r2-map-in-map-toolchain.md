@@ -1,5 +1,7 @@
 # R2 探针二：Aya map-in-map 双槽（`ArrayOfMaps<PerCpuArray<u64,1>,2>`）实测
 
+> 历史记录。R2 的 TCX ingress、map-in-map 和 `bpf_timer` 独立探针均已退役，相关路径与命令仅适用于当时的源码。
+
 **研究日期**：2026-12-08
 **研究问题**：Loimi R2 的代际切换数据面（double-buffer / 两槽轮换）能否用 Aya 0.16.0 的 `ArrayOfMaps` 在本机内核上真正跑通——eBPF 侧融合查询、userspace 建 inner map 与 `set`/`get`、BTF `inner_map` 模板、TCX attach、双槽切换开关、detach 后计数冻结。
 **上游文档**：[`r2-aya-toolchain.md`](./r2-aya-toolchain.md)（固定版本与构建 flags）、[`r2-aya-tc-probe-run.md`](./r2-aya-tc-probe-run.md)（探针一真实 KVM 证据）、[`../adr/0003-upstream-first.md`](../adr/0003-upstream-first.md)。

@@ -1,5 +1,7 @@
 # R2 探针三：Aya raw `bpf_timer` 生命周期实测（init / set_callback / start / cancel）
 
+> 历史记录。R2 的 TCX ingress、map-in-map 和 `bpf_timer` 独立探针均已退役，相关路径与命令仅适用于当时的源码。
+
 **研究日期**：2026-12-08
 **研究问题**：Loimi R2 的定时驱动数据面（周期性刷新、按 tick 采样）能否用 Aya 0.16.0 / aya-ebpf 0.3.0 的**裸 helper** 在本机内核跑通——`bpf_timer_init` / `set_callback` / `start` / `cancel` 的正确调用形状、callback 签名与 verifier 约束、map value 的 BTF 布局、TC classifier 作为控制入口、ticks 增长与 cancel 后冻结。
 **上游文档**：[`r2-aya-toolchain.md`](./r2-aya-toolchain.md)（固定版本与构建 flags）、[`r2-aya-tc-probe-run.md`](./r2-aya-tc-probe-run.md)（探针一）、[`r2-map-in-map-toolchain.md`](./r2-map-in-map-toolchain.md)（探针二）、[`../adr/0003-upstream-first.md`](../adr/0003-upstream-first.md)。

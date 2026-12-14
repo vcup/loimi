@@ -1,5 +1,7 @@
 # R2 探针一：Aya 0.16.0 / aya-ebpf 0.3.0 最小 TC ingress 与工具链实测
 
+> 历史记录。R2 的 TCX ingress、map-in-map 和 `bpf_timer` 独立探针均已退役，相关路径与命令仅适用于当时的源码。
+
 **研究日期**：2026-12-08
 **研究问题**：Loimi R2 第一条探针（最小 TC ingress）该用什么固定版本、什么 crate 结构、什么 API shape、什么构建 flags，以及本机工具链能否真正产出可加载的 eBPF ELF。
 **上游文档**：[`rust-dataplane.md`](./rust-dataplane.md)（§3 候选路线、A1 CO-RE 结论）、[`../adr/0002-rust-source-and-reference-reuse.md`](../adr/0002-rust-source-and-reference-reuse.md)、[`../adr/0003-upstream-first.md`](../adr/0003-upstream-first.md)。

@@ -18,7 +18,7 @@
 
 ```bash
 make version-show                 # 读取 VERSION
-make version-check                # 校验 VERSION、生产/probes Cargo workspace/lock 与 CHANGELOG 一致
+make version-check                # 校验 VERSION、生产 Cargo workspace/lock 与 CHANGELOG 一致
 make version-bump VERSION_BUMP=patch  # 默认同步 VERSION/CHANGELOG/Cargo workspace/lock，并自动复检
 ```
 
@@ -32,7 +32,7 @@ make version-bump VERSION_BUMP=patch  # 默认同步 VERSION/CHANGELOG/Cargo wor
 
 `make` 显示常用命令，`make help-all` 展开领域入口。使用 `make build` 构建网关与独立界面包，`make test` 运行本地测试，`make check` 执行静态检查和 lint，`make accept` 运行单文件与三机验收。
 
-根 Makefile 提供补全入口。[依赖图](./mk/graph.mk) 按产品、验证、探针和发布加载配方。Python 测试使用 Linux fork，默认最多四个进程。可用 `python3 tools/parallel_tests.py -s tests -p 'test_*.py' -j 2` 单独运行。Rust 由测试框架调度，可通过 `RUST_TEST_THREADS` 调整。Make 的 `-j` 只控制目标并发。
+根 Makefile 提供补全入口。[依赖图](./mk/graph.mk) 按产品、验证和发布加载配方。Python 测试使用 Linux fork，默认最多四个进程。可用 `python3 tools/parallel_tests.py -s tests -p 'test_*.py' -j 2` 单独运行。Rust 由测试框架调度，可通过 `RUST_TEST_THREADS` 调整。Make 的 `-j` 只控制目标并发。
 
 ## 设计评审入口
 
@@ -71,18 +71,15 @@ make version-bump VERSION_BUMP=patch  # 默认同步 VERSION/CHANGELOG/Cargo wor
 ```bash
 make verify                 # static/integration/build/vm 四类检查
 make version-check          # VERSION、Cargo workspace/lock 与 CHANGELOG 一致性
-make probe-verify           # 仅 TCX ingress 探针：probe-clippy/test/inspect/vm
 make product-test           # loimi-core/loimi 的 API、DNS、配置与 CLI 测试
 make webui-verify           # Leptos 构建、wire-contract 测试与真实浏览器验收
 make product-vm-verify      # gateway/client/upstream 三 VM 真实场景及证据门禁
-make map-probe-verify       # 仅 map-in-map 探针：map-probe-clippy/test/inspect/vm
-make timer-probe-verify     # 仅 bpf_timer 探针：timer-probe-clippy/test/inspect/vm
-make verify-all             # 以上八个必需前置聚合
+make verify-all             # 以上五个必需前置聚合
 make verify-integration     # LAN、网络行为和生产接口回归
 ./scripts/verify-all.sh      # make verify-all 的薄包装
 ```
 
-`make verify` **不包含** 生产切片、WebUI、三 VM 或 Rust 探针检查；需要完整覆盖时必须运行 `make verify-all` 或 `scripts/verify-all.sh`。`verify-all` 的八个前置按 Makefile 声明顺序为 `verify`、`version-check`、`probe-verify`、`product-test`、`webui-verify`、`product-vm-verify`、`map-probe-verify` 与 `timer-probe-verify`；任一前置失败都会使整体非零，不能用另一层通过代替。WebUI 真实浏览器验收使用合同形状的 fixture API，不等于生产后端联调；三 VM 场景也不等于完整网络底座。浏览器层要求 `WEBUI_PYTHON` 指定的解释器安装 Selenium 4、所选浏览器 binary 与匹配 driver；可用可选 `make webui-browser-env` 创建 `tests/webui/.venv` 后复现，详见[验证编排 §4.2](./docs/verification-orchestration.md#42-leptos-csr-webui)。入口合同见[验证编排 §4](./docs/verification-orchestration.md#4-一键入口与退出语义)。
+`make verify` **不包含** 生产切片、WebUI、三 VM检查；需要完整覆盖时必须运行 `make verify-all` 或 `scripts/verify-all.sh`。`verify-all` 的五个前置按 Makefile 声明顺序为 `verify`、`version-check`、`product-test`、`webui-verify` 与 `product-vm-verify`；任一前置失败都会使整体非零，不能用另一层通过代替。WebUI 真实浏览器验收使用合同形状的 fixture API，不等于生产后端联调；三 VM 场景也不等于完整网络底座。浏览器层要求 `WEBUI_PYTHON` 指定的解释器安装 Selenium 4、所选浏览器 binary 与匹配 driver；可用可选 `make webui-browser-env` 创建 `tests/webui/.venv` 后复现，详见[验证编排 §4.2](./docs/verification-orchestration.md#42-leptos-csr-webui)。入口合同见[验证编排 §4](./docs/verification-orchestration.md#4-一键入口与退出语义)。
 
 v0.2.0 写路径的固定顺序是 **读取 config revision → 无持久化副作用的 plan → 绑定 plan/revision/idempotency key 的 apply → 查询 operation → readback**。`applied` 只能由 owner 在 readback 命中后确认；`persisted`、`applied`、`actual` 三列不得合并为单一成功布尔。提交超时、不可达或 5xx 按结果未知处理，只允许按原幂等 key 重查，不自动重发。当前后端已提供按 key 查询，但不提供 operation 列表或取消。
 
@@ -94,13 +91,15 @@ B9 修改了 9 个 gateway 源文件，`v030-release16` 仅作历史记录。`v0
 
 浏览器结果只从 `webui/artifacts/browser-report.json` 读取，包括运行标识、检查名与数量、截图和 dist 摘要。核验时用 `tests/webui/report.py` 对照当次 `webui/dist`；报告不能替代真实后端或 KVM 证据。
 
-技术探针隔离在 [`probes/`](./probes/Cargo.toml) 独立 workspace 与 lockfile 中，使用 `target/probes/`；它们不进入生产 workspace、生产 `Cargo.lock` 或发布依赖。
+### 已退役的 R2 技术探针
+
+三个探针均已从仓库移除，以下为历史证据。
 
 R2 首条 Rust/Aya TCX ingress 探针已在真实 KVM 客户机中通过：加载、attach、隔离 netns 跨 veth 计数及 detach 后计数停止且数据面仍通，并包含 negative/positive/detach 对照。证据见[TCX 真实 KVM 实测报告](./docs/research/r2-aya-tc-probe-run.md)与[工具链研究](./docs/research/r2-aya-toolchain.md)。
 
-第二条 Rust/Aya map-in-map 双槽探针已在真实 KVM 客户机中通过：两个 distinct `PerCpuArray` inner map 装入 `ArrayOfMaps`，TCX ingress 计数从 slot0 增长切换为 slot1 增长，切换后旧槽在静默观测窗口内冻结，detach 后双槽均冻结；negative control 无流量时按阈值失败。固定入口为 `make map-probe-verify`，API 与工具链事实见[map-in-map 研究](./docs/research/r2-map-in-map-toolchain.md)，当前有效证据见[map-in-map 真实 KVM 实测报告](./docs/research/r2-map-in-map-run.md)，四模型 findings、修复与批准见[独立复审记录](./docs/research/r2-map-in-map-review-record.md)。
+第二条 Rust/Aya map-in-map 双槽探针已在真实 KVM 客户机中通过：两个 distinct `PerCpuArray` inner map 装入 `ArrayOfMaps`，TCX ingress 计数从 slot0 增长切换为 slot1 增长，切换后旧槽在静默观测窗口内冻结，detach 后双槽均冻结；negative control 无流量时按阈值失败。API 与工具链事实见[map-in-map 研究](./docs/research/r2-map-in-map-toolchain.md)，历史证据见[map-in-map 真实 KVM 实测报告](./docs/research/r2-map-in-map-run.md)，四模型 findings、修复与批准见[独立复审记录](./docs/research/r2-map-in-map-review-record.md)。
 
-第三条 Rust/Aya `bpf_timer` 回调 primitive 探针已在真实 KVM 客户机中通过：未初始化零增量、arm 边沿 control=2、10ms callback 自续期在 500ms 内增长 50 ticks、cancel 后 ≥800ms 零增量、detach 后计数不变。固定入口为 `make timer-probe-verify`，API 与工具链事实见[bpf_timer 研究](./docs/research/r2-bpf-timer-toolchain.md)，当前有效证据见[bpf_timer 真实 KVM 实测报告](./docs/research/r2-bpf-timer-run.md)，四模型 findings、修复与批准见[独立复审记录](./docs/research/r2-bpf-timer-review-record.md)。**四模型已最终批准 `timer-step5-final-kvm-1` 候选；真实 KVM 同时覆盖 cancel 后 re-arm 再增长，以及 arm 后失败经真实控制流量 stop ACK 清理。R2 仍未完成。**
+第三条 Rust/Aya `bpf_timer` 回调 primitive 探针已在真实 KVM 客户机中通过：未初始化零增量、arm 边沿 control=2、10ms callback 自续期在 500ms 内增长 50 ticks、cancel 后 ≥800ms 零增量、detach 后计数不变。API 与工具链事实见[bpf_timer 研究](./docs/research/r2-bpf-timer-toolchain.md)，历史证据见[bpf_timer 真实 KVM 实测报告](./docs/research/r2-bpf-timer-run.md)，四模型 findings、修复与批准见[独立复审记录](./docs/research/r2-bpf-timer-review-record.md)。**四模型已最终批准 `timer-step5-final-kvm-1` 候选；真实 KVM 同时覆盖 cancel 后 re-arm 再增长，以及 arm 后失败经真实控制流量 stop ACK 清理。R2 仍未完成。**
 
 三条探针都只闭合记录环境中的具名 primitive 路径，不等于 G0–G2 全量 gate 或 R2 整体完成。CO-RE 跨内核可移植性、其他挂载点、并发、生产代际切换/旧槽回收、loop/tailcall、至少两种 BTF 布局及完整产品数据面仍未验证；timer 的产品周期刷新、reload 交互与多 timer 调度抖动也未验证。
 

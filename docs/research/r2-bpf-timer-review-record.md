@@ -1,5 +1,7 @@
 # R2 Rust/Aya bpf_timer 回调探针独立复审记录
 
+> 历史记录。R2 的 TCX ingress、map-in-map 和 `bpf_timer` 独立探针均已退役，相关路径与命令仅适用于当时的源码。
+
 状态：**四模型最终批准；timer callback/cancel/re-arm/failure cleanup primitive 真实 KVM 探针通过，R2 未完成。** 批准绑定 `timer-step5-final-kvm-1` 候选，不把 primitive 探针通过外推为 G0–G2 全量 gate 或 R2 完成。 本记录保留四模型 findings、修复处置与最终批准状态；在最终批准前，不把 primitive 通过外推为 G0–G2 全量 gate 或 R2 完成。API 与工具链事实见[bpf_timer 研究](./r2-bpf-timer-toolchain.md)，运行证据见[真实 KVM 报告](./r2-bpf-timer-run.md)。
 
 ## 1. 固定入口与当前证据

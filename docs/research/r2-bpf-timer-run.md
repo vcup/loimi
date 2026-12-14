@@ -1,5 +1,7 @@
 # 真实 KVM：Rust/Aya bpf_timer 回调探针实测报告
 
+> 历史记录。R2 的 TCX ingress、map-in-map 和 `bpf_timer` 独立探针均已退役，相关路径与命令仅适用于当时的源码。
+
 状态：**真实 KVM 实测完成并通过**。使用 `qemu:///session` + 本机内核 direct boot，在一次性客户机内加载 Rust/Aya `bpf_timer` 探针、验证未初始化/start control/周期增长/re-arm/cancel 冻结/failure cleanup（含真实控制流量）/detach 后不变，四阶段标记全 0。
 
 ## 当前有效证据（timer-step5-final-kvm-1）

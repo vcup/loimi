@@ -1,7 +1,5 @@
 # Shared verification variables and discoverability
 PYTHON := python3
-PROBE_CARGO := cargo
-PROBE_CARGO_FLAGS := --manifest-path probes/Cargo.toml --target-dir target/probes
 VERIFY_CONFIG := config/verification.json
 VERIFY_EVIDENCE_DIR := artifacts/verification
 ifeq ($(strip $(VERIFY_RUN_ID)),)

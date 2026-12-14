@@ -1,5 +1,7 @@
 # R2 Rust/Aya map-in-map 双槽探针独立复审记录
 
+> 历史记录。R2 的 TCX ingress、map-in-map 和 `bpf_timer` 独立探针均已退役，相关路径与命令仅适用于当时的源码。
+
 状态：**四模型最终批准；map-in-map 双槽 primitive 真实 KVM 探针通过，R2 未完成。** 本记录保留初始发现、修复与最终批准状态；批准绑定 `map-findings-final` 候选，不把 primitive 探针通过外推为 G0–G2 全量 gate 或 R2 完成。工具链事实见[map-in-map 研究](./r2-map-in-map-toolchain.md)，当前运行证据见[真实 KVM 报告](./r2-map-in-map-run.md)。
 
 ## 1. 固定入口与当前证据

@@ -99,6 +99,31 @@ class MakePolicyTests(unittest.TestCase):
         self.assertIn("isolated_pd_routes", plan.stdout)
         self.assertNotIn("--test network_config", plan.stdout)
 
+    def test_verify_all_help_describes_all_five_layers(self):
+        result = self.make("help-all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "make verify-all        Run generic, version, product, WebUI and 3-VM verification",
+            result.stdout,
+        )
+
+    def test_verify_all_orders_all_five_layers(self):
+        result = self.make("-n", "verify-all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        layers = (
+            "verify.py run",                    # generic
+            "tools/version.py --root . check",  # version
+            "cargo test --locked -p loimi-core -p loimi",
+            "python3 tools/parallel_tests.py -s tests/webui -v",  # WebUI
+            "python3 tools/parallel_tests.py -s tests/product_vm -p 'test_*.py' -v",  # 3-VM product
+        )
+        positions = []
+        for layer in layers:
+            with self.subTest(layer=layer):
+                self.assertIn(layer, result.stdout)
+                positions.append(result.stdout.index(layer))
+        self.assertEqual(positions, sorted(positions))
+
     def test_short_help_lists_daily_commands(self):
         overview = self.make("help")
         self.assertEqual(overview.returncode, 0, overview.stderr)

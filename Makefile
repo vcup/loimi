@@ -21,7 +21,7 @@ help:
 	  '  Build      build (gateway + UI)  check (format and lint)' \
 	  '  Test       test (local suites)  product-test (Rust)  webui-test (UI)' \
 	  '  Accept     accept (single binary, browser and 3 VMs)' \
-	  '  Verify     verify (ordered gates)  verify-all (gates, product, UI, probes and VMs)' \
+	  '  Verify     verify (ordered gates)  verify-all (gates, product, UI and VMs)' \
 	  '  Version    major | minor | patch | dev (signed commit + local tag)' \
 	  '  Publish    release-plan -> review-candidate -> approvals -> release' \
 	  '  Details    help-all  verify-help  product-help  product-vm-help  webui-help  version-help'

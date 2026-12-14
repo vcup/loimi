@@ -39,7 +39,7 @@ v0.4.0 发布前，将原 formal 验证迁移为单元测试和集成测试。�
 
 ### 2.1 工程版本与发布合同
 
-工程版本以 [`VERSION`](./VERSION) 为单一事实源，按 [Semantic Versioning](https://semver.org/lang/zh-CN/) 管理；变更加 [`CHANGELOG.md`](./CHANGELOG.md) 按 Keep a Changelog 记录。`tools/version.py check` 必须同时核对 VERSION、生产与 probes Cargo workspace 及其成员/lock 版本、CHANGELOG 当前发布标题，任一漂移都阻止发布。`bump` 默认同步更新 VERSION、CHANGELOG、Cargo workspace 成员与 lock 版本元数据，并在写入前校验旧版本、写入后确认新版本一致；`--no-cargo` 才仅更新 VERSION 与 CHANGELOG，但该结果不通过发布版本检查。
+工程版本以 [`VERSION`](./VERSION) 为单一事实源，按 [Semantic Versioning](https://semver.org/lang/zh-CN/) 管理；变更加 [`CHANGELOG.md`](./CHANGELOG.md) 按 Keep a Changelog 记录。`tools/version.py check` 必须同时核对 VERSION、生产 Cargo workspace 及其成员/lock 版本、CHANGELOG 当前发布标题，任一漂移都阻止发布。`bump` 默认同步更新 VERSION、CHANGELOG、Cargo workspace 成员与 lock 版本元数据，并在写入前校验旧版本、写入后确认新版本一致；`--no-cargo` 才仅更新 VERSION 与 CHANGELOG，但该结果不通过发布版本检查。
 
 **`v0.x` 是工程迭代线，不是完整产品承诺线。** 0.1.0 标识首个只读生产切片；0.2.0 增加接口 desired CAS、plan/apply、operation 账本、readback/补偿/reconcile、Leptos 写界面与双 NIC 三 VM 场景；**0.3.0 增加首个 LAN 服务与控制切片（默认无 NAT）**（DHCPv4 最小客户端接入、透明 DNS 转发、IPv4 forwarding 与持久基线、`NatBackend` seam 下默认 `nat-none` 与可编入的 nftables 对照后端、只读 LAN 管理面与双 profile 三 VM 场景；**出网不在本版主张内**），同时保留工程/验证基座、三条 R2 primitive 探针与 v0.2.0 写路径。当前配置 `version=1`、API/观测 `schema_version=1` 与健康检查 `version`/`source_revision` 是这一快照的公开合同。后续 0.x 版本可以按实际工程交付调整 API、配置、数据格式与内部工具，但每次仍须准确记录变化和证据边界。探针通过、构建成功、单一切片或局部演示都不能被解释为 v1.0.0 的产品完整性；**DHCP/DNS/NAT 的最小闭环尤其不能被外推为 dnsmasq 替代、WAN 接入或透明代理已交付**。
 
@@ -104,7 +104,9 @@ flowchart TD
 
 第三条 Rust/Aya `bpf_timer` callback/cancel primitive 探针已在真实 KVM 中通过：未初始化零增量、arm 边沿、callback 自续期周期增长、cancel 冻结及 detach 后计数不变；当前证据为 run-id `timer-step5-final-kvm-1`，见[真实 KVM 实测报告](./docs/research/r2-bpf-timer-run.md)与[四模型独立复审记录](./docs/research/r2-bpf-timer-review-record.md)。**四模型已最终批准 `timer-step5-final-kvm-1` 候选；R2 仍未完成。** 该 primitive 结果不证明生产周期刷新一致性、配置 reload 交互、多 timer 调度抖动或其他生命周期语义。
 
-三条探针的结果**不等于 G0–G2 全量 gate 通过，更不等于 R2 整体完成**：当前对象没有 CO-RE relocation，未证明跨内核版本可移植性；其他 TC 挂载点、并发、loop/tailcall、至少两种 BTF 布局，以及 R2 其他并行分支仍在后续范围内。固定复跑入口为 `make probe-verify`、`make map-probe-verify` 与 `make timer-probe-verify`；`make verify` 仅覆盖通用基座四类检查，`make verify-all` 或 `scripts/verify-all.sh` 聚合八个必需前置：`verify`、`version-check`、`probe-verify`、`product-test`、`webui-verify`、`product-vm-verify`、`map-probe-verify` 与 `timer-probe-verify`。生产切片入口为 `make product-test`、`make webui-verify`、`make product-vm-verify`，详见[验证编排 §4](./docs/verification-orchestration.md#4-一键入口与退出语义)。
+三条探针的结果**不等于 G0–G2 全量 gate 通过，更不等于 R2 整体完成**：当前对象没有 CO-RE relocation，未证明跨内核版本可移植性；其他 TC 挂载点、并发、loop/tailcall、至少两种 BTF 布局，以及 R2 其他并行分支仍在后续范围内。`make verify` 仅覆盖通用基座四类检查，`make verify-all` 或 `scripts/verify-all.sh` 聚合五个必需前置：`verify`、`version-check`、`product-test`、`webui-verify` 与 `product-vm-verify`。生产切片入口为 `make product-test`、`make webui-verify`、`make product-vm-verify`，详见[验证编排 §4](./docs/verification-orchestration.md#4-一键入口与退出语义)。
+
+TCX ingress、map-in-map 和 `bpf_timer` 三个独立技术探针已退役。保留研究、实测与复审记录。今后每个独立技术探针从首次纳入的正式版算起，`dev` 版本不计。第三次正式发布后、第四次正式发布前从仓库移除探针及其构建和验证入口。
 
 | 并行分支 | 交付物与关键证据 |
 | --- | --- |
@@ -165,7 +167,7 @@ flowchart TD
 
 在固定硬件/内核/网卡offload/MTU/规则规模/协议比例/观测模式下，比较吞吐、尾延迟、CPU、内存、更新停顿、冷启动及长期资源增长；按R1/R2已锁定的数值预算验收。覆盖持续负载、链路抖动、map/队列满、磁盘失败、进程重启、插件卡住、证书轮换、订阅失效和升级回退。无损、热更新或性能提升仅对真实通过的条件作声明。A-ASSIST-01 在相同条件下补充 Agent 与固定 UI/脚本基线对照、runbook 重启续接、envelope 穿透和实际 canary 影响证据；是否允许 P3 低风险持续自治须独立评估，生产高危动作仍逐次精确授权。
 
-**退出条件。** 第6节最终判据全部满足，独立审查签出可追踪的发布候选；发布版本按 §2.1 的模型批准、manifest 提交、候选 receipt、`make verify`、八层 `make verify-all`、`make version-check` 与证据索引顺序，从干净提交创建 `vX.Y.Z` annotated tag，并绑定目标环境证据。生产部署及发布按届时明确的授权执行。无法取得目标环境或现场材料时，保留对应迁移/平台验收未完成，不用实验室结果替代，也不阻止其他已授权工作继续。
+**退出条件。** 第6节最终判据全部满足，独立审查签出可追踪的发布候选；发布版本按 §2.1 的模型批准、manifest 提交、候选 receipt、`make verify`、五层 `make verify-all`、`make version-check` 与证据索引顺序，从干净提交创建 `vX.Y.Z` annotated tag，并绑定目标环境证据。生产部署及发布按届时明确的授权执行。无法取得目标环境或现场材料时，保留对应迁移/平台验收未完成，不用实验室结果替代，也不阻止其他已授权工作继续。
 
 ## 4. 全部能力的实施归属
 

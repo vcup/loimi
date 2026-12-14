@@ -37,17 +37,6 @@ class VersionCliTests(unittest.TestCase):
             f"# Changelog\n\n## [{version}] - 2026-12-08\n\n### Added\n- Release.\n",
             encoding="utf-8")
 
-    def write_probes(self, root, version="1.2.3"):
-        (root / "probes" / "demo-probe").mkdir(parents=True)
-        (root / "probes" / "Cargo.toml").write_text(
-            '[workspace]\nmembers = ["demo-probe"]\n\n'
-            f'[workspace.package]\nversion = "{version}"\n', encoding="utf-8")
-        (root / "probes" / "demo-probe" / "Cargo.toml").write_text(
-            '[package]\nname = "demo-probe"\nversion.workspace = true\n', encoding="utf-8")
-        (root / "probes" / "Cargo.lock").write_text(
-            'version = 4\n\n[[package]]\nname = "demo-probe"\n'
-            f'version = "{version}"\n', encoding="utf-8")
-
     def add_workspace_dependencies(self, root, version):
         manifest = root / "Cargo.toml"
         manifest.write_text(
@@ -81,39 +70,6 @@ class VersionCliTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Cargo.toml", result.stdout + result.stderr)
             self.assertIn("demo", result.stdout + result.stderr)
-
-    def test_check_and_bump_include_the_probe_workspace(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            self.write_release(root)
-            self.write_probes(root)
-            checked = self.run_version(root, "check")
-            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
-            bumped = self.run_version(root, "bump", "minor")
-            self.assertEqual(bumped.returncode, 0, bumped.stdout + bumped.stderr)
-            self.assertIn('version = "1.3.0"', (root / "probes/Cargo.toml").read_text(encoding="utf-8"))
-            self.assertIn('name = "demo-probe"\nversion = "1.3.0"',
-                          (root / "probes/Cargo.lock").read_text(encoding="utf-8"))
-            checked = self.run_version(root, "check")
-            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
-
-    def test_check_reports_probe_workspace_and_lock_drift(self):
-        mutations = (
-            ("probes/Cargo.toml", 'version = "1.2.3"', 'version = "9.9.9"'),
-            ("probes/demo-probe/Cargo.toml", "version.workspace = true", 'version = "9.9.9"'),
-            ("probes/Cargo.lock", 'version = "1.2.3"', 'version = "9.9.9"'),
-        )
-        for path, old, new in mutations:
-            with self.subTest(path=path), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                self.write_release(root)
-                self.write_probes(root)
-                target = root / path
-                target.write_text(target.read_text(encoding="utf-8").replace(old, new, 1),
-                                  encoding="utf-8")
-                result = self.run_version(root, "check")
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(path, result.stdout + result.stderr)
 
     def test_check_accepts_matching_release_files(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -207,20 +163,6 @@ class VersionCliTests(unittest.TestCase):
             self.assertEqual({path: (root / path).read_bytes() for path in paths}, before)
             self.assertEqual(list(root.glob(".*.Cargo.*")), [])
 
-    def test_bump_no_cargo_leaves_probe_workspace_unchanged(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            self.write_release(root)
-            self.write_probes(root)
-            paths = ("probes/Cargo.toml", "probes/Cargo.lock")
-            before = {path: (root / path).read_bytes() for path in paths}
-            result = self.run_version(root, "bump", "patch", "--no-cargo")
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual({path: (root / path).read_bytes() for path in paths}, before)
-            checked = self.run_version(root, "check")
-            self.assertNotEqual(checked.returncode, 0)
-            self.assertIn("probes/Cargo.toml", checked.stdout + checked.stderr)
-
     def test_bump_rejects_unknown_or_prerelease_versions(self):
         for version, part in (("1.2.3", "tiny"), ("1.2.3-rc.1", "patch")):
             with self.subTest(version=version, part=part), tempfile.TemporaryDirectory() as temporary:
@@ -235,7 +177,6 @@ class VersionCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.write_release(root, "0.4.1")
-            self.write_probes(root, "0.4.1")
             (root / "tools").mkdir()
             shutil.copy(TOOL, root / "tools")
             shutil.copy(ROOT / "mk/release/version.mk", root / "Makefile")

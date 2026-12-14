@@ -1,5 +1,7 @@
 # 真实 KVM：Rust/Aya map-in-map 双槽切换探针实测报告
 
+> 历史记录。R2 的 TCX ingress、map-in-map 和 `bpf_timer` 独立探针均已退役，相关路径与命令仅适用于当时的源码。
+
 状态：**真实 KVM 实测完成并通过**。使用 `qemu:///session` + 本机内核 direct boot，在一次性客户机内加载 Rust/Aya map-in-map TCX ingress 程序、attach veth、在隔离 netns 内生成真实 ICMP ingress 流量、验证 slot0 计数→切换 slot1 后旧槽冻结/新槽增长→detach 后双槽冻结，四阶段标记全 0。
 
 ## 当前有效证据（map-findings-final）

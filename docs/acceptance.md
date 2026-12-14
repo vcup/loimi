@@ -82,6 +82,8 @@ DNS 视图/TTL、网络安装 epoch、出口配置版本、证书配置版本、
 
 ## 2. 全 Rust 技术探针（正式实施的最早门槛）
 
+TCX ingress、map-in-map 和 `bpf_timer` 三个独立技术探针已退役。保留研究、实测与复审记录。今后每个独立技术探针从首次纳入的正式版算起，`dev` 版本不计。第三次正式发布后、第四次正式发布前从仓库移除探针及其构建和验证入口。
+
 应用代码、数据面源码及插件 SDK 均为 Rust。原 C/Go 参考程序用于建立行为基准，不装进最终产品充当已迁移功能。
 
 - Rust eBPF loader/程序可构建并通过目标内核 verifier，测试 TC ingress/egress、XDP 与 cgroup 所需语义及原目标 TCP/UDP 交接。

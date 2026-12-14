@@ -1,0 +1,119 @@
+//! TLS to an upstream proxy. Authenticate before sending any proxy credentials.
+use super::transport::{Node, Tunnel};
+use std::{
+    io,
+    sync::{Arc, LazyLock},
+};
+use tokio_rustls::{
+    TlsConnector,
+    rustls::{ClientConfig, RootCertStore, pki_types::ServerName},
+};
+
+// The workspace selects ring. rustls deprecates this provider because it lacks
+// post-quantum key exchange; certificate and hostname verification remain enabled.
+#[allow(deprecated)]
+fn provider() -> Arc<tokio_rustls::rustls::crypto::CryptoProvider> {
+    Arc::new(tokio_rustls::rustls::crypto::ring::default_provider())
+}
+
+fn connector(roots: RootCertStore) -> TlsConnector {
+    let config = ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .expect("ring supports TLS 1.3")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    TlsConnector::from(Arc::new(config))
+}
+
+static PUBLIC: LazyLock<TlsConnector> = LazyLock::new(|| {
+    connector(RootCertStore::from_iter(
+        webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+    ))
+});
+
+pub(super) async fn wrap(stream: Box<dyn Tunnel>, node: &Node) -> io::Result<Box<dyn Tunnel>> {
+    handshake(&PUBLIC, stream, node).await
+}
+
+async fn handshake(
+    connector: &TlsConnector,
+    stream: Box<dyn Tunnel>,
+    node: &Node,
+) -> io::Result<Box<dyn Tunnel>> {
+    let name = ServerName::try_from(node.sni.as_deref().unwrap_or(&node.host))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid upstream TLS identity"))?
+        .to_owned();
+    Ok(Box::new(connector.connect(name, stream).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+        time::{Duration, timeout},
+    };
+    use tokio_rustls::{
+        TlsAcceptor,
+        rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer},
+    };
+
+    #[tokio::test]
+    async fn verifies_chain_and_proxy_identity() {
+        let identity = "upstream.example";
+        let cert = rcgen::generate_simple_self_signed(vec![identity.into()]).unwrap();
+        let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+        let der = cert.cert.der().clone();
+        let mut roots = RootCertStore::empty();
+        roots.add(der.clone()).unwrap();
+        let trusted = connector(roots);
+        let cfg = ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .expect("ring supports TLS 1.3")
+            .with_no_client_auth()
+            .with_single_cert(vec![der], key.into())
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(cfg));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut node: Node = serde_json::from_str(
+            r#"{"name":"fixture","protocol":"https","host":"127.0.0.1","port":443}"#,
+        )
+        .unwrap();
+        for (sni, public, succeeds) in [
+            (None, false, false),
+            (Some(identity), true, false),
+            (Some(identity), false, true),
+        ] {
+            node.sni = sni.map(String::from);
+            let socket = TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (remote, _) = listener.accept().await.unwrap();
+            let client = async {
+                let stream = Box::new(socket);
+                if public {
+                    wrap(stream, &node).await
+                } else {
+                    handshake(&trusted, stream, &node).await
+                }
+            };
+            let (client, server) = timeout(Duration::from_secs(3), async {
+                tokio::join!(client, acceptor.accept(remote))
+            })
+            .await
+            .unwrap();
+            if succeeds {
+                let mut server = server.unwrap();
+                assert_eq!(server.get_ref().1.server_name(), Some(identity));
+                client.unwrap().write_all(b"ok").await.unwrap();
+                let mut buf = [0; 2];
+                server.read_exact(&mut buf).await.unwrap();
+                assert_eq!(&buf, b"ok");
+            } else {
+                assert_eq!(client.err().unwrap().kind(), io::ErrorKind::InvalidData);
+                assert!(server.is_err());
+            }
+        }
+    }
+}

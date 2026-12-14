@@ -44,10 +44,7 @@ impl Profile {
             None
         };
         let text = decoded.as_deref().unwrap_or(raw).trim();
-        if ["[", "ss://", "shadowsocks=", "STATUS="]
-            .iter()
-            .any(|prefix| text.starts_with(prefix))
-        {
+        if text.starts_with('[') || super::feeds::node_list(text) {
             return Ok(Self::default());
         }
         let mut fields: Mapping = serde_yaml_ng::from_str(text).map_err(|_| INVALID)?;

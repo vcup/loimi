@@ -26,6 +26,9 @@
 | `node/tfo` | `#true` / `#false` | 0..1 |
 | `proxy/node` | 名称 + 子节点块 | 0..n |
 | `node/protocol` | 字符串 | 1 |
+| `node/sni` | 字符串 | 0..1 |
+| `node/cipher` | 字符串 | 0..1 |
+| `node/tls` | `#true` / `#false` | 0..1 |
 | `node/host` | 字符串 | 1 |
 | `node/port` | U16 | 1 |
 | `node/username` | 敏感字符串 | 0..1 |

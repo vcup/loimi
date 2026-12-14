@@ -14,6 +14,19 @@ use tokio::{
     io::{AsyncBufRead, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf},
     net::TcpStream,
 };
+fn method(cipher: Option<&str>) -> Option<CipherKind> {
+    match cipher.unwrap_or("aes-128-gcm") {
+        "aes-128-gcm" => Some(CipherKind::AES_128_GCM),
+        "aes-256-gcm" => Some(CipherKind::AES_256_GCM),
+        "chacha20-ietf-poly1305" => Some(CipherKind::CHACHA20_POLY1305),
+        _ => None,
+    }
+}
+
+pub(super) fn supported(cipher: Option<&str>) -> bool {
+    method(cipher).is_some()
+}
+
 fn config(n: &Node) -> io::Result<ServerConfig> {
     let addr = n
         .host
@@ -23,7 +36,7 @@ fn config(n: &Node) -> io::Result<ServerConfig> {
     ServerConfig::new(
         addr,
         n.password.as_deref().unwrap_or_default(),
-        CipherKind::AES_128_GCM,
+        method(n.cipher.as_deref()).ok_or(io::ErrorKind::InvalidInput)?,
     )
     .map_err(|_| io::ErrorKind::InvalidInput.into())
 }
@@ -39,7 +52,7 @@ pub(super) async fn tcp(
         std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut nonce)?;
         let key = STANDARD.encode(nonce);
         // The first empty write emits salt, authenticated length, target and tag.
-        let length = 16 + 18 + if target.is_ipv4() { 7 } else { 19 } + 16;
+        let length = cfg.method().salt_len() + 18 + if target.is_ipv4() { 7 } else { 19 } + 16;
         let authority = if n.port == 80 {
             host.clone()
         } else {
@@ -191,6 +204,14 @@ mod tests {
         time::{Duration, timeout},
     };
     const LIMIT: Duration = Duration::from_secs(3);
+    const CIPHERS: [(Option<&str>, CipherKind); 3] = [
+        (None, CipherKind::AES_128_GCM),
+        (Some("aes-256-gcm"), CipherKind::AES_256_GCM),
+        (
+            Some("chacha20-ietf-poly1305"),
+            CipherKind::CHACHA20_POLY1305,
+        ),
+    ];
     fn node(port: u16) -> Node {
         Node {
             name: "fixture".into(),
@@ -200,6 +221,9 @@ mod tests {
             protocol: Protocol::Shadowsocks,
             username: None,
             password: Some("synthetic".into()),
+            cipher: None,
+            tls: None,
+            sni: None,
             udp: None,
             tfo: None,
             obfs_host: None,
@@ -210,53 +234,61 @@ mod tests {
     #[tokio::test]
     async fn tcp_greeting_and_upgrade() {
         timeout(LIMIT, async {
-            for obfs in [false, true] {
-                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let mut n = node(listener.local_addr().unwrap().port());
-                if obfs {
-                    n.obfs_host = Some("test.invalid".into());
-                }
-                let target: SocketAddr = "[::1]:80".parse().unwrap();
-                let cfg = config(&n).unwrap();
-                let mut client = connect_tcp(Some(&n), target, LIMIT).await.unwrap();
-                let (mut peer, _) = listener.accept().await.unwrap();
-                if obfs {
-                    let mut header = Vec::new();
-                    while !header.ends_with(b"\r\n\r\n") {
-                        header.push(peer.read_u8().await.unwrap());
+            for (cipher, expected) in CIPHERS {
+                for obfs in [false, true] {
+                    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let mut n = node(listener.local_addr().unwrap().port());
+                    n.cipher = cipher.map(String::from);
+                    if obfs {
+                        n.obfs_host = Some("test.invalid".into());
                     }
-                    let request = String::from_utf8(header).unwrap();
-                    assert!(request.contains(&format!("Host: test.invalid:{}\r\n", n.port)));
-                    assert!(request.contains("Content-Length: 69\r\n"));
-                    peer.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r")
-                        .await
-                        .unwrap();
-                    // Force a read before the delimiter is complete. Two writes
-                    // alone may coalesce into a single TCP read.
-                    assert!(
-                        timeout(Duration::from_millis(25), client.read_u8())
+                    let target: SocketAddr = "[::1]:80".parse().unwrap();
+                    let cfg = config(&n).unwrap();
+                    assert_eq!(cfg.method(), expected);
+                    let mut client = connect_tcp(Some(&n), target, LIMIT).await.unwrap();
+                    let (mut peer, _) = listener.accept().await.unwrap();
+                    if obfs {
+                        let mut header = Vec::new();
+                        while !header.ends_with(b"\r\n\r\n") {
+                            header.push(peer.read_u8().await.unwrap());
+                        }
+                        let request = String::from_utf8(header).unwrap();
+                        assert!(request.contains(&format!("Host: test.invalid:{}\r\n", n.port)));
+                        assert!(request.contains(if cipher.is_none() {
+                            "Content-Length: 69\r\n"
+                        } else {
+                            "Content-Length: 85\r\n"
+                        }));
+                        peer.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r")
                             .await
-                            .is_err()
+                            .unwrap();
+                        // Force a read before the delimiter is complete. Two writes
+                        // alone may coalesce into a single TCP read.
+                        assert!(
+                            timeout(Duration::from_millis(25), client.read_u8())
+                                .await
+                                .is_err()
+                        );
+                        peer.write_all(b"\n").await.unwrap();
+                    }
+                    let mut remote = ProxyServerStream::from_stream(
+                        Context::new_shared(ServerType::Server),
+                        peer,
+                        cfg.method(),
+                        cfg.key(),
                     );
-                    peer.write_all(b"\n").await.unwrap();
+                    assert_eq!(
+                        remote.handshake().await.unwrap(),
+                        Address::SocketAddress(target)
+                    );
+                    remote.write_all(b"hello").await.unwrap();
+                    let mut buf = [0; 5];
+                    client.read_exact(&mut buf).await.unwrap();
+                    assert_eq!(&buf, b"hello");
+                    client.write_all(b"reply").await.unwrap();
+                    remote.read_exact(&mut buf).await.unwrap();
+                    assert_eq!(&buf, b"reply");
                 }
-                let mut remote = ProxyServerStream::from_stream(
-                    Context::new_shared(ServerType::Server),
-                    peer,
-                    cfg.method(),
-                    cfg.key(),
-                );
-                assert_eq!(
-                    remote.handshake().await.unwrap(),
-                    Address::SocketAddress(target)
-                );
-                remote.write_all(b"hello").await.unwrap();
-                let mut buf = [0; 5];
-                client.read_exact(&mut buf).await.unwrap();
-                assert_eq!(&buf, b"hello");
-                client.write_all(b"reply").await.unwrap();
-                remote.read_exact(&mut buf).await.unwrap();
-                assert_eq!(&buf, b"reply");
             }
         })
         .await
@@ -265,32 +297,38 @@ mod tests {
     #[tokio::test]
     async fn datagram_filters_unrelated_responses() {
         timeout(LIMIT, async {
-            let mut n = node(0);
-            let cfg = config(&n).unwrap();
-            let server = ProxySocket::bind(Context::new_shared(ServerType::Server), &cfg)
-                .await
-                .unwrap();
-            n.port = server.local_addr().unwrap().port();
-            let target: SocketAddr = "127.0.0.1:53".parse().unwrap();
-            let session = connect_udp(Some(&n), target, LIMIT).await.unwrap();
-            session.send(b"hello").await.unwrap();
-            let mut data = [0; 512];
-            let (len, peer, dest, _) = server.recv_from(&mut data).await.unwrap();
-            assert_eq!(&data[..len], b"hello");
-            assert_eq!(dest, Address::SocketAddress(target));
-            server
-                .send_to(peer, &Address::SocketAddress(peer), b"other")
-                .await
-                .unwrap();
-            server.send_to(peer, &dest, b"valid").await.unwrap();
-            let len = session.recv(&mut data).await.unwrap();
-            assert_eq!(&data[..len], b"valid");
+            for (cipher, expected) in CIPHERS {
+                let mut n = node(0);
+                n.cipher = cipher.map(String::from);
+                let cfg = config(&n).unwrap();
+                assert_eq!(cfg.method(), expected);
+                let server = ProxySocket::bind(Context::new_shared(ServerType::Server), &cfg)
+                    .await
+                    .unwrap();
+                n.port = server.local_addr().unwrap().port();
+                let target: SocketAddr = "127.0.0.1:53".parse().unwrap();
+                let session = connect_udp(Some(&n), target, LIMIT).await.unwrap();
+                session.send(b"hello").await.unwrap();
+                let mut data = [0; 512];
+                let (len, peer, dest, _) = server.recv_from(&mut data).await.unwrap();
+                assert_eq!(&data[..len], b"hello");
+                assert_eq!(dest, Address::SocketAddress(target));
+                server
+                    .send_to(peer, &Address::SocketAddress(peer), b"other")
+                    .await
+                    .unwrap();
+                server.send_to(peer, &dest, b"valid").await.unwrap();
+                let len = session.recv(&mut data).await.unwrap();
+                assert_eq!(&data[..len], b"valid");
+            }
         })
         .await
         .unwrap();
     }
     #[test]
     fn reject_header_injection() {
+        assert!(supported(Some("aes-128-gcm")));
+        assert!(!supported(Some("invalid")));
         let mut n = node(80);
         n.obfs_host = Some("example.org\r\nX: bad".into());
         assert!(n.validate().is_err());

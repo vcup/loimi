@@ -14,6 +14,11 @@ use tokio::{
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Protocol {
+    Socks4,
+    Socks4a,
+    Https,
+    Vless,
+    Trojan,
     Socks5,
     Http,
     Shadowsocks,
@@ -39,6 +44,12 @@ pub struct Node {
     pub password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obfs_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cipher: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sni: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<bool>,
 }
 impl fmt::Debug for Node {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -50,7 +61,7 @@ impl fmt::Debug for Node {
 }
 impl Node {
     pub fn supports_udp(&self) -> bool {
-        self.protocol != Protocol::Http && self.udp != Some(false)
+        matches!(self.protocol, Protocol::Socks5 | Protocol::Shadowsocks) && self.udp != Some(false)
     }
     pub fn validate(&self) -> io::Result<()> {
         super::egress::validate(
@@ -59,8 +70,28 @@ impl Node {
             self.host.parse::<IpAddr>().is_err(),
         )?;
         let valid = |s: &str| (1..=255).contains(&s.len());
-        let auth = if self.protocol == Protocol::Shadowsocks {
-            self.username.is_none()
+        let encrypted = matches!(self.protocol, Protocol::Https | Protocol::Trojan)
+            || self.protocol == Protocol::Vless && self.tls == Some(true);
+        if self.tls.is_some_and(|v| v != encrypted)
+            || self.sni.as_ref().is_some_and(|s| {
+                !encrypted
+                    || tokio_rustls::rustls::pki_types::ServerName::try_from(s.as_str()).is_err()
+            })
+            || self.cipher.is_some() && self.protocol != Protocol::Shadowsocks
+        {
+            return Err(invalid());
+        }
+        let auth = if matches!(self.protocol, Protocol::Trojan | Protocol::Vless) {
+            super::vless::validate(self)
+        } else if matches!(self.protocol, Protocol::Socks4 | Protocol::Socks4a) {
+            self.username
+                .as_ref()
+                .is_none_or(|s| valid(s) && !s.contains('\0'))
+                && self.password.is_none()
+                && self.obfs_host.is_none()
+        } else if self.protocol == Protocol::Shadowsocks {
+            super::ss::supported(self.cipher.as_deref())
+                && self.username.is_none()
                 && self.password.as_deref().is_some_and(|p| !p.is_empty())
                 && self.obfs_host.as_deref().is_none_or(|h| {
                     valid(h)
@@ -74,7 +105,8 @@ impl Node {
                     (Some(u), Some(p)) => {
                         valid(u)
                             && valid(p)
-                            && (self.protocol != Protocol::Http || !u.contains(':'))
+                            && (!matches!(self.protocol, Protocol::Http | Protocol::Https)
+                                || !u.contains(':'))
                     }
                     _ => false,
                 }
@@ -99,7 +131,8 @@ impl Node {
     async fn open(&self) -> io::Result<TcpStream> {
         self.validate()?;
         // CONNECT can carry credentials. Never send it as replayable early data.
-        let fast_open = self.tfo == Some(true) && self.protocol != Protocol::Http;
+        let fast_open = self.tfo == Some(true)
+            && matches!(self.protocol, Protocol::Socks5 | Protocol::Shadowsocks);
         let mut error = invalid();
         for addr in self.endpoints(&self.host, self.port).await? {
             match super::egress::dial(addr, self.interface.as_deref(), fast_open).await {
@@ -170,20 +203,33 @@ pub async fn connect_tcp(
         let Some(n) = node else {
             return Ok(Box::new(TcpStream::connect(target).await?) as Box<dyn Tunnel>);
         };
-        let mut s = n.open().await?;
-        match n.protocol {
-            Protocol::Shadowsocks => return super::ss::tcp(n, s, target).await,
-            Protocol::Http => http(&mut s, n, target).await?,
-            Protocol::Socks5 => {
-                socks(&mut s, n, 1, target).await?;
-            }
+        let s = n.open().await?;
+        if n.protocol == Protocol::Shadowsocks {
+            return super::ss::tcp(n, s, target).await;
         }
-        Ok(Box::new(s) as Box<dyn Tunnel>)
+        let mut tunnel: Box<dyn Tunnel> = Box::new(s);
+        if matches!(n.protocol, Protocol::Https | Protocol::Trojan) || n.tls == Some(true) {
+            tunnel = super::tls::wrap(tunnel, n).await?;
+        }
+        match n.protocol {
+            Protocol::Socks4 | Protocol::Socks4a => {
+                return super::socks4::connect(tunnel, n, target).await;
+            }
+            Protocol::Trojan | Protocol::Vless => {
+                return super::vless::connect(tunnel, n, target).await;
+            }
+            Protocol::Https | Protocol::Http => http(&mut tunnel, n, target).await?,
+            Protocol::Socks5 => {
+                socks(&mut tunnel, n, 1, target).await?;
+            }
+            Protocol::Shadowsocks => unreachable!(),
+        }
+        Ok(tunnel)
     })
     .await?
 }
 
-async fn http(s: &mut TcpStream, n: &Node, target: SocketAddr) -> io::Result<()> {
+async fn http(s: &mut impl Tunnel, n: &Node, target: SocketAddr) -> io::Result<()> {
     let mut req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
     if let (Some(u), Some(p)) = (&n.username, &n.password) {
         let token = STANDARD.encode(format!("{u}:{p}"));
@@ -233,7 +279,12 @@ fn address(buf: &mut Vec<u8>, target: SocketAddr) {
     }
     buf.extend(target.port().to_be_bytes());
 }
-async fn socks(s: &mut TcpStream, n: &Node, cmd: u8, target: SocketAddr) -> io::Result<SocketAddr> {
+async fn socks(
+    s: &mut impl Tunnel,
+    n: &Node,
+    cmd: u8,
+    target: SocketAddr,
+) -> io::Result<SocketAddr> {
     let method = if n.username.is_some() { 2 } else { 0 };
     s.write_all(&[5, 1, method]).await?;
     let mut reply = [0; 2];
@@ -271,7 +322,8 @@ async fn socks(s: &mut TcpStream, n: &Node, cmd: u8, target: SocketAddr) -> io::
             s.read_exact(&mut domain).await?;
             let port = s.read_u16().await?;
             if cmd == 1 {
-                return s.peer_addr();
+                // CONNECT ignores the bound address and must not resolve it.
+                return Ok(target);
             }
             let host = std::str::from_utf8(&domain).map_err(|_| invalid())?;
             return n
@@ -405,6 +457,9 @@ mod tests {
                 udp: None,
                 tfo: None,
                 obfs_host: None,
+                cipher: None,
+                sni: None,
+                tls: None,
                 interface: None,
                 resolver: None,
             },
@@ -482,7 +537,12 @@ mod tests {
                         expect(&mut s, &[5, 1, 0, 1, 127, 0, 0, 1, 1, 187]).await;
                         s.write_all(&[5, 0, 0, 3, 1, 120, 0, 0, 42]).await.unwrap()
                     }
-                    Protocol::Shadowsocks => unreachable!(),
+                    Protocol::Shadowsocks
+                    | Protocol::Socks4
+                    | Protocol::Socks4a
+                    | Protocol::Https
+                    | Protocol::Trojan
+                    | Protocol::Vless => unreachable!(),
                     Protocol::Http => {
                         let (mut s, _) = server.accept().await.unwrap();
                         expect(&mut s,b"CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\nProxy-Authorization: Basic dTpw\r\n\r\n").await;

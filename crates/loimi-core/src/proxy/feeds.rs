@@ -11,6 +11,22 @@ fn decode(s: &str) -> Option<String> {
         .find_map(|e| e.decode(s).ok())
         .and_then(|v| String::from_utf8(v).ok())
 }
+pub(super) fn node_list(text: &str) -> bool {
+    [
+        "ss://",
+        "STATUS=",
+        "shadowsocks=",
+        "http://",
+        "https://",
+        "socks4://",
+        "socks4a://",
+        "socks5://",
+        "trojan://",
+        "vless://",
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix))
+}
 pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
     let raw = std::str::from_utf8(bytes)
         .map_err(|_| "invalid feed encoding")?
@@ -25,10 +41,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
     if text.is_empty() {
         return Err("empty subscription".into());
     }
-    let result: Option<Vec<Node>> = if ["ss://", "STATUS=", "shadowsocks="]
-        .iter()
-        .any(|s| text.starts_with(s))
-    {
+    let result: Option<Vec<Node>> = if node_list(text) {
         let mut lines = text
             .lines()
             .map(str::trim)
@@ -40,8 +53,10 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
             .map(|line| {
                 if line.starts_with("ss://") {
                     sip(line)
-                } else {
+                } else if line.starts_with("shadowsocks=") {
                     quantumult(line)
+                } else {
+                    uri(line)
                 }
             })
             .collect()
@@ -73,7 +88,10 @@ fn node(
     password: String,
     obfs_host: Option<String>,
 ) -> Option<Node> {
-    if method != "aes-128-gcm" {
+    if !matches!(
+        method,
+        "aes-128-gcm" | "aes-256-gcm" | "chacha20-ietf-poly1305"
+    ) {
         return None;
     }
     Some(Node {
@@ -87,6 +105,9 @@ fn node(
         resolver: None,
         denied: Default::default(),
         obfs_host,
+        cipher: Some(method.into()),
+        sni: None,
+        tls: None,
         udp: None,
         tfo: None,
     })
@@ -147,7 +168,7 @@ struct Clash {
     proxies: Vec<Proxy>,
 }
 #[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct Proxy {
     name: String,
     server: String,
@@ -156,6 +177,11 @@ struct Proxy {
     username: Option<String>,
     password: Option<String>,
     tls: Option<bool>,
+    #[serde(alias = "servername")]
+    sni: Option<String>,
+    uuid: Option<String>,
+    network: Option<String>,
+    skip_cert_verify: Option<bool>,
     udp: Option<bool>,
     tfo: Option<bool>,
     r#type: String,
@@ -170,34 +196,68 @@ struct Options {
 }
 impl Proxy {
     fn into_node(self) -> Option<Node> {
-        if self.tls == Some(true) {
+        if self.skip_cert_verify == Some(true)
+            || self.network.as_deref().is_some_and(|s| s != "tcp")
+        {
             return None;
         }
-        if matches!(self.r#type.as_str(), "http" | "socks5")
-            && self.plugin.is_none()
-            && self.plugin_opts.is_none()
-            && self.cipher.is_none()
-        {
+        if self.r#type != "ss" {
+            if self.plugin.is_some() || self.plugin_opts.is_some() || self.cipher.is_some() {
+                return None;
+            }
+            let protocol = match self.r#type.as_str() {
+                "http" if self.tls == Some(true) => Protocol::Https,
+                "http" => Protocol::Http,
+                "https" => Protocol::Https,
+                "socks4" => Protocol::Socks4,
+                "socks4a" => Protocol::Socks4a,
+                "socks5" => Protocol::Socks5,
+                "trojan" => Protocol::Trojan,
+                "vless" => Protocol::Vless,
+                _ => return None,
+            };
+            let encrypted = match protocol {
+                Protocol::Https | Protocol::Trojan if self.tls != Some(false) => true,
+                Protocol::Vless => self.tls.unwrap_or(false),
+                Protocol::Http | Protocol::Socks4 | Protocol::Socks4a | Protocol::Socks5
+                    if self.tls != Some(true) =>
+                {
+                    false
+                }
+                _ => return None,
+            };
+            if !encrypted && self.sni.is_some() {
+                return None;
+            }
+            let password = match (protocol, self.uuid, self.password) {
+                (Protocol::Vless, Some(id), None) => Some(id),
+                (Protocol::Vless, _, _) => return None,
+                (_, None, p) => p,
+                _ => return None,
+            };
             return Some(Node {
                 name: self.name,
                 host: self.server,
                 port: self.port,
-                protocol: if self.r#type == "http" {
-                    Protocol::Http
-                } else {
-                    Protocol::Socks5
-                },
+                protocol,
                 username: self.username,
-                password: self.password,
+                password,
                 interface: None,
                 resolver: None,
                 denied: Default::default(),
                 udp: self.udp,
                 tfo: self.tfo,
                 obfs_host: None,
+                cipher: None,
+                tls: (protocol == Protocol::Vless).then_some(encrypted),
+                sni: self.sni,
             });
         }
-        if self.r#type != "ss" || self.username.is_some() {
+        if self.tls == Some(true)
+            || self.sni.is_some()
+            || self.uuid.is_some()
+            || self.username.is_some()
+        {
             return None;
         }
         let host = match (self.plugin.as_deref(), self.plugin_opts) {
@@ -255,6 +315,77 @@ fn percent(s: &str) -> Option<String> {
         .decode_utf8()
         .ok()
         .map(|v| v.into_owned())
+}
+fn uri(line: &str) -> Option<Node> {
+    let url = Url::parse(line).ok()?;
+    if !matches!(url.path(), "" | "/") {
+        return None;
+    }
+    let mut args = HashMap::new();
+    for (k, v) in url.query_pairs() {
+        if args.insert(k.into_owned(), v.into_owned()).is_some() {
+            return None;
+        }
+    }
+    let port = url.port_or_known_default()?;
+    let label = percent(url.fragment().unwrap_or_default())?;
+    let name = if label.trim().is_empty() {
+        format!("{}:{port}", url.host_str()?)
+    } else {
+        label
+    };
+    let mut username = if url.username().is_empty() {
+        None
+    } else {
+        Some(percent(url.username())?)
+    };
+    let mut password = match url.password() {
+        Some(p) => Some(percent(p)?),
+        None => None,
+    };
+    let mut uuid = None;
+    let mut tls = None;
+    if matches!(url.scheme(), "trojan" | "vless") {
+        if password.is_some() {
+            return None;
+        }
+        tls = match args.remove("security").as_deref() {
+            Some("tls") => Some(true),
+            Some("none") => Some(false),
+            None => None,
+            _ => return None,
+        };
+        if url.scheme() == "trojan" {
+            password = Some(username.take()?);
+        } else {
+            if args.remove("encryption").is_some_and(|v| v != "none") {
+                return None;
+            }
+            uuid = Some(username.take()?);
+        }
+    }
+    let proxy = Proxy {
+        name,
+        server: url.host_str()?.trim_matches(['[', ']']).into(),
+        port,
+        username,
+        password,
+        uuid,
+        tls,
+        sni: args.remove("sni"),
+        network: args.remove("type"),
+        r#type: url.scheme().into(),
+        cipher: None,
+        skip_cert_verify: None,
+        plugin: None,
+        plugin_opts: None,
+        udp: None,
+        tfo: None,
+    };
+    if !args.is_empty() {
+        return None;
+    }
+    proxy.into_node()
 }
 fn sip(line: &str) -> Option<Node> {
     let url = Url::parse(line).ok()?;
@@ -378,6 +509,67 @@ mod tests {
         for suffix in ["", "#", "#%20"] {
             let uri = format!("ss://{auth}@[2001:db8::1]:443{suffix}");
             assert_eq!(parse(uri.as_bytes()).unwrap()[0].name, "[2001:db8::1]:443");
+        }
+    }
+    #[test]
+    fn protocol_lists() {
+        let uri = "http://u:p@h.test#h
+https://h.test?sni=s.test
+socks4://u@h.test:1080
+socks4a://h.test:1080
+socks5://h.test:1080
+trojan://hidden%40pw@h.test:443?security=tls&sni=s.test
+vless://c4ea0111-336e-4441-8cf0-314a45ac7b91@h.test:443?type=tcp&security=tls&encryption=none&sni=s.test";
+        let nodes = parse(uri.as_bytes()).unwrap();
+        for n in &nodes {
+            n.validate().unwrap();
+        }
+        assert_eq!(
+            nodes.iter().map(|n| n.protocol).collect::<Vec<_>>(),
+            [
+                Protocol::Http,
+                Protocol::Https,
+                Protocol::Socks4,
+                Protocol::Socks4a,
+                Protocol::Socks5,
+                Protocol::Trojan,
+                Protocol::Vless
+            ]
+        );
+        assert_eq!(nodes[0].port, 80);
+        assert_eq!(nodes[1].port, 443);
+        assert_eq!(nodes[5].password.as_deref(), Some("hidden@pw"));
+        assert_eq!(nodes[6].tls, Some(true));
+        assert_eq!(nodes[6].sni.as_deref(), Some("s.test"));
+        let yaml = "proxies:
+  - {name: h.test:443, type: http, tls: true, sni: s.test, server: h.test, port: 443}
+  - {name: h.test:443, type: vless, tls: true, servername: s.test, server: h.test, port: 443, uuid: c4ea0111-336e-4441-8cf0-314a45ac7b91}";
+        assert_eq!(
+            parse(yaml.as_bytes()).unwrap(),
+            [nodes[1].clone(), nodes[6].clone()]
+        );
+        for method in ["aes-256-gcm", "chacha20-ietf-poly1305"] {
+            let auth = URL_SAFE_NO_PAD.encode(format!("{method}:hidden"));
+            let uri = format!("ss://{auth}@h.test:443");
+            assert_eq!(
+                parse(uri.as_bytes()).unwrap()[0].cipher.as_deref(),
+                Some(method)
+            );
+        }
+    }
+    #[test]
+    fn rejects_insecure_fallback() {
+        for s in [
+            "trojan://hidden@h.test:443?security=none",
+            "https://h.test?allowInsecure=1",
+            "vless://hidden@h.test:443?security=reality",
+            "vless://hidden@h.test:443?security=tls&security=none",
+            "vless://hidden@h.test:443?type=ws",
+            "proxies: [{name: h, type: socks5, server: h.test, port: 443, tls: true}]",
+            "proxies: [{name: h, type: http, tls: true, skip-cert-verify: true, server: h.test, port: 443}]",
+            "proxies: [{name: h, type: vless, server: h.test, port: 443, uuid: hidden, flow: unsupported}]",
+        ] {
+            assert!(!parse(s.as_bytes()).unwrap_err().contains("hidden"));
         }
     }
     #[test]

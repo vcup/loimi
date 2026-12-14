@@ -11,6 +11,8 @@ path = "../../tests/network_contract/service.rs"
 
 [dependencies]
 regex = "1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
 aya = "=0.16.0"
 futures = "0.3"
 hickory-net = { version = "=0.26.4", features = ["dnssec-ring"] }
@@ -31,5 +33,6 @@ toml.workspace = true
 kdl = "=6.5.0"
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 tempfile.workspace = true
 tokio = { version = "=1.54.1", features = ["test-util"] }

@@ -26,6 +26,8 @@
 | `proxy/subscription` | 名称 + 子节点块 | 0..n |
 | `subscription/url` | 敏感字符串 | 1 |
 | `subscription/policy` | 字符串 | 0..1 |
+| `subscription/import-dns` | `#true` / `#false` | 0..1 |
+| `subscription/provider-url` | 敏感字符串 | 0..n |
 | `subscription/allow-direct` | `#true` / `#false` | 0..1 |
 | `subscription/interface` | 字符串 | 0..1 |
 | `subscription/resolver` | IP:端口 | 0..1 |

@@ -84,6 +84,22 @@ const FIELDS: &[Field] = &[
     Field::new("subscription", "policy", "policy", Text, false, false),
     Field::new(
         "subscription",
+        "import-dns",
+        "import_dns",
+        Bool,
+        false,
+        false,
+    ),
+    Field::new(
+        "subscription",
+        "provider-url",
+        "provider_urls",
+        Secret,
+        true,
+        false,
+    ),
+    Field::new(
+        "subscription",
         "allow-direct",
         "allow_direct",
         Bool,

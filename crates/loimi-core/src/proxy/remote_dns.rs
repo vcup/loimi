@@ -185,6 +185,29 @@ impl RemoteDns {
             unsupported: self.unsupported,
         }
     }
+    /// A remote rule can narrow the LAN resolver pool, never create a new endpoint.
+    pub(crate) fn permitted(
+        &self,
+        query: &str,
+        allowed: &[std::net::SocketAddr],
+    ) -> Option<Vec<std::net::SocketAddr>> {
+        if self.enabled == Some(false) {
+            return None;
+        }
+        let mut servers = Vec::new();
+        for value in find(&self.policies, query)? {
+            let raw = value.strip_prefix("udp://").unwrap_or(value);
+            if let Ok(addr) = raw.parse().or_else(|_| {
+                raw.parse::<IpAddr>()
+                    .map(|ip| std::net::SocketAddr::new(ip, 53))
+            }) && allowed.contains(&addr)
+                && !servers.contains(&addr)
+            {
+                servers.push(addr);
+            }
+        }
+        (!servers.is_empty()).then_some(servers)
+    }
     /// Return one mapping only. The caller must bound any alias traversal.
     pub fn lookup(&self, query: &str) -> Option<&Host> {
         if !self.use_hosts {

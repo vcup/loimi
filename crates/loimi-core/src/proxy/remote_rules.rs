@@ -27,10 +27,45 @@ enum Condition {
     Network(Network),
     Always,
     MissingData,
+    Provider(std::sync::Arc<[Condition]>),
+    Subdomain(String),
     Process,
 }
 
 impl Condition {
+    fn needs_domain(&self) -> bool {
+        match self {
+            Self::Domain(_) | Self::Suffix(_) | Self::Keyword(_) | Self::Subdomain(_) => true,
+            Self::Provider(items) => items.iter().any(Self::needs_domain),
+            _ => false,
+        }
+    }
+    fn provider_item(behavior: &str, line: &str) -> Result<Self, &'static str> {
+        match behavior {
+            "domain" => {
+                if let Some(s) = line.strip_prefix("+.") {
+                    return Self::parse("DOMAIN-SUFFIX", s);
+                }
+                if let Some(s) = line.strip_prefix("*.").or_else(|| line.strip_prefix('.')) {
+                    return Ok(Self::Subdomain(normalize(s).ok_or("invalid domain")?));
+                }
+                Self::parse("DOMAIN", line)
+            }
+            "ipcidr" => Self::parse("IP-CIDR", line),
+            "classical" => {
+                let fields: Vec<_> = line.split(',').map(str::trim).collect();
+                let (kind, value) = match fields.as_slice() {
+                    [kind, v] | [kind, v, "no-resolve"] => (*kind, *v),
+                    _ => return Err("invalid classical rule"),
+                };
+                match Self::parse(kind, value)? {
+                    Self::Process | Self::MissingData => Err("unsupported classical rule"),
+                    other => Ok(other),
+                }
+            }
+            _ => Err("invalid provider behavior"),
+        }
+    }
     fn parse(kind: &str, value: &str) -> Result<Self, &'static str> {
         match kind {
             "DOMAIN" => Ok(Self::Domain(normalize(value).ok_or("invalid domain")?)),
@@ -95,12 +130,37 @@ impl Condition {
             Self::Network(network) => net == *network,
             Self::Always | Self::MissingData => true,
             Self::Process => false,
+            Self::Provider(items) => items.iter().any(|c| c.matches(net, src, dst, domain)),
+            Self::Subdomain(s) => {
+                domain.is_some_and(|d| d.strip_suffix(s).is_some_and(|p| p.ends_with('.')))
+            }
         }
     }
 }
 
 impl RemoteRules {
     pub fn compile(profile: &Profile, nodes: &[String], groups: &[String]) -> Result<Self, String> {
+        Self::compile_with(
+            profile,
+            nodes,
+            groups,
+            &super::providers::Providers::default(),
+        )
+    }
+    pub fn compile_with(
+        profile: &Profile,
+        nodes: &[String],
+        groups: &[String],
+        providers: &super::providers::Providers,
+    ) -> Result<Self, String> {
+        let mut sets = HashMap::new();
+        for (name, behavior, items) in providers.entries(profile)? {
+            let entries = items
+                .iter()
+                .map(|v| Condition::provider_item(&behavior, v.trim()))
+                .collect::<Result<Vec<_>, _>>()?;
+            sets.insert(name, std::sync::Arc::<[Condition]>::from(entries));
+        }
         let Some(section) = profile.section("rules") else {
             return Ok(Self::default());
         };
@@ -145,17 +205,21 @@ impl RemoteRules {
                                     | "RULE-SET"
                             )) =>
                 {
-                    (Condition::parse(kind, value).map_err(error)?, *target)
+                    let condition = if *kind == "RULE-SET" && !value.is_empty() {
+                        sets.get(*value).map_or(Condition::MissingData, |items| {
+                            Condition::Provider(items.clone())
+                        })
+                    } else {
+                        Condition::parse(kind, value).map_err(error)?
+                    };
+                    (condition, *target)
                 }
                 _ => return Err(error("invalid fields or unsupported modifiers")),
             };
             let action = targets
                 .get(target)
                 .ok_or_else(|| error("unknown subscription target"))?;
-            compiled.needs_domain |= matches!(
-                condition,
-                Condition::Domain(_) | Condition::Suffix(_) | Condition::Keyword(_)
-            );
+            compiled.needs_domain |= condition.needs_domain();
             // Never fall through to a less restrictive rule on missing data.
             if matches!(condition, Condition::MissingData) {
                 compiled.unresolved += 1;

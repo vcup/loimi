@@ -5,6 +5,8 @@ mod egress;
 mod feeds;
 mod metadata;
 pub mod profile;
+pub mod projection;
+mod providers;
 pub mod policy;
 pub mod remote_dns;
 pub mod remote_groups;

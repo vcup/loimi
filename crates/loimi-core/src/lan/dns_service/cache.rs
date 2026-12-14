@@ -241,6 +241,7 @@ mod tests {
         use super::super::{DnsService, DnsTransport, zone};
         let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let server = DnsService {
+            projection: None,
             learned_devices: Default::default(),
             validator: None,
             routes: Default::default(),

@@ -21,6 +21,10 @@ pub struct Subscription {
     pub policy: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_direct: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_dns: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provider_urls: Vec<String>,
 }
 
 impl fmt::Debug for Subscription {
@@ -37,11 +41,14 @@ pub(super) struct Source {
     pub fetched_at: u64,
     pub metadata: Metadata,
     body: String,
+    #[serde(default)]
+    providers: super::providers::Providers,
 }
 pub(super) struct Candidate {
     pub nodes: Vec<Node>,
     pub profile: Profile,
     pub source: Source,
+    pub dns: Option<std::sync::Arc<super::remote_dns::RemoteDns>>,
 }
 pub(super) fn now() -> u64 {
     std::time::SystemTime::now()
@@ -154,7 +161,14 @@ impl Subscription {
         }
         let metadata = Metadata::parse(response.headers(), &body);
         let body = String::from_utf8(body).map_err(|_| "invalid subscription text")?;
+        let providers = if self.provider_urls.is_empty() {
+            Default::default()
+        } else {
+            super::providers::fetch(self, &Profile::parse(body.as_bytes())?, &self.provider_urls)
+                .await?
+        };
         self.prepare(Source {
+            providers,
             fetched_at: now(),
             metadata,
             body,
@@ -172,9 +186,20 @@ impl Subscription {
             node.validate()
                 .map_err(|_| "invalid bound subscription node")?;
         }
+        let mut profile = Profile::parse(body)?;
+        source.providers.validate(&profile, &self.provider_urls)?;
+        profile.1 = source.providers.clone();
+        let dns = if self.import_dns == Some(true) {
+            Some(std::sync::Arc::new(super::remote_dns::RemoteDns::parse(
+                &profile,
+            )?))
+        } else {
+            None
+        };
         Ok(Candidate {
             nodes,
-            profile: Profile::parse(body)?,
+            dns,
+            profile,
             source,
         })
     }
@@ -217,6 +242,8 @@ mod tests {
             name: "feed".into(),
             policy: None,
             allow_direct: None,
+            import_dns: None,
+            provider_urls: Vec::new(),
             interface: None,
             resolver: None,
             url: url.into(),

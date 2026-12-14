@@ -7,7 +7,7 @@ use std::fmt;
 /// Values, section names, and even mapping keys may contain secrets. Only the
 /// summary is suitable for diagnostics. Node definitions live in the node catalog.
 #[derive(Clone, Default, PartialEq)]
-pub struct Profile(Mapping);
+pub struct Profile(Mapping, pub(super) super::providers::Providers);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ProfileSummary {
@@ -54,7 +54,7 @@ impl Profile {
         if fields.remove("proxies").is_none() && fields.contains_key("servers") {
             return Ok(Self::default());
         }
-        Ok(Self(fields))
+        Ok(Self(fields, Default::default()))
     }
 
     /// Trusted callers only. Values may contain credentials and remote URLs.

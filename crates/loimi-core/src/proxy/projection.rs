@@ -1,0 +1,256 @@
+//! A DNS service generation owns its client views. Only the newest generation
+//! can publish routes. Failed and truncated responses never replace an RRset.
+use hickory_net::proto::{
+    op::{Message, MessageType, ResponseCode},
+    rr::{DNSClass, RData, RecordType},
+};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+static CURRENT: Mutex<Weak<Mutex<Table>>> = Mutex::new(Weak::new());
+const LIMIT: usize = 4096;
+const MAX_RRSET: usize = 64;
+type Key = (IpAddr, String, bool);
+#[derive(Default)]
+struct Table {
+    entries: HashMap<Key, Entry>,
+    floor: u64,
+}
+struct Entry {
+    seq: u64,
+    ips: Vec<(IpAddr, Instant)>,
+}
+pub(crate) struct Producer {
+    table: Arc<Mutex<Table>>,
+    seq: AtomicU64,
+}
+impl Default for Producer {
+    fn default() -> Self {
+        let table = Arc::new(Mutex::new(Table::default()));
+        *CURRENT.lock().unwrap() = Arc::downgrade(&table);
+        Self {
+            table,
+            seq: AtomicU64::new(1),
+        }
+    }
+}
+pub(crate) struct Ticket<'a> {
+    producer: &'a Producer,
+    client: Option<IpAddr>,
+    seq: u64,
+}
+impl Producer {
+    pub(crate) fn begin(&self, client: Option<IpAddr>) -> Ticket<'_> {
+        Ticket {
+            producer: self,
+            client,
+            seq: self.seq.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+}
+impl Ticket<'_> {
+    pub(crate) fn record(&self, reply: &[u8]) {
+        let Some(client) = self.client else { return };
+        let Ok(msg) = Message::from_vec(reply) else {
+            return;
+        };
+        let [q] = msg.queries.as_slice() else { return };
+        if msg.metadata.message_type != MessageType::Response
+            || msg.metadata.truncation
+            || q.query_class() != DNSClass::IN
+            || !matches!(q.query_type(), RecordType::A | RecordType::AAAA)
+        {
+            return;
+        }
+        let nx = match msg.metadata.response_code {
+            ResponseCode::NoError => false,
+            ResponseCode::NXDomain => true,
+            _ => return,
+        };
+        let name = q
+            .name()
+            .to_ascii()
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let mut owner = q.name().clone();
+        let mut ceiling = u32::MAX;
+        for _ in 0..16 {
+            let Some((target, ttl)) = msg.answers.iter().find_map(|rr| match &rr.data {
+                RData::CNAME(c) if rr.name == owner && rr.dns_class == DNSClass::IN => {
+                    Some((c.0.clone(), rr.ttl))
+                }
+                _ => None,
+            }) else {
+                break;
+            };
+            owner = target;
+            ceiling = ceiling.min(ttl);
+        }
+        let now = Instant::now();
+        let mut ips = Vec::new();
+        if !nx {
+            for rr in &msg.answers {
+                if rr.name != owner
+                    || rr.dns_class != DNSClass::IN
+                    || rr.data.record_type() != q.query_type()
+                {
+                    continue;
+                }
+                if let Some(ip) = rr.data.ip_addr() {
+                    let ttl = rr.ttl.min(ceiling);
+                    if ttl > 0 && ttl <= i32::MAX as u32 {
+                        ips.push((ip, now + Duration::from_secs(ttl.into())));
+                    }
+                }
+            }
+        }
+        let mut table = self.producer.table.lock().unwrap();
+        let v6 = q.query_type() == RecordType::AAAA;
+        table.replace(
+            (client, name.clone(), v6),
+            Entry { seq: self.seq, ips },
+            now,
+        );
+        if nx {
+            table.replace(
+                (client, name, !v6),
+                Entry {
+                    seq: self.seq,
+                    ips: vec![],
+                },
+                now,
+            );
+        }
+    }
+}
+impl Table {
+    fn replace(&mut self, key: Key, mut update: Entry, now: Instant) {
+        if update.seq <= self.entries.get(&key).map_or(self.floor, |old| old.seq) {
+            return;
+        }
+        if update.ips.len() > MAX_RRSET {
+            update.ips.clear();
+            tracing::warn!("DNS projection RRset exceeds capacity");
+        }
+        if self.entries.len() >= LIMIT && !self.entries.contains_key(&key) {
+            // Keep the sequence watermark even when reclaiming withdrawal tombstones.
+            self.entries.retain(|_, entry| {
+                if entry.ips.iter().any(|(_, until)| *until > now) {
+                    true
+                } else {
+                    self.floor = self.floor.max(entry.seq);
+                    false
+                }
+            });
+            if self.entries.len() >= LIMIT {
+                self.floor = self.floor.max(update.seq);
+                tracing::warn!("DNS projection table full");
+                return;
+            }
+            if update.seq <= self.floor {
+                return;
+            }
+        }
+        self.entries.insert(key, update);
+    }
+    fn domains(&self, client: IpAddr, target: IpAddr, now: Instant) -> Vec<String> {
+        let mut hits: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|((c, _, v6), e)| {
+                *c == client
+                    && *v6 == target.is_ipv6()
+                    && e.ips
+                        .iter()
+                        .any(|(ip, until)| *ip == target && *until > now)
+            })
+            .map(|((_, domain, _), e)| (std::cmp::Reverse(e.seq), domain.clone()))
+            .collect();
+        hits.sort_unstable();
+        hits.into_iter().map(|(_, name)| name).collect()
+    }
+}
+pub fn domains(client: IpAddr, target: IpAddr) -> Vec<String> {
+    let Some(table) = CURRENT.lock().unwrap().upgrade() else {
+        return vec![];
+    };
+    table
+        .lock()
+        .unwrap()
+        .domains(client, target, Instant::now())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn reply(label: u8, ttl: u32) -> Vec<u8> {
+        let mut b = vec![
+            0, 1, 129, 128, 0, 1, 0, 1, 0, 0, 0, 0, 1, label, 0, 0, 1, 0, 1, 192, 12, 0, 1, 0, 1,
+        ];
+        b.extend(ttl.to_be_bytes());
+        b.extend([0, 4, 192, 0, 2, 1]);
+        b
+    }
+    #[test]
+    fn independent_contributions_and_late_updates() {
+        let p = Producer {
+            table: Default::default(),
+            seq: AtomicU64::new(1),
+        };
+        let client = "192.0.2.2".parse().unwrap();
+        let dst = "192.0.2.1".parse().unwrap();
+        let send = || p.begin(Some(client));
+        send().record(&reply(b'a', 10));
+        send().record(&reply(b'b', 30));
+        let names = |client, secs| {
+            p.table
+                .lock()
+                .unwrap()
+                .domains(client, dst, Instant::now() + Duration::from_secs(secs))
+        };
+        assert_eq!(names(client, 0), ["b", "a"]);
+        assert_eq!(names(client, 11), ["b"]);
+        assert!(names(dst, 0).is_empty());
+        let delayed = send();
+        send().record(&reply(b'a', 0));
+        delayed.record(&reply(b'a', 20));
+        assert_eq!(names(client, 0), ["b"]);
+        let mut nx = reply(b'b', 30);
+        nx[3] = 131;
+        send().record(&nx);
+        assert!(names(client, 0).is_empty());
+    }
+    #[test]
+    fn bounded_and_expired_watermark() {
+        let mut table = Table::default();
+        let now = Instant::now();
+        let ip = "192.0.2.1".parse().unwrap();
+        let key = |id: usize| (ip, id.to_string(), false);
+        let entry = |seq| Entry {
+            seq,
+            ips: vec![(ip, now + Duration::from_secs(1))],
+        };
+        for i in 1..=LIMIT {
+            table.replace(key(i), entry(i as u64), now);
+        }
+        table.replace(key(0), entry(5000), now);
+        assert!(!table.entries.contains_key(&key(0)));
+        table.replace(
+            key(1),
+            Entry {
+                seq: 4998,
+                ips: vec![],
+            },
+            now,
+        );
+        assert!(table.entries[&key(1)].ips.is_empty());
+        table.replace(key(0), entry(5001), now + Duration::from_secs(2));
+        table.replace(key(1), entry(4999), now);
+        assert_eq!(table.entries.len(), 1);
+    }
+}

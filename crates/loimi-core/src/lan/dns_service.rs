@@ -168,6 +168,7 @@ pub struct DnsCounters {
 }
 
 pub struct DnsService {
+    projection: Option<crate::proxy::projection::Producer>,
     validator: Option<validator::Validator>,
     routes: routes::Routes,
     zones: zone::Zones,
@@ -235,6 +236,7 @@ impl DnsService {
             validator: load_validator(config)?,
             routes: routes::Routes::new(config),
             zones: zone::Zones::new(&config.dns.zones)?,
+            projection: config.proxy.as_ref().map(|_| Default::default()),
             cache: Mutex::new(cache::DnsCache::new(config.dns.cache_entries)),
             listen: plan.dns_listen(),
             upstreams: plan.dns_upstreams().to_vec(),
@@ -274,6 +276,15 @@ impl DnsService {
         transport: DnsTransport,
         query: &[u8],
     ) -> Result<DnsOutcome, Error> {
+        self.forward_with_profiles(peer, transport, query, crate::proxy::runtime::dns_profiles)
+    }
+    fn forward_with_profiles(
+        &self,
+        peer: Option<std::net::IpAddr>,
+        transport: DnsTransport,
+        query: &[u8],
+        profiles: impl FnOnce() -> Vec<Arc<crate::proxy::remote_dns::RemoteDns>>,
+    ) -> Result<DnsOutcome, Error> {
         let started = Instant::now();
         let question = match validate_query(query) {
             Ok(question) => question,
@@ -294,15 +305,20 @@ impl DnsService {
             }
         };
         let query = filtered.as_ref();
+        let ticket = self.projection.as_ref().map(|p| p.begin(peer));
         let respond = |outcome, upstream, reply| {
+            let reply = match transport {
+                DnsTransport::Udp => fit_to_client(query, reply),
+                DnsTransport::Tcp => reply,
+            };
+            if let Some(t) = &ticket {
+                t.record(&reply);
+            }
             Ok(DnsOutcome {
                 outcome,
                 upstream,
                 elapsed_ms: started.elapsed().as_millis() as u64,
-                reply: match transport {
-                    DnsTransport::Udp => fit_to_client(query, reply),
-                    DnsTransport::Tcp => reply,
-                },
+                reply,
             })
         };
         // Only the peer-aware TCP path can authorize a transfer. Never recurse.
@@ -333,9 +349,33 @@ impl DnsService {
             reply[3] &= !0x80;
             return respond("refused", None, reply);
         }
+        // Authoritative zones and explicit local forwarding rules always win.
+        let mut remote = None;
+        if self.projection.is_some()
+            && std::ptr::eq(upstreams, self.upstreams.as_slice())
+            && !upstreams.is_empty()
+            && question.class == 1
+        {
+            let profiles = profiles();
+            if !profiles.is_empty()
+                && question.labels.iter().all(|l| !l.contains(&b'.'))
+                && let Ok(q) = String::from_utf8(question.labels.join(&b'.'))
+            {
+                if let Some(host) = profiles.iter().find_map(|p| p.lookup(&q)) {
+                    self.counters.authoritative.fetch_add(1, Ordering::Relaxed);
+                    return respond(
+                        "authoritative",
+                        None,
+                        Self::subscription_reply(query, &question, host),
+                    );
+                }
+                remote = profiles.iter().find_map(|p| p.permitted(&q, upstreams));
+            }
+        }
+        let upstreams = remote.as_deref().unwrap_or(upstreams);
         // This cache stores wire responses without proof status or signature expiry.
         let unchecked = query[3] & 0x10 != 0;
-        let cacheable = self.validator.is_none() && !unchecked;
+        let cacheable = remote.is_none() && self.validator.is_none() && !unchecked;
         if cacheable
             && let Some(reply) = self
                 .cache
@@ -449,6 +489,52 @@ impl DnsService {
         })
     }
 
+    fn subscription_reply(
+        query: &[u8],
+        question: &Question,
+        host: &crate::proxy::remote_dns::Host,
+    ) -> Vec<u8> {
+        use crate::proxy::remote_dns::Host;
+        use std::net::IpAddr;
+        let mut reply = Self::local_reply(query, 0, Some(question), "subscription host");
+        let opt = if reply[11] != 0 {
+            reply.split_off(reply.len() - OPT_RECORD_LEN)
+        } else {
+            Vec::new()
+        };
+        let mut count = 0u16;
+        let mut record = |kind: u16, bytes: &[u8]| {
+            reply.extend_from_slice(&[0xc0, 12]);
+            reply.extend_from_slice(&kind.to_be_bytes());
+            reply.extend_from_slice(&[0, 1, 0, 0, 0, 0]); // IN, TTL zero: policy may change on refresh.
+            reply.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+            reply.extend_from_slice(bytes);
+            count += 1;
+        };
+        match host {
+            Host::Alias(alias) => {
+                let labels = alias
+                    .split('.')
+                    .map(|s| s.as_bytes().to_vec())
+                    .collect::<Vec<_>>();
+                let mut data = Vec::new();
+                write_name(&mut data, &labels);
+                record(5, &data);
+            }
+            Host::Addresses(addresses) => {
+                for ip in addresses {
+                    match (ip, question.record_type) {
+                        (IpAddr::V4(a), 1 | 255) => record(1, &a.octets()),
+                        (IpAddr::V6(a), 28 | 255) => record(28, &a.octets()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        reply[6..8].copy_from_slice(&count.to_be_bytes());
+        reply.extend(opt);
+        reply
+    }
     /// Management queries share LAN proof checks without consulting LAN zones or caches.
     pub(crate) fn validated_query(
         validator: &Validator,
@@ -1404,10 +1490,64 @@ lan {
     }
 
     #[test]
+    fn subscription_policy_is_scoped_and_cache_isolated() {
+        use crate::proxy::{profile::Profile, remote_dns::RemoteDns};
+        let local = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let selected = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let selected_addr = selected.local_addr().unwrap();
+        let mut config = fixture();
+        config.dns.cache_entries = 16;
+        let plan = LanPlan::from_config(&config).unwrap().unwrap();
+        let mut service = DnsService::new(&config, &plan).unwrap();
+        service.projection = Some(Default::default());
+        service.upstreams = vec![local.local_addr().unwrap(), selected_addr];
+        let yaml = format!(
+            "hosts: {{host.home.arpa: 192.0.2.99, other.test: 192.0.2.88}}\ndns: {{nameserver-policy: {{api.test: [192.0.2.3, \"{selected_addr}\"]}}}}"
+        );
+        let profile =
+            Arc::new(RemoteDns::parse(&Profile::parse(yaml.as_bytes()).unwrap()).unwrap());
+        let ask = |name: &str, on: bool| {
+            let mut packet = QUERY[..12].to_vec();
+            let labels = name
+                .split('.')
+                .map(|s| s.as_bytes().to_vec())
+                .collect::<Vec<_>>();
+            write_name(&mut packet, &labels);
+            packet.extend([0, 1, 0, 1]);
+            service
+                .forward_with_profiles(None, DnsTransport::Udp, &packet, || {
+                    if on { vec![profile.clone()] } else { vec![] }
+                })
+                .unwrap()
+        };
+        assert_eq!(ask("host.home.arpa", true).reply.last(), Some(&1));
+        assert_eq!(ask("other.test", true).reply.last(), Some(&88));
+        let server = std::thread::spawn(move || {
+            for (socket, n) in [(local, 1), (selected, 2)] {
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut packet = [0; 512];
+                let (len, peer) = socket.recv_from(&mut packet).unwrap();
+                let mut reply = packet[..len].to_vec();
+                reply[2] = 0x81;
+                reply[3] = 0x80;
+                reply[7] = 1;
+                reply.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, n]);
+                socket.send_to(&reply, peer).unwrap();
+            }
+        });
+        assert_eq!(ask("api.test", false).reply.last(), Some(&1));
+        assert_eq!(ask("api.test", true).upstream, Some(selected_addr));
+        assert_eq!(ask("api.test", false).reply.last(), Some(&1));
+        server.join().unwrap();
+    }
+    #[test]
     fn cd_bypasses_cache_and_clears_upstream_ad() {
         let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
         udp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let forwarder = DnsService {
+            projection: None,
             validator: None,
             routes: Default::default(),
             zones: zone::Zones::new(&[]).unwrap(),
@@ -1447,6 +1587,7 @@ lan {
         let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
         let address = udp.local_addr().unwrap();
         let forwarder = DnsService {
+            projection: None,
             validator: None,
             routes: Default::default(),
             zones: zone::Zones::new(&[]).unwrap(),
@@ -1483,6 +1624,7 @@ lan {
             let address = udp.local_addr().unwrap();
             let tcp = std::net::TcpListener::bind(address).unwrap();
             let forwarder = DnsService {
+                projection: None,
                 validator: None,
                 routes: Default::default(),
                 zones: zone::Zones::new(&[]).unwrap(),
@@ -1540,6 +1682,7 @@ lan {
                 secondary.local_addr().unwrap(),
             ];
             let forwarder = DnsService {
+                projection: None,
                 validator: None,
                 learned_devices: Default::default(),
                 routes: Default::default(),

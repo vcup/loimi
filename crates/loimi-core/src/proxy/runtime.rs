@@ -51,7 +51,7 @@ impl Imported {
             if profile.summary().rules == 0 {
                 return Err("missing subscription rules".into());
             }
-            RemoteRules::compile(profile, &keys, &groups.names())?
+            RemoteRules::compile_with(profile, &keys, &groups.names(), &profile.1)?
         };
         Ok(Self {
             groups,
@@ -152,6 +152,15 @@ impl Routes {
         target: SocketAddr,
         domain: Option<&str>,
     ) -> Vec<Action> {
+        let projected = if domain.is_none() {
+            super::projection::domains(client.ip(), target.ip())
+        } else {
+            Vec::new()
+        };
+        let domain = match projected.as_slice() {
+            [only] => Some(only.as_str()),
+            _ => domain,
+        };
         let action = self.policy.selected(net, client, target, domain);
         if let Action::Group(g) = action
             && let Some(remote) = self.imported.get(g)
@@ -361,8 +370,9 @@ async fn refresh(
     index: usize,
     feed: &Subscription,
     delay: u64,
+    wake: Arc<tokio::sync::Notify>,
 ) -> (usize, Result<Candidate, String>) {
-    sleep(Duration::from_secs(delay)).await;
+    tokio::select! { _=sleep(Duration::from_secs(delay))=>{}, _=wake.notified()=>{} }
     (index, feed.download().await)
 }
 
@@ -374,7 +384,8 @@ struct Catalog {
 impl Catalog {
     fn new(cfg: &ProxyConfig) -> Result<Self, String> {
         let feeds = vec![vec![]; cfg.subscriptions.len()];
-        let profiles = vec![Arc::new(Profile::default()); feeds.len()];
+        let empty = Arc::new(Profile::default());
+        let profiles = vec![empty; feeds.len()];
         let routes = Arc::new(Routes::compile(cfg, &feeds, &profiles)?);
         Ok(Self {
             feeds,
@@ -417,7 +428,20 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 static CURRENT: Mutex<Weak<Status>> = Mutex::new(Weak::new());
+pub fn dns_profiles() -> Vec<Arc<super::remote_dns::RemoteDns>> {
+    let Some(status) = CURRENT.lock().unwrap().upgrade() else {
+        return vec![];
+    };
+    status
+        .feeds
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f.dns.clone())
+        .collect()
+}
 struct FeedStatus {
+    dns: Option<Arc<super::remote_dns::RemoteDns>>,
     name: String,
     count: usize,
     state: &'static str,
@@ -425,23 +449,27 @@ struct FeedStatus {
     fetched_at: Option<u64>,
     metadata: super::metadata::Metadata,
     profile: super::profile::ProfileSummary,
+    wake: Arc<tokio::sync::Notify>,
 }
 impl FeedStatus {
     fn pending(feed: &Subscription) -> Self {
         Self {
             name: feed.name.clone(),
             count: 0,
+            dns: None,
             state: "pending",
             cached: false,
             fetched_at: None,
             metadata: Default::default(),
             profile: Default::default(),
+            wake: Default::default(),
         }
     }
     fn view(&self) -> Value {
         json!({"name":self.name,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now()),"profile":self.profile})
     }
     fn apply(&mut self, candidate: &Candidate, cached: bool, state: &'static str) {
+        self.dns.clone_from(&candidate.dns);
         self.count = candidate.nodes.len();
         self.state = state;
         self.cached = cached;
@@ -456,6 +484,16 @@ struct Status {
     udp: AtomicUsize,
     feeds: Mutex<Vec<FeedStatus>>,
     fixed: usize,
+}
+pub fn request_refresh(name: &str) -> Result<(), String> {
+    let status = CURRENT.lock().unwrap().upgrade().ok_or("proxy offline")?;
+    let feeds = status.feeds.lock().unwrap();
+    let feed = feeds
+        .iter()
+        .find(|f| f.name == name)
+        .ok_or("unknown subscription")?;
+    feed.wake.notify_one();
+    Ok(())
 }
 pub fn snapshot() -> Value {
     let status = CURRENT.lock().unwrap().upgrade();
@@ -521,7 +559,12 @@ impl Runtime {
     pub async fn run(&mut self) -> io::Result<()> {
         let mut feeds = FuturesUnordered::new();
         for (index, feed) in self.cfg.subscriptions.iter().enumerate() {
-            feeds.push(refresh(index, feed, 0));
+            feeds.push(refresh(
+                index,
+                feed,
+                0,
+                self.status.feeds.lock().unwrap()[index].wake.clone(),
+            ));
         }
         let mut streams = FuturesUnordered::new();
         let mut sessions = FuturesUnordered::new();
@@ -563,7 +606,7 @@ impl Runtime {
                         entries[index].state=if entries[index].count==0{"failed"}else{"stale"};
                         tracing::warn!(index,"proxy subscription refresh failed; retaining previous routes");
                     }
-                    feeds.push(refresh(index, feed, feed.interval_secs));
+                    feeds.push(refresh(index, feed, feed.interval_secs,self.status.feeds.lock().unwrap()[index].wake.clone()));
                 }
             }
         }
@@ -611,6 +654,8 @@ mod tests {
             name: "feed".into(),
             policy: None,
             allow_direct: None,
+            import_dns: None,
+            provider_urls: Vec::new(),
             url: "https://example.org/".into(),
             interval_secs: 3600,
             interface: None,
@@ -724,6 +769,8 @@ mod tests {
             name: "feed".into(),
             policy: None,
             allow_direct: None,
+            import_dns: None,
+            provider_urls: Vec::new(),
             url: "https://example.org/".into(),
             interval_secs: 3600,
             interface: None,

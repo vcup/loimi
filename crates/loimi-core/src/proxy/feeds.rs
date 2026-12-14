@@ -146,8 +146,10 @@ struct Proxy {
     name: String,
     server: String,
     port: u16,
-    cipher: String,
-    password: String,
+    cipher: Option<String>,
+    username: Option<String>,
+    password: Option<String>,
+    tls: Option<bool>,
     r#type: String,
     plugin: Option<String>,
     plugin_opts: Option<Options>,
@@ -160,7 +162,31 @@ struct Options {
 }
 impl Proxy {
     fn into_node(self) -> Option<Node> {
-        if self.r#type != "ss" {
+        if self.tls == Some(true) {
+            return None;
+        }
+        if matches!(self.r#type.as_str(), "http" | "socks5")
+            && self.plugin.is_none()
+            && self.plugin_opts.is_none()
+            && self.cipher.is_none()
+        {
+            return Some(Node {
+                name: self.name,
+                host: self.server,
+                port: self.port,
+                protocol: if self.r#type == "http" {
+                    Protocol::Http
+                } else {
+                    Protocol::Socks5
+                },
+                username: self.username,
+                password: self.password,
+                interface: None,
+                resolver: None,
+                obfs_host: None,
+            });
+        }
+        if self.r#type != "ss" || self.username.is_some() {
             return None;
         }
         let host = match (self.plugin.as_deref(), self.plugin_opts) {
@@ -172,8 +198,8 @@ impl Proxy {
             self.name,
             self.server,
             self.port,
-            &self.cipher,
-            self.password,
+            &self.cipher?,
+            self.password?,
             host,
         )
     }

@@ -33,11 +33,17 @@ impl Routes {
         }
         for (index, (feed, entries)) in cfg.subscriptions.iter().zip(feeds).enumerate() {
             let mut members = Vec::new();
-            for (slot, node) in entries.iter().enumerate() {
-                let key = format!("subscription-{index}-{slot}");
-                if nodes.insert(key.clone(), node.clone()).is_some() {
-                    return Err("subscription node collision".into());
+            for node in entries {
+                // Feed names are unique within a subscription. Keep identities
+                // stable across reorderings and escape configured names.
+                let mut key = format!("subscription-{index}-{}", node.name);
+                while nodes.contains_key(&key)
+                    || cfg.groups.iter().any(|g| g.name == key)
+                    || cfg.subscriptions.iter().any(|s| s.name == key)
+                {
+                    key.insert(0, '#');
                 }
+                nodes.insert(key.clone(), node.clone());
                 members.push(key);
             }
             groups.push(Group {
@@ -180,9 +186,17 @@ impl Catalog {
         index: usize,
         result: Result<Vec<Node>, String>,
     ) -> Result<(), String> {
+        let entries = result?;
+        if self.feeds[index] == entries {
+            return Ok(());
+        }
         let mut feeds = self.feeds.clone();
-        feeds[index] = result?;
-        let routes = Arc::new(Routes::compile(cfg, &feeds)?);
+        feeds[index] = entries;
+        let mut next = Routes::compile(cfg, &feeds)?;
+        next.policy.inherit(&self.routes.policy, |name| {
+            next.nodes.get(name) == self.routes.nodes.get(name)
+        });
+        let routes = Arc::new(next);
         *self = Self { feeds, routes };
         Ok(())
     }
@@ -306,6 +320,46 @@ mod tests {
             default,
         }
     }
+    #[test]
+    fn refresh_keeps_rotation_and_health_despite_name_collision() {
+        let mut cfg = config(Action::Group("pool".into()));
+        let node = |name: &str| Node {
+            name: name.into(),
+            protocol: transport::Protocol::Socks5,
+            host: "127.0.0.1".into(),
+            port: 8000,
+            username: None,
+            password: None,
+        };
+        let first = "subscription-0-0";
+        cfg.nodes = vec![node(first), node("second")];
+        cfg.groups.push(Group {
+            name: "pool".into(),
+            members: vec![first.into(), "second".into()],
+            strategy: Strategy::RoundRobin,
+        });
+        cfg.subscriptions.push(Subscription {
+            name: "feed".into(),
+            url: "https://example.org/".into(),
+            interval_secs: 3600,
+        });
+        let mut catalog = Catalog::new(&cfg).unwrap();
+        let addr = "127.0.0.1:8080".parse().unwrap();
+        let route = |c: &Catalog, net| c.routes.policy.route(net, addr, addr, None);
+        let old = catalog.routes.clone();
+        assert_eq!(route(&catalog, Network::Tcp)[0], Action::Node(first.into()));
+        old.policy.report(first, Network::Udp, false);
+        catalog.update(&cfg, 0, Ok(vec![node("0")])).unwrap();
+        assert_eq!(catalog.routes.nodes.len(), 3);
+        let second = Action::Node("second".into());
+        assert_eq!(route(&catalog, Network::Tcp)[0], second);
+        assert_eq!(route(&catalog, Network::Udp)[0], second);
+        old.policy.report(first, Network::Udp, true);
+        // The degraded lookup already advanced the UDP cursor once.
+        assert_eq!(route(&catalog, Network::Udp)[0], second);
+        assert_eq!(route(&catalog, Network::Udp)[0], Action::Node(first.into()));
+    }
+
     #[test]
     fn failed_refresh_preserves_last_routes() {
         let mut cfg = config(Action::Group("feed".into()));

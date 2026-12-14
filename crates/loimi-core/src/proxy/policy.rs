@@ -3,7 +3,7 @@ use std::{
     collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -138,14 +138,14 @@ impl Matcher {
 #[derive(Debug)]
 struct Pool {
     group: Group,
-    cursor: [AtomicUsize; 2],
+    cursor: Arc<[AtomicUsize; 2]>,
 }
 #[derive(Debug)]
 pub struct Policy {
     rules: Vec<Matcher>,
     default: Action,
     groups: HashMap<String, Pool>,
-    failed: HashMap<String, [Mutex<Option<Instant>>; 2]>,
+    failed: HashMap<String, Arc<[Mutex<Option<Instant>>; 2]>>,
 }
 impl Policy {
     pub fn compile(
@@ -202,6 +202,24 @@ impl Policy {
             failed,
         })
     }
+    // Share live state so reports from in-flight connections survive a refresh.
+    pub(super) fn inherit(&mut self, old: &Self, unchanged: impl Fn(&str) -> bool) {
+        for (name, pool) in &mut self.groups {
+            if let Some(previous) = old.groups.get(name)
+                && pool.group == previous.group
+            {
+                pool.cursor = previous.cursor.clone();
+            }
+        }
+        for (name, state) in &mut self.failed {
+            if unchanged(name)
+                && let Some(previous) = old.failed.get(name)
+            {
+                *state = previous.clone();
+            }
+        }
+    }
+
     /// Return candidates in retry order. A failed node stays last for 30s,
     /// so even an entirely degraded pool may recover without a direct bypass.
     pub fn route(

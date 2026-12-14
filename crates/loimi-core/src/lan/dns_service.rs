@@ -1315,22 +1315,22 @@ mod tests {
 
     fn fixture() -> Config {
         let text = r#"
-version = 1
-[management]
-listen = "127.0.0.1:8080"
-token = "0123456789abcdef0123456789abcdef"
-[dns]
-cache_entries = 0
-[[dns.zones]]
-name = "home.arpa"
-records = [{name="host",type="A",value="192.0.2.1"}]
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "/run/loimi/leases.toml"
+schema 1
+management { listen "127.0.0.1:8080"; token "0123456789abcdef0123456789abcdef" }
+dns {
+    cache-entries 0
+    zone "home.arpa" {
+        record "host" { type "A"; value "192.0.2.1" }
+    }
+}
+lan {
+    enabled #true
+    interface "eth1"
+    address "10.14.0.1/24"
+    pool-start "10.14.0.100"
+    pool-end "10.14.0.110"
+    lease-path "/run/loimi/leases.toml"
+}
 "#;
         Config::parse(text).unwrap()
     }

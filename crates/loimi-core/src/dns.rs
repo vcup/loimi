@@ -505,13 +505,9 @@ mod tests {
     #[test]
     fn preflight_dnssec_anchor() {
         let mut config = Config::parse(
-            r#"version = 1
-[management]
-listen = "127.0.0.1:8080"
-token = "0123456789abcdef0123456789abcdef"
-[dns]
-upstreams = ["192.0.2.1:53"]
-"#,
+            r#"schema 1
+management { listen "127.0.0.1:8080"; token "0123456789abcdef0123456789abcdef" }
+dns { upstream "192.0.2.1:53" }"#,
         )
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -624,8 +620,9 @@ upstreams = ["192.0.2.1:53"]
         let socket = UdpSocket::bind("[::1]:0").unwrap();
         let upstream = socket.local_addr().unwrap();
         let config = Config::parse(&format!(
-            "version = 1\n[management]\nlisten = \"127.0.0.1:8080\"\ntoken = \"{}\"\n[dns]\nupstreams = [\"{upstream}\"]\n",
-            "0123456789abcdef0123456789abcdef"
+            r#"schema 1
+management {{ listen "127.0.0.1:8080"; token "0123456789abcdef0123456789abcdef" }}
+dns {{ upstream "{upstream}" }}"#
         ))
         .unwrap();
         let responder = std::thread::spawn(move || {

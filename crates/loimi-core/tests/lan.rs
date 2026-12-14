@@ -26,13 +26,17 @@ const NOW: u64 = 1_800_000_000;
 fn base_config(lan: &str) -> String {
     format!(
         r#"
-version = 1
-[management]
-listen = "127.0.0.1:8080"
-token = "0123456789abcdef0123456789abcdef"
-[dns]
-upstreams = ["192.0.2.53:53"]
+schema 1
+management {{
+    listen "127.0.0.1:8080"
+    token "0123456789abcdef0123456789abcdef"
+}}
+dns {{
+    upstream "192.0.2.53:53"
+}}
+lan {{
 {lan}
+}}
 "#
     )
 }
@@ -79,14 +83,14 @@ fn record_baseline(plan: &LanPlan) -> Option<String> {
 fn lan_section(lease_path: &Path) -> String {
     format!(
         r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-forwarding_state_path = "{}"
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
+forwarding-state-path "{}"
 "#,
         lease_path.display(),
         state_path(lease_path).display()
@@ -146,10 +150,10 @@ fn disabled_lan_section_is_inert_and_yields_no_plan() {
 
 #[test]
 fn enabled_lan_requires_interface_address_pool_and_lease_path() {
-    for field in ["interface", "address", "pool_start", "pool_end"] {
+    for field in ["interface", "address", "pool-start", "pool-end"] {
         let text = section()
             .lines()
-            .filter(|line| !line.trim_start().starts_with(&format!("{field} =")))
+            .filter(|line| !line.trim_start().starts_with(&format!("{field} ")))
             .collect::<Vec<_>>()
             .join("\n");
         let error = Config::parse(&base_config(&text)).expect_err(field);
@@ -157,7 +161,7 @@ fn enabled_lan_requires_interface_address_pool_and_lease_path() {
     }
     let no_lease_path = section()
         .lines()
-        .filter(|line| !line.trim_start().starts_with("lease_path ="))
+        .filter(|line| !line.trim_start().starts_with("lease-path"))
         .collect::<Vec<_>>()
         .join("\n");
     assert_eq!(
@@ -170,7 +174,7 @@ fn enabled_lan_requires_interface_address_pool_and_lease_path() {
 
 #[test]
 fn a_disabled_section_may_not_carry_lan_fields() {
-    let text = section().replace("enabled = true", "enabled = false");
+    let text = section().replace("enabled #true", "enabled #false");
     assert_eq!(
         Config::parse(&base_config(&text)).unwrap_err().stage(),
         "config_lan"
@@ -270,20 +274,14 @@ fn one_relative_spelling_names_one_identity_over_two_working_directories() {
 #[test]
 fn lan_rejects_pool_outside_subnet_gateway_in_pool_and_bad_address() {
     for (from, to) in [
-        (
-            "pool_start = \"10.14.0.100\"",
-            "pool_start = \"10.15.0.100\"",
-        ),
-        ("pool_end = \"10.14.0.110\"", "pool_end = \"10.14.1.5\""),
-        ("pool_start = \"10.14.0.100\"", "pool_start = \"10.14.0.1\""),
-        ("pool_start = \"10.14.0.100\"", "pool_start = \"10.14.0.0\""),
-        ("address = \"10.14.0.1/24\"", "address = \"10.14.0.1\""),
-        ("address = \"10.14.0.1/24\"", "address = \"10.14.0.0/24\""),
-        ("address = \"10.14.0.1/24\"", "address = \"10.14.0.1/33\""),
-        (
-            "pool_start = \"10.14.0.100\"",
-            "pool_start = \"10.14.0.110\"",
-        ),
+        ("pool-start \"10.14.0.100\"", "pool-start \"10.15.0.100\""),
+        ("pool-end \"10.14.0.110\"", "pool-end \"10.14.1.5\""),
+        ("pool-start \"10.14.0.100\"", "pool-start \"10.14.0.1\""),
+        ("pool-start \"10.14.0.100\"", "pool-start \"10.14.0.0\""),
+        ("address \"10.14.0.1/24\"", "address \"10.14.0.1\""),
+        ("address \"10.14.0.1/24\"", "address \"10.14.0.0/24\""),
+        ("address \"10.14.0.1/24\"", "address \"10.14.0.1/33\""),
+        ("pool-start \"10.14.0.100\"", "pool-start \"10.14.0.110\""),
     ] {
         let text = section().replace(from, to);
         let error = Config::parse(&base_config(&text)).expect_err(&format!("{from} -> {to}"));
@@ -294,23 +292,23 @@ fn lan_rejects_pool_outside_subnet_gateway_in_pool_and_bad_address() {
 #[test]
 fn lan_rejects_invalid_lease_timings_listen_and_upstreams() {
     for extra in [
-        "lease_seconds = 10",
-        "lease_seconds = 99999999",
-        "offer_seconds = 10",
-        "offer_seconds = 7200",
-        "quarantine_seconds = 0",
-        "dns_timeout_ms = 0",
-        "dns_listen = \"10.14.0.2:53\"",
-        "dns_listen = \"10.14.0.1:0\"",
-        "dns_upstreams = [\"192.0.2.53:53\", \"192.0.2.53:53\"]",
+        "lease-seconds 10",
+        "lease-seconds 99999999",
+        "offer-seconds 10",
+        "offer-seconds 7200",
+        "quarantine-seconds 0",
+        "dns-timeout-ms 0",
+        "dns-listen \"10.14.0.2:53\"",
+        "dns-listen \"10.14.0.1:0\"",
+        "dns-upstream \"192.0.2.53:53\"\ndns-upstream \"192.0.2.53:53\"",
     ] {
-        let text = section().replacen("[lan]\n", &format!("[lan]\n{extra}\n"), 1);
+        let text = format!("{extra}\n{}", section());
         let error = Config::parse(&base_config(&text)).expect_err(extra);
         assert_eq!(error.stage(), "config_lan", "{extra}");
     }
     let offer_above_lease = section().replace(
-        "lease_path =",
-        "lease_seconds = 600\noffer_seconds = 600\nlease_path =",
+        "lease-path",
+        "lease-seconds 600\noffer-seconds 600\nlease-path",
     );
     assert_eq!(
         Config::parse(&base_config(&offer_above_lease))
@@ -345,8 +343,8 @@ fn lan_plan_derives_subnet_gateway_dns_listen_and_pool() {
 #[test]
 fn lan_dns_upstreams_override_the_management_resolver() {
     let text = section().replace(
-        "lease_path =",
-        "dns_upstreams = [\"198.51.100.53:53\"]\nlease_path =",
+        "lease-path",
+        "dns-upstream \"198.51.100.53:53\"\nlease-path",
     );
     let plan = LanPlan::from_config(&config(&text)).unwrap().unwrap();
     assert_eq!(plan.dns_upstreams(), &["198.51.100.53:53".parse().unwrap()]);
@@ -2137,8 +2135,8 @@ fn dns_response(query: &[u8], xid: u16, address: [u8; 4], flags: u8) -> Vec<u8> 
 /// Runs one scripted upstream exchange on ephemeral loopback sockets.
 fn forwarder_for(upstream: SocketAddr) -> (loimi_core::lan::DnsService, String) {
     let text = section().replace(
-        "lease_path =",
-        &format!("dns_upstreams = [\"{upstream}\"]\nlease_path ="),
+        "lease-path",
+        &format!("dns-upstream \"{upstream}\"\nlease-path"),
     );
     let config = config(&text);
     let plan = LanPlan::from_config(&config).unwrap().unwrap();
@@ -2191,8 +2189,8 @@ fn the_forwarder_reports_its_listen_address_not_its_upstream() {
 #[test]
 fn the_listen_address_is_not_any_of_several_upstreams() {
     let text = section().replace(
-        "lease_path =",
-        "dns_upstreams = [\"192.0.2.53:53\", \"198.51.100.53:5353\"]\nlease_path =",
+        "lease-path",
+        "dns-upstream \"192.0.2.53:53\"\ndns-upstream \"198.51.100.53:5353\"\nlease-path",
     );
     let config = config(&text);
     let plan = LanPlan::from_config(&config).unwrap().unwrap();
@@ -3408,15 +3406,15 @@ fn forwarding_service(masquerade: bool) -> (tempfile::TempDir, tempfile::TempDir
     let lease = dir.path().join("leases.toml");
     let section = format!(
         r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-forwarding_state_path = "{}"
-masquerade = {masquerade}
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
+forwarding-state-path "{}"
+masquerade #{masquerade}
 "#,
         lease.display(),
         state_path(&lease).display()
@@ -3501,14 +3499,14 @@ fn a_masquerade_plan_on_forwarding_only_is_refused_before_it_opens_the_book() {
 fn bare_section(lease_path: &Path) -> String {
     format!(
         r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-forwarding_state_path = "{}"
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
+forwarding-state-path "{}"
 "#,
         lease_path.display(),
         state_path(lease_path).display()
@@ -3586,7 +3584,7 @@ fn the_out_of_the_box_default_slice_starts_and_only_forwards() {
 fn explicit_masquerade_false_keeps_a_wan_gateway_forwarding_only() {
     let lease = unique_lease_path();
     let text = format!(
-        "{}wan_interface = [\"wan0\"]\nmasquerade = false\n",
+        "{}wan-interface \"wan0\"\nmasquerade #false\n",
         bare_section(&lease)
     );
     let plan = LanPlan::from_config(&config(&text)).unwrap().unwrap();
@@ -4103,7 +4101,7 @@ mod lifecycle {
     #[test]
     fn the_plan_rejects_a_lease_book_for_a_different_pool() {
         let other = lan_section(Path::new("/run/loimi/other.toml"))
-            .replace("pool_end = \"10.14.0.110\"", "pool_end = \"10.14.0.105\"");
+            .replace("pool-end \"10.14.0.110\"", "pool-end \"10.14.0.105\"");
         let other_plan = LanPlan::from_config(&config(&other)).unwrap().unwrap();
         let (book, _) = LeaseBook::open_at(
             other_plan.pool().clone(),
@@ -4432,44 +4430,47 @@ mod lifecycle {
         // `dns_listen`, `masquerade` or timing next to `enabled = false` is
         // configuration the operator expects to be honoured, so it must be refused.
         for field in [
-            "interface = \"eth1\"",
-            "address = \"10.14.0.1/24\"",
-            "pool_start = \"10.14.0.100\"",
-            "pool_end = \"10.14.0.110\"",
-            "lease_path = \"/run/loimi/leases.toml\"",
-            "lease_seconds = 600",
-            "offer_seconds = 60",
-            "quarantine_seconds = 300",
-            "dns_timeout_ms = 1000",
-            "dns_listen = \"10.14.0.1:53\"",
-            "dns_upstreams = [\"192.0.2.53:53\"]",
-            "masquerade = false",
-            "masquerade = true",
+            "interface \"eth1\"",
+            "address \"10.14.0.1/24\"",
+            "pool-start \"10.14.0.100\"",
+            "pool-end \"10.14.0.110\"",
+            "lease-path \"/run/loimi/leases.toml\"",
+            "lease-seconds 600",
+            "offer-seconds 60",
+            "quarantine-seconds 300",
+            "dns-timeout-ms 1000",
+            "dns-listen \"10.14.0.1:53\"",
+            "dns-upstream \"192.0.2.53:53\"",
+            "masquerade #false",
+            "masquerade #true",
         ] {
-            let text = format!("[lan]\nenabled = false\n{field}\n");
+            let text = format!("enabled #false\n{field}\n");
             let error = Config::parse(&base_config(&text))
                 .expect_err(&format!("{field} must be refused while disabled"));
             assert_eq!(error.stage(), "config_lan", "{field}");
             assert!(
-                error.message().contains("enabled = false"),
+                error.message().contains("enabled #false"),
                 "{field}: {}",
                 error.message()
             );
         }
         // An empty section stays valid.
-        Config::parse(&base_config("[lan]\nenabled = false\n")).unwrap();
+        Config::parse(&base_config("enabled #false\n")).unwrap();
     }
 }
 #[test]
 fn legacy_nat_selection_requires_explicit_migration() {
     for value in ["none", "ebpf", "unknown"] {
         let section = format!(
-            "{}wan_interface = [\"wan0\"]\nnat_backend = {value:?}\n",
+            "{}wan-interface \"wan0\"\nnat-backend {value:?}\n",
             bare_section(&unique_lease_path())
         );
         let error = Config::parse(&base_config(&section)).unwrap_err();
-        assert_eq!(error.kind(), Some("invalid_lan_config"));
-        assert!(error.message().contains("masquerade = false"));
+        assert_eq!(error.stage(), "config_parse");
+        assert!(
+            error.message().contains("unknown node") && error.message().contains("masquerade"),
+            "{error}"
+        );
     }
 }
 
@@ -4479,15 +4480,15 @@ fn forwarding_fixture(masquerade: bool) -> (tempfile::TempDir, LanPlan) {
     let lease = dir.path().join("leases.toml");
     let text = format!(
         r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-lease_path = "{}"
-masquerade = {masquerade}
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
+lease-path "{}"
+masquerade #{masquerade}
 "#,
         lease.display(),
         lease.display()
@@ -4495,15 +4496,15 @@ masquerade = {masquerade}
     let _ = text;
     let section = format!(
         r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-forwarding_state_path = "{}"
-masquerade = {masquerade}
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
+forwarding-state-path "{}"
+masquerade #{masquerade}
 "#,
         lease.display(),
         state_path(&lease).display()
@@ -4699,20 +4700,20 @@ fn rp_root(all: &str, interfaces: &[(&str, &str)]) -> tempfile::TempDir {
 fn validation_section(lease_path: &Path, policy: &str, wan: &[&str]) -> String {
     let mut interfaces = String::new();
     for interface in wan {
-        interfaces.push_str(&format!("{interface:?}, "));
+        interfaces.push_str(&format!("wan-interface {interface:?}\n"));
     }
     format!(
         r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-forwarding_state_path = "{}"
-source_validation = {policy:?}
-wan_interface = [{interfaces}]
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
+forwarding-state-path "{}"
+source-validation {policy:?}
+{interfaces}
 "#,
         lease_path.display(),
         state_path(lease_path).display()
@@ -4916,15 +4917,15 @@ fn a_configured_policy_with_no_usable_interface_refuses_rather_than_forwarding_u
     let lease = dir.path().join("leases.toml");
     let section = format!(
         r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-forwarding_state_path = "{}"
-source_validation = "rp_filter"
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
+forwarding-state-path "{}"
+source-validation "rp_filter"
 "#,
         lease.display(),
         state_path(&lease).display()
@@ -5011,15 +5012,18 @@ fn an_off_policy_may_not_also_name_an_ingress_and_an_enabled_policy_must_be_know
     );
     // A disabled section ignores neither field either.
     let text = r#"
-version = 1
-[management]
-listen = "127.0.0.1:8080"
-token = "0123456789abcdef0123456789abcdef"
-[dns]
-upstreams = ["192.0.2.53:53"]
-[lan]
-enabled = false
-source_validation = "rp_filter"
+schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "0123456789abcdef0123456789abcdef"
+}
+dns {
+    upstream "192.0.2.53:53"
+}
+lan {
+enabled #false
+source-validation "rp_filter"
+}
 "#;
     assert!(
         Config::parse(text).is_err(),
@@ -5038,16 +5042,16 @@ fn the_reverse_path_baseline_is_recorded_once_and_restored_by_its_owner_only() {
     let second_lease = dir.path().join("second-leases.toml");
     let second = LanPlan::from_config(&config(&format!(
         r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-forwarding_state_path = "{}"
-source_validation = "rp_filter"
-wan_interface = ["eth0"]
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
+forwarding-state-path "{}"
+source-validation "rp_filter"
+wan-interface "eth0"
 "#,
         second_lease.display(),
         // The **same** namespace record path: two slices of one namespace.
@@ -5952,19 +5956,19 @@ fn an_unreadable_forwarding_sysctl_still_reports_the_reverse_path_verdict() {
 fn auto_section(lease_path: &Path, wan: &[&str]) -> String {
     let mut interfaces = String::new();
     for interface in wan {
-        interfaces.push_str(&format!("{interface:?}, "));
+        interfaces.push_str(&format!("wan-interface {interface:?}\n"));
     }
     format!(
         r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-forwarding_state_path = "{}"
-wan_interface = [{interfaces}]
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
+forwarding-state-path "{}"
+{interfaces}
 "#,
         lease_path.display(),
         state_path(lease_path).display()
@@ -6072,20 +6076,25 @@ fn an_explicit_empty_ingress_list_is_refused_instead_of_resolving_to_off() {
     let lease = dir.path().join("leases.toml");
     let text = format!(
         r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-forwarding_state_path = "{}"
-wan_interface = []
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
+forwarding-state-path "{}"
+wan-interface
 "#,
         lease.display(),
         state_path(&lease).display()
     );
     let error = Config::parse(&base_config(&text)).unwrap_err();
+    assert_eq!(error.stage(), "config_parse");
+    assert!(error.message().contains("root/lan/wan-interface"));
+    let mut cfg = config(&lan_section(&lease));
+    cfg.lan.wan_interface = Some(Vec::new());
+    let error = cfg.validate().unwrap_err();
     assert_eq!(error.stage(), "config_lan", "{error}");
     assert!(
         error.message().contains("empty") && error.message().contains("omit"),
@@ -6108,15 +6117,15 @@ fn an_explicit_off_next_to_a_named_ingress_is_still_a_contradiction() {
     // The complement: `off` alone is accepted, and writes nothing.
     let plain = format!(
         r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-forwarding_state_path = "{}"
-source_validation = "off"
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
+forwarding-state-path "{}"
+source-validation "off"
 "#,
         lease.display(),
         state_path(&lease).display()
@@ -6268,15 +6277,15 @@ fn a_reason_never_borrows_a_word_the_gateway_does_not_emit() {
     let gap_lease = gap_dir.path().join("leases.toml");
     let gap_text = format!(
         r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-forwarding_state_path = "{}"
-source_validation = "rp_filter"
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
+forwarding-state-path "{}"
+source-validation "rp_filter"
 "#,
         gap_lease.display(),
         state_path(&gap_lease).display()
@@ -6413,13 +6422,13 @@ fn plan_in_namespace(
 fn namespace_section(lease_path: &Path) -> String {
     format!(
         r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
 "#,
         lease_path.display()
     )
@@ -6429,14 +6438,14 @@ lease_path = "{}"
 fn shared_record_section(lease_path: &Path, record: &Path) -> String {
     format!(
         r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-forwarding_state_path = "{}"
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
+forwarding-state-path "{}"
 "#,
         lease_path.display(),
         record.display()
@@ -6805,16 +6814,16 @@ fn the_reverse_path_record_is_keyed_by_the_namespace_too() {
     let section = |lease: &Path, forwarding: &Path| {
         format!(
             r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-forwarding_state_path = "{}"
-source_validation = "rp_filter"
-wan_interface = ["eth0"]
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "{}"
+forwarding-state-path "{}"
+source-validation "rp_filter"
+wan-interface "eth0"
 "#,
             lease.display(),
             forwarding.display()
@@ -7447,16 +7456,16 @@ fn the_reverse_path_record_is_keyed_by_the_incarnation_too() {
     std::fs::create_dir_all(&record).unwrap();
     let forwarding = record.join("forwarding.toml");
     let section = r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "LEASE"
-forwarding_state_path = "FORWARDING"
-source_validation = "rp_filter"
-wan_interface = ["eth0"]
+
+enabled #true
+interface "eth1"
+address "10.14.0.1/24"
+pool-start "10.14.0.100"
+pool-end "10.14.0.110"
+lease-path "LEASE"
+forwarding-state-path "FORWARDING"
+source-validation "rp_filter"
+wan-interface "eth0"
 "#
     .replace("LEASE", &lease.display().to_string())
     .replace("FORWARDING", &forwarding.display().to_string());

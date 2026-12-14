@@ -820,22 +820,24 @@ mod tests {
         }
     }
 
-    const CONFIG: &str = r#"version=1
-[management]
-listen="127.0.0.1:8080"
-token="01234567890123456789012345678901"
-[dns]
-upstreams=["192.0.2.1:53"]
-[[uplinks]]
-id="a"
-priority=1
-weight=1
-wan={interface="wan0",address="192.0.2.2/24",gateway="192.0.2.1"}
-[[uplinks]]
-id="b"
-priority=2
-weight=256
-wan={interface="wan1",address="198.51.100.2/24",gateway="198.51.100.1"}
+    const CONFIG: &str = r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns {
+    upstream "192.0.2.1:53"
+}
+uplink "a" {
+    priority 1
+    weight 1
+    wan { interface "wan0"; address "192.0.2.2/24"; gateway "192.0.2.1"; }
+}
+uplink "b" {
+    priority 2
+    weight 256
+    wan { interface "wan1"; address "198.51.100.2/24"; gateway "198.51.100.1"; }
+}
 "#;
     #[test]
     fn resolver_route_only_for_remote_on_link_hosts() {
@@ -866,12 +868,12 @@ wan={interface="wan1",address="198.51.100.2/24",gateway="198.51.100.1"}
         Config::parse(&shared).unwrap();
         let same = shared.replace(".3/24", ".2/24");
         Config::parse(&same).unwrap();
-        let dual = same.replace("interface=", "ipv6=true, interface=");
-        Config::parse(&format!("{dual}\n[lan]\nenabled=true\ninterface='lan0'\naddress='192.168.1.1/25'\npool_start='192.168.1.10'\npool_end='192.168.1.20'\nlease_path='/tmp/leases'" )).unwrap();
+        let dual = same.replace("interface ", "ipv6 #true; interface ");
+        Config::parse(&format!("{dual}\nlan {{ enabled #true; interface \"lan0\"; address \"192.168.1.1/25\"; pool-start \"192.168.1.10\"; pool-end \"192.168.1.20\"; lease-path \"/tmp/leases\"; }}" )).unwrap();
         for text in [
             shared.replace(".3/24", ".3/25"),
             shared.replace(".2/24", ".2/25"),
-            shared.replacen(r#"gateway="192.0.2.1""#, r#"gateway="192.0.2.4""#, 1),
+            shared.replacen(r#"gateway "192.0.2.1""#, r#"gateway "192.0.2.4""#, 1),
         ] {
             assert!(Config::parse(&text).is_err(), "{text}");
         }
@@ -912,13 +914,13 @@ wan={interface="wan1",address="198.51.100.2/24",gateway="198.51.100.1"}
             .replace("198.51.100.2", "192.0.2.3")
             .replace("198.51.100.1", "192.0.2.1");
         let first = shared.replace(
-            "priority=1",
-            "priority=1\nprobe={tcp='192.0.2.1:80',failures=1}",
+            "priority 1",
+            "priority 1\nprobe { tcp \"192.0.2.1:80\"; failures 1; }",
         );
         let second = |text: &str| {
             text.replace(
-                "priority=2",
-                "priority=2\nprobe={tcp='192.0.2.1:80',failures=1}",
+                "priority 2",
+                "priority 2\nprobe { tcp \"192.0.2.1:80\"; failures 1; }",
             )
         };
         for text in [&first, &second(&shared), &second(&first)] {
@@ -936,13 +938,13 @@ wan={interface="wan1",address="198.51.100.2/24",gateway="198.51.100.1"}
     #[test]
     fn weighted_probes_reject_configured_listener_addresses() {
         let config = CONFIG.replace(
-            "priority=1",
-            "priority=1\nprobe={tcp='192.0.2.1:80',failures=1}",
+            "priority 1",
+            "priority 1\nprobe { tcp \"192.0.2.1:80\"; failures 1; }",
         );
         for listen in ["192.0.2.1:8080", "[::ffff:192.0.2.1]:8080"] {
             let text = config.replace(
-                "listen=\"127.0.0.1:8080\"",
-                &format!("listen=\"{listen}\"\nallow_remote=true"),
+                "listen \"127.0.0.1:8080\"",
+                &format!("listen \"{listen}\"\nallow-remote #true"),
             );
             assert_eq!(
                 Config::parse(&text).unwrap_err().message(),
@@ -985,14 +987,11 @@ wan={interface="wan1",address="198.51.100.2/24",gateway="198.51.100.1"}
     #[test]
     fn weighted_validation() {
         for (servers, valid) in [
-            ("['192.0.2.3:5353']", true),
-            ("[]", false),
-            ("['192.0.2.3:0']", false),
+            (r#""192.0.2.3:5353""#, true),
+            ("", false),
+            (r#""192.0.2.3:0""#, false),
         ] {
-            let text = CONFIG.replace(
-                "weight=256",
-                &format!("weight=256\ndns_upstreams={servers}"),
-            );
+            let text = CONFIG.replace("weight 256", &format!("weight 256\ndns-upstream {servers}"));
             assert_eq!(Config::parse(&text).is_ok(), valid, "{servers}");
         }
         for (target, valid) in [
@@ -1003,20 +1002,20 @@ wan={interface="wan1",address="198.51.100.2/24",gateway="198.51.100.1"}
             ("198.51.100.255", false),
         ] {
             let text = CONFIG.replace(
-                "weight=256",
-                &format!("weight=256\nprobe={{tcp='{target}:80',failures=1}}"),
+                "weight 256",
+                &format!("weight 256\nprobe {{ tcp \"{target}:80\"; failures 1; }}"),
             );
             assert_eq!(Config::parse(&text).is_ok(), valid, "{target}");
         }
         for (from, to) in [
-            ("weight=256", ""),
-            ("weight=256", "weight=257"),
-            ("weight=1", "weight=0"),
-            ("interface=", "ipv6=true, interface="),
+            ("weight 256", ""),
+            ("weight 256", "weight 257"),
+            ("weight 1", "weight 0"),
+            ("interface ", "ipv6 #true; interface "),
             (
-                "weight=256",
-                "weight=1
-probe={tcp='192.0.2.1:80',failures=1}",
+                "weight 256",
+                "weight 1
+probe { tcp \"192.0.2.1:80\"; failures 1; }",
             ),
         ] {
             assert!(Config::parse(&CONFIG.replace(from, to)).is_err(), "{to}");

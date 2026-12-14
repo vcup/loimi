@@ -5,13 +5,15 @@ use std::time::{Duration, Instant};
 fn config(upstream: String) -> Config {
     Config::parse(&format!(
         r#"
-version = 1
-[management]
-listen = "127.0.0.1:8080"
-token = "0123456789abcdef0123456789abcdef"
-[dns]
-upstreams = ["{upstream}"]
-timeout_ms = 500
+schema 1
+management {{
+    listen "127.0.0.1:8080"
+    token "0123456789abcdef0123456789abcdef"
+}}
+dns {{
+    upstream "{upstream}"
+    timeout-ms 500
+}}
 "#
     ))
     .unwrap()

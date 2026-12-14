@@ -983,19 +983,17 @@ fn cleanup_refusal_kind(
 fn live_dns_keeps_inflight_snapshot_and_routes_new_queries_to_new_counters() {
     let mut config = Config::parse(
         r#"
-version = 1
-[management]
-listen = "127.0.0.1:8080"
-token = "0123456789abcdef0123456789abcdef"
-[dns]
-upstreams = ["192.0.2.53:53"]
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "/run/loimi/leases.toml"
+schema 1
+management { listen "127.0.0.1:8080"; token "0123456789abcdef0123456789abcdef" }
+dns { upstream "192.0.2.53:53" }
+lan {
+    enabled #true
+    interface "eth1"
+    address "10.14.0.1/24"
+    pool-start "10.14.0.100"
+    pool-end "10.14.0.110"
+    lease-path "/run/loimi/leases.toml"
+}
 "#,
     )
     .unwrap();

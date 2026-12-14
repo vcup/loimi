@@ -75,29 +75,25 @@ mod tests {
         let default = socket();
         let config = Config::parse(&format!(
             r#"
-version = 1
-[management]
-listen = "127.0.0.1:8080"
-token = "0123456789abcdef0123456789abcdef"
-[dns]
-lease_domain = "home.arpa"
-timeout_ms = 20
-upstreams = ["{default}"]
-[[dns.routes]]
-domain = "dept.example.test"
-upstreams = ["{selected}"]
-[[dns.routes]]
-domain = "example.test"
-upstreams = ["{parent}"]
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "/run/loimi/leases.toml"
-dns_timeout_ms = 20
-dns_upstreams = ["{default}"]
+schema 1
+management {{ listen "127.0.0.1:8080"; token "0123456789abcdef0123456789abcdef" }}
+dns {{
+    lease-domain "home.arpa"
+    timeout-ms 20
+    upstream "{default}"
+    route "dept.example.test" {{ upstream "{selected}" }}
+    route "example.test" {{ upstream "{parent}" }}
+}}
+lan {{
+    enabled #true
+    interface "eth1"
+    address "10.14.0.1/24"
+    pool-start "10.14.0.100"
+    pool-end "10.14.0.110"
+    lease-path "/run/loimi/leases.toml"
+    dns-timeout-ms 20
+    dns-upstream "{default}"
+}}
 "#,
             default = default.local_addr().unwrap(),
             parent = parent.local_addr().unwrap(),

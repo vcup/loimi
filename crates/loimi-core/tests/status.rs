@@ -3,12 +3,14 @@ use loimi_core::{Config, InterfaceAddress, NetworkInterface, StatusService};
 fn config() -> Config {
     Config::parse(
         r#"
-version = 1
-[management]
-listen = "127.0.0.1:8080"
-token = "0123456789abcdef0123456789abcdef"
-[dns]
-upstreams = ["1.1.1.1:53"]
+schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "0123456789abcdef0123456789abcdef"
+}
+dns {
+    upstream "1.1.1.1:53"
+}
 "#,
     )
     .unwrap()

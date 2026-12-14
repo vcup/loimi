@@ -213,65 +213,62 @@ mod tests {
     use super::*;
     #[test]
     fn preferred_clients() {
-        let text = r#"version=1
-[management]
-listen="127.0.0.1:8080"
-token="01234567890123456789012345678901"
-[lan]
-enabled=true
-interface="lan0"
-address="192.168.1.1/25"
-pool_start="192.168.1.10"
-pool_end="192.168.1.20"
-lease_path="/tmp/leases"
-[[uplinks]]
-id="a"
-priority=1
-weight=1
-prefer_clients=["192.168.1.2"]
-wan={interface="wan0", mode="dhcp"}
-[[uplinks]]
-id="b"
-priority=2
-weight=1
-wan={interface="wan1", mode="dhcp"}
+        let text = r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+lan {
+    enabled #true
+    interface "lan0"
+    address "192.168.1.1/25"
+    pool-start "192.168.1.10"
+    pool-end "192.168.1.20"
+    lease-path "/tmp/leases"
+}
+uplink "a" {
+    priority 1
+    weight 1
+    prefer-client "192.168.1.2"
+    wan { interface "wan0"; mode "dhcp"; }
+}
+uplink "b" {
+    priority 2
+    weight 1
+    wan { interface "wan1"; mode "dhcp"; }
+}
 "#;
         let config = Config::parse(text).unwrap();
         assert_eq!(
             config.uplinks[0].prefer_clients[0].to_string(),
             "192.168.1.2"
         );
-        assert!(
-            !toml::to_string(&config.uplinks[1])
-                .unwrap()
-                .contains("prefer_clients")
-        );
+        assert!(config.to_kdl().unwrap().matches("prefer-client").count() == 1);
         for bad in [
             "192.168.1.0",
             "192.168.1.1",
             "192.168.1.127",
             "192.168.1.128",
             "::1",
-            r#"192.168.1.2","192.168.1.2"#,
+            r#"192.168.1.2"; prefer-client "192.168.1.2"#,
         ] {
             assert!(
-                Config::parse(&text.replace(r#"["192.168.1.2"]"#, &format!(r#"["{bad}"]"#)))
-                    .is_err(),
+                Config::parse(&text.replace(r#""192.168.1.2""#, &format!(r#""{bad}""#))).is_err(),
                 "{bad}"
             );
         }
-        assert!(Config::parse(&text.replace("weight=1", "")).is_err());
+        assert!(Config::parse(&text.replace("weight 1", "")).is_err());
         assert!(
             Config::parse(&text.replace(
-                "priority=2",
-                r#"priority=2
-prefer_clients=["192.168.1.2"]"#
+                "priority 2",
+                r#"priority 2
+prefer-client "192.168.1.2""#
             ))
             .is_err()
         );
         assert!(
             Config::parse(&text.replace(
-                &text[text.find("[lan]").unwrap()..text.find("[[uplinks]]").unwrap()],
+                &text[text.find("lan {").unwrap()..text.find("uplink ").unwrap()],
                 ""
             ))
             .is_err()
@@ -280,23 +277,26 @@ prefer_clients=["192.168.1.2"]"#
 
     #[test]
     fn dns_policy_projection() {
-        let text = r#"version = 1
-[management]
-listen = "127.0.0.1:8080"
-token = "01234567890123456789012345678901"
-[dns]
-lease_domain = "lan.test"
-upstreams = ["192.0.2.1:53"]
-routes = [{domain="test", upstreams=["192.0.2.2:53"]}, {domain="dev.test", upstreams=["192.0.2.3:53"]}]
-[[uplinks]]
-id="a"
-priority=1
-dns_upstreams=["192.0.2.4:53"]
-wan={interface="wan0", mode="dhcp"}
-[[uplinks]]
-id="b"
-priority=2
-wan={interface="wan1", mode="dhcp"}
+        let text = r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns {
+    lease-domain "lan.test"
+    upstream "192.0.2.1:53"
+    route "test" { upstream "192.0.2.2:53"; }
+    route "dev.test" { upstream "192.0.2.3:53"; }
+}
+uplink "a" {
+    priority 1
+    dns-upstream "192.0.2.4:53"
+    wan { interface "wan0"; mode "dhcp"; }
+}
+uplink "b" {
+    priority 2
+    wan { interface "wan1"; mode "dhcp"; }
+}
 "#;
         let config = Config::parse(text).unwrap();
         let a = config.uplinks[0].project(&config);
@@ -317,58 +317,63 @@ wan={interface="wan1", mode="dhcp"}
 
     #[test]
     fn quota_bindings() {
-        let text = r#"version = 1
-[management]
-listen = "127.0.0.1:8080"
-token = "01234567890123456789012345678901"
-[[uplinks]]
-id="a"
-priority=1
-wan={interface="wan0", mode="dhcp"}
-quota={sim=1,outlet=1,group=3}
-maintenance_line=1
-[[uplinks]]
-id="b"
-priority=2
-wan={interface="wan1", mode="dhcp"}
-quota={sim=2,outlet=2,group=3,interface="eth2"}
-maintenance_line=2
+        let text = r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+uplink "a" {
+    priority 1
+    wan { interface "wan0"; mode "dhcp"; }
+    quota { sim 1; outlet 1; group 3; }
+    maintenance-line 1
+}
+uplink "b" {
+    priority 2
+    wan { interface "wan1"; mode "dhcp"; }
+    quota { sim 2; outlet 2; group 3; interface "eth2"; }
+    maintenance-line 2
+}
 "#;
         let cfg = Config::parse(text).unwrap();
         assert_eq!(cfg.uplinks[0].quota.as_ref().unwrap().interface, None);
         for (from, to) in [
-            ("sim=2", "sim=1"),
-            ("outlet=2", "outlet=1"),
-            ("group=3", "group=0"),
-            ("maintenance_line=2", "maintenance_line=1"),
-            ("maintenance_line=2", "maintenance_line=0"),
+            ("sim 2", "sim 1"),
+            ("outlet 2", "outlet 1"),
+            ("group 3", "group 0"),
+            ("maintenance-line 2", "maintenance-line 1"),
+            ("maintenance-line 2", "maintenance-line 0"),
             ("eth2", "../bad"),
             ("eth2", "wan0"),
-            ("sim=2", "sim=2,typo=3"),
+            ("sim 2", "sim 2; typo 3"),
         ] {
             assert!(Config::parse(&text.replace(from, to)).is_err(), "{to}");
         }
         let old = text
             .lines()
-            .filter(|l| !l.starts_with("quota") && !l.starts_with("maintenance_line"))
+            .filter(|l| {
+                !l.trim_start().starts_with("quota")
+                    && !l.trim_start().starts_with("maintenance-line")
+            })
             .collect::<Vec<_>>()
             .join("\n");
         let legacy = Config::parse(&old).unwrap();
-        let serialized = toml::to_string(&legacy.uplinks[0]).unwrap();
-        assert!(!serialized.contains("quota") && !serialized.contains("maintenance_line"));
+        let serialized = legacy.to_kdl().unwrap();
+        assert!(!serialized.contains("quota") && !serialized.contains("maintenance-line"));
     }
 
     #[test]
     fn probe_validation() {
-        let text = r#"version = 1
-[management]
-listen = "127.0.0.1:8080"
-token = "01234567890123456789012345678901"
-[[uplinks]]
-id="a"
-priority=1
-wan={interface="wan0", mode="dhcp"}
-probe={tcp="192.0.2.1:80", failures=2}
+        let text = r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+uplink "a" {
+    priority 1
+    wan { interface "wan0"; mode "dhcp"; }
+    probe { tcp "192.0.2.1:80"; failures 2; }
+}
 "#;
         assert_eq!(
             Config::parse(text).unwrap().uplinks[0]
@@ -386,8 +391,8 @@ probe={tcp="192.0.2.1:80", failures=2}
         ] {
             assert!(Config::parse(&text.replace("192.0.2.1:80", endpoint)).is_err());
         }
-        for bad in ["failures=0", "failures=11"] {
-            assert!(Config::parse(&text.replace("failures=2", bad)).is_err());
+        for bad in ["failures 0", "failures 11"] {
+            assert!(Config::parse(&text.replace("failures 2", bad)).is_err());
         }
     }
 

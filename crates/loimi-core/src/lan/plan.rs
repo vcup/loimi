@@ -544,37 +544,35 @@ mod tests {
     fn weighted_config() -> Config {
         Config::parse(
             r#"
-
-version = 1
-[management]
-listen = "127.0.0.1:8080"
-token = "0123456789abcdef0123456789abcdef"
-[dns]
-upstreams = ["192.0.2.53:53"]
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "/run/loimi/leases.toml"
-
-[[uplinks]]
-id = "wan1"
-priority = 1
-weight = 1
-[uplinks.wan]
-interface = "wan1"
-address = "192.0.1.2/24"
-gateway = "192.0.1.1"
-[[uplinks]]
-id = "wan2"
-priority = 2
-weight = 2
-[uplinks.wan]
-interface = "wan2"
-address = "192.0.2.2/24"
-gateway = "192.0.2.1"
+schema 1
+management { listen "127.0.0.1:8080"; token "0123456789abcdef0123456789abcdef" }
+dns { upstream "192.0.2.53:53" }
+lan {
+    enabled #true
+    interface "eth1"
+    address "10.14.0.1/24"
+    pool-start "10.14.0.100"
+    pool-end "10.14.0.110"
+    lease-path "/run/loimi/leases.toml"
+}
+uplink "wan1" {
+    priority 1
+    weight 1
+    wan {
+        interface "wan1"
+        address "192.0.1.2/24"
+        gateway "192.0.1.1"
+    }
+}
+uplink "wan2" {
+    priority 2
+    weight 2
+    wan {
+        interface "wan2"
+        address "192.0.2.2/24"
+        gateway "192.0.2.1"
+    }
+}
 "#,
         )
         .unwrap()
@@ -667,19 +665,17 @@ gateway = "192.0.2.1"
     fn plan() -> LanPlan {
         let config = Config::parse(
             r#"
-version = 1
-[management]
-listen = "127.0.0.1:8080"
-token = "0123456789abcdef0123456789abcdef"
-[dns]
-upstreams = ["192.0.2.53:53"]
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "/run/loimi/leases.toml"
+schema 1
+management { listen "127.0.0.1:8080"; token "0123456789abcdef0123456789abcdef" }
+dns { upstream "192.0.2.53:53" }
+lan {
+    enabled #true
+    interface "eth1"
+    address "10.14.0.1/24"
+    pool-start "10.14.0.100"
+    pool-end "10.14.0.110"
+    lease-path "/run/loimi/leases.toml"
+}
 "#,
         )
         .unwrap();

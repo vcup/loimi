@@ -23,7 +23,7 @@
 
 ## 2. 交付范围与推进规则
 
-**v0.4.0 基础网关基线。** 以[发布验收清单](docs/product/v0.4.0-acceptance.md)为准。恢复非 modem WAN，落实 eBPF NAT 与 ownct、内建 DHCP 和动态 DNS、路由自愈、PPPoE、IPv6 与 PD、WebUI 配置诊断。旧功能分配撤销，v0.6.0 留空。透明转发只作过渡，交付完整 DNS 服务器。原生多 WAN 是所有接入方式共用的线路管理层，不以外部脚本重启替代。静态、DHCP、PPPoE 和将来的接入驱动复用该模型，本版不接入 modem。
+**v0.4.0 基础网关基线。** 以[发布验收清单](docs/product/v0.4.0-acceptance.md)为准。恢复非 modem WAN，落实 eBPF NAT 与 ownct、内建 DHCP 和动态 DNS、路由自愈、PPPoE、IPv6 与 PD、WebUI 配置诊断。旧功能分配撤销，v0.6.0 交付[透明代理及其基础设施](docs/product/v0.6.0-proxy.md)。透明转发只作过渡，交付完整 DNS 服务器。原生多 WAN 是所有接入方式共用的线路管理层，不以外部脚本重启替代。静态、DHCP、PPPoE 和将来的接入驱动复用该模型，本版不接入 modem。
 
 **当前交付目标为 v0.5.0 配置系统。** 从 TOML 切换到 `.kdl`，以版本化 schema 统一手写配置、校验与生成，不提供旧格式兼容或迁移。以[设计与验收清单](docs/product/v0.5.0-config.md)检验可读性、可维护性和扩展性。
 

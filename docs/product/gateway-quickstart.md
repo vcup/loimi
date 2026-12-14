@@ -6,11 +6,11 @@ v0.4.0 仍在开发中。先在隔离虚拟机验证管理服务，再从独立�
 
 在当前用户拥有的空私有目录中放入 `loimi`，运行 `./loimi`。打开 `http://127.0.0.1:8787/`，从自动生成的 `0600` 文件 `loimi.toml` 读取管理令牌。不要分享文件或令牌。再次启动沿用原令牌。修改配置后使用 `./loimi serve`，需要接管网络时在核对接口后显式使用 `./loimi serve --start-lan`。
 
-交付物不需要外置页面、Wasm、BPF 对象或反向代理。当前 Linux 构建仍使用系统 C 运行库；WAN 管理需要 `ip`，ownct NAT 需要 `libbpf.so.1`。启用托管 PPPoE 还需要 pppd 和对应插件。只为实际启用的协议提供内核能力，无需为管理页面加载转发模块。旧版启用 netfilter 时先用旧程序停止服务并确认旧规则已清理，再替换二进制。
+交付物不需要外置页面、Wasm、BPF 对象或反向代理。当前 Linux 构建仍使用系统 C 运行库；WAN 管理需要 `ip`，ownct NAT 需要支持 TCX 的 Linux 6.6+。升级前先用旧版停止网关，确认旧挂载已清理，保留其他程序的过滤器。启用托管 PPPoE 还需要 pppd 和对应插件。只为实际启用的协议提供内核能力，无需为管理页面加载转发模块。旧版启用 netfilter 时先用旧程序停止服务并确认旧规则已清理，再替换二进制。
 
 ## 手动配置部署
 
-1. 在仓库根目录运行 `make loimi-single`，得到内嵌 WebUI 和 ownct eBPF 对象的 `target/release/loimi`。如需单独打包 WebUI，运行 `make webui-build` 并收集 `webui/dist/`。
+1. 按[依赖矩阵](runtime-requirements.md)准备匹配的 `rust-src` 和 `bpf-linker`，在仓库根目录运行 `make loimi-single`，得到内嵌 WebUI 和 ownct eBPF 对象的 `target/release/loimi`。如需单独打包 WebUI，运行 `make webui-build` 并收集 `webui/dist/`。
 2. 在私有目录 `/etc/loimi`创建 `loimi.toml`（权限 `0600`），填入以下配置。令牌可用 `od -An -N32 -tx1 /dev/urandom | tr -d " \n"` 生成，不使用示例字面值。`upstreams` 应指向部署环境实际可达的 DNS。
 
 ```toml
@@ -32,7 +32,7 @@ state_path = "/var/lib/loimi/network-state.toml"
 
 ## 安装管理服务
 
-先暂存上一步构建的单文件版本。目标机无需另装 WebUI、ownct 对象或 BPF 编译工具。网关仍需内核支持 eBPF 和流量控制。无需安装 netfilter 工具或加载其模块。
+先暂存上一步构建的单文件版本。目标机无需另装 WebUI、ownct 对象或 BPF 编译工具。ownct 使用 Rust `aya-ebpf`，由 Aya 在 WAN 的 ingress 和 egress 仅通过 TCX 挂载。要求 Linux 6.6+，挂载失败时不得回退。无需安装 netfilter 工具或加载其模块。
 
 ```sh
 set -e
@@ -48,6 +48,23 @@ DESTDIR="$stage" sh packaging/install.sh target/release/loimi
 从 v0.3.0 升级前，若 LAN 正在运行，先用已认证的 `POST /api/v1/lan/stop` 正常停止，确认成功再停止旧服务。不要直接杀进程：旧版可能留下缺少接口索引的转发记录，新版无法安全恢复。保留旧配置；回退时先完整停止新版，再恢复旧配置、程序和服务。v0.3.0 默认没有地址转换，不应期待回退后继续提供新版 NAT。
 
 从旧版回滚所需的外置资源也应随旧版保存。升级前保留当前二进制、systemd 单元和私有状态备份。安装器使用原配置预检候选二进制，成功后才替换文件；二进制和单元分别原子替换，不构成跨文件事务。安装后执行 `systemctl daemon-reload` 和 `systemctl restart loimi`（网关模式改用 `systemctl restart loimi-gateway`），再用 `loimi --config /etc/loimi/loimi.toml status` 确认 API 实际可用。失败时停止服务、恢复上一版二进制及单元，然后重新加载并启动；若升级改变了状态格式，需先确认兼容性或恢复对应备份。
+
+## 与其他网络服务共存
+
+由用户按接口和资源分工，无需全局停用其他服务。先在目标网络命名空间用 `ss -luntp`、`networkctl status`、`ip route show table all` 和 `bpftool net show` 记录现状，启动、重启和停用后分别核对。
+
+**TCX 顺序。** 在 `[lan]` 中设置 `tcx_order = "last"`（默认）将 ownct 追加到已有程序之后，或设为 `"first"` 插到前面。此设置同时作用于 WAN ingress 和 egress，后续挂载仍可改变相对位置。需要观察原始报文的程序放在 ownct 前，需要观察转换结果的放在其后。ownct 返回 `TCX_NEXT` 继续执行。前序程序若直接返回 `TCX_PASS`、丢弃或重定向，ownct 可能收不到包。后序程序再改写地址或端口也可能破坏回程。请通过挂载工具安排相对位置，每次重挂后复核实际顺序、双向计数及连通性。Loimi 只应移除自身链接。见[挂载逻辑](../../crates/loimi-core/src/ownct.rs)和[程序返回值](../../bpf/ownct/src/main.rs)。
+
+**dnsmasq。** Loimi 的 [LAN 服务](../../crates/loimi-core/src/lan/runtime.rs)同时启动 DHCPv4（UDP 67）和 DNS（`dns_listen` 的 UDP 与 TCP）。同一广播域只安排一个 DHCPv4 发租者。若 dnsmasq 只提供本机 DNS，可在其配置中使用以下设置，移除其他监听范围和 DHCP 地址池，让 Loimi 监听 LAN 网关地址的 53 端口。
+
+```ini
+listen-address=127.0.0.1
+bind-interfaces
+```
+
+仅限制应答接口仍可能占用通配地址。`port=0` 只关闭 DNS，其他接口上的 DHCP 仍可能占用通配 UDP 67。若端口冲突，检查实际监听范围，必要时隔离到不同网络命名空间。避免两个解析器互相转发。见 [dnsmasq 手册](https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html)。
+
+**systemd-networkd。** 可让 networkd 管理其他接口，或为 LAN 配置固定网关地址并设置 `[Network]` 下 `DHCPServer=no`。Loimi 管理 WAN 时，避免在同一接口重复启动 DHCP 客户端或写入同一地址、默认路由和策略规则。检查 networkd 重配时对外部路由和规则的清理，以及双方对 IPv4 转发、反向路径检查和 IPv6 RA 的设置。若另有机制负责创建并拉起 WAN，可在首个匹配该口的 `.network` 文件中用 `[Link]` 下的 `Unmanaged=yes` 交出管理权。见 [systemd.network](https://www.freedesktop.org/software/systemd/man/latest/systemd.network.html) 和 [networkd.conf](https://www.freedesktop.org/software/systemd/man/latest/networkd.conf.html)。
 
 ## 数据面边界
 
@@ -211,7 +228,7 @@ records = [
 
 ## 复验
 
-在上游没有 LAN 回程路由且未预装 NAT 的隔离环境中，让无地址客户端通过 DHCP 取址，用租约中的 DNS 解析并访问非直连目标。分别核对 TCP、UDP、ICMP 的 WAN 源地址、ownct 映射和回包。禁用转换后新连接应失败，恢复后应成功。停止后检查挂载和转发状态。静态路由恢复单独验证。完整要求见[发布验收清单](v0.4.0-acceptance.md)。
+在上游没有 LAN 回程路由且未预装 NAT 的隔离环境中，让无地址客户端通过 DHCP 取址，用租约中的 DNS 解析并访问非直连目标。分别核对 TCP、UDP、ICMP 的 WAN 源地址、ownct 映射和回包。禁用转换后新连接应失败，恢复后应成功。启动前、运行中和停止后，用支持 TCX 的 `bpftool link show` 对照 WAN 接口和双向程序 ID，确认停机后本次新增的链接消失、转发状态恢复。静态路由恢复单独验证。完整要求见[发布验收清单](v0.4.0-acceptance.md)。
 
 在具备 KVM 和匹配内核的 Arch Linux 构建机上，从仓库根目录运行以下独立测试：
 

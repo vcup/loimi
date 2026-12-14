@@ -1,6 +1,8 @@
 # Loimi：从设计图景到完整交付
 
-当前网关只使用内置 eBPF NAT 与 ownct。`lan.masquerade` 控制是否转换地址。下文 v0.3.0 的多后端设计仅描述历史版本。
+当前网关只使用内置 eBPF NAT 与 ownct。ownct 使用 Rust `aya-ebpf`，由 Aya 在 WAN 的 ingress 和 egress 仅通过 TCX 挂载。要求 Linux 6.6+，挂载失败时不得回退。`lan.masquerade` 控制是否转换地址。下文 v0.3.0 的多后端设计仅描述历史版本。
+
+网关应尽力与其他 TCX 程序、dnsmasq 和 systemd-networkd 共存。用户决定各方向的程序顺序和网络资源分工。按[部署指南](docs/product/gateway-quickstart.md#与其他网络服务共存)验证独立运行、冲突报告和停用清理。
 
 状态：路线提案，**R1 设计收束与 R2 技术探针并行推进，R2 尚未完成；v0.3.0 已交付首个 LAN 服务与控制切片（DHCPv4 / 透明 DNS 转发 / IPv4 forwarding，默认无 NAT；出网不在本版主张内），但未完成 R3**。按[已确认要求](./docs/requirements.md)，设计确认后进入技术探针与正式实施；首批探针与生产切片用于提前解除关键技术不确定性，不代表 R1 收束或完整产品已经完成。阶段状态以证据更新，不以文档篇幅、任务数量或预计日期推算进度。v0.3.0 的准确范围见[发布记录](./docs/product/v0.3.0-release-record.md)。
 
@@ -110,7 +112,7 @@ TCX ingress、map-in-map 和 `bpf_timer` 三个独立技术探针已退役。保
 
 | 并行分支 | 交付物与关键证据 |
 | --- | --- |
-| Rust内核数据面 | 按[G0–G6](./docs/research/rust-dataplane.md#7-下一阶段-gates本轮全部未执行)逐项建立执行记录；先过G0来源、G1真实需求primitive和G2目标verifier，再展开大规模移植。验证ELF/BTF/实际CO-RE生成或明确替代、timer/loop/callback、maps/ABI、TCX/classic/XDP/cgroup、TCP/UDP原目标及回程、引用退休、可选sockmap；普通map替代arena须同时保功能与性能 |
+| Rust内核数据面 | 按[G0–G6](./docs/research/rust-dataplane.md#7-下一阶段-gates本轮全部未执行)逐项建立执行记录；先过G0来源、G1真实需求primitive和G2目标verifier，再展开大规模移植。验证ELF/BTF/实际CO-RE生成或明确替代、timer/loop/callback、maps/ABI、TCX/XDP/cgroup、TCP/UDP原目标及回程、引用退休、可选sockmap；普通map替代arena须同时保功能与性能 |
 | Around上游 | 按[UP/P验收](./docs/plugin-design.md)验证装载前签名/摘要/真实依赖、ABI、拥有注册项、consumer停接、旧实例和任务排空、撤销竞态、共享依赖与无法退出时的保活；无协议fixture先验证通用生命周期 |
 | 协议与依赖 | 对DNS运输、出口协议/QUIC依赖、TLS/HTTP及非HTTP候选adapter核固定版本、许可和关键能力；GPL-2.0-only、GPLv3等涉及的派生/链接/分发兼容性须逐构件判定，接受GPL/AGPL不自动解决组合问题。真实握手/报文fixture证明可用，不能以crate名称支持代替测试 |
 | 工程、Rust UI与管理 | Rust workspace和构建来源检查、可复现锁定、静态检查/CI、支持环境实验室；Rust UI贯通一条认证→查询→变更→错误展示，约定生成资源与第三方运行依赖的来源边界；MCP/Agent 仅做真实 client 协商、typed schema、委托/grant、operation/resource 与断线恢复探针，不启动生产自治 |

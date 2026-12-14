@@ -142,7 +142,7 @@ TLS 范围更新不能任意翻转在途模式；已有状态保留或按明确�
 
 资源协调的 `observe` 取得实际快照；`prepare(change, snapshot)` 无副作用地产生有序计划并检查借用/接管/替换条件；`reconcile` 重查前置条件，幂等执行并报告已完成、剩余、失败与恢复项。只清理自己拥有的实际对象；旧计划过期需拒绝或重做。跨地址、接口、路由及挂点的操作需补偿，不能宣称全局原子切换。
 
-保留本地参考行为：dae 无 classic filters 时尝试 TCX，否则维持 classic 顺序；尝试 Netkit 并按能力回退 veth；默认关闭的 sockmap/sk_skb relay offload、tracing 和背压功能仍须覆盖。不能仅凭 classic priority 推断组合路径。
+ownct 使用 Rust `aya-ebpf`，由 Aya 在 WAN 的 ingress 和 egress 仅通过 TCX 挂载。要求 Linux 6.6+，挂载失败时不得回退。dae 的 classic filters 顺序只作参考。尝试 Netkit 并按能力回退 veth；默认关闭的 sockmap/sk_skb relay offload、tracing 和背压功能仍须覆盖。不能仅凭 classic priority 推断组合路径。
 
 转发模块联合管理原始/转换后元组、NAT 与回程。dae direct 不提供网关 SNAT，Landscape 加速路径可能绕开 Netfilter，不能假设所有路径共享通用 conntrack。每条路径说明 firewall/NAT/观测顺序，统一或明确翻译 mark 布局，代理自身防循环仍须遵守出站约束。
 
@@ -212,7 +212,7 @@ MCP 让外部 Agent host 发现和组合既有管理、诊断与制作能力，�
 | 协议输入与处理器 | stream/datagram/packet入口；HTTP、非HTTP TCP/UDP；静态/动态处理器 | 分片/乱序/丢失/升级/换代与真实协议语义验证，不能由echo或HTTP通过推导 |
 | 扩展运行时 | 无协议native fixture验签名/ABI/lease，再验各协议adapter | SDK 计数测试不证明真实动态库对象安全 |
 
-Rust eBPF 以 Aya 为候选，不提前承诺完整支持。最早探针覆盖双栈原目标 TCP/UDP 交接、内核字段与 BTF/CO-RE、timer/callback、map ABI、tail calls、旧代回收及可选 offload。普通 Rust 类型带 BTF 不等于编译器产生 CO-RE。Arena 可换等价 Rust 算法，但必须保持外部功能与效率。
+ownct 使用 Aya，其他 Rust eBPF 路径以 Aya 为候选，不提前承诺完整支持。最早探针覆盖双栈原目标 TCP/UDP 交接、内核字段与 BTF/CO-RE、timer/callback、map ABI、tail calls、旧代回收及可选 offload。普通 Rust 类型带 BTF 不等于编译器产生 CO-RE。Arena 可换等价 Rust 算法，但必须保持外部功能与效率。
 
 typed map、BTF、attach 通用缺口归上游 crate；编译器/linker 缺口归相应工具链；领域网络与业务规则留 Loimi。探针失败保留 gate 未通过，调整范围内技术方案，不静默回退 C/Go 或缩减功能。crate/内核支持表和性能预算由探针锁定。
 

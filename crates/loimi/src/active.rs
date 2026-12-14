@@ -572,22 +572,22 @@ async fn generation(
 #[test]
 fn weighted_lan_is_owned_by_the_gateway() {
     let mut config = Config::parse(
-        r#"version=1
-[management]
-listen="127.0.0.1:8080"
-token="01234567890123456789012345678901"
-[dns]
-upstreams=["192.0.2.1:53"]
-[[uplinks]]
-id="a"
-priority=1
-weight=1
-wan={interface="wan0",address="192.0.2.2/24",gateway="192.0.2.1"}
-[[uplinks]]
-id="b"
-priority=2
-weight=256
-wan={interface="wan1",address="198.51.100.2/24",gateway="198.51.100.1"}
+        r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
+uplink "a" {
+    priority 1
+    weight 1
+    wan { interface "wan0"; address "192.0.2.2/24"; gateway "192.0.2.1"; }
+}
+uplink "b" {
+    priority 2
+    weight 256
+    wan { interface "wan1"; address "198.51.100.2/24"; gateway "198.51.100.1"; }
+}
 "#,
     )
     .unwrap();

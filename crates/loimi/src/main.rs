@@ -565,7 +565,7 @@ mod tests {
                 std::iter::once("loimi")
                     .chain(args.iter().copied())
                     .chain(std::iter::once("--config"))
-                    .chain(std::iter::once("loimi.toml")),
+                    .chain(std::iter::once("loimi.kdl")),
             )
             .unwrap_or_else(|error| panic!("{args:?}: {error}"));
             match cli.command {

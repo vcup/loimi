@@ -6,7 +6,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 from pathlib import Path
 
 binary = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/loimi").resolve()
@@ -35,15 +34,16 @@ def launch(config):
             output = process.communicate(timeout=5)[0]
     assert process.returncode == 0, "gateway did not shut down cleanly"
     assert stat.S_IMODE(config.stat().st_mode) == 0o600
-    management = tomllib.loads(config.read_text())["management"]
-    assert management["listen"] == "127.0.0.1:8787"
-    token = management["token"]
+    text = config.read_text()
+    management = re.search(r'management\s*\{([^}]*)\}', text)[1]
+    assert re.search(r'listen\s+"127\.0\.0\.1:8787"', management)
+    token = re.search(r'token\s+"([^"]+)"', management)[1]
     assert re.fullmatch("[a-f0-9]{64}", token) and token.encode() not in output
     return token
 
 
 with tempfile.TemporaryDirectory() as directory:
-    config = Path(directory) / "loimi.toml"
+    config = Path(directory) / "loimi.kdl"
     token = launch(config)
     original = config.read_text()
     assert launch(config) == token and config.read_text() == original
@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as directory:
     config.write_text(original + "[invalid")
     refused()
     config.write_text(original.replace("127.0.0.1:8787", "0.0.0.0:8787")
-                      .replace("[management]", "[management]\nallow_remote = true"))
+                      .replace("management {", "management {\n    allow-remote #true"))
     refused()
     config.write_text(original)
     saved = config.with_suffix(".saved")

@@ -6,7 +6,7 @@
 //! * `GET  /api/v1/lan/status`  – `LanStatus` verbatim (state word, reason, plan,
 //!   NAT, DHCP/DNS counters, lease summary).
 //! * `GET  /api/v1/lan/config`  – a **read-only** projection of the plan. There
-//!   is no write verb: LAN configuration is file-owned (`loimi.toml`), and
+//!   is no write verb: LAN configuration is file-owned (`loimi.kdl`), and
 //!   exposing a PUT here would create a second, unvalidated configuration owner.
 //! * `GET  /api/v1/lan/leases`  – read-only lease evidence.
 //! * `POST /api/v1/lan/start`   – lifecycle start.

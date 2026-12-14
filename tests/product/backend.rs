@@ -67,14 +67,16 @@ fn free_address() -> String {
 
 fn config_text(address: &str, upstream: &str) -> String {
     format!(
-        r#"version = 1
-[management]
-listen = "{address}"
-token = "{TOKEN}"
-allow_remote = true
-[dns]
-upstreams = ["{upstream}"]
-timeout_ms = 500
+        r#"schema 1
+management {{
+    listen "{address}"
+    token "{TOKEN}"
+    allow-remote #true
+}}
+dns {{
+    upstream "{upstream}"
+    timeout-ms 500
+}}
 "#
     )
 }
@@ -84,7 +86,7 @@ fn check_config_is_offline_and_does_not_expose_token() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("loimi.toml");
+    let path = dir.path().join("loimi.kdl");
     let config = config_text(&address, "127.0.0.1:53");
     let check = || {
         Command::new(env!("CARGO_BIN_EXE_loimi"))
@@ -106,21 +108,21 @@ fn check_config_is_offline_and_does_not_expose_token() {
     assert_eq!(report["lan_enabled"], false);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     let lan = lan_config_text(dir.path(), &address, true).replace(
-        "masquerade = false",
-        "masquerade = true\nwan_interface = [\"wan0\"]",
+        "masquerade #false",
+        "masquerade #true\n    wan-interface \"wan0\"",
     );
     std::fs::write(&path, &lan).unwrap();
     let valid = check();
     assert!(valid.status.success(), "{valid:?}");
     std::fs::write(
         &path,
-        lan.replace("masquerade = true", "nat_backend = \"none\""),
+        lan.replace("masquerade #true", "nat-backend \"none\""),
     )
     .unwrap();
     let removed = check();
     assert!(!removed.status.success());
     let error: Value = serde_json::from_slice(&removed.stderr).unwrap();
-    assert_eq!(error["stage"], "config_lan");
+    assert_eq!(error["stage"], "config_parse");
     std::fs::write(&path, config.replace(TOKEN, "too-short")).unwrap();
     let bad = check();
     assert!(!bad.status.success());
@@ -159,12 +161,12 @@ fn spawn_server(upstream: String) -> Server {
     let lifecycle = lock_server_lifecycle();
     let address = free_address();
     let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("loimi.toml");
+    let config = dir.path().join("loimi.kdl");
     let state_path = dir.path().join("network-state.toml");
     std::fs::write(
         &config,
         format!(
-            "{}\n[network]\nstate_path = {:?}\n",
+            "{}\nnetwork {{\n    state-path {:?}\n}}\n",
             config_text(&address, &upstream),
             state_path
         ),
@@ -202,7 +204,7 @@ fn restart_server_with_management(server: &mut Server, management_listen: String
     std::fs::write(
         &server.config,
         format!(
-            "{}\n[network]\nstate_path = {:?}\n",
+            "{}\nnetwork {{\n    state-path {:?}\n}}\n",
             config_text(&management_listen, "127.0.0.1:9"),
             server.state
         ),
@@ -592,7 +594,7 @@ fn cli_decodes_chunked_status_response() {
         stream.shutdown(std::net::Shutdown::Write).unwrap();
     });
     let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("loimi.toml");
+    let config = dir.path().join("loimi.kdl");
     std::fs::write(&config, config_text(&address, "127.0.0.1:9")).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
         .arg("status")
@@ -1197,7 +1199,7 @@ fn reconcile_requires_explicit_irreversible_confirmation_with_zero_side_effects(
 #[test]
 fn cli_validation_failure_is_structured_and_nonzero() {
     let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("invalid.toml");
+    let config = dir.path().join("invalid.kdl");
     std::fs::write(
         &config,
         config_text("127.0.0.1:8080", "1.1.1.1:53").replace(TOKEN, "short"),
@@ -1498,37 +1500,41 @@ fn run_lan_test_in_namespace(test: &str) {
     );
 }
 
-/// `[lan]` section for the LAN product tests.
+/// `lan` section for the LAN product tests.
 fn lan_config_text(dir: &std::path::Path, address: &str, enabled: bool) -> String {
     let mut text = format!(
-        r#"version = 1
-[management]
-listen = "{address}"
-token = "{TOKEN}"
-allow_remote = true
-[dns]
-upstreams = ["{LAN_UPSTREAM}:53"]
-timeout_ms = 500
-[network]
-state_path = {:?}
+        r#"schema 1
+management {{
+    listen "{address}"
+    token "{TOKEN}"
+    allow-remote #true
+}}
+dns {{
+    upstream "{LAN_UPSTREAM}:53"
+    timeout-ms 500
+}}
+network {{
+    state-path {:?}
+}}
 "#,
         dir.join("network-state.toml")
     );
     if enabled {
         text.push_str(&format!(
-            r#"[lan]
-enabled = true
-interface = "lo"
-address = "{LAN_GATEWAY}/24"
-pool_start = "10.77.0.100"
-pool_end = "10.77.0.120"
-lease_path = {:?}
-forwarding_state_path = {:?}
-lease_seconds = 600
-offer_seconds = 60
-dns_listen = "{LAN_GATEWAY}:53"
-dns_upstreams = ["{LAN_UPSTREAM}:53"]
-masquerade = false
+            r#"lan {{
+    enabled #true
+    interface "lo"
+    address "{LAN_GATEWAY}/24"
+    pool-start "10.77.0.100"
+    pool-end "10.77.0.120"
+    lease-path {:?}
+    forwarding-state-path {:?}
+    lease-seconds 600
+    offer-seconds 60
+    dns-listen "{LAN_GATEWAY}:53"
+    dns-upstream "{LAN_UPSTREAM}:53"
+    masquerade #false
+}}
 "#,
             dir.join("leases.toml"),
             dir.join("forwarding.toml")
@@ -1563,7 +1569,7 @@ fn spawn_lan_server_with_args(enabled: bool, args: &[&str]) -> LanServer {
     let lifecycle = lock_server_lifecycle();
     let address = free_address();
     let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("loimi.toml");
+    let config = dir.path().join("loimi.kdl");
     let lease_path = dir.path().join("leases.toml");
     std::fs::write(&config, lan_config_text(dir.path(), &address, enabled)).unwrap();
     let log = std::fs::File::create(dir.path().join("serve.log")).unwrap();
@@ -2649,7 +2655,7 @@ fn spawn_wedged_lan_server() -> LanServer {
     let lifecycle = lock_server_lifecycle();
     let address = free_address();
     let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("loimi.toml");
+    let config = dir.path().join("loimi.kdl");
     let lease_path = dir.path().join("wedged-leases.toml");
     let fifo = Command::new("mkfifo")
         .arg(&lease_path)
@@ -2688,29 +2694,33 @@ fn spawn_wedged_lan_server() -> LanServer {
 /// The same shape as [`lan_config_text`], with the lease path pointed at a FIFO.
 fn wedged_lan_config(dir: &std::path::Path, address: &str, lease_path: &std::path::Path) -> String {
     format!(
-        r#"version = 1
-[management]
-listen = "{address}"
-token = "{TOKEN}"
-allow_remote = true
-[dns]
-upstreams = ["{LAN_UPSTREAM}:53"]
-timeout_ms = 500
-[network]
-state_path = {:?}
-[lan]
-enabled = true
-interface = "lo"
-address = "{LAN_GATEWAY}/24"
-pool_start = "10.77.0.100"
-pool_end = "10.77.0.110"
-lease_path = {:?}
-forwarding_state_path = {:?}
-lease_seconds = 600
-offer_seconds = 60
-dns_listen = "{LAN_GATEWAY}:53"
-dns_upstreams = ["{LAN_UPSTREAM}:53"]
-masquerade = false
+        r#"schema 1
+management {{
+    listen "{address}"
+    token "{TOKEN}"
+    allow-remote #true
+}}
+dns {{
+    upstream "{LAN_UPSTREAM}:53"
+    timeout-ms 500
+}}
+network {{
+    state-path {:?}
+}}
+lan {{
+    enabled #true
+    interface "lo"
+    address "{LAN_GATEWAY}/24"
+    pool-start "10.77.0.100"
+    pool-end "10.77.0.110"
+    lease-path {:?}
+    forwarding-state-path {:?}
+    lease-seconds 600
+    offer-seconds 60
+    dns-listen "{LAN_GATEWAY}:53"
+    dns-upstream "{LAN_UPSTREAM}:53"
+    masquerade #false
+}}
 "#,
         dir.join("network-state.toml"),
         lease_path,

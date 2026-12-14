@@ -535,12 +535,12 @@ mod tests {
 
     fn test_config(dir: &std::path::Path) -> Config {
         let mut config = Config::parse(
-            r#"version=1
-[management]
-listen="127.0.0.1:8080"
-token="01234567890123456789012345678901"
-[dns]
-upstreams=["192.0.2.1:53"]
+            r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
 "#,
         )
         .unwrap();
@@ -551,24 +551,20 @@ upstreams=["192.0.2.1:53"]
     fn multi_uplink_ignores_override_and_reports_runtime_selection() {
         let folder = tempfile::tempdir().unwrap();
         let mut c = Config::parse(
-            r#"version=1
-[management]
-listen="127.0.0.1:8080"
-token="01234567890123456789012345678901"
-[dns]
-upstreams=["192.0.2.1:53"]
-[[uplinks]]
-id="primary"
-priority=10
-[uplinks.wan]
-interface="wan0"
-mode="dhcp"
-[[uplinks]]
-id="backup"
-priority=20
-[uplinks.wan]
-interface="wan1"
-mode="dhcp"
+            r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
+uplink "primary" {
+    priority 10
+    wan { interface "wan0"; mode "dhcp"; }
+}
+uplink "backup" {
+    priority 20
+    wan { interface "wan1"; mode "dhcp"; }
+}
 "#,
         )
         .unwrap();
@@ -663,12 +659,12 @@ mode="dhcp"
     fn private_restart_and_compare_exchange() {
         let folder = tempfile::tempdir().unwrap();
         let mut c = Config::parse(
-            r#"version=1
-[management]
-listen="127.0.0.1:8080"
-token="01234567890123456789012345678901"
-[dns]
-upstreams=["192.0.2.1:53"]
+            r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
 "#,
         )
         .unwrap();

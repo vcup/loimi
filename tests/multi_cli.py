@@ -2,7 +2,6 @@
 import json
 import subprocess
 import tempfile
-import tomllib
 from pathlib import Path
 
 BINARY = Path(__file__).resolve().parents[1] / "target/release/loimi"
@@ -18,29 +17,34 @@ def status(config):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    config = Path(tmp) / "gateway.toml"
+    config = Path(tmp) / "gateway.kdl"
     config.touch(mode=0o600)
-    config.write_text(f'''version=1
-[management]
-listen="127.0.0.1:8080"
-token="01234567890123456789012345678901"
-[dns]
-upstreams=["192.0.2.1:53"]
-[network]
-state_path="{tmp}/ledger"
-[[uplinks]]
-id="primary"
-priority=10
-[uplinks.wan]
-interface="missing-cli0"
-mode="dhcp"
-[[uplinks]]
-id="backup"
-priority=20
-[uplinks.wan]
-interface="missing-cli1"
-mode="pppoe"
-peer="private-peer"
+    config.write_text(f'''schema 1
+management {{
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}}
+dns {{
+    upstream "192.0.2.1:53"
+}}
+network {{
+    state-path "{tmp}/ledger"
+}}
+uplink "primary" {{
+    priority 10
+    wan {{
+        interface "missing-cli0"
+        mode "dhcp"
+    }}
+}}
+uplink "backup" {{
+    priority 20
+    wan {{
+        interface "missing-cli1"
+        mode "pppoe"
+        peer "private-peer"
+    }}
+}}
 ''')
     report = status(config)
     assert report["running"] is None and report["active"] is None
@@ -49,7 +53,10 @@ peer="private-peer"
     assert backup["id"] == "backup" and backup["mode"] == "pppoe"
     override = Path(tmp) / "ledger.uplinks.json"
     override.touch(mode=0o600)
-    links = tomllib.loads(config.read_text())["uplinks"]
+    links = [
+        {"id": "primary", "priority": 10, "wan": {"interface": "missing-cli0", "mode": "dhcp"}},
+        {"id": "backup", "priority": 20, "wan": {"interface": "missing-cli1", "mode": "pppoe", "peer": "private-peer"}},
+    ]
     links[0]["priority"] = 15
     override.write_text(json.dumps(links))
     assert status(config)["uplinks"][0]["priority"] == 15

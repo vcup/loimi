@@ -23,30 +23,35 @@ for name in ("wan0", "lan0"):
 ip("address", "add", "10.14.0.1/24", "dev", "lan0")
 with tempfile.TemporaryDirectory(dir="target") as tmp:
     root = Path(tmp).resolve()
-    config = root / "gateway.toml"
-    config.write_text(f'''version = 1
-[management]
-listen = "127.0.0.1:8787"
-token = "static-wan-isolated-test-token-123456"
-[dns]
-upstreams = ["192.0.2.1:53"]
-[network]
-state_path = "{root}/network.toml"
-[wan]
-interface = "wan0"
-address = "192.0.2.2/24"
-gateway = "192.0.2.1"
-[lan]
-masquerade = false
-enabled = true
-interface = "lan0"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{root}/leases.toml"
-forwarding_state_path = "{root}/forwarding.toml"
-dns_upstreams = ["192.0.2.1:53"]
-wan_interface = ["wan0"]
+    config = root / "gateway.kdl"
+    config.write_text(f'''schema 1
+management {{
+    listen "127.0.0.1:8787"
+    token "static-wan-isolated-test-token-123456"
+}}
+dns {{
+    upstream "192.0.2.1:53"
+}}
+network {{
+    state-path "{root}/network.toml"
+}}
+wan {{
+    interface "wan0"
+    address "192.0.2.2/24"
+    gateway "192.0.2.1"
+}}
+lan {{
+    masquerade #false
+    enabled #true
+    interface "lan0"
+    address "10.14.0.1/24"
+    pool-start "10.14.0.100"
+    pool-end "10.14.0.110"
+    lease-path "{root}/leases.toml"
+    forwarding-state-path "{root}/forwarding.toml"
+    dns-upstream "192.0.2.1:53"
+    wan-interface "wan0"
+}}
 ''')
     cli = [binary, "--config", config]
     def status():

@@ -249,29 +249,30 @@ pub(super) async fn run(
 #[cfg(test)]
 fn fixture() -> (Config, Lease) {
     let config = Config::parse(
-        r#"version=1
-[management]
-listen="127.0.0.1:8080"
-token="01234567890123456789012345678901"
-[lan]
-enabled=true
-interface="lan0"
-address="10.1.0.1/24"
-pool_start="10.1.0.10"
-pool_end="10.1.0.20"
-lease_path="/run/loimi/test.toml"
-[dns]
-upstreams=["192.0.2.1:53"]
-[[uplinks]]
-id="a"
-priority=1
-weight=1
-wan={interface="wan0",mode="dhcp"}
-[[uplinks]]
-id="b"
-priority=2
-weight=2
-wan={interface="wan1",mode="dhcp"}
+        r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
+lan {
+    enabled #true
+    interface "lan0"
+    address "10.1.0.1/24"
+    pool-start "10.1.0.10"
+    pool-end "10.1.0.20"
+    lease-path "/run/loimi/test.toml"
+}
+uplink "a" {
+    priority 1
+    weight 1
+    wan { interface "wan0"; mode "dhcp"; }
+}
+uplink "b" {
+    priority 2
+    weight 2
+    wan { interface "wan1"; mode "dhcp"; }
+}
 "#,
     )
     .unwrap();

@@ -158,12 +158,12 @@ fn tcx_chain_errors() {
 async fn tcx_order_is_persistent_and_compares_before_writing() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = Config::parse(
-        r#"version=1
-[management]
-listen="127.0.0.1:8080"
-token="01234567890123456789012345678901"
-[dns]
-upstreams=["192.0.2.1:53"]
+        r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
 "#,
     )
     .unwrap();

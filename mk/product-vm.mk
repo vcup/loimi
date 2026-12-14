@@ -38,8 +38,7 @@ product-vm-help:
 	  '               PRODUCT_VM_SERIAL_DIR, PRODUCT_VM_TIMEOUT, VERIFY_RUN_ID' \
 	  '  NAT profile: ebpf (ownct)'
 
-product-build:
-	$(MAKE) loimi-single
+product-build: loimi-single
 	@mkdir -p "$(dir $(PRODUCT_VM_GATEWAY_BINARY))"
 	@cp target/release/loimi "$(PRODUCT_VM_GATEWAY_BINARY)"
 	@printf '%s\n' "product-build: $(PRODUCT_NAT_BACKEND) binary -> $(PRODUCT_VM_GATEWAY_BINARY) ($$(sha256sum '$(PRODUCT_VM_GATEWAY_BINARY)' | cut -d' ' -f1))"
@@ -59,7 +58,7 @@ product-vm-sources:
 		--client "$(PRODUCT_VM_CLIENT_INITRAMFS)" \
 		--upstream "$(PRODUCT_VM_UPSTREAM_INITRAMFS)"
 
-product-vm-run: product-vm-initramfs product-vm-sources
+product-vm-run: product-vm-initramfs .WAIT product-vm-sources
 	@mkdir -p artifacts/product-vm
 	$(PYTHON) harness/product/orchestrator.py lifecycle \
 		--prefix "$(PRODUCT_VM_PREFIX)" --uri "$(PRODUCT_VM_URI)" \
@@ -96,61 +95,9 @@ product-vm-verify: product-vm-test product-vm-run
 product-vm-wan-test product-vm-deployment-test product-wan-isolation: export LOIMI_TEST_BINARY := $(CURDIR)/target/release/loimi
 
 .PHONY: product-vm-wan-test
+PRODUCT_VM_WAN_JOBS ?= 2
 product-vm-wan-test: loimi-single
-	$(PYTHON) -B tests/static_wan.py
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dns_smoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dns_server_smoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dns_lease_smoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	$(PYTHON) -B harness/product/wan_dhcp_smoke.py
-	$(PYTHON) -B harness/product/lease_smoke.py
-	$(PYTHON) -B harness/product/pppoe_smoke.py --managed
-	$(PYTHON) -B harness/product/pppoe_smoke.py --managed --reject-first
-	$(PYTHON) -B harness/product/pppoe_smoke.py --managed --ipv6 --reject-first
-	$(PYTHON) -B harness/product/ipv6_smoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	$(PYTHON) -B harness/product/multi_wan.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	$(PYTHON) -B harness/product/mixed_wan.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/mixed_pppoe.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_pppoe.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/triple_wan.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_pppoe_redial.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_pppoe_dns.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/mixed_pppoe.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)" --auto-ingress
-	$(PYTHON) -B harness/product/health_wan.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	$(PYTHON) -B harness/product/active_wan.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/same_subnet.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)" --auto-ingress
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/same_subnet_health.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/same_subnet_dns.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/shared_dhcp.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/shared_dhcp_server.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/shared_dhcp_dns.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_dhcp.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_dhcp_health.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_dhcp_offline.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_dhcp_readdress.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_dhcp_dns.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/renew_dns.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/shared_renew_dns.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/weighted_dns.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_dhcp_dns.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)" --lease-only
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_dhcp_dns.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)" --no-dns
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/active_wan.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)" --auto-ingress
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/active_wan.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)" --online-apply
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/weighted_health.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/prefer_clients.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/prefer_dhcp.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/prefer_pppoe.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/weighted_carrier.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/weighted_policy.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_pd.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/views_smoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/edns_privacy.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dns_ad.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B tests/dns_anchor.py
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dnssec_smoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	$(PYTHON) -B harness/product/axfr_smoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/serial_smoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	$(PYTHON) -B harness/product/wan_settings_smoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
-	$(PYTHON) -B tests/multi_cli.py
+	$(PYTHON) -B harness/product/wan_suite.py --jobs "$(PRODUCT_VM_WAN_JOBS)" --kernel "$(PRODUCT_VM_KERNEL)"
 
 .PHONY: product-vm-ownct-load product-wan-isolation
 product-vm-ownct-load: loimi-single

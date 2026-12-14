@@ -318,8 +318,9 @@ class MakeWiringTests(unittest.TestCase):
         self.makefile = (ROOT / "mk/product-vm.mk").read_text(encoding="utf-8")
 
     def test_product_vm_run_depends_on_the_source_gate(self):
-        self.assertIn("product-vm-run: product-vm-initramfs product-vm-sources",
+        self.assertIn("product-vm-run: product-vm-initramfs .WAIT product-vm-sources",
                       self.makefile)
+        self.assertIn("product-vm-sources:\n", self.makefile)
 
     def test_source_gate_target_runs_the_spine_checker(self):
         self.assertIn("tests/product_vm/manifest_source_check.py", self.makefile)
@@ -335,8 +336,9 @@ class MakeWiringTests(unittest.TestCase):
 
     def test_default_build_requires_ownct(self):
         self.assertIn("PRODUCT_NAT_BACKEND ?= ebpf", self.makefile)
-        build = self.makefile.split("product-build:\n", 1)[1].split("\n\n", 1)[0]
-        self.assertIn("$(MAKE) loimi-single", build)
+        build = self.makefile.split("product-build:", 1)[1].split("\n\n", 1)[0]
+        self.assertTrue(build.startswith(" loimi-single\n"))
+        self.assertNotIn("$(MAKE)", build)
         self.assertNotIn("nat-netfilter", build)
 
     def test_unsupported_profiles_are_refused_at_make_time(self):
@@ -380,7 +382,7 @@ class MakeWiringTests(unittest.TestCase):
                       self.makefile)
         # `product-build` must publish the fresh build to that path, or the
         # builder would embed a stale binary after every rebuild.
-        build = self.makefile.split("product-build:\n", 1)[1].split("product-vm-initramfs:", 1)[0]
+        build = self.makefile.split("product-build: loimi-single\n", 1)[1].split("product-vm-initramfs:", 1)[0]
         self.assertIn("cp target/release/loimi", build)
         self.assertIn("$(PRODUCT_VM_GATEWAY_BINARY)", build)
 

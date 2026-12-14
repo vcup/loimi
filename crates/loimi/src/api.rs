@@ -420,6 +420,18 @@ fn management_router(
     let api = Router::new()
         .route("/api/v1/status", get(status))
         .route("/api/v1/proxy/status", get(proxy_status))
+        .route(
+            "/api/v1/proxy/reload",
+            post(|uri, body| proxy_control("reload", uri, body)),
+        )
+        .route(
+            "/api/v1/proxy/pause",
+            post(|uri, body| proxy_control("pause", uri, body)),
+        )
+        .route(
+            "/api/v1/proxy/resume",
+            post(|uri, body| proxy_control("resume", uri, body)),
+        )
         .route("/api/v1/proxy/groups", get(proxy_groups))
         .route("/api/v1/proxy/groups/select", post(proxy_select))
         .route("/api/v1/proxy/subscriptions/refresh", post(proxy_refresh))
@@ -625,6 +637,27 @@ async fn proxy_select(
     )
     .map_err(|message| ApiError::new(StatusCode::CONFLICT, "proxy_select", message))?;
     Ok(proxy_groups().await)
+}
+
+async fn proxy_control(
+    action: &str,
+    uri: axum::http::Uri,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    if uri.query().is_some()
+        || !(body.is_empty()
+            || matches!(serde_json::from_slice::<Value>(&body), Ok(Value::Object(fields)) if fields.is_empty()))
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "proxy_control",
+            "proxy control takes no parameters",
+        ));
+    }
+    loimi_core::proxy::runtime::control(action)
+        .await
+        .map_err(|message| ApiError::new(StatusCode::CONFLICT, "proxy_control", message))?;
+    Ok(proxy_status().await)
 }
 
 async fn proxy_status() -> Json<Value> {
@@ -1715,6 +1748,30 @@ dns { upstream "192.0.2.1:53"; }
                 );
             }
         }
+        for action in ["reload", "pause", "resume"] {
+            for (auth, query, body, expected) in [
+                (false, "", "", StatusCode::UNAUTHORIZED),
+                (true, "?path=other", "", StatusCode::BAD_REQUEST),
+                (true, "", r#"{"path":"other"}"#, StatusCode::BAD_REQUEST),
+                (true, "", "{}", StatusCode::CONFLICT),
+                (true, "", "", StatusCode::CONFLICT),
+            ] {
+                let mut request =
+                    axum::http::Request::post(format!("/api/v1/proxy/{action}{query}"));
+                if auth {
+                    request = request.header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", config.management.token),
+                    );
+                }
+                let response = router
+                    .clone()
+                    .oneshot(request.body(axum::body::Body::from(body)).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), expected);
+            }
+        }
         let request = || axum::http::Request::get("/api/v1/proxy/status");
         let empty = axum::body::Body::empty;
         let unauthorized = router
@@ -1739,6 +1796,7 @@ dns { upstream "192.0.2.1:53"; }
             serde_json::from_slice::<Value>(&body).unwrap(),
             json!({
                 "schema_version": 1, "running": false, "nodes": 0,
+                "paused": false, "generation": 0,
                 "tcp_sessions": 0, "udp_sessions": 0, "subscriptions": [],
                 "probe_success": 0, "probe_failure": 0, "no_alive": 0
             })

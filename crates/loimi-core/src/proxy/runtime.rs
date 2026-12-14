@@ -419,7 +419,7 @@ async fn udp(
 
 async fn refresh(
     index: usize,
-    feed: &Subscription,
+    feed: Subscription,
     delay: u64,
     wake: Arc<tokio::sync::Notify>,
 ) -> (usize, Result<Candidate, String>) {
@@ -560,6 +560,9 @@ impl FeedStatus {
 }
 #[derive(Default)]
 struct Status {
+    control: Option<mpsc::Sender<Command>>,
+    generation: u64,
+    paused: std::sync::atomic::AtomicBool,
     pool: Option<Arc<super::fake_ip::Pool>>,
     tcp: AtomicUsize,
     udp: AtomicUsize,
@@ -659,7 +662,7 @@ pub fn snapshot() -> Value {
             .iter()
             .filter_map(|f| f["nodes"].as_u64())
             .sum::<u64>();
-    json!({"running":running,"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
+    json!({"running":running,"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
 }
 async fn probe_round(
     routes: Arc<Routes>,
@@ -705,7 +708,32 @@ async fn probe_round(
         })
         .await;
 }
+static CONFIG_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+pub fn set_config_path(path: std::path::PathBuf) {
+    *CONFIG_PATH.lock().unwrap() = Some(path);
+}
+struct Command {
+    action: String,
+    answer: tokio::sync::oneshot::Sender<Result<(), String>>,
+}
+pub async fn control(action: &str) -> Result<(), String> {
+    let status = CURRENT.lock().unwrap().upgrade().ok_or("proxy offline")?;
+    let (answer, rx) = tokio::sync::oneshot::channel();
+    status
+        .control
+        .as_ref()
+        .ok_or("proxy offline")?
+        .try_send(Command {
+            action: action.into(),
+            answer,
+        })
+        .map_err(|_| "proxy busy")?;
+    rx.await.map_err(|_| "proxy offline")?
+}
 pub struct Runtime {
+    commands: mpsc::Receiver<Command>,
+    lan: String,
+    state: std::path::PathBuf,
     capture: Capture,
     cfg: ProxyConfig,
     catalog: Catalog,
@@ -722,13 +750,37 @@ pub fn reconcile_cache(state: &std::path::Path, cfg: Option<&ProxyConfig>) -> io
 }
 impl Runtime {
     pub fn start(lan: &str, cfg: &ProxyConfig, state: &std::path::Path) -> io::Result<Self> {
+        let (tx, commands) = mpsc::channel(8);
+        let (catalog, status) = Self::prepare(cfg, state, tx, 1, false)?;
+        let capture = Capture::start(lan)?;
+        *CURRENT.lock().unwrap() = Arc::downgrade(&status);
+        Ok(Self {
+            commands,
+            lan: lan.into(),
+            state: state.into(),
+            capture,
+            directory: status.directory.clone(),
+            cfg: cfg.clone(),
+            catalog,
+            status,
+        })
+    }
+    fn prepare(
+        cfg: &ProxyConfig,
+        state: &std::path::Path,
+        control: mpsc::Sender<Command>,
+        generation: u64,
+        paused: bool,
+    ) -> io::Result<(Catalog, Arc<Status>)> {
         let directory = state.with_added_extension("subscriptions");
         let mut catalog = Catalog::new(cfg).map_err(io::Error::other)?;
         if let Some(pool) = &catalog.routes.pool {
             pool.protect(state.with_added_extension("fake-ip"))?;
         }
-        let capture = Capture::start(lan)?;
         let status = Arc::new(Status {
+            control: Some(control),
+            generation,
+            paused: paused.into(),
             no_alive: catalog.routes.policy.no_alive.clone(),
             pool: catalog.routes.pool.clone(),
             fixed: cfg.nodes.len(),
@@ -751,14 +803,34 @@ impl Runtime {
             }
         }
         status.publish(&catalog.routes);
-        *CURRENT.lock().unwrap() = Arc::downgrade(&status);
-        Ok(Self {
-            capture,
-            directory,
-            cfg: cfg.clone(),
-            catalog,
-            status,
-        })
+        Ok((catalog, status))
+    }
+    fn reload(
+        lan: String,
+        state: std::path::PathBuf,
+        old: Arc<Status>,
+    ) -> Result<(ProxyConfig, Catalog, Arc<Status>), String> {
+        let path = CONFIG_PATH
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or("missing config path")?;
+        let config = crate::Config::load(path).map_err(|_| "invalid configuration")?;
+        config.validate().map_err(|_| "invalid configuration")?;
+        if config.lan.interface.as_deref() != Some(&lan) || config.network.state_path != state {
+            return Err("gateway restart required".into());
+        }
+        let cfg = config.proxy.ok_or("proxy block required")?;
+        let (catalog, status) = Self::prepare(
+            &cfg,
+            &state,
+            old.control.clone().unwrap(),
+            old.generation + 1,
+            old.paused.load(Ordering::Relaxed),
+        )
+        .map_err(|_| "proxy resource load failed")?;
+
+        Ok((cfg, catalog, status))
     }
     pub async fn run(&mut self) -> io::Result<()> {
         let mut failures = vec![0u32; self.cfg.subscriptions.len()];
@@ -766,7 +838,7 @@ impl Runtime {
         for (index, feed) in self.cfg.subscriptions.iter().enumerate() {
             feeds.push(refresh(
                 index,
-                feed,
+                feed.clone(),
                 0,
                 self.status.feeds.lock().unwrap()[index].wake.clone(),
             ));
@@ -775,6 +847,7 @@ impl Runtime {
         let mut sessions = FuturesUnordered::new();
         let mut queues = HashMap::<Flow, mpsc::Sender<Vec<u8>>>::new();
         let mut buf = vec![0; 65536];
+        let mut reloads = FuturesUnordered::new();
         let mut probes = FuturesUnordered::new();
         let mut tick = tokio::time::interval(Duration::from_secs(30));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -785,16 +858,50 @@ impl Runtime {
             tokio::select! {
                 _=tick.tick(), if probes.is_empty() && (!self.cfg.probe_http.is_empty()||!self.cfg.probe_dns.is_empty())=>probes.push(probe_round(self.catalog.routes.clone(),self.cfg.probe_http.clone(),self.cfg.probe_dns.clone(),self.status.clone())),
                 Some(())=probes.next()=>{}
+                Some(command) = self.commands.recv(), if reloads.is_empty() => {
+                    match command.action.as_str() {
+                        "pause" | "resume" => {
+                            self.status.paused.store(command.action == "pause", Ordering::Relaxed);
+                            let _ = command.answer.send(Ok(()));
+                        }
+                        "reload" => {
+                            let (lan, state, old) = (self.lan.clone(), self.state.clone(), self.status.clone());
+                            reloads.push(async move {
+                                let result = tokio::task::spawn_blocking(move || Self::reload(lan, state, old)).await;
+                                (command.answer, result)
+                            });
+                        }
+                        _ => { let _ = command.answer.send(Err("unknown operation".into())); }
+                    }
+                }
+                Some((answer, result)) = reloads.next() => {
+                    let outcome = result.unwrap_or_else(|_| Err("proxy preparation failed".into())).and_then(|(cfg, catalog, status)| {
+                        reconcile_cache(&self.state, Some(&cfg)).map_err(|_| "subscription storage unavailable".to_owned())?;
+                        feeds.clear();
+                        probes.clear();
+                        self.cfg = cfg;
+                        self.catalog = catalog;
+                        self.status = status;
+                        failures = vec![0; self.cfg.subscriptions.len()];
+                        for (i, feed) in self.cfg.subscriptions.iter().enumerate() {
+                            feeds.push(refresh(i, feed.clone(), 0, self.status.feeds.lock().unwrap()[i].wake.clone()));
+                        }
+                        *CURRENT.lock().unwrap() = Arc::downgrade(&self.status);
+                        Ok(())
+                    });
+                    let _ = answer.send(outcome);
+                }
                 _ = refresh_addresses.tick() => self.capture.refresh()?,
                 incoming = self.capture.accept(), if streams.len() < TCP_LIMIT => {
                     let (socket, client, target) = incoming?;
+                    if self.status.paused.load(Ordering::Relaxed){continue;}
                     streams.push(tcp(self.catalog.routes.clone(), socket, (client, target)));
                 }
                 Some(()) = streams.next() => {}
                 packet = self.capture.recv(&mut buf) => {
                     let (n, client, target) = packet?;
                     let flow = (client, target);
-                    if !queues.contains_key(&flow) && queues.len() < UDP_LIMIT {
+                    if !self.status.paused.load(Ordering::Relaxed) && !queues.contains_key(&flow) && queues.len() < UDP_LIMIT {
                         let (tx, rx) = mpsc::channel(4);
                         queues.insert(flow, tx);
                         sessions.push(udp(&self.capture, self.catalog.routes.clone(), flow, rx));
@@ -804,7 +911,7 @@ impl Runtime {
                     }
                 }
                 Some(flow) = sessions.next() => { queues.remove(&flow); }
-                Some((index, result)) = feeds.next() => {
+                Some((index, result)) = feeds.next(), if reloads.is_empty() => {
                     let feed=&self.cfg.subscriptions[index];
                     let failure=result.as_ref().err().map(|e|super::subscription::failure_kind(e)).unwrap_or("policy");
                     let accepted=result.ok().filter(|c| self.catalog.update(&self.cfg,index,Ok(c.nodes.clone()),&c.profile).is_ok());
@@ -823,7 +930,7 @@ impl Runtime {
                         entries[index].state=if entries[index].count==0{"failed"}else{"stale"};
                         tracing::warn!(index,"proxy subscription refresh failed; retaining previous routes");
                     }
-                    feeds.push(refresh(index, feed, delay,self.status.feeds.lock().unwrap()[index].wake.clone()));
+                    feeds.push(refresh(index, feed.clone(), delay,self.status.feeds.lock().unwrap()[index].wake.clone()));
                 }
             }
         }

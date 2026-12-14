@@ -272,6 +272,7 @@ async fn run(cli: Cli) -> Result<Outcome, Error> {
             Ok(Outcome::Success)
         }
         Command::Serve { start_lan } => {
+            loimi_core::proxy::runtime::set_config_path(cli.config.config);
             let listener = tokio::net::TcpListener::bind(config.management.listen)
                 .await
                 .map_err(|error| {
@@ -325,6 +326,27 @@ fn execute_command(
         Command::ProxyStatus => {
             client::request(address, token, "GET", "/api/v1/proxy/status", None)
         }
+        Command::ProxyReload => client::request(
+            address,
+            token,
+            "POST",
+            "/api/v1/proxy/reload",
+            Some(json!({})),
+        ),
+        Command::ProxyPause => client::request(
+            address,
+            token,
+            "POST",
+            "/api/v1/proxy/pause",
+            Some(json!({})),
+        ),
+        Command::ProxyResume => client::request(
+            address,
+            token,
+            "POST",
+            "/api/v1/proxy/resume",
+            Some(json!({})),
+        ),
         Command::ProxyGroups => {
             client::request(address, token, "GET", "/api/v1/proxy/groups", None)
         }
@@ -648,6 +670,30 @@ mod tests {
         .map(|(action, method, path, body)| (Command::Lan { action }, method, path, body));
         for (command, method, path, body) in lan.chain([
             (Command::ProxyStatus, "GET", "/api/v1/proxy/status", None),
+            (
+                Cli::try_parse_from(["loimi", "proxy-reload"])
+                    .unwrap()
+                    .command,
+                "POST",
+                "/api/v1/proxy/reload",
+                Some(json!({})),
+            ),
+            (
+                Cli::try_parse_from(["loimi", "proxy-pause"])
+                    .unwrap()
+                    .command,
+                "POST",
+                "/api/v1/proxy/pause",
+                Some(json!({})),
+            ),
+            (
+                Cli::try_parse_from(["loimi", "proxy-resume"])
+                    .unwrap()
+                    .command,
+                "POST",
+                "/api/v1/proxy/resume",
+                Some(json!({})),
+            ),
             (Command::ProxyGroups, "GET", "/api/v1/proxy/groups", None),
             (
                 Cli::try_parse_from(["loimi", "proxy-select", "remote", "组 A", "节点 / B"])

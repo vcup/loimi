@@ -56,6 +56,12 @@ pub enum Command {
     WanStatus,
     /// Read live proxy sessions and subscription status from the management API.
     ProxyStatus,
+    /// Reload proxy settings from the daemon configuration file.
+    ProxyReload,
+    /// Pause the running proxy.
+    ProxyPause,
+    /// Resume the paused proxy.
+    ProxyResume,
     /// Show available subscription groups and the current choices.
     ProxyGroups,
     /// Choose a group member, or reset the group to automatic selection.

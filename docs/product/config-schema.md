@@ -1,0 +1,71 @@
+# Loimi KDL · schema 1 字段参考
+
+由 `cargo run --quiet -p loimi-core --example config_reference` 生成，不手工编辑。见[配置手册](configuration.md)。
+
+路径表示直接父节点与子节点。`root` 指文档顶层。次数按每个父节点单独计算；跨字段约束以 `check-config` 为准。
+
+| 父节点 / 子节点 | 参数或结构 | 次数 |
+| --- | --- | --- |
+| `root/schema` | U32 | 1 |
+| `root/management` | 子节点块 | 1 |
+| `root/dns` | 子节点块 | 0..1 |
+| `root/network` | 子节点块 | 0..1 |
+| `root/lan` | 子节点块 | 0..1 |
+| `root/wan` | 子节点块 | 0..1 |
+| `root/uplink` | 线路 ID + 子节点块 | 0..n |
+| `management/listen` | IP:端口 | 1 |
+| `management/token` | 敏感字符串 | 1 |
+| `management/allow-remote` | `#true` / `#false` | 0..1 |
+| `network/state-path` | 字符串 | 0..1 |
+| `dns/upstream` | IP:端口 | 0..n |
+| `dns/timeout-ms` | U64 | 0..1 |
+| `dns/cache-entries` | U64 | 0..1 |
+| `dns/dnssec-trust-anchor` | 字符串 | 0..1 |
+| `dns/lease-domain` | 字符串 | 0..1 |
+| `dns/route` | 域名 + 子节点块 | 0..n |
+| `dns/zone` | 名称 + 子节点块 | 0..n |
+| `route/upstream` | IP:端口 | 1..n |
+| `zone/client` | 字符串 | 0..n |
+| `zone/allow-transfer` | IP | 0..n |
+| `zone/ttl` | U32 | 0..1 |
+| `zone/serial` | U32 | 0..1 |
+| `zone/record` | 名称 + 子节点块 | 0..n |
+| `record/type` | 字符串 | 1 |
+| `record/value` | 字符串 | 1 |
+| `lan/enabled` | `#true` / `#false` | 0..1 |
+| `lan/interface` | 字符串 | 0..1 |
+| `lan/address` | 字符串 | 0..1 |
+| `lan/pool-start` | 字符串 | 0..1 |
+| `lan/pool-end` | 字符串 | 0..1 |
+| `lan/lease-path` | 字符串 | 0..1 |
+| `lan/forwarding-state-path` | 字符串 | 0..1 |
+| `lan/lease-seconds` | U64 | 0..1 |
+| `lan/offer-seconds` | U64 | 0..1 |
+| `lan/quarantine-seconds` | U64 | 0..1 |
+| `lan/dns-listen` | IP:端口 | 0..1 |
+| `lan/dns-upstream` | IP:端口 | 0..n |
+| `lan/dns-timeout-ms` | U64 | 0..1 |
+| `lan/masquerade` | `#true` / `#false` | 0..1 |
+| `lan/tcx-order` | `first` / `last` | 0..1 |
+| `lan/source-validation` | 字符串 | 0..1 |
+| `lan/wan-interface` | 字符串 | 0..n |
+| `wan/interface` | 字符串 | 1 |
+| `wan/mode` | `static` / `dhcp` / `pppoe` | 0..1 |
+| `wan/ipv6` | `#true` / `#false` | 0..1 |
+| `wan/peer` | 字符串 | 0..1 |
+| `wan/address` | 字符串 | 0..1 |
+| `wan/gateway` | IPv4 | 0..1 |
+| `uplink/priority` | U32 | 1 |
+| `uplink/weight` | U16 | 0..1 |
+| `uplink/prefer-client` | IPv4 | 0..n |
+| `uplink/dns-upstream` | IP:端口 | 0..n |
+| `uplink/maintenance-line` | U32 | 0..1 |
+| `uplink/probe` | 子节点块 | 0..1 |
+| `uplink/quota` | 子节点块 | 0..1 |
+| `uplink/wan` | 子节点块 | 1 |
+| `probe/tcp` | IPv4:端口 | 1 |
+| `probe/failures` | U8 | 1 |
+| `quota/sim` | U32 | 1 |
+| `quota/outlet` | U32 | 1 |
+| `quota/group` | U32 | 1 |
+| `quota/interface` | 字符串 | 0..1 |

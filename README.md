@@ -8,13 +8,13 @@
 
 **网关基础功能不要求设备安装 CA。** “信赖网络”是在指定范围内信任 CA 的客户端关系视图，不是全局设备类型；同设备不同应用也可能不同。依赖相应 TLS 明文的功能按终结条件启用；其他协议的高级能力不因此受限，无需拓扑分离。
 
-**基础网关。** 网关模式下，声明 `[wan]` 时默认启用内置 eBPF NAT 和 ownct 连接跟踪。ownct 使用 Rust `aya-ebpf`，由 Aya 在 WAN 的 ingress 和 egress 仅通过 TCX 挂载。要求 Linux 6.6+，挂载失败时不得回退。设置 `[lan]` 的 `masquerade = false` 可关闭地址转换。单独配置 LAN 默认只转发。静态 WAN 会自动补回缺失的默认路由，`mode = "dhcp"` 使用内建 DHCPv4 客户端。默认构建将 WebUI 与 ownct eBPF 对象嵌入单个 `loimi` 可执行文件，WebUI 也可独立打包，见[部署指南](./docs/product/gateway-quickstart.md)。发布进度以[验收清单](./docs/product/v0.4.0-acceptance.md)为准。历史 LAN 切片见 [v0.3.0 发布记录](./docs/product/v0.3.0-release-record.md)。
+**基础网关。** 网关模式下，声明 `wan` 时默认启用内置 eBPF NAT 和 ownct 连接跟踪。ownct 使用 Rust `aya-ebpf`，由 Aya 在 WAN 的 ingress 和 egress 仅通过 TCX 挂载。要求 Linux 6.6+，挂载失败时不得回退。设置 `lan` 的 `masquerade #false` 可关闭地址转换。单独配置 LAN 默认只转发。静态 WAN 会自动补回缺失的默认路由，`mode "dhcp"` 使用内建 DHCPv4 客户端。默认构建将 WebUI 与 ownct eBPF 对象嵌入单个 `loimi` 可执行文件，WebUI 也可独立打包，见[部署指南](./docs/product/gateway-quickstart.md)。当前配置系统见[v0.5.0 设计与验收](./docs/product/v0.5.0-config.md)。历史 LAN 切片见 [v0.3.0 发布记录](./docs/product/v0.3.0-release-record.md)。
 
 ## 版本与发布合同
 
-实际部署先从[配置预检与首次启动](./docs/product/gateway-quickstart.md)开始。
+用户配置采用 KDL v2，默认文件为 `loimi.kdl`。先读[配置手册](./docs/product/configuration.md)，再按[部署指南](./docs/product/gateway-quickstart.md)预检和启动。
 
-当前工程版本以 [`VERSION`](./VERSION) 为准，变更由[变更日志](./CHANGELOG.md)管理。版本遵循 SemVer；`v0.x` 表示工程迭代版本，用于标识源码、生产切片、探针与验证证据的快照，不承诺稳定 API、配置格式或数据迁移兼容，也不表示完整产品验收。当前公开合同为配置 `version=1`、API/观测响应 `schema_version=1`、健康检查携带包版本与 `source_revision`；CLI 失败输出具名 `stage` 的结构化错误。**`v1.0.0` 只有在路线图 R1–R6 与最终完成判据全部满足、完整设计功能真实兑现并取得发布证据后才能发布**；达到某个探针、生产切片或内部演示节点不得提前升级主版本。
+当前工程版本以 [`VERSION`](./VERSION) 为准，变更由[变更日志](./CHANGELOG.md)管理。版本遵循 SemVer；`v0.x` 表示工程迭代版本，用于标识源码、生产切片、探针与验证证据的快照，不承诺稳定 API、配置格式或数据迁移兼容，也不表示完整产品验收。当前公开合同为配置 `schema 1`、API/观测响应 `schema_version=1`、健康检查携带包版本与 `source_revision`；CLI 失败输出具名 `stage` 的结构化错误。**`v1.0.0` 只有在路线图 R1–R6 与最终完成判据全部满足、完整设计功能真实兑现并取得发布证据后才能发布**；达到某个探针、生产切片或内部演示节点不得提前升级主版本。
 
 ```bash
 make version-show                 # 读取 VERSION

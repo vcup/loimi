@@ -51,6 +51,7 @@ impl Subscription {
         self.validate()?;
         // Never forward a secret URL through environment proxies or redirects.
         let client = reqwest::Client::builder()
+            .user_agent(concat!("Loimi/", env!("CARGO_PKG_VERSION")))
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(15))
@@ -159,6 +160,11 @@ mod tests {
                 request.push(socket.read_u8().await.unwrap());
             }
             assert!(request.starts_with(b"GET /secret "));
+            assert!(
+                String::from_utf8_lossy(&request)
+                    .to_ascii_lowercase()
+                    .contains("\r\nuser-agent: loimi/")
+            );
             let _ = socket.write_all(response.as_bytes()).await;
         };
         tokio::time::timeout(Duration::from_secs(5), async {

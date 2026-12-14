@@ -70,6 +70,8 @@ const FIELDS: &[Field] = &[
     Field::new("root", "wan", "wan", Block, false, false),
     Field::new("root", "uplink", "uplinks", Id, true, false),
     Field::new("root", "proxy", "proxy", Block, false, false),
+    Field::new("proxy", "geoip", "geoip", Text, false, false),
+    Field::new("proxy", "geosite", "geosite", Text, false, false),
     Field::new("proxy", "probe-http", "probe_http", Socket, true, false),
     Field::new("proxy", "probe-dns", "probe_dns", Socket, true, false),
     Field::new("node", "udp", "udp", Bool, false, false),

@@ -1,5 +1,6 @@
 //! Ordered, subscription-local Clash rules. Never fetch providers or resolve DNS here.
 use super::{
+    geo::{Geo, Ips, Sites},
     policy::{Action, Network, Prefix, normalize},
     profile::Profile,
 };
@@ -26,6 +27,8 @@ enum Condition {
     },
     Network(Network),
     Always,
+    GeoIp(std::sync::Arc<Ips>),
+    GeoSite(std::sync::Arc<Sites>),
     MissingData,
     Provider(std::sync::Arc<[Condition]>),
     Subdomain(String),
@@ -35,7 +38,11 @@ enum Condition {
 impl Condition {
     fn needs_domain(&self) -> bool {
         match self {
-            Self::Domain(_) | Self::Suffix(_) | Self::Keyword(_) | Self::Subdomain(_) => true,
+            Self::GeoSite(_)
+            | Self::Domain(_)
+            | Self::Suffix(_)
+            | Self::Keyword(_)
+            | Self::Subdomain(_) => true,
             Self::Provider(items) => items.iter().any(Self::needs_domain),
             _ => false,
         }
@@ -117,6 +124,8 @@ impl Condition {
         domain: Option<&str>,
     ) -> bool {
         match self {
+            Self::GeoIp(set) => set.contains(dst.ip()),
+            Self::GeoSite(set) => domain.is_some_and(|d| set.contains(d)),
             Self::Domain(name) => domain == Some(name.as_str()),
             Self::Suffix(s) => domain
                 .is_some_and(|d| d == s || d.strip_suffix(s).is_some_and(|p| p.ends_with('.'))),
@@ -152,6 +161,15 @@ impl RemoteRules {
         nodes: &[String],
         groups: &[String],
         providers: &super::providers::Providers,
+    ) -> Result<Self, String> {
+        Self::compile_with_geo(profile, nodes, groups, providers, &Geo::default())
+    }
+    pub fn compile_with_geo(
+        profile: &Profile,
+        nodes: &[String],
+        groups: &[String],
+        providers: &super::providers::Providers,
+        geo: &Geo,
     ) -> Result<Self, String> {
         let mut sets = HashMap::new();
         for (name, behavior, items) in providers.entries(profile)? {
@@ -205,7 +223,13 @@ impl RemoteRules {
                                     | "RULE-SET"
                             )) =>
                 {
-                    let condition = if *kind == "RULE-SET" && !value.is_empty() {
+                    let condition = if *kind == "GEOIP" && !value.is_empty() {
+                        geo.ip(value)
+                            .map_or(Condition::MissingData, Condition::GeoIp)
+                    } else if *kind == "GEOSITE" && !value.is_empty() {
+                        geo.site(value)
+                            .map_or(Condition::MissingData, Condition::GeoSite)
+                    } else if *kind == "RULE-SET" && !value.is_empty() {
                         sets.get(*value).map_or(Condition::MissingData, |items| {
                             Condition::Provider(items.clone())
                         })

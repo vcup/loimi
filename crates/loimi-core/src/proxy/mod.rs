@@ -5,6 +5,7 @@ pub mod capture;
 pub mod config;
 mod egress;
 mod feeds;
+pub mod geo;
 mod metadata;
 pub mod profile;
 pub mod projection;

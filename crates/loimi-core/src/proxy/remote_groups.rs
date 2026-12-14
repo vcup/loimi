@@ -132,6 +132,18 @@ impl RemoteGroups {
     pub fn is_empty(&self) -> bool {
         self.groups.is_empty()
     }
+    pub(super) fn choices(&self) -> impl Iterator<Item = (&str, &[String], &str)> {
+        self.groups
+            .iter()
+            .filter(|(_, g)| g.kind == Kind::Select)
+            .map(|(k, g)| {
+                (
+                    k.as_str(),
+                    g.members.as_slice(),
+                    g.members[g.cursor.load(Ordering::Relaxed)].as_str(),
+                )
+            })
+    }
     pub fn select(&self, name: &str, member: &str) -> Result<(), String> {
         let (g, i) = self
             .groups

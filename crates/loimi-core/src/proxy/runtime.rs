@@ -22,7 +22,7 @@ type Flow = (SocketAddr, SocketAddr);
 
 use super::{profile::Profile, remote_groups::RemoteGroups, remote_rules::RemoteRules};
 struct Imported {
-    groups: RemoteGroups,
+    groups: Arc<RemoteGroups>,
     rules: RemoteRules,
     names: HashMap<String, String>,
     group: Option<String>,
@@ -34,6 +34,7 @@ impl Imported {
         profile: &Profile,
         entries: &[Node],
         members: &[String],
+        geo: &super::geo::Geo,
     ) -> Result<Self, String> {
         let groups = RemoteGroups::compile(profile, entries)?;
         let keys = entries.iter().map(|n| n.name.clone()).collect::<Vec<_>>();
@@ -51,10 +52,10 @@ impl Imported {
             if profile.summary().rules == 0 {
                 return Err("missing subscription rules".into());
             }
-            RemoteRules::compile_with(profile, &keys, &groups.names(), &profile.1)?
+            RemoteRules::compile_with_geo(profile, &keys, &groups.names(), &profile.1, geo)?
         };
         Ok(Self {
-            groups,
+            groups: Arc::new(groups),
             rules,
             names: keys.into_iter().zip(members.iter().cloned()).collect(),
             group,
@@ -108,6 +109,7 @@ impl Routes {
         cfg: &ProxyConfig,
         feeds: &[Vec<Node>],
         profiles: &[Arc<Profile>],
+        geo: &super::geo::Geo,
     ) -> Result<Self, String> {
         let mut imported = HashMap::new();
         let mut groups = cfg.groups.clone();
@@ -133,7 +135,7 @@ impl Routes {
             if feed.policy.is_some() && !entries.is_empty() {
                 imported.insert(
                     feed.name.clone(),
-                    Imported::compile(feed, &profiles[index], entries, &members)?,
+                    Imported::compile(feed, &profiles[index], entries, &members, geo)?,
                 );
             }
             groups.push(Group {
@@ -383,6 +385,7 @@ async fn refresh(
 }
 
 struct Catalog {
+    geo: super::geo::Geo,
     profiles: Vec<Arc<Profile>>,
     feeds: Vec<Vec<Node>>,
     routes: Arc<Routes>,
@@ -392,8 +395,10 @@ impl Catalog {
         let feeds = vec![vec![]; cfg.subscriptions.len()];
         let empty = Arc::new(Profile::default());
         let profiles = vec![empty; feeds.len()];
-        let routes = Arc::new(Routes::compile(cfg, &feeds, &profiles)?);
+        let geo = super::geo::Geo::load(cfg.geoip.as_deref(), cfg.geosite.as_deref())?;
+        let routes = Arc::new(Routes::compile(cfg, &feeds, &profiles, &geo)?);
         Ok(Self {
+            geo,
             feeds,
             routes,
             profiles,
@@ -414,16 +419,14 @@ impl Catalog {
         feeds[index] = entries;
         let mut profiles = self.profiles.clone();
         profiles[index] = Arc::new(profile.clone());
-        let mut next = Routes::compile(cfg, &feeds, &profiles)?;
+        let mut next = Routes::compile(cfg, &feeds, &profiles, &self.geo)?;
         next.policy.inherit(&self.routes.policy, |name| {
             next.nodes.get(name) == self.routes.nodes.get(name)
         });
         let routes = Arc::new(next);
-        *self = Self {
-            feeds,
-            routes,
-            profiles,
-        };
+        self.feeds = feeds;
+        self.routes = routes;
+        self.profiles = profiles;
         Ok(())
     }
 }
@@ -447,6 +450,9 @@ pub fn dns_profiles() -> Vec<Arc<super::remote_dns::RemoteDns>> {
         .collect()
 }
 struct FeedStatus {
+    choices: Option<Arc<RemoteGroups>>,
+    key: Vec<u8>,
+    picks: HashMap<String, String>,
     dns: Option<Arc<super::remote_dns::RemoteDns>>,
     name: String,
     count: usize,
@@ -462,6 +468,9 @@ impl FeedStatus {
         Self {
             name: feed.name.clone(),
             count: 0,
+            choices: None,
+            key: pick_key(feed),
+            picks: HashMap::new(),
             dns: None,
             state: "pending",
             cached: false,
@@ -490,8 +499,72 @@ struct Status {
     udp: AtomicUsize,
     feeds: Mutex<Vec<FeedStatus>>,
     fixed: usize,
+    directory: std::path::PathBuf,
     probe_success: AtomicUsize,
     probe_failure: AtomicUsize,
+}
+fn pick_key(feed: &Subscription) -> Vec<u8> {
+    let mut key = b"select:".to_vec();
+    key.extend(feed.identity());
+    key
+}
+impl Status {
+    fn publish(&self, routes: &Routes) {
+        for f in self.feeds.lock().unwrap().iter_mut() {
+            f.choices = routes.imported.get(&f.name).map(|r| r.groups.clone());
+            if let Some(groups) = &f.choices {
+                for (group, member) in &f.picks {
+                    let _ = groups.select(group, member);
+                }
+            }
+        }
+    }
+}
+pub fn group_choices() -> Value {
+    let mut groups = vec![];
+    if let Some(status) = CURRENT.lock().unwrap().upgrade() {
+        for f in status.feeds.lock().unwrap().iter() {
+            if let Some(pool) = &f.choices {
+                for (group, members, selected) in pool.choices() {
+                    let saved = f.picks.get(group);
+                    groups.push(json!({"subscription":f.name,"group":group,"members":members,"selected":selected,"override":saved.is_some_and(|s|s==selected),"invalid":saved.is_some_and(|s|s!=selected)}));
+                }
+            }
+        }
+    }
+    json!({"schema_version":1,"groups":groups})
+}
+pub fn select_member(name: &str, group: &str, member: Option<&str>) -> Result<(), String> {
+    let status = CURRENT.lock().unwrap().upgrade().ok_or("proxy offline")?;
+    let mut feeds = status.feeds.lock().unwrap();
+    let f = feeds
+        .iter_mut()
+        .find(|f| f.name == name)
+        .ok_or("unknown subscription")?;
+    let pool = f.choices.as_ref().ok_or("no delegated groups")?;
+    let (_, members, _) = pool
+        .choices()
+        .find(|(g, _, _)| *g == group)
+        .ok_or("unknown select group")?;
+    let chosen = member.unwrap_or(&members[0]);
+    if !members.iter().any(|v| v == chosen) {
+        return Err("unknown group member".into());
+    }
+    let mut picks = f.picks.clone();
+    if member.is_some() {
+        picks.insert(group.into(), chosen.into());
+    } else {
+        picks.remove(group);
+    }
+    super::cache::store(
+        &status.directory,
+        &f.key,
+        &serde_json::to_vec(&picks).map_err(|_| "invalid choice")?,
+    )
+    .map_err(|_| "cannot persist group selection")?;
+    pool.select(group, chosen)?;
+    f.picks = picks;
+    Ok(())
 }
 pub fn request_refresh(name: &str) -> Result<(), String> {
     let status = CURRENT.lock().unwrap().upgrade().ok_or("proxy offline")?;
@@ -569,7 +642,7 @@ pub fn reconcile_cache(state: &std::path::Path, cfg: Option<&ProxyConfig>) -> io
     let ids: Vec<_> = cfg
         .into_iter()
         .flat_map(|c| &c.subscriptions)
-        .map(Subscription::identity)
+        .flat_map(|s| [s.identity(), pick_key(s)])
         .collect();
     super::cache::retain(&state.with_added_extension("subscriptions"), &ids)
 }
@@ -580,6 +653,7 @@ impl Runtime {
         let capture = Capture::start(lan)?;
         let status = Arc::new(Status {
             fixed: cfg.nodes.len(),
+            directory: directory.clone(),
             feeds: Mutex::new(cfg.subscriptions.iter().map(FeedStatus::pending).collect()),
             ..Status::default()
         });
@@ -592,6 +666,12 @@ impl Runtime {
                 status.feeds.lock().unwrap()[i].apply(&candidate, true, "stale");
             }
         }
+        for f in status.feeds.lock().unwrap().iter_mut() {
+            if let Some(bytes) = super::cache::load(&directory, &f.key)? {
+                f.picks = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            }
+        }
+        status.publish(&catalog.routes);
         *CURRENT.lock().unwrap() = Arc::downgrade(&status);
         Ok(Self {
             capture,
@@ -602,6 +682,7 @@ impl Runtime {
         })
     }
     pub async fn run(&mut self) -> io::Result<()> {
+        let mut failures = vec![0u32; self.cfg.subscriptions.len()];
         let mut feeds = FuturesUnordered::new();
         for (index, feed) in self.cfg.subscriptions.iter().enumerate() {
             feeds.push(refresh(
@@ -647,16 +728,21 @@ impl Runtime {
                 Some((index, result)) = feeds.next() => {
                     let feed=&self.cfg.subscriptions[index];
                     let accepted=result.ok().filter(|c| self.catalog.update(&self.cfg,index,Ok(c.nodes.clone()),&c.profile).is_ok());
+                    let mut delay=feed.interval_secs;
                     if let Some(candidate)=accepted {
+                        failures[index]=0;
+                        self.status.publish(&self.catalog.routes);
                         let cached=feed.persist(&self.directory,&candidate.source).is_ok();
                         if !cached {tracing::warn!(index,"subscription cache write failed");}
                         self.status.feeds.lock().unwrap()[index].apply(&candidate,cached,"ready");
                     }else{
+                        delay=delay.min(1u64<<failures[index]);
+                        failures[index]=(failures[index]+1).min(8);
                         let mut entries=self.status.feeds.lock().unwrap();
                         entries[index].state=if entries[index].count==0{"failed"}else{"stale"};
                         tracing::warn!(index,"proxy subscription refresh failed; retaining previous routes");
                     }
-                    feeds.push(refresh(index, feed, feed.interval_secs,self.status.feeds.lock().unwrap()[index].wake.clone()));
+                    feeds.push(refresh(index, feed, delay,self.status.feeds.lock().unwrap()[index].wake.clone()));
                 }
             }
         }
@@ -672,6 +758,8 @@ mod tests {
     };
     fn config(default: Action) -> ProxyConfig {
         ProxyConfig {
+            geoip: None,
+            geosite: None,
             probe_http: vec![],
             probe_dns: vec![],
             nodes: vec![],

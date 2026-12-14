@@ -1749,6 +1749,7 @@ dependencies = [
  "kdl",
  "libc",
  "percent-encoding",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

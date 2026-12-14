@@ -1,0 +1,394 @@
+//! Ordered, first-match policy. A missing domain never matches a domain rule.
+use std::{
+    collections::{HashMap, HashSet},
+    net::{IpAddr, SocketAddr},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Network {
+    Tcp,
+    Udp,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Action {
+    Direct,
+    #[default]
+    Reject,
+    Node(String),
+    Group(String),
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Strategy {
+    #[default]
+    Fallback,
+    RoundRobin,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    pub name: String,
+    pub members: Vec<String>,
+    #[serde(default)]
+    pub strategy: Strategy,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub source: Option<String>,
+    pub destination: Option<String>,
+    #[serde(default, with = "crate::proxy::config::port_range")]
+    pub port: Option<(u16, u16)>,
+    pub network: Option<Network>,
+    pub domain: Option<String>,
+    pub domain_suffix: Option<String>,
+    pub action: Action,
+}
+#[derive(Debug)]
+struct Prefix(IpAddr, u32);
+impl Prefix {
+    fn parse(text: &str) -> Result<Self, String> {
+        let (host, bits) = text
+            .split_once('/')
+            .map_or((text, None), |(h, b)| (h, Some(b)));
+        let addr: IpAddr = host
+            .parse()
+            .map_err(|_| format!("invalid address {text}"))?;
+        let width = if addr.is_ipv4() { 32 } else { 128 };
+        let length = match bits {
+            None => width,
+            Some(b) => b
+                .parse()
+                .ok()
+                .filter(|n| *n <= width && !b.starts_with('+'))
+                .ok_or_else(|| format!("invalid prefix {text}"))?,
+        };
+        Ok(Self(addr, length))
+    }
+    fn contains(&self, addr: IpAddr) -> bool {
+        match (self.0, addr) {
+            (IpAddr::V4(a), IpAddr::V4(b)) => (a.to_bits() ^ b.to_bits()).leading_zeros() >= self.1,
+            (IpAddr::V6(a), IpAddr::V6(b)) => (a.to_bits() ^ b.to_bits()).leading_zeros() >= self.1,
+            _ => false,
+        }
+    }
+}
+fn normalize(name: &str) -> Option<String> {
+    let name = name.strip_suffix('.').unwrap_or(name);
+    (name.len() <= 253
+        && name.split('.').all(|s| {
+            (1..=63).contains(&s.len())
+                && !s.starts_with('-')
+                && !s.ends_with('-')
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        }))
+    .then(|| name.to_ascii_lowercase())
+}
+#[derive(Debug)]
+struct Matcher {
+    rule: Rule,
+    src: Option<Prefix>,
+    dst: Option<Prefix>,
+}
+impl Matcher {
+    fn compile(mut rule: Rule) -> Result<Self, String> {
+        if rule.port.is_some_and(|(a, b)| a == 0 || a > b) {
+            return Err("invalid destination port range".into());
+        }
+        if rule.domain.is_some() && rule.domain_suffix.is_some() {
+            return Err("choose domain or domain_suffix".into());
+        }
+        for name in [&mut rule.domain, &mut rule.domain_suffix]
+            .into_iter()
+            .flatten()
+        {
+            *name = normalize(name).ok_or("invalid domain")?;
+        }
+        Ok(Self {
+            src: rule.source.as_deref().map(Prefix::parse).transpose()?,
+            dst: rule.destination.as_deref().map(Prefix::parse).transpose()?,
+            rule,
+        })
+    }
+    fn matches(
+        &self,
+        net: Network,
+        src: SocketAddr,
+        dst: SocketAddr,
+        domain: Option<&str>,
+    ) -> bool {
+        let r = &self.rule;
+        r.network.is_none_or(|n| n == net)
+            && r.port.is_none_or(|(a, b)| (a..=b).contains(&dst.port()))
+            && self.src.as_ref().is_none_or(|p| p.contains(src.ip()))
+            && self.dst.as_ref().is_none_or(|p| p.contains(dst.ip()))
+            && r.domain.as_deref().is_none_or(|d| Some(d) == domain)
+            && r.domain_suffix.as_deref().is_none_or(|suffix| {
+                domain.is_some_and(|d| {
+                    d == suffix || d.strip_suffix(suffix).is_some_and(|s| s.ends_with('.'))
+                })
+            })
+    }
+}
+#[derive(Debug)]
+struct Pool {
+    group: Group,
+    cursor: [AtomicUsize; 2],
+}
+#[derive(Debug)]
+pub struct Policy {
+    rules: Vec<Matcher>,
+    default: Action,
+    groups: HashMap<String, Pool>,
+    failed: HashMap<String, [Mutex<Option<Instant>>; 2]>,
+}
+impl Policy {
+    pub fn compile(
+        rules: &[Rule],
+        default: &Action,
+        groups: &[Group],
+        nodes: &[String],
+    ) -> Result<Self, String> {
+        let mut failed = HashMap::new();
+        for name in nodes {
+            if name.trim().is_empty() || failed.insert(name.clone(), Default::default()).is_some() {
+                return Err(format!("empty or duplicate node {name}"));
+            }
+        }
+        let mut pools = HashMap::new();
+        for group in groups {
+            let name = &group.name;
+            if name.trim().is_empty() || pools.contains_key(name) || failed.contains_key(name) {
+                return Err(format!("invalid or duplicate group {name}"));
+            }
+            let mut seen = HashSet::new();
+            for member in &group.members {
+                if !failed.contains_key(member) || !seen.insert(member) {
+                    return Err(format!("unknown or duplicate member {member} in {name}"));
+                }
+            }
+            pools.insert(
+                name.clone(),
+                Pool {
+                    group: group.clone(),
+                    cursor: Default::default(),
+                },
+            );
+        }
+        for target in rules.iter().map(|r| &r.action).chain([default]) {
+            match target {
+                Action::Node(n) if !failed.contains_key(n) => {
+                    return Err(format!("unknown node {n}"));
+                }
+                Action::Group(g) if !pools.contains_key(g) => {
+                    return Err(format!("unknown group {g}"));
+                }
+                _ => {}
+            }
+        }
+        Ok(Self {
+            rules: rules
+                .iter()
+                .cloned()
+                .map(Matcher::compile)
+                .collect::<Result<_, _>>()?,
+            default: default.clone(),
+            groups: pools,
+            failed,
+        })
+    }
+    /// Return candidates in retry order. A failed node stays last for 30s,
+    /// so even an entirely degraded pool may recover without a direct bypass.
+    pub fn route(
+        &self,
+        network: Network,
+        source: SocketAddr,
+        destination: SocketAddr,
+        domain: Option<&str>,
+    ) -> Vec<Action> {
+        let domain = domain.and_then(normalize);
+        let action = self
+            .rules
+            .iter()
+            .find(|m| m.matches(network, source, destination, domain.as_deref()))
+            .map_or(&self.default, |m| &m.rule.action);
+        let Action::Group(name) = action else {
+            return vec![action.clone()];
+        };
+        let pool = &self.groups[name];
+        if pool.group.members.is_empty() {
+            return vec![Action::Reject];
+        }
+        let now = Instant::now();
+        let (mut ready, mut deferred): (Vec<_>, Vec<_>) =
+            pool.group.members.iter().partition(|n| {
+                self.failed[*n][network as usize]
+                    .lock()
+                    .unwrap()
+                    .is_none_or(|until| until <= now)
+            });
+        if pool.group.strategy == Strategy::RoundRobin && !ready.is_empty() {
+            let offset =
+                pool.cursor[network as usize].fetch_add(1, Ordering::Relaxed) % ready.len();
+            ready.rotate_left(offset);
+        }
+        ready.append(&mut deferred);
+        ready.into_iter().cloned().map(Action::Node).collect()
+    }
+    pub fn report(&self, node: &str, network: Network, success: bool) {
+        if let Some(state) = self.failed.get(node) {
+            *state[network as usize].lock().unwrap() =
+                (!success).then(|| Instant::now() + Duration::from_secs(30));
+        }
+    }
+}
+impl Policy {
+    pub fn needs_domain(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|m| m.rule.domain.is_some() || m.rule.domain_suffix.is_some())
+    }
+}
+/// Best effort only. Fragmented ClientHello across TLS records, ECH and
+/// non-HTTP plaintext can leave the domain unavailable.
+pub fn sniff_domain(data: &[u8]) -> Option<String> {
+    if data.starts_with(&[22, 3]) {
+        return sni(data);
+    }
+    let end = data.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let mut lines = std::str::from_utf8(&data[..end]).ok()?.split("\r\n");
+    let request = lines.next()?;
+    if !request.ends_with(" HTTP/1.1") && !request.ends_with(" HTTP/1.0") {
+        return None;
+    }
+    let mut host = None;
+    for line in lines {
+        let (key, value) = line.split_once(':')?;
+        if key.eq_ignore_ascii_case("host") {
+            if host.is_some() {
+                return None;
+            }
+            let name = match value.trim().split_once(':') {
+                Some((name, port)) => {
+                    port.parse::<u16>().ok()?;
+                    name
+                }
+                None => value.trim(),
+            };
+            host = Some(normalize(name)?);
+        }
+    }
+    host
+}
+fn vector<'a>(data: &mut &'a [u8], width: usize) -> Option<&'a [u8]> {
+    let size = data
+        .split_off(..width)?
+        .iter()
+        .fold(0usize, |n, b| n * 256 + usize::from(*b));
+    data.split_off(..size)
+}
+fn sni(data: &[u8]) -> Option<String> {
+    let mut record = vector(&mut data.get(3..)?, 2)?;
+    if record.split_off_first()? != &1 {
+        return None;
+    }
+    let mut hello = vector(&mut record, 3)?.get(34..)?;
+    vector(&mut hello, 1)?;
+    vector(&mut hello, 2)?;
+    vector(&mut hello, 1)?;
+    let mut extensions = vector(&mut hello, 2)?;
+    let mut result = None;
+    while !extensions.is_empty() {
+        let kind = extensions.split_off(..2)?;
+        let mut ext = vector(&mut extensions, 2)?;
+        if kind == [0, 0] {
+            let mut list = vector(&mut ext, 2)?;
+            if result.is_some() || !ext.is_empty() || list.split_off_first()? != &0 {
+                return None;
+            }
+            result = Some(normalize(std::str::from_utf8(vector(&mut list, 2)?).ok()?)?);
+            if !list.is_empty() {
+                return None;
+            }
+        }
+    }
+    result
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Action::*;
+    use Network::*;
+    fn addr() -> SocketAddr {
+        "[2001:db8::1]:443".parse().unwrap()
+    }
+    #[test]
+    fn ordered_rules() {
+        let rule = Rule {
+            source: Some("10.0.0.0/8".into()),
+            destination: Some("2001:db8::/32".into()),
+            network: Some(Tcp),
+            port: Some((80, 443)),
+            domain_suffix: Some("example.org".into()),
+            action: Direct,
+            ..Rule::default()
+        };
+        let p = Policy::compile(&[rule, Rule::default()], &Direct, &[], &[]).unwrap();
+        let route = |n, d| p.route(n, "10.1.2.3:32".parse().unwrap(), addr(), d);
+        assert_eq!(route(Tcp, Some("a.Example.org.")), [Direct]);
+        assert_eq!(route(Tcp, Some("badexample.org")), [Reject]);
+        assert_eq!(route(Udp, Some("example.org")), [Reject]);
+        assert_eq!(route(Tcp, None), [Reject]);
+        assert!(Prefix::parse("::/129").is_err());
+        assert!(!Prefix::parse("0.0.0.0/0").unwrap().contains(addr().ip()));
+    }
+    #[test]
+    fn pools() {
+        let nodes = vec!["a".into(), "b".into()];
+        let make = |members, strategy| {
+            Policy::compile(
+                &[],
+                &Group("g".into()),
+                &[super::Group {
+                    name: "g".into(),
+                    members,
+                    strategy,
+                }],
+                &nodes,
+            )
+            .unwrap()
+        };
+        let p = make(nodes.clone(), Strategy::Fallback);
+        let first = |p: &Policy, n| p.route(n, addr(), addr(), None).remove(0);
+        p.report("a", Tcp, false);
+        assert_eq!(first(&p, Tcp), Node("b".into()));
+        assert_eq!(first(&p, Udp), Node("a".into()));
+        p.report("a", Tcp, true);
+        assert_eq!(first(&p, Tcp), Node("a".into()));
+        let rr = make(nodes.clone(), Strategy::RoundRobin);
+        assert_ne!(first(&rr, Tcp), first(&rr, Tcp));
+        assert_eq!(first(&make(vec![], Strategy::Fallback), Tcp), Reject);
+        assert!(Policy::compile(&[], &Node("x".into()), &[], &nodes).is_err());
+    }
+    #[test]
+    fn sniff() {
+        assert_eq!(
+            sniff_domain(b"GET / HTTP/1.1\r\nhOSt: Foo.org:80\r\n\r\n").as_deref(),
+            Some("foo.org")
+        );
+        let mut tls = vec![22, 3, 1, 0, 59, 1, 0, 0, 55, 3, 3];
+        tls.extend([0; 32]);
+        tls.extend([
+            0, 0, 2, 19, 1, 1, 0, 0, 12, 0, 0, 0, 8, 0, 6, 0, 0, 3, 97, 46, 98,
+        ]);
+        for i in 0..tls.len() {
+            assert!(sniff_domain(&tls[..i]).is_none())
+        }
+        assert_eq!(sniff_domain(&tls).as_deref(), Some("a.b"));
+    }
+}

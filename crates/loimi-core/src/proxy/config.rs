@@ -1,0 +1,135 @@
+use super::{
+    policy::{Action, Group, Policy, Rule, Strategy},
+    subscription::Subscription,
+    transport::Node,
+};
+use crate::Error;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyConfig {
+    #[serde(default)]
+    pub nodes: Vec<Node>,
+    #[serde(default)]
+    pub subscriptions: Vec<Subscription>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+    pub default: Action,
+}
+
+impl ProxyConfig {
+    pub fn validate(&self) -> Result<(), Error> {
+        let mut names = Vec::new();
+        for node in &self.nodes {
+            node.validate()
+                .map_err(|_| Error::new("config_proxy", "invalid proxy node or credentials"))?;
+            names.push(node.name.clone());
+        }
+        // Before the first successful refresh each subscription is a closed group.
+        let mut groups = self.groups.clone();
+        for sub in &self.subscriptions {
+            sub.validate()
+                .map_err(|_| Error::new("config_proxy", "invalid proxy subscription"))?;
+            groups.push(Group {
+                name: sub.name.clone(),
+                members: vec![],
+                strategy: Strategy::Fallback,
+            });
+        }
+        Policy::compile(&self.rules, &self.default, &groups, &names)
+            .map_err(|e| Error::new("config_proxy", e))?;
+        Ok(())
+    }
+}
+
+impl Serialize for Action {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Direct => s.serialize_str("direct"),
+            Self::Reject => s.serialize_str("reject"),
+            Self::Node(n) => s.serialize_str(&format!("node:{n}")),
+            Self::Group(g) => s.serialize_str(&format!("group:{g}")),
+        }
+    }
+}
+impl<'de> Deserialize<'de> for Action {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(d)?;
+        match value.as_str() {
+            "direct" => Ok(Self::Direct),
+            "reject" => Ok(Self::Reject),
+            other => match other.split_once(':') {
+                Some(("node", n)) => Ok(Self::Node(n.into())),
+                Some(("group", g)) => Ok(Self::Group(g.into())),
+                _ => Err(D::Error::custom("invalid proxy action")),
+            },
+        }
+    }
+}
+
+pub(crate) mod port_range {
+    use super::*;
+    pub fn serialize<S: Serializer>(port: &Option<(u16, u16)>, s: S) -> Result<S::Ok, S::Error> {
+        match port {
+            None => s.serialize_none(),
+            Some((a, b)) if a == b => s.serialize_str(&a.to_string()),
+            Some((a, b)) => s.serialize_str(&format!("{a}-{b}")),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<(u16, u16)>, D::Error> {
+        let Some(value) = Option::<String>::deserialize(d)? else {
+            return Ok(None);
+        };
+        let (a, b) = value.split_once('-').unwrap_or((&value, &value));
+        Ok(Some((
+            a.parse().map_err(D::Error::custom)?,
+            b.parse().map_err(D::Error::custom)?,
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Config;
+    const INPUT: &str = r#"schema 1
+management { listen "127.0.0.1:8000"; token "01234567890123456789012345678901"; }
+dns { upstream "192.0.2.1:53"; }
+lan { enabled #true; interface "lan0"; address "192.168.1.1/24"; pool-start "192.168.1.5"; pool-end "192.168.1.50"; lease-path "/tmp/test.leases"; }
+proxy {
+    node "n" { protocol "socks5"; host "::1"; port 1080; username "test"; password "secret-pw"; }
+    group "static" { strategy "round-robin"; member "n"; }
+    subscription "feed" { url "https://example.com/list?key=secret-url"; interval-secs 600; }
+    rule { network "tcp"; port "80-443"; domain-suffix "example.com"; action "group:static"; }
+    rule { network "udp"; port "53"; action "node:n"; }
+    default "group:feed"
+}
+"#;
+    #[test]
+    fn proxy_round_trip() {
+        let config = Config::parse(INPUT).unwrap();
+        let proxy = config.proxy.as_ref().unwrap();
+        assert_eq!(proxy.rules[0].port, Some((80, 443)));
+        assert_eq!(proxy.rules[1].port, Some((53, 53)));
+        assert!(!format!("{proxy:?}").contains("secret-"));
+        assert_eq!(Config::parse(&config.to_kdl().unwrap()).unwrap(), config);
+    }
+    #[test]
+    fn rejects_invalid_proxy_without_exposing_secrets() {
+        for (old, new) in [
+            ("group:feed", "group:missing"),
+            ("group:static", "typo"),
+            ("80-443", "443-80"),
+            ("username", "unknown"),
+            ("https:", "file:"),
+            ("port 1080", "port 0"),
+            ("600", "0"),
+            ("member ", "strategy "),
+        ] {
+            let error = Config::parse(&INPUT.replace(old, new)).unwrap_err();
+            assert!(!error.message().contains("secret-"));
+        }
+    }
+}

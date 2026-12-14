@@ -1,0 +1,191 @@
+use std::{collections::HashSet, fmt, time::Duration};
+
+use serde::{Deserialize, Serialize};
+
+use super::transport::Node;
+
+const MAX_BYTES: usize = 1024 * 1024;
+const MAX_NODES: usize = 1024;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Subscription {
+    pub name: String,
+    pub url: String,
+    pub interval_secs: u64,
+}
+
+impl fmt::Debug for Subscription {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Subscription")
+            .field("name", &self.name)
+            .field("interval_secs", &self.interval_secs)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Subscription {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() || self.name.contains(char::is_control) {
+            return Err("invalid subscription name".into());
+        }
+        if !(1..=31_536_000).contains(&self.interval_secs) {
+            return Err("invalid subscription refresh interval".into());
+        }
+        let url = reqwest::Url::parse(&self.url).map_err(|_| "invalid subscription URL")?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.has_host()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+            || url.port() == Some(0)
+            || self.url.contains(char::is_control)
+        {
+            return Err("expected HTTP(S) subscription URL without credentials or fragment".into());
+        }
+        Ok(())
+    }
+
+    /// Return a complete replacement. On any error the caller keeps the previous group.
+    pub async fn fetch(&self) -> Result<Vec<Node>, String> {
+        self.validate()?;
+        // Never forward a secret URL through environment proxies or redirects.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|_| "cannot initialize subscription client")?;
+        let mut response = client
+            .get(&self.url)
+            .send()
+            .await
+            .map_err(|_| "subscription request failed")?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(format!(
+                "subscription HTTP status {}",
+                response.status().as_u16()
+            ));
+        }
+        if response
+            .content_length()
+            .is_some_and(|n| n > MAX_BYTES as u64)
+        {
+            return Err("subscription exceeds byte limit".into());
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "subscription body read failed")?
+        {
+            if chunk.len() > MAX_BYTES - body.len() {
+                return Err("subscription exceeds byte limit".into());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        parse_nodes(&body)
+    }
+}
+
+fn parse_nodes(body: &[u8]) -> Result<Vec<Node>, String> {
+    let nodes: Vec<Node> = serde_json::from_slice(body).map_err(|_| "invalid subscription JSON")?;
+    if !(1..=MAX_NODES).contains(&nodes.len()) {
+        return Err("invalid subscription node count".into());
+    }
+    let mut names = HashSet::new();
+    for node in &nodes {
+        node.validate().map_err(|_| "invalid subscription node")?;
+        if !names.insert(&node.name) {
+            return Err("duplicate subscription node name".into());
+        }
+    }
+    Ok(nodes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    const NODE: &str = r#"{"name":"n","protocol":"socks5","host":"::1","port":1080}"#;
+
+    fn source(url: &str) -> Subscription {
+        Subscription {
+            name: "feed".into(),
+            url: url.into(),
+            interval_secs: 60,
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_settings_without_url_disclosure() {
+        for url in [
+            "file:///secret",
+            "https://u:secret@example.org",
+            "http://example.org/#secret",
+        ] {
+            let sub = source(url);
+            assert!(!format!("{sub:?} {}", sub.validate().unwrap_err()).contains("secret"));
+        }
+        let mut sub = source("https://example.org/secret");
+        sub.validate().unwrap();
+        sub.interval_secs = 0;
+        assert!(sub.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_entire_invalid_feed() {
+        for text in [
+            "[]".into(),
+            format!("[{NODE},{NODE}]"),
+            format!("[{NODE},{}]", NODE.replace("1080", "0")),
+            format!(r#"[{NODE},{{"secret":1}}]"#),
+            format!("[{}]", vec![NODE; MAX_NODES + 1].join(",")),
+        ] {
+            assert!(!parse_nodes(text.as_bytes()).unwrap_err().contains("secret"));
+        }
+    }
+
+    async fn fetch(response: String) -> Result<Vec<Node>, String> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sub = source(&format!("http://{}/secret", listener.local_addr().unwrap()));
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            assert!(request.starts_with(b"GET /secret "));
+            let _ = socket.write_all(response.as_bytes()).await;
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, sub.fetch()).1
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn http_fetch_and_limits() {
+        let nodes = fetch(format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n[{NODE}]"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(nodes[0].name, "n");
+        for response in [
+            "HTTP/1.1 302 Found\r\nLocation: /secret\r\n\r\n".into(),
+            "HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n".into(),
+            format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+                " ".repeat(MAX_BYTES + 1)
+            ),
+        ] {
+            let error = fetch(response).await.unwrap_err();
+            assert!(error.contains("byte limit") || error.contains("302"));
+        }
+    }
+}

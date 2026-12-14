@@ -604,6 +604,7 @@ mod tests {
             lan,
             wan: None,
             uplinks: Vec::new(),
+            proxy: None,
         }
     }
 

@@ -10,6 +10,7 @@ pub mod network_config;
 pub mod observation;
 pub mod ownct;
 pub mod pppoe;
+pub mod proxy;
 pub mod status;
 pub mod uplinks;
 pub mod wan;

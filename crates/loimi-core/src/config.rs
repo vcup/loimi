@@ -19,6 +19,8 @@ pub struct Config {
     pub wan: Option<WanConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uplinks: Vec<crate::uplinks::Uplink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<crate::proxy::config::ProxyConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,6 +341,12 @@ impl Config {
             return Err(Error::new("config_token", "token must be ASCII"));
         }
         crate::uplinks::validate(self)?;
+        if let Some(proxy) = &self.proxy {
+            if !self.lan.enabled {
+                return Err(Error::new("config_proxy", "proxy requires enabled LAN"));
+            }
+            proxy.validate()?;
+        }
         if self
             .dns
             .dnssec_trust_anchor

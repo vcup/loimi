@@ -1,0 +1,432 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
+use std::{
+    fmt, io,
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpStream, UdpSocket},
+    time::timeout,
+};
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Protocol {
+    Socks5,
+    Http,
+}
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub name: String,
+    pub protocol: Protocol,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+}
+impl fmt::Debug for Node {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Node")
+            .field("name", &self.name)
+            .field("protocol", &self.protocol)
+            .finish_non_exhaustive()
+    }
+}
+impl Node {
+    pub fn supports_udp(&self) -> bool {
+        self.protocol == Protocol::Socks5
+    }
+    pub fn validate(&self) -> io::Result<()> {
+        let valid = |s: &str| (1..=255).contains(&s.len());
+        let auth = match (&self.username, &self.password) {
+            (None, None) => true,
+            (Some(u), Some(p)) => valid(u) && valid(p) && (self.supports_udp() || !u.contains(':')),
+            _ => false,
+        };
+        if self.name.trim().is_empty()
+            || self.port == 0
+            || !valid(&self.host)
+            || (self.host.parse::<IpAddr>().is_err()
+                && !self
+                    .host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)))
+            || !auth
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid proxy node or credentials",
+            ));
+        }
+        Ok(())
+    }
+    async fn open(&self) -> io::Result<TcpStream> {
+        self.validate()?;
+        TcpStream::connect((self.host.as_str(), self.port)).await
+    }
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid proxy reply")
+}
+fn denied() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "proxy request rejected")
+}
+
+pub async fn connect_tcp(
+    node: Option<&Node>,
+    target: SocketAddr,
+    limit: Duration,
+) -> io::Result<TcpStream> {
+    timeout(limit, async {
+        let Some(n) = node else {
+            return TcpStream::connect(target).await;
+        };
+        let mut s = n.open().await?;
+        match n.protocol {
+            Protocol::Http => http(&mut s, n, target).await?,
+            Protocol::Socks5 => {
+                socks(&mut s, n, 1, target).await?;
+            }
+        }
+        Ok(s)
+    })
+    .await?
+}
+
+async fn http(s: &mut TcpStream, n: &Node, target: SocketAddr) -> io::Result<()> {
+    let mut req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
+    if let (Some(u), Some(p)) = (&n.username, &n.password) {
+        let token = STANDARD.encode(format!("{u}:{p}"));
+        req.push_str(&format!("Proxy-Authorization: Basic {token}\r\n"));
+    }
+    req.push_str("\r\n");
+    s.write_all(req.as_bytes()).await?;
+    // Never consume bytes belonging to the tunnel.
+    let mut headers = Vec::new();
+    while headers.len() < 16384 {
+        headers.push(s.read_u8().await?);
+        if headers.ends_with(b"\r\n\r\n") {
+            let status = headers.split(|&b| b == 13).next().ok_or_else(invalid)?;
+            return match status {
+                [
+                    b'H',
+                    b'T',
+                    b'T',
+                    b'P',
+                    b'/',
+                    b'1',
+                    b'.',
+                    b'0' | b'1',
+                    b' ',
+                    b'2',
+                    b'0'..=b'9',
+                    b'0'..=b'9',
+                    rest @ ..,
+                ] if rest.is_empty() || rest.starts_with(b" ") => Ok(()),
+                _ => Err(denied()),
+            };
+        }
+    }
+    Err(invalid())
+}
+
+fn address(buf: &mut Vec<u8>, target: SocketAddr) {
+    match target.ip() {
+        IpAddr::V4(ip) => {
+            buf.push(1);
+            buf.extend(ip.octets())
+        }
+        IpAddr::V6(ip) => {
+            buf.push(4);
+            buf.extend(ip.octets())
+        }
+    }
+    buf.extend(target.port().to_be_bytes());
+}
+async fn socks(s: &mut TcpStream, n: &Node, cmd: u8, target: SocketAddr) -> io::Result<SocketAddr> {
+    let method = if n.username.is_some() { 2 } else { 0 };
+    s.write_all(&[5, 1, method]).await?;
+    let mut reply = [0; 2];
+    s.read_exact(&mut reply).await?;
+    if reply != [5, method] {
+        return Err(denied());
+    }
+    if let (Some(u), Some(p)) = (&n.username, &n.password) {
+        let mut auth = vec![1, u.len() as u8];
+        auth.extend(u.as_bytes());
+        auth.push(p.len() as u8);
+        auth.extend(p.as_bytes());
+        s.write_all(&auth).await?;
+        s.read_exact(&mut reply).await?;
+        if reply != [1, 0] {
+            return Err(denied());
+        }
+    }
+    let mut req = vec![5, cmd, 0];
+    address(&mut req, target);
+    s.write_all(&req).await?;
+    let mut head = [0; 4];
+    s.read_exact(&mut head).await?;
+    if head[0] != 5 || head[2] != 0 {
+        return Err(invalid());
+    }
+    if head[1] != 0 {
+        return Err(denied());
+    }
+    let ip = match head[3] {
+        1 => IpAddr::V4(s.read_u32().await?.into()),
+        4 => IpAddr::V6(s.read_u128().await?.into()),
+        3 => {
+            let mut domain = vec![0; s.read_u8().await? as usize];
+            s.read_exact(&mut domain).await?;
+            let port = s.read_u16().await?;
+            if cmd == 1 {
+                return s.peer_addr();
+            }
+            let host = std::str::from_utf8(&domain).map_err(|_| invalid())?;
+            return tokio::net::lookup_host((host, port))
+                .await?
+                .next()
+                .ok_or_else(invalid);
+        }
+        _ => return Err(invalid()),
+    };
+    Ok(SocketAddr::new(ip, s.read_u16().await?))
+}
+
+#[derive(Debug)]
+pub struct UdpSession {
+    socket: UdpSocket,
+    control: Option<TcpStream>,
+    header: Vec<u8>,
+}
+pub async fn connect_udp(
+    node: Option<&Node>,
+    target: SocketAddr,
+    limit: Duration,
+) -> io::Result<UdpSession> {
+    timeout(limit, async {
+        let mut header = Vec::new();
+        let (remote, control) = if let Some(n) = node {
+            if !n.supports_udp() {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            let mut s = n.open().await?;
+            let peer = s.peer_addr()?;
+            let wildcard = if peer.is_ipv4() {
+                SocketAddr::from(([0; 4], 0))
+            } else {
+                SocketAddr::from(([0; 16], 0))
+            };
+            let mut relay = socks(&mut s, n, 3, wildcard).await?;
+            if relay.ip().is_unspecified() {
+                relay.set_ip(peer.ip())
+            }
+            if relay.port() == 0 {
+                return Err(invalid());
+            }
+            header.extend([0, 0, 0]);
+            address(&mut header, target);
+            (relay, Some(s))
+        } else {
+            (target, None)
+        };
+        let socket = UdpSocket::bind(if remote.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        })
+        .await?;
+        socket.connect(remote).await?;
+        Ok(UdpSession {
+            socket,
+            control,
+            header,
+        })
+    })
+    .await?
+}
+impl UdpSession {
+    pub async fn send(&self, data: &[u8]) -> io::Result<usize> {
+        if self.control.is_none() {
+            return self.socket.send(data).await;
+        }
+        let mut pkt = self.header.clone();
+        pkt.extend(data);
+        self.socket.send(&pkt).await?;
+        Ok(data.len())
+    }
+    pub async fn recv(&self, data: &mut [u8]) -> io::Result<usize> {
+        let Some(control) = &self.control else {
+            return self.socket.recv(data).await;
+        };
+        let mut packet = vec![0; (self.header.len() + data.len()).min(65536)];
+        loop {
+            tokio::select! {
+            closed=control.readable()=>{closed?;match control.try_read(&mut [0]){Err(e) if e.kind()==io::ErrorKind::WouldBlock=>continue,Err(e)=>return Err(e),Ok(_)=>return Err(io::ErrorKind::ConnectionAborted.into())}},
+            n=self.socket.recv(&mut packet)=>{if let Some(payload)=packet[..n?].strip_prefix(self.header.as_slice()){data[..payload.len()].copy_from_slice(payload);return Ok(payload.len())}}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+    const LIMIT: Duration = Duration::from_secs(2);
+    async fn proxy(protocol: Protocol) -> (Node, TcpListener) {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        (
+            Node {
+                name: "test".into(),
+                protocol,
+                host: "127.0.0.1".into(),
+                port: server.local_addr().unwrap().port(),
+                username: Some("u".into()),
+                password: Some("p".into()),
+            },
+            server,
+        )
+    }
+    async fn expect(s: &mut TcpStream, bytes: &[u8]) {
+        let mut got = vec![0; bytes.len()];
+        s.read_exact(&mut got).await.unwrap();
+        assert_eq!(got, bytes)
+    }
+    async fn authenticate(server: TcpListener) -> TcpStream {
+        let (mut s, _) = server.accept().await.unwrap();
+        expect(&mut s, &[5, 1, 2]).await;
+        s.write_all(&[5, 2]).await.unwrap();
+        expect(&mut s, &[1, 1, 117, 1, 112]).await;
+        s.write_all(&[1, 0]).await.unwrap();
+        s
+    }
+    #[tokio::test]
+    async fn tcp_tunnels_preserve_early_data() {
+        for protocol in [Protocol::Socks5, Protocol::Http] {
+            let (node, server) = proxy(protocol).await;
+            let task = tokio::spawn(async move {
+                match protocol {
+                    Protocol::Socks5 => {
+                        let mut s = authenticate(server).await;
+                        expect(&mut s, &[5, 1, 0, 1, 127, 0, 0, 1, 1, 187]).await;
+                        s.write_all(&[5, 0, 0, 3, 1, 120, 0, 0, 42]).await.unwrap()
+                    }
+                    Protocol::Http => {
+                        let (mut s, _) = server.accept().await.unwrap();
+                        expect(&mut s,b"CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\nProxy-Authorization: Basic dTpw\r\n\r\n").await;
+                        s.write_all(b"HTTP/1.1 200 OK\r\n\r\n*").await.unwrap()
+                    }
+                }
+            });
+            let mut stream = connect_tcp(Some(&node), "127.0.0.1:443".parse().unwrap(), LIMIT)
+                .await
+                .unwrap();
+            expect(&mut stream, b"*").await;
+            task.await.unwrap();
+        }
+    }
+    #[tokio::test]
+    async fn socks_udp_ipv6_filters_unrelated_datagrams() {
+        let (node, server) = proxy(Protocol::Socks5).await;
+        let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = relay.local_addr().unwrap().port().to_be_bytes();
+        let task = tokio::spawn(async move {
+            let mut s = authenticate(server).await;
+            expect(&mut s, &[5, 3, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+            s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, port[0], port[1]])
+                .await
+                .unwrap();
+            s
+        });
+        let session = connect_udp(Some(&node), "[::1]:53".parse().unwrap(), LIMIT)
+            .await
+            .unwrap();
+        let control = task.await.unwrap();
+        session.send(b"a").await.unwrap();
+        let mut buf = [0; 64];
+        let (n, addr) = timeout(LIMIT, relay.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(n, 23);
+        assert_eq!(&buf[..4], &[0, 0, 0, 4]);
+        assert_eq!(&buf[19..23], &[1, 0, 53, 97]);
+        buf[21] = 54;
+        relay.send_to(&buf[..n], addr).await.unwrap();
+        buf[21] = 53;
+        buf[22] = 98;
+        relay.send_to(&buf[..n], addr).await.unwrap();
+        assert_eq!(
+            timeout(LIMIT, session.recv(&mut buf))
+                .await
+                .unwrap()
+                .unwrap(),
+            1
+        );
+        assert_eq!(buf[0], 98);
+        drop(control);
+        assert!(
+            timeout(LIMIT, session.recv(&mut buf))
+                .await
+                .unwrap()
+                .is_err()
+        );
+    }
+    #[tokio::test]
+    async fn fails_closed() {
+        let (node, server) = proxy(Protocol::Socks5).await;
+        let addr = server.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut s, _) = server.accept().await.unwrap();
+            expect(&mut s, &[5, 1, 2]).await;
+            s.write_all(&[5, 0]).await.unwrap();
+            server
+        });
+        assert_eq!(
+            connect_tcp(Some(&node), addr, LIMIT)
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let _server = task.await.unwrap();
+        assert_eq!(
+            connect_tcp(Some(&node), addr, Duration::from_millis(50))
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+    #[tokio::test]
+    async fn direct() {
+        let (_, server) = proxy(Protocol::Http).await;
+        let mut tcp = connect_tcp(None, server.local_addr().unwrap(), LIMIT)
+            .await
+            .unwrap();
+        tcp.write_all(b"ok").await.unwrap();
+        expect(&mut server.accept().await.unwrap().0, b"ok").await;
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let session = connect_udp(None, socket.local_addr().unwrap(), LIMIT)
+            .await
+            .unwrap();
+        session.send(b"d").await.unwrap();
+        let mut buf = [0];
+        let (_, addr) = socket.recv_from(&mut buf).await.unwrap();
+        socket.send_to(&buf, addr).await.unwrap();
+        assert_eq!(
+            timeout(LIMIT, session.recv(&mut buf))
+                .await
+                .unwrap()
+                .unwrap(),
+            1
+        );
+        assert_eq!(buf, [100]);
+    }
+}

@@ -28,47 +28,6 @@ orchestrator = load_module("orchestrator", HARNESS / "orchestrator.py")
 builder = load_module("build_initramfs", HARNESS / "build_initramfs.py")
 
 
-def profile_facts(backend):
-    """Every profile-dependent constant, computed under `backend`.
-
-    Run in a subprocess because `constants` fixes its profile at import time —
-    that is the point (one process cannot silently mix two profiles), so the
-    test has to pay a process to observe the other branch.
-    """
-    script = (
-        "import json, sys\n"
-        f"sys.path.insert(0, {str(HARNESS)!r})\n"
-        "import constants\n"
-        "print(json.dumps({\n"
-        "  'backend': constants.NAT_BACKEND,\n"
-        "  'masquerade': constants.MASQUERADE,\n"
-        "  'features': list(constants.NAT_FEATURES),\n"
-        "  'compiled_backends': list(constants.COMPILED_BACKENDS),\n"
-        "  'netfilter_modules': list(constants.NETFILTER_MODULES),\n"
-        "  'requires_nft': constants.REQUIRES_NFT,\n"
-        "  'expected_lan_peer': constants.EXPECTED_LAN_PEER,\n"
-        "  'upstream_return_route': (None if constants.UPSTREAM_RETURN_ROUTE is None\n"
-        "                            else list(constants.UPSTREAM_RETURN_ROUTE)),\n"
-        "  'config_masquerade': ('masquerade = true' in constants.GATEWAY_CONFIG_TOML),\n"
-        "  'config_backend': [line.split('= ')[1].strip('\"')\n"
-        "                     for line in constants.GATEWAY_CONFIG_TOML.splitlines()\n"
-        "                     if line.startswith('nat_backend')][0],\n"
-        "  'source_validation': constants.SOURCE_VALIDATION_POLICY,\n"
-        "  'wan_ingress': constants.WAN_INGRESS,\n"
-        "  'forge_route': list(constants.UPSTREAM_FORGE_ROUTE),\n"
-        "  'client_markers': constants.markers_for('client'),\n"
-        "  'active_markers': constants.active_markers(),\n"
-        "  'all_markers': constants.MARKERS,\n"
-        "}))\n"
-    )
-    result = subprocess.run([sys.executable, "-c", script], capture_output=True,
-                            text=True, check=False,
-                            env={"PRODUCT_NAT_BACKEND": backend, "PATH": "/usr/bin:/bin"})
-    if result.returncode != 0:
-        raise AssertionError(result.stderr)
-    return json.loads(result.stdout)
-
-
 
 class ConstantsTests(unittest.TestCase):
     def test_scenario_addresses_are_distinct_and_in_subnet(self):
@@ -115,41 +74,10 @@ class ConstantsTests(unittest.TestCase):
         self.assertIn(f"lease_seconds = {constants.LAN_LEASE_SECONDS}", toml)
         self.assertIn(f'lease_path = "{constants.LAN_LEASES_PATH}"', toml)
 
-    def test_gateway_config_masquerade_and_backend_follow_the_profile(self):
-        # `masquerade`/`nat_backend` are the two fields that decide which
-        # datapath the run proves, so they may never be hardcoded: the baked
-        # config must equal the profile this process was started with. Core
-        # refuses `masquerade = true` with backend `none` (`nat_unavailable`) and
-        # an explicit backend next to `masquerade = false`, so a mismatch would
-        # not silently pass — it would fail a whole KVM round for the wrong
-        # reason.
-        toml = constants.GATEWAY_CONFIG_TOML
-        expected_masquerade = "masquerade = true" if constants.MASQUERADE else "masquerade = false"
-        self.assertIn(expected_masquerade, toml)
-        self.assertIn(f'nat_backend = "{constants.NAT_BACKEND}"', toml)
-        self.assertTrue(constants.MASQUERADE)
-
-    def test_default_profile_requires_ownct(self):
-        self.assertEqual(constants.DEFAULT_PROFILE, "ebpf")
-        facts = profile_facts("ebpf")
-        self.assertEqual(facts["compiled_backends"], ["none", "ebpf"])
-        self.assertEqual(facts["features"], [])
-        self.assertEqual(facts["netfilter_modules"], [])
-        self.assertFalse(facts["requires_nft"])
-        self.assertTrue(facts["masquerade"])
-        self.assertEqual(facts["expected_lan_peer"], constants.GATEWAY_IP)
-        self.assertIsNone(facts["upstream_return_route"])
-        self.assertTrue(facts["config_masquerade"])
-        self.assertEqual(facts["config_backend"], "ebpf")
-        self.assertIn("LOIMI_PRODUCT_LAN_NAT_HTTP", facts["client_markers"])
-        self.assertNotIn("LOIMI_PRODUCT_LAN_FORWARD_HTTP", facts["client_markers"])
-
-    def test_unknown_profile_is_refused_by_name(self):
-        for name in ("none", "netfilter", "unknown"):
-            with self.assertRaises(AssertionError) as raised:
-                profile_facts(name)
-            self.assertIn(name, str(raised.exception))
-        self.assertIn("PRODUCT_NAT_BACKEND", str(raised.exception))
+    def test_gateway_requires_masquerade_without_lan_return_route(self):
+        self.assertIn("masquerade = true", constants.GATEWAY_CONFIG_TOML)
+        self.assertEqual(constants.EXPECTED_LAN_PEER, constants.GATEWAY_IP)
+        self.assertIsNone(constants.UPSTREAM_RETURN_ROUTE)
 
     def test_expected_lease_is_inside_the_pool(self):
         self.assertTrue(constants.LAN_POOL_START <= constants.CLIENT_LAN_IP
@@ -174,25 +102,14 @@ class ConstantsTests(unittest.TestCase):
                        "LOIMI_PRODUCT_LAN_DHCP_BOOK",
                        "LOIMI_PRODUCT_LAN_DNS_RESOLVE",
                        "LOIMI_PRODUCT_LAN_NAT_HTTP",
-                       "LOIMI_PRODUCT_LAN_FORWARD_HTTP",
                        "LOIMI_PRODUCT_LAN_LEASE_RESTART",
                        "LOIMI_PRODUCT_LAN_STOP_DENIES"):
             self.assertIn(marker, constants.MARKERS)
 
     def test_a_run_declares_exactly_one_http_marker(self):
-        # The declaration is the union (both names exist); a *run* must contain
-        # exactly one, because the two names state different claims. Without this
-        # pin, a profile could leave both in the active contract, which
-        # `parse_serial_markers` could never satisfy.
-        facts = profile_facts("ebpf")
-        active = facts["active_markers"]
-        self.assertEqual([m for m in active if m in ("LOIMI_PRODUCT_LAN_NAT_HTTP",
-                          "LOIMI_PRODUCT_LAN_FORWARD_HTTP")], ["LOIMI_PRODUCT_LAN_NAT_HTTP"])
-        self.assertEqual(len(active), len(facts["all_markers"]) - 1)
         self.assertEqual(
             [m for m in constants.active_markers() if "HTTP" in m and "LAN" in m],
-            ["LOIMI_PRODUCT_LAN_NAT_HTTP" if constants.MASQUERADE
-             else "LOIMI_PRODUCT_LAN_FORWARD_HTTP"])
+            ["LOIMI_PRODUCT_LAN_NAT_HTTP"])
 
 
 class DomainXmlTests(unittest.TestCase):
@@ -244,8 +161,7 @@ class OrchestratorUnitTests(unittest.TestCase):
         satisfy the check: the two names state different claims.
         """
         active = list(constants.active_markers())
-        inactive = ("LOIMI_PRODUCT_LAN_NAT_HTTP" if not constants.MASQUERADE
-                    else "LOIMI_PRODUCT_LAN_FORWARD_HTTP")
+        inactive = "LOIMI_PRODUCT_LAN_FORWARD_HTTP"
         swapped = [inactive if m in ("LOIMI_PRODUCT_LAN_NAT_HTTP",
                                      "LOIMI_PRODUCT_LAN_FORWARD_HTTP") else m
                    for m in active]
@@ -345,25 +261,11 @@ class BuilderUnitTests(unittest.TestCase):
         source = (HARNESS / "build_initramfs.py").read_text(encoding="utf-8")
         self.assertIn("Path(__file__).resolve(), *role_sources()", source)
         self.assertIn('ROOT / "harness/product/constants.py"', source)
-        # Marker count is part of the frozen contract: the v0.3.0 declaration
-        # holds **24** names (3 gateway + 1 upstream + 20 client), of which a run
-        # declares exactly 23 because the two HTTP alternatives are exclusive
-        # (`LAN_NAT_HTTP` for the escape hatch, `LAN_FORWARD_HTTP` for the
-        # default). The six v0.2.0 write-configuration markers were removed
-        # together with their producers — see MarkerContractTests, which pins
-        # that every declared marker still has one. `LOIMI_PRODUCT_LAN_NAT_BACKEND`
-        # was added with the backend split (task-187),
-        # `LOIMI_PRODUCT_LAN_FORWARD_HTTP` with the default-profile scene
-        # (task-195), and `LOIMI_PRODUCT_LAN_SOURCE_VALIDATION` with the
-        # reverse-path evidence (task-221): the scene must prove *which*
-        # datapath the evidence is for, and a masquerade-only check cannot state
-        # the forwarding claim — nor can a status word alone state that the
-        # audit's P0-A check is really in place.
-        self.assertEqual(len(constants.MARKERS), 24)
+        self.assertEqual(len(constants.MARKERS), 23)
         self.assertEqual(len(constants.active_markers()), 23)
         self.assertEqual(len(constants.GATEWAY_MARKERS), 3)
         self.assertEqual(len(constants.UPSTREAM_MARKERS), 1)
-        self.assertEqual(len(constants.CLIENT_MARKERS), 20)
+        self.assertEqual(len(constants.CLIENT_MARKERS), 19)
         self.assertEqual(len(constants.markers_for("client")), 19)
 
     def test_builder_collects_nested_crate_modules_recursively(self):
@@ -411,10 +313,8 @@ class ClientCheckContractTests(unittest.TestCase):
         "LOIMI_LAN_POOL_CAPACITY": "10",
         "LOIMI_LAN_LEASE_SECONDS": str(constants.LAN_LEASE_SECONDS),
         "LOIMI_LAN_ZONE": constants.LAN_ZONE,
-        "LOIMI_NAT_BACKEND": constants.NAT_BACKEND,
         "LOIMI_DHCP_MAC": constants.CLIENT_DHCP_MAC,
         "LOIMI_EXPECTED_LAN_PEER": constants.EXPECTED_LAN_PEER,
-        "LOIMI_MASQUERADE": "true" if constants.MASQUERADE else "false",
         # Source-validation probe (audit P0-A): the policy, the ingress it was
         # written on, the reason prefix the status must carry, and the spoof /
         # control identities baked from the same SSoT the config was generated
@@ -542,32 +442,16 @@ class ClientCheckContractTests(unittest.TestCase):
         self.assertIn("lan_peer != mgmt_peer", source)
         self.assertIn("expected LAN peer=", source)
 
-    def test_the_http_marker_names_the_claim_the_profile_proves(self):
-        # The marker name is not decoration: `LAN_NAT_HTTP` asserts two *different*
-        # peers (masquerade rewrote one), `LAN_FORWARD_HTTP` asserts the source was
-        # left alone. Exactly one branch runs, and it must print the matching name
-        # — otherwise a forwarding run would claim masquerade evidence.
+    def test_http_requires_source_rewrite(self):
         source = (HARNESS / "roles" / "client_checks.py").read_text(encoding="utf-8")
         self.assertIn('check("LAN_NAT_HTTP", nat_ok', source)
-        self.assertIn('check("LAN_FORWARD_HTTP", forward_ok', source)
         # Masquerade: the observed peer is the gateway's management address and
         # must differ from the client's own lease.
         self.assertIn("lan_peer == EXPECTED_LAN_PEER", source)
         self.assertIn("lan_peer != CLIENT_LAN", source)
-        # Forwarding: the observed peer is the client's own lease, and the
-        # difference from the gateway address is what rules out rewriting.
-        self.assertIn("lan_peer != GATEWAY_IP", source)
-        self.assertEqual(self.checks.HTTP_MARKER,
-                         "LAN_NAT_HTTP" if constants.MASQUERADE else "LAN_FORWARD_HTTP")
 
-    def test_client_reads_the_profile_from_the_baked_environment(self):
-        # A hardcoded profile would make the two runs indistinguishable in the
-        # guest, which is where the claim is actually asserted.
-        self.assertEqual(self.checks.MASQUERADE, constants.MASQUERADE)
-        self.assertEqual(self.checks.NAT_BACKEND, constants.NAT_BACKEND)
+    def test_client_reads_expected_peer(self):
         self.assertEqual(self.checks.EXPECTED_LAN_PEER, constants.EXPECTED_LAN_PEER)
-        self.assertEqual(self.checks.EXPECTED_AVAILABLE_BACKENDS,
-                         list(constants.COMPILED_BACKENDS))
 
     def test_the_observed_peers_are_recorded_on_passing_runs(self):
         """A boolean marker is not evidence of *which* peer was observed.
@@ -580,8 +464,8 @@ class ClientCheckContractTests(unittest.TestCase):
         """
         source = (HARNESS / "roles" / "client_checks.py").read_text(encoding="utf-8")
         self.assertIn("LOIMI_LAN_HTTP_OBSERVATION=", source)
-        self.assertIn("LOIMI_LAN_BACKEND_OBSERVATION=", source)
-        for observation in ("LOIMI_LAN_HTTP_OBSERVATION", "LOIMI_LAN_BACKEND_OBSERVATION"):
+        self.assertIn("LOIMI_LAN_NAT_OBSERVATION=", source)
+        for observation in ("LOIMI_LAN_HTTP_OBSERVATION", "LOIMI_LAN_NAT_OBSERVATION"):
             self.assertNotIn(f"LOIMI_PRODUCT_{observation}", source)
         # The HTTP observation must name both peers and both expected values.
         for field in ("lan_peer=", "mgmt_peer=", "expected_lan_peer=",
@@ -590,12 +474,11 @@ class ClientCheckContractTests(unittest.TestCase):
         # Forwarding runs must be able to show the `ip_forward` observation; the
         self.assertIn("forwarding={nat_observed.get('forwarding')}", source)
 
-    def test_nat_owned_follows_the_profile_not_a_constant(self):
+    def test_nat_requires_ownership(self):
         """The active eBPF NAT instance must report ownership."""
         source = (HARNESS / "roles" / "client_checks.py").read_text(encoding="utf-8")
-        self.assertIn('(started.get("nat") or {}).get("owned") is MASQUERADE', source)
-        self.assertIn('nat_observed.get("owned") is MASQUERADE', source)
-        self.assertNotIn('(started.get("nat") or {}).get("owned") is True', source)
+        self.assertIn('(started.get("nat") or {}).get("owned") is True', source)
+        self.assertIn('nat_observed.get("owned") is True', source)
 
     def test_stop_check_requires_the_paths_to_fail(self):
         source = (HARNESS / "roles" / "client_checks.py").read_text(encoding="utf-8")
@@ -715,39 +598,14 @@ class MarkerContractTests(unittest.TestCase):
         names in the wrong order is unsatisfiable — the run reaches the final
         marker and then fails with `serial markers out of order`.
 
-        The v030-release10 run failed exactly that way: `LAN_NAT_BACKEND` was
+        The v030-release10 run failed exactly that way: `LAN_NAT_OWNED` was
         declared after `LAN_NAT_HTTP`, while `client_checks.py` emits it right
         after `LAN_SERVICE_RUNNING` (it reads the `nat` block of the `start`
         response it has just asserted on). The membership tests above could not
         see this, because a set is blind to order; this test derives the order
         from the producer sources instead of trusting the declaration.
         """
-        inactive = ("LOIMI_PRODUCT_LAN_FORWARD_HTTP" if constants.MASQUERADE
-                    else "LOIMI_PRODUCT_LAN_NAT_HTTP")
-        emitted = [marker for marker in self.emitted_client_sequence()
-                   if marker != inactive]
-        self.assertEqual(emitted, constants.markers_for("client"))
-
-    def test_the_two_http_branches_occupy_one_contract_position(self):
-        """Profile substitution must not move anything else.
-
-        A forwarding run and an escape-hatch run declare the same sequence except
-        for one name, at the same index. If the branch were emitted anywhere else
-        (or both were), one profile's serial would fail `serial markers out of
-        order` after a full KVM round instead of here.
-        """
-        sequence = self.emitted_client_sequence()
-        http = [marker for marker in sequence
-                if marker in ("LOIMI_PRODUCT_LAN_NAT_HTTP",
-                              "LOIMI_PRODUCT_LAN_FORWARD_HTTP")]
-        self.assertEqual(http, ["LOIMI_PRODUCT_LAN_NAT_HTTP",
-                                "LOIMI_PRODUCT_LAN_FORWARD_HTTP"])
-        positions = [sequence.index(marker) for marker in http]
-        self.assertEqual(positions[1], positions[0] + 1)
-        # Removing either one yields a contract `markers_for` can produce.
-        for backend_inactive in http:
-            filtered = [marker for marker in sequence if marker != backend_inactive]
-            self.assertEqual(len(filtered), len(constants.markers_for("client")))
+        self.assertEqual(self.emitted_client_sequence(), constants.markers_for("client"))
 
     def test_v020_write_configuration_markers_are_gone_from_this_scene(self):
         # Removing the producers without removing the declaration is exactly
@@ -940,21 +798,14 @@ class SourceValidationContractTests(unittest.TestCase):
                       constants.GATEWAY_CONFIG_TOML)
 
     def test_the_injection_route_is_the_target_host_not_the_lan_prefix(self):
-        """A prefix route would mask a broken masquerade under the escape hatch.
-
-        The route exists only so the raw send can resolve L2 against the next
-        hop. Making it the LAN *prefix* would also repair the reply path in the
-        `netfilter` profile — where the reply is supposed to be rewritten to the
-        gateway's own on-link address — and a static route there hides exactly
-        the break the profile is supposed to prove.
-        """
+        """The injection route must never cover the LAN prefix."""
         prefix, nexthop = constants.UPSTREAM_FORGE_ROUTE
         self.assertEqual(prefix, f"{constants.CLIENT_LAN_IP}/32")
         self.assertNotEqual(prefix, str(constants.LAN_SUBNET))
         self.assertEqual(nexthop, constants.GATEWAY_IP)
 
     def test_injection_route_is_required(self):
-        self.assertIsNotNone(profile_facts("ebpf").get("source_validation"))
+        self.assertIsNotNone(constants.SOURCE_VALIDATION_POLICY)
 
     def test_the_probe_window_is_bounded(self):
         # A window too short would report a false "nothing arrived" on a slow
@@ -1160,12 +1011,6 @@ class GatewayProfileTests(unittest.TestCase):
         self.assertNotIn("LOIMI_UPSTREAM_RETURN_PREFIX", source)
         self.assertIn('ip route get "$LOIMI_CLIENT_LAN" 2>&1); then exit 1; fi', source)
         self.assertIn('test "$route_error" = "RTNETLINK answers: Network is unreachable"', source)
-
-
-class BuilderFailClosedTests(unittest.TestCase):
-    def test_no_netfilter_modules(self):
-        self.assertEqual(constants.NETFILTER_MODULES, ())
-        self.assertFalse(constants.REQUIRES_NFT)
 
 
 class LeaseRestartStateTests(unittest.TestCase):

@@ -21,12 +21,7 @@ v0.3.0 replaces the static client LAN address with a real DHCP lease:
     transparent forwarder on 10.14.0.1:53, which forwards to the upstream
     fixture on the management plane;
   - every LAN HTTP request the client makes is routed through 10.14.0.1 to the
-    upstream fixture on 10.13.0.3:8080. **What the fixture observes there is the
-    profile's proof** (see `PROFILES`): under the default `none` profile the
-    source address is still the client's lease, so the packet was forwarded and
-    nothing rewrote it, which is why the upstream needs a return route through
-    the gateway; under the `netfilter` escape hatch the source is the gateway's
-    management address, so masquerade rewrote it;
+    upstream fixture must see the gateway WAN address after masquerade;
   - the lease survives a `loimi` process restart (the durable lease book is the
     proof), and stopping the LAN slice makes both paths fail.
 
@@ -37,7 +32,6 @@ take the evidence channel down with it.
 from __future__ import annotations
 
 import ipaddress
-import os
 import re
 
 # --- Management-plane Layer-3 plan (static addressing, no DHCP) --------------
@@ -122,12 +116,7 @@ SOURCE_VALIDATION_CONTROL_COUNT = 2
 # forwarding plus scheduling jitter; it is generous because a false "nothing
 # arrived" on a slow guest would be a silent pass in the wrong direction.
 SOURCE_VALIDATION_WINDOW_SECONDS = 2.0
-# The upstream's route to the injection target. Distinct from
-# `UPSTREAM_RETURN_ROUTE` on purpose and installed under **both** profiles:
-#   * the injection target is one host address, not the LAN prefix, so this route
-#     cannot make the *reply* path work under `netfilter` (whose reply is
-#     rewritten to the gateway's own on-link address) and therefore cannot mask a
-#     broken masquerade — the reason the escape hatch has no prefix route at all;
+# The injection route must be host-scoped.
 #   * a raw send needs a next hop to resolve L2 against. Without it the kernel
 #     ARPs for the LAN address on the management plane and the frame is never
 #     transmitted, which would make "nothing arrived" true for a reason that has
@@ -167,65 +156,10 @@ MCAST_LAN_ADDRESS = "239.255.42.43"                     # LAN plane (site-local 
 # without an external secret channel.  Length >= 32, ASCII, no whitespace.
 TOKEN = "loimi-product-vm-token-0123456789abcdef0123456789"
 
-PROFILES = ("ebpf",)
-PROFILE_FROM_ENV = "PRODUCT_NAT_BACKEND"
-DEFAULT_PROFILE = "ebpf"
-
-
-class NatProfile:
-    """One NAT profile's facts, fixed at import time from the environment.
-
-    A plain class (not a dataclass) so this module keeps zero non-stdlib imports
-    and stays importable by the guest, the builder and the tests alike.
-    """
-
-    def __init__(self, backend, masquerade, features, compiled_backends,
-                 netfilter_modules, requires_nft, expected_lan_peer):
-        self.backend = backend
-        self.masquerade = masquerade
-        self.features = tuple(features)
-        self.compiled_backends = tuple(compiled_backends)
-        self.netfilter_modules = tuple(netfilter_modules)
-        self.requires_nft = requires_nft
-        self.expected_lan_peer = expected_lan_peer
-
-    def __repr__(self):
-        return (f"NatProfile(backend={self.backend!r}, masquerade={self.masquerade}, "
-                f"features={self.features}, requires_nft={self.requires_nft})")
-
-
-def profile_for(backend):
-    """The fixed facts of one profile, or a named refusal for an unknown one."""
-    if backend == "ebpf":
-        return NatProfile("ebpf", True, (), ("none", "ebpf"), (), False, GATEWAY_IP)
-    raise AssertionError(
-        f"{PROFILE_FROM_ENV}={backend!r} is not a scene profile; expected one of "
-        f"{PROFILES}")
-
-PROFILE = profile_for(os.environ.get(PROFILE_FROM_ENV) or DEFAULT_PROFILE)
-
-NAT_BACKEND = PROFILE.backend
-MASQUERADE = PROFILE.masquerade
-COMPILED_BACKENDS = PROFILE.compiled_backends
-NAT_FEATURES = PROFILE.features
-NETFILTER_MODULES = PROFILE.netfilter_modules
-REQUIRES_NFT = PROFILE.requires_nft
-# The peer the upstream fixture must observe for the LAN-routed request: the
 EXPECTED_LAN_PEER = GATEWAY_IP
 UPSTREAM_RETURN_ROUTE = None
 
-# Where the gateway binary for *this* profile lives.
-#
-# Both profiles build the same cargo package with different features, so cargo
-# writes both to `target/release/loimi`: building the other profile silently
-# replaces this one's binary. That is not a hypothetical — the default-profile
-# evidence of `v030-release11` was invalidated by exactly that when the escape
-# hatch was rebuilt, and the evidence gate correctly refused it
-# (`manifest gateway binary mismatch`). A per-profile copy makes each run's
-# binary an artifact of record instead of a mutable build output: `make
-# product-build` copies the fresh build here, and the builder, the orchestrator
-# and the gate all bind *this* path.
-GATEWAY_BINARY = f"target/product-vm/{PROFILE.backend}/loimi"
+GATEWAY_BINARY = "target/product-vm/loimi"
 
 # loimi guest configuration (baked into the gateway initramfs).
 #
@@ -267,8 +201,7 @@ forwarding_state_path = "{LAN_FORWARDING_STATE_PATH}"
 lease_seconds = {LAN_LEASE_SECONDS}
 offer_seconds = {LAN_OFFER_SECONDS}
 dns_upstreams = ["{UPSTREAM_IP}:{DNS_PORT}"]
-masquerade = {"true" if MASQUERADE else "false"}
-nat_backend = "{NAT_BACKEND}"
+masquerade = true
 # Source validation, stated explicitly in both profiles. `auto` would resolve to
 # `rp_filter` here anyway (an ingress is named), but the scene pins the words so
 # the guest's evidence names the policy that ran instead of the one it inherited.
@@ -316,19 +249,7 @@ CLIENT_MARKERS = [
     # The LAN slice reaches 运行中 and its plan projection matches the
     # configuration the client is about to consume.
     "LOIMI_PRODUCT_LAN_SERVICE_RUNNING",
-    # The NAT observation names the backend this build was supposed to run and
-    # lists the compiled set. Naming the backend is what keeps the two profiles
-    # from impersonating each other: a `netfilter` escape-hatch run and a
-    # `none` forwarding run assert *different* expected names, so one profile's
-    # serial can never be presented as the other's evidence.
-    #
-    # **Order is the contract, not just membership.** `client_checks.py` emits
-    # this immediately after `LAN_SERVICE_RUNNING` (it reads the `nat` block of
-    # the `start` response it has just asserted on) and before the DHCP checks.
-    # The v030-release10 run failed on exactly that mismatch — the declaration
-    # listed it after `LAN_NAT_HTTP` — because the contract was pinned as a set
-    # in `test_every_declared_marker_has_a_producer` and never as a sequence.
-    "LOIMI_PRODUCT_LAN_NAT_BACKEND",
+    "LOIMI_PRODUCT_LAN_NAT_OWNED",
     # The client's eth1 was addressless, then received an address in the pool
     # with the gateway as router and as DNS server, through real DHCPv4.
     "LOIMI_PRODUCT_LAN_DHCP_LEASE",
@@ -338,25 +259,8 @@ CLIENT_MARKERS = [
     # A DNS query sent to the leased DNS server resolves the upstream zone.
     "LOIMI_PRODUCT_LAN_DNS_RESOLVE",
     # HTTP to the upstream fixture succeeds **only through the gateway**, and the
-    # source address the fixture observed is the one the profile predicts.
-    #
-    # * `LAN_NAT_HTTP` (declared here; the escape hatch's name) — masquerade
-    #   rewrote the source, so the fixture observes the gateway's management
-    #   address. The proof is the *difference* between the LAN peer and the
-    #   management-plane peer.
-    # * `LAN_FORWARD_HTTP` (the default profile's name, substituted by
-    #   `markers_for`) — nothing rewrote the source, so the fixture observes the
-    #   client's own leased LAN address, a prefix it does not share and can only
-    #   answer through the gateway's return route. The proof is that the exchange
-    #   completed at all with an unchanged source.
-    #
-    # The two names are alternatives at the *same* position in the sequence, and
-    # a run declares exactly one. Keeping the names distinct (rather than one
-    # marker whose meaning depends on the profile) is what stops a forwarding
-    # serial from being presented as masquerade evidence: the marker name itself
-    # states which claim was proved. `markers_for` removes the inactive one.
+    # upstream must see the gateway WAN address.
     "LOIMI_PRODUCT_LAN_NAT_HTTP",
-    "LOIMI_PRODUCT_LAN_FORWARD_HTTP",
     # Source-address validation (the audit's P0-A) is **really in place**, proved
     # from outside the gateway in three parts:
     #
@@ -395,36 +299,11 @@ ROLE_MARKERS = {
 
 
 def markers_for(role):
-    """The serial markers this profile's `role` emits, in emission order.
-
-    Only the client differs by profile. `CLIENT_MARKERS` declares *both* HTTP
-    alternatives at the same position because the declaration is the union the
-    gate and the manifests reason about; a run's contract contains exactly one:
-
-    * escape hatch — `LAN_NAT_HTTP`, proving masquerade by two *differing*
-      observed peers, which only an address-rewriting backend can produce;
-    * default — `LAN_FORWARD_HTTP`, proving the source address was left alone
-      (the fixture observes the client's own lease, a prefix it can only answer
-      through the gateway's return route).
-
-    Dropping the inactive name here (rather than leaving both) is what makes
-    `parse_serial_markers` satisfiable: it requires the emitted sequence to equal
-    this list exactly, so a contract carrying an alternative nobody prints could
-    never pass.
-    """
-    markers = list(ROLE_MARKERS[role])
-    if role == "client":
-        inactive = ("LOIMI_PRODUCT_LAN_FORWARD_HTTP" if MASQUERADE
-                    else "LOIMI_PRODUCT_LAN_NAT_HTTP")
-        markers = [marker for marker in markers if marker != inactive]
-    return markers
+    return list(ROLE_MARKERS[role])
 
 
 def active_markers():
-    """Every marker this run must see, in `MARKERS` order."""
-    active = set(markers_for("gateway")) | set(markers_for("upstream")) | set(
-        markers_for("client"))
-    return [marker for marker in MARKERS if marker in active]
+    return list(MARKERS)
 
 ROLES = ("gateway", "client", "upstream")
 
@@ -555,7 +434,7 @@ def validate() -> None:
         raise AssertionError(
             f"the injection route {forge_prefix} must be the injection target's own "
             "host address, not the LAN prefix: a prefix route would also fix the "
-            "reply path under the escape hatch and mask a broken masquerade")
+            "reply path and mask a broken masquerade")
     if forge_nexthop != GATEWAY_IP:
         raise AssertionError(
             f"the injection next hop {forge_nexthop} must be the gateway's "
@@ -567,16 +446,8 @@ def validate() -> None:
     if not SOURCE_VALIDATION_STRICT_REASON.startswith("source_validation_"):
         raise AssertionError(
             "the strict reason prefix must belong to the closed reason vocabulary")
-    if NAT_BACKEND != "ebpf" or not MASQUERADE or NETFILTER_MODULES or REQUIRES_NFT or NAT_FEATURES:
-        raise AssertionError("expected default eBPF build")
-    lan_peers = {GATEWAY_LAN_IP, CLIENT_LAN_IP, GATEWAY_IP, CLIENT_IP}
-    if EXPECTED_LAN_PEER not in lan_peers:
-        raise AssertionError(
-            f"expected LAN peer {EXPECTED_LAN_PEER} is not one of the scenario hosts")
-    expected_peer = (GATEWAY_IP if MASQUERADE else CLIENT_LAN_IP)
-    if EXPECTED_LAN_PEER != expected_peer:
-        raise AssertionError(
-            f"profile {NAT_BACKEND!r} LAN peer {EXPECTED_LAN_PEER} != {expected_peer}")
+    if EXPECTED_LAN_PEER != GATEWAY_IP:
+        raise AssertionError("expected gateway WAN source")
     if UPSTREAM_RETURN_ROUTE is not None:
         raise AssertionError("upstream LAN return route would mask NAT errors")
     for role in ("gateway", "client"):

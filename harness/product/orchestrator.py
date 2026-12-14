@@ -30,9 +30,6 @@ evidence channel. The LAN plane is what the scene is about:
 The orchestrator owns the three domains, the two per-plane mcast port
 allocations, the receipts and the cleanup. It never configures addresses inside
 the guests: each role script owns that, so the evidence stays role-attributed.
-The NAT profile is chosen by `PRODUCT_NAT_BACKEND` and read through
-`constants`, so the orchestrator never re-derives it.
-
 Ownership and cleanup follow the same receipt discipline as tools/libvirt_vm.py:
 every domain is created only if its name is absent, a per-domain receipt is
 written before mutation, and `down` refuses to delete anything whose identity
@@ -125,27 +122,12 @@ def environment_binding(arguments):
                         gateway.get("binary_bytes") != gateway_binding["bytes"]):
                     raise SceneError(f"manifest gateway binary mismatch: {manifest_path}")
                 # Reject a profile mismatch before starting the guests.
-                if gateway.get("nat_backend") != constants.NAT_BACKEND:
-                    raise SceneError(
-                        "manifest gateway nat_backend "
-                        f"{gateway.get('nat_backend')!r} != {constants.NAT_BACKEND!r}: "
-                        f"rebuild with make product-build PRODUCT_NAT_BACKEND="
-                        f"{constants.NAT_BACKEND}")
-                if list(gateway.get("nat_features") or []) != list(constants.NAT_FEATURES):
-                    raise SceneError(
-                        "manifest gateway nat_features "
-                        f"{gateway.get('nat_features')!r} != {list(constants.NAT_FEATURES)!r}: "
-                        "the baked config and the built feature set must agree")
-                if gateway.get("masquerade") is not constants.MASQUERADE:
+                if gateway.get("masquerade") is not True:
                     raise SceneError(
                         f"manifest gateway masquerade {gateway.get('masquerade')!r} "
-                        f"!= {constants.MASQUERADE!r}")
-                modules = gateway.get("netfilter_modules")
-                if not isinstance(modules, list) or set(modules) != set(
-                        constants.NETFILTER_MODULES):
-                    raise SceneError(
-                        "manifest netfilter module set does not match the profile's "
-                        f"required closure: {modules} != {list(constants.NETFILTER_MODULES)}")
+                        "!= True")
+                if any(gateway.get(key) for key in ("netfilter_modules", "nat_features")):
+                    raise SceneError("unexpected netfilter module or NAT feature")
                 if gateway.get("ownct_embedded") is not True:
                     raise SceneError("manifest requires embedded ownct")
                 try:
@@ -185,17 +167,9 @@ def environment_binding(arguments):
                 "offer_seconds": constants.LAN_OFFER_SECONDS,
                 "dns_listen": f"{constants.GATEWAY_LAN_IP}:53",
                 "dns_upstreams": [f"{constants.UPSTREAM_IP}:{constants.DNS_PORT}"],
-                "masquerade": constants.MASQUERADE,
-                # Which backend the scene's gateway config named, which
-                # backends its binary contains, and what the upstream fixture
-                # must observe. The evidence therefore says *which* datapath
-                # produced the peers, so a forwarding run cannot be read as an
-                # escape-hatch masquerade result (or the reverse).
-                "nat_backend": constants.NAT_BACKEND,
-                "compiled_backends": list(constants.COMPILED_BACKENDS),
+                "masquerade": True,
                 "expected_lan_peer": constants.EXPECTED_LAN_PEER,
-                "upstream_return_route": (None if constants.UPSTREAM_RETURN_ROUTE is None
-                                          else list(constants.UPSTREAM_RETURN_ROUTE)),
+                "upstream_return_route": constants.UPSTREAM_RETURN_ROUTE,
                 "client_dhcp_mac": constants.CLIENT_DHCP_MAC,
                 # The reverse-path policy the baked config states, the ingress it
                 # is written on, and the spoof/control identities the probe uses.
@@ -602,13 +576,9 @@ def lifecycle(arguments):
             raise SceneError(f"scene checks failed: {failures}")
         evidence = {"status": "passed", "markers": found,
                     "profile": {
-                        "backend": constants.NAT_BACKEND,
-                        "masquerade": constants.MASQUERADE,
-                        "compiled_backends": list(constants.COMPILED_BACKENDS),
+                        "masquerade": True,
                         "expected_lan_peer": constants.EXPECTED_LAN_PEER,
-                        "upstream_return_route": (
-                            None if constants.UPSTREAM_RETURN_ROUTE is None
-                            else list(constants.UPSTREAM_RETURN_ROUTE)),
+                        "upstream_return_route": constants.UPSTREAM_RETURN_ROUTE,
                         # The reverse-path policy the run's gateway was configured
                         # with. Part of the profile record because it is a *claim
                         # this run makes*, not a build detail: a summary that

@@ -282,8 +282,7 @@ class ManifestSourceTests(unittest.TestCase):
             "run_id": "run-1",
             "source_revision": {"commit": "abc"},
             "lan_plan": {
-                "nat_backend": evidence_check.constants.NAT_BACKEND,
-                "masquerade": evidence_check.constants.MASQUERADE,
+                "masquerade": True,
             },
             "artifacts": {
                 "gateway_binary": {"path": str(binary)},
@@ -335,50 +334,23 @@ class MakeWiringTests(unittest.TestCase):
                       self.makefile)
 
     def test_default_build_requires_ownct(self):
-        self.assertIn("PRODUCT_NAT_BACKEND ?= ebpf", self.makefile)
         build = self.makefile.split("product-build:", 1)[1].split("\n\n", 1)[0]
         self.assertTrue(build.startswith(" loimi-single\n"))
         self.assertNotIn("$(MAKE)", build)
         self.assertNotIn("nat-netfilter", build)
 
-    def test_unsupported_profiles_are_refused_at_make_time(self):
-        for name in ("none", "netfilter", "unknown"):
-            result = subprocess.run(
-                ["make", "-n", "product-build", f"PRODUCT_NAT_BACKEND={name}"],
-                cwd=ROOT, capture_output=True, text=True, check=False)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("PRODUCT_NAT_BACKEND must be ebpf", result.stderr)
-
-    def test_profile_reaches_the_build_images_and_run_by_export(self):
-        # One exported variable keeps the build, the images, the orchestrator and
-        # the evidence gate on the same profile; a per-target variable would let
-        # them disagree silently.
-        self.assertIn("export PRODUCT_NAT_BACKEND", self.makefile)
         self.assertNotIn("$(PRODUCT_FEATURES)", self.makefile)
 
-    def test_run_paths_do_not_collide_between_profiles(self):
-        """Two profiles must not share a state dir, a serial dir or an image name.
-
-        A `netfilter` run and a `none` run at the same run-id would otherwise
-        overwrite each other's evidence, and the gate would read a summary
-        recorded for the other profile.
-        """
+    def test_run_paths_include_run_id(self):
         for variable in ("PRODUCT_VM_GATEWAY_INITRAMFS", "PRODUCT_VM_CLIENT_INITRAMFS",
                          "PRODUCT_VM_UPSTREAM_INITRAMFS", "PRODUCT_VM_STATE_DIR",
                          "PRODUCT_VM_SERIAL_DIR"):
             line = next(line for line in self.makefile.splitlines()
                         if line.startswith(f"{variable} ?="))
-            self.assertIn("$(PRODUCT_NAT_BACKEND)", line, line)
+            self.assertIn("$(VERIFY_RUN_ID)", line, line)
 
-    def test_the_gateway_binary_is_profile_scoped(self):
-        """Both profiles build the same package, so the binary needs its own path.
-
-        Measured: the default-profile evidence of `v030-release11` was invalidated
-        when the escape hatch was rebuilt, because cargo writes both builds to
-        `target/release/loimi` and the gate then bound the *other* profile's
-        binary. A per-profile copy makes each run's binary an artifact of record.
-        """
-        self.assertIn("PRODUCT_VM_GATEWAY_BINARY ?= target/product-vm/$(PRODUCT_NAT_BACKEND)/loimi",
+    def test_gateway_binary_is_staged(self):
+        self.assertIn("PRODUCT_VM_GATEWAY_BINARY ?= target/product-vm/loimi",
                       self.makefile)
         # `product-build` must publish the fresh build to that path, or the
         # builder would embed a stale binary after every rebuild.

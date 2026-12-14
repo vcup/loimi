@@ -22,24 +22,13 @@ evidence_check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(evidence_check)
 
 
-def gateway_manifest(binary=b"gateway\x7fELFownct", backend=None, nft_sha256=None,
-                     netfilter_modules=None, features=None):
-    backend = orchestrator.constants.NAT_BACKEND if backend is None else backend
-    masquerade = orchestrator.constants.MASQUERADE
-    if features is None:
-        features = list(orchestrator.constants.NAT_FEATURES)
-    if netfilter_modules is None:
-        netfilter_modules = list(orchestrator.constants.NETFILTER_MODULES)
+def gateway_manifest(binary=b"gateway\x7fELFownct"):
     return {
         "binary_sha256": hashlib.sha256(binary).hexdigest(),
         "binary_bytes": len(binary),
         "ownct_embedded": True,
         "ownct_sha256": hashlib.sha256(b"\x7fELFownct").hexdigest(),
-        "nft_sha256": nft_sha256,
-        "netfilter_modules": netfilter_modules,
-        "nat_backend": backend,
-        "masquerade": masquerade,
-        "nat_features": features,
+        "masquerade": True,
     }
 
 
@@ -401,9 +390,7 @@ class EvidenceTests(unittest.TestCase):
         }
         self.active_markers = orchestrator.constants.active_markers()
         self.profile = {
-            "backend": orchestrator.constants.NAT_BACKEND,
-            "masquerade": orchestrator.constants.MASQUERADE,
-            "compiled_backends": list(orchestrator.constants.COMPILED_BACKENDS),
+            "masquerade": True,
             "expected_lan_peer": orchestrator.constants.EXPECTED_LAN_PEER,
             "upstream_return_route": (
                 None if orchestrator.constants.UPSTREAM_RETURN_ROUTE is None
@@ -487,10 +474,8 @@ class EvidenceTests(unittest.TestCase):
             self.run_gate()
         self.assertEqual(raised.exception.code, 1)
 
-    def test_gate_rejects_a_summary_recorded_for_the_other_profile(self):
-        other = dict(self.profile)
-        other["backend"] = ("netfilter" if self.profile["backend"] == "none"
-                            else "none")
+    def test_gate_rejects_forwarding_summary(self):
+        other = dict(self.profile, masquerade=False)
         self.summary["profile"] = other
         self.summary_path.write_text(json.dumps(self.summary), encoding="utf-8")
         with self.assertRaises(SystemExit):
@@ -504,10 +489,8 @@ class EvidenceTests(unittest.TestCase):
         than accept a marker it cannot interpret under this profile.
         """
         markers = dict(self.summary["markers"])
-        dropped = ("LOIMI_PRODUCT_LAN_FORWARD_HTTP" if self.profile["backend"] == "none"
-                   else "LOIMI_PRODUCT_LAN_NAT_HTTP")
-        added = ("LOIMI_PRODUCT_LAN_NAT_HTTP" if self.profile["backend"] == "none"
-                 else "LOIMI_PRODUCT_LAN_FORWARD_HTTP")
+        dropped = "LOIMI_PRODUCT_LAN_NAT_HTTP"
+        added = "LOIMI_PRODUCT_LAN_FORWARD_HTTP"
         markers.pop(dropped)
         markers[added] = "True"
         self.summary["markers"] = markers
@@ -517,10 +500,8 @@ class EvidenceTests(unittest.TestCase):
 
     def test_gate_rejects_a_serial_that_prints_the_other_profiles_http_marker(self):
         markers = self.role_markers["client"]
-        inactive = ("LOIMI_PRODUCT_LAN_NAT_HTTP" if self.profile["backend"] == "none"
-                    else "LOIMI_PRODUCT_LAN_FORWARD_HTTP")
-        active = ("LOIMI_PRODUCT_LAN_FORWARD_HTTP" if self.profile["backend"] == "none"
-                  else "LOIMI_PRODUCT_LAN_NAT_HTTP")
+        inactive = "LOIMI_PRODUCT_LAN_FORWARD_HTTP"
+        active = "LOIMI_PRODUCT_LAN_NAT_HTTP"
         serial = [inactive if marker == active else marker for marker in markers]
         lines = [f"{marker}=True" for marker in serial]
         lines.insert(0, "LOIMI_CLIENT_LAN_ADDRESSLESS=True")
@@ -722,31 +703,12 @@ class LanPlanBindingTests(unittest.TestCase):
         self.assertEqual(plan["pool_end"], orchestrator.constants.LAN_POOL_END)
         self.assertEqual(plan["lease_seconds"], orchestrator.constants.LAN_LEASE_SECONDS)
         self.assertEqual(plan["client_dhcp_mac"], orchestrator.constants.CLIENT_DHCP_MAC)
-        self.assertEqual(plan["masquerade"], orchestrator.constants.MASQUERADE)
-        # The evidence states which datapath produced it, so a forwarding run
-        # cannot be read as an escape-hatch masquerade result (or the reverse).
-        self.assertEqual(plan["nat_backend"], orchestrator.constants.NAT_BACKEND)
-        self.assertEqual(plan["compiled_backends"],
-                         list(orchestrator.constants.COMPILED_BACKENDS))
+        self.assertEqual(plan["masquerade"], True)
         self.assertEqual(plan["expected_lan_peer"],
                          orchestrator.constants.EXPECTED_LAN_PEER)
-        self.assertEqual(plan["upstream_return_route"],
-                         None if orchestrator.constants.UPSTREAM_RETURN_ROUTE is None
-                         else list(orchestrator.constants.UPSTREAM_RETURN_ROUTE))
+        self.assertIsNone(plan["upstream_return_route"])
         self.assertEqual(plan["dns_upstreams"],
                          [f"{orchestrator.constants.UPSTREAM_IP}:53"])
-        # Forwarding has no rewritten source, so the plan must name the client's
-        # own lease as the observed peer and a route for the reply to use.
-        if not orchestrator.constants.MASQUERADE:
-            self.assertEqual(plan["expected_lan_peer"],
-                             orchestrator.constants.CLIENT_LAN_IP)
-            self.assertEqual(plan["upstream_return_route"],
-                             [str(orchestrator.constants.LAN_SUBNET),
-                              orchestrator.constants.GATEWAY_IP])
-        else:
-            self.assertEqual(plan["expected_lan_peer"],
-                             orchestrator.constants.GATEWAY_IP)
-            self.assertIsNone(plan["upstream_return_route"])
 
     def binding_with(self, **gateway_changes):
         """Run `environment_binding` against a fixture whose gateway manifest differs."""
@@ -784,33 +746,9 @@ class LanPlanBindingTests(unittest.TestCase):
                     mock.patch.dict("os.environ", {"PRODUCT_VM_RUN_ID": "run-1"}, clear=True):
                 return orchestrator.environment_binding(arguments)
 
-    def test_gateway_manifest_must_bind_the_profiles_backend(self):
-        """A manifest built for the other profile is refused by name.
-
-        This is the mismatch that would otherwise cost a full KVM round: a
-        `netfilter` config on a `none` binary is refused at `lan start`, and a
-        `none` config on an escape-hatch binary forwards un-rewritten while the
-        image claims masquerade was exercised.
-        """
-        other = "netfilter" if orchestrator.constants.NAT_BACKEND == "none" else "none"
-        with self.assertRaises(orchestrator.SceneError) as raised:
-            self.binding_with(nat_backend=other)
-        self.assertIn("nat_backend", str(raised.exception))
-
-    def test_gateway_manifest_must_bind_the_profiles_feature_set(self):
-        other = [] if orchestrator.constants.NAT_FEATURES else ["nat-netfilter"]
-        with self.assertRaises(orchestrator.SceneError) as raised:
-            self.binding_with(nat_features=other)
-        self.assertIn("nat_features", str(raised.exception))
-        # A superset is also a mismatch: `nat_features` is what the build asked
-        # for, not a capability inventory.
-        with self.assertRaises(orchestrator.SceneError):
-            self.binding_with(nat_features=list(orchestrator.constants.NAT_FEATURES)
-                              + ["nat-netfilter"])
-
     def test_gateway_manifest_masquerade_must_agree_with_the_profile(self):
         with self.assertRaises(orchestrator.SceneError) as raised:
-            self.binding_with(masquerade=not orchestrator.constants.MASQUERADE)
+            self.binding_with(masquerade=False)
         self.assertIn("masquerade", str(raised.exception))
 
     def test_gateway_manifest_module_closure_must_equal_the_profiles_set(self):

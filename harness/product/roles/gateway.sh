@@ -1,7 +1,5 @@
 #!/bin/sh
-# gateway role: management-plane addressing, the LAN NIC's boot-time address, the
-# LAN slice's profile prerequisites (netfilter only under the escape hatch),
-# loimi, and hold for the scene lifetime.
+# Configure both interfaces and run loimi for the scene lifetime.
 #
 # eth0 = management plane (10.13.0.1/24): the out-of-band control path the
 #        harness and the client's evidence channel use. It stays static on
@@ -24,10 +22,7 @@ until ip link show eth0 >/dev/null 2>&1 && ip link show eth1 >/dev/null 2>&1; do
     count=$((count + 1)); [ "$count" -gt 150 ] && { echo "gateway: eth0/eth1 never appeared"; exit 1; }
     sleep 0.2
 done
-# The baked scene environment is sourced before any prerequisite work: the
-# netfilter module closure and the LAN address both come from the same single
-# source of truth the initramfs manifest binds, so this script cannot disagree
-# with the manifest about what must be loaded.
+# Load the LAN address from the baked scene.
 . /roles/gateway_env.sh
 ip addr add 10.13.0.1/24 dev eth0 2>/dev/null || true
 ip link set eth0 up

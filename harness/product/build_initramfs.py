@@ -211,13 +211,8 @@ def main(argv=None):
         f'export LOIMI_LAN_POOL_CAPACITY="{lan_pool_capacity(scene)}"',
         f'export LOIMI_LAN_LEASE_SECONDS="{scene.LAN_LEASE_SECONDS}"',
         f'export LOIMI_LAN_ZONE="{scene.LAN_ZONE}"',
-        # The backend the scene's gateway config names, so the client asserts the
-        # NAT observation against the same single source of truth the config was
-        # generated from. Require active, owned eBPF NAT.
-        f'export LOIMI_NAT_BACKEND="{scene.NAT_BACKEND}"',
         # Upstream must see the gateway WAN address after masquerade.
         f'export LOIMI_EXPECTED_LAN_PEER="{scene.EXPECTED_LAN_PEER}"',
-        f'export LOIMI_MASQUERADE="{"true" if scene.MASQUERADE else "false"}"',
         f'export LOIMI_DHCP_MAC="{scene.CLIENT_DHCP_MAC}"',
         # Source-address validation (audit P0-A), baked from the same constants
         # the gateway config is generated from. The client must know the policy
@@ -240,7 +235,6 @@ def main(argv=None):
         f'export LOIMI_GATEWAY_LAN="{scene.GATEWAY_LAN_IP}"',
         f'export LOIMI_LAN_PREFIXLEN="{scene.LAN_SUBNET.prefixlen}"',
         f'export LOIMI_CONTROL_PORT="{scene.CONTROL_PORT}"',
-        f'export LOIMI_NAT_BACKEND="{scene.NAT_BACKEND}"',
         # The gateway guest also needs the source-validation policy it is
         # supposed to have applied: `gateway.sh` reads the effective kernel value
         # back before the scene starts, so a slice that refused to start (or a
@@ -299,7 +293,6 @@ def main(argv=None):
         upstream_env_lines = [
             f'export LOIMI_UPSTREAM_RETURN_PREFIX="{route_prefix}"',
             f'export LOIMI_UPSTREAM_RETURN_NEXTHOP="{route_nexthop}"',
-            f'export LOIMI_NAT_BACKEND="{scene.NAT_BACKEND}"',
             f'export LOIMI_FORGE_PREFIX="{forge_prefix}"',
             f'export LOIMI_FORGE_NEXTHOP="{forge_nexthop}"',
             f'export LOIMI_SOURCE_VALIDATION_FORGED="{scene.SOURCE_VALIDATION_FORGED_SOURCE}"',
@@ -343,16 +336,11 @@ def main(argv=None):
         "gateway": {"binary_sha256": gateway_sha256, "binary_bytes": gateway_bytes,
                     "ownct_sha256": ownct_sha256,
                     "ownct_embedded": True,
-                    "netfilter_modules": [], "nft_sha256": None,
-                    "nat_backend": scene.NAT_BACKEND,
-                    "masquerade": scene.MASQUERADE,
-                    "nat_features": list(scene.NAT_FEATURES)},
+                    "masquerade": True},
         "profile": {
-            "backend": scene.NAT_BACKEND,
-            "masquerade": scene.MASQUERADE,
+            "masquerade": True,
             "expected_lan_peer": scene.EXPECTED_LAN_PEER,
-            "upstream_return_route": (None if scene.UPSTREAM_RETURN_ROUTE is None
-                                      else list(scene.UPSTREAM_RETURN_ROUTE)),
+            "upstream_return_route": scene.UPSTREAM_RETURN_ROUTE,
             # The reverse-path policy the baked config states, and the ingress it
             # was written on. Bound here so "this image ran with source
             # validation configured" is a manifest fact the evidence gate can

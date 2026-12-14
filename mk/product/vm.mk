@@ -3,22 +3,15 @@ CARGO ?= cargo
 PRODUCT_VM_PREFIX ?= loimi-product
 PRODUCT_VM_URI ?= qemu:///session
 PRODUCT_VM_KERNEL ?= /usr/lib/modules/$(shell uname -r)/vmlinuz
-PRODUCT_VM_GATEWAY_INITRAMFS ?= artifacts/vm/product-gateway-$(VERIFY_RUN_ID)-$(PRODUCT_NAT_BACKEND).img
-PRODUCT_VM_CLIENT_INITRAMFS ?= artifacts/vm/product-client-$(VERIFY_RUN_ID)-$(PRODUCT_NAT_BACKEND).img
-PRODUCT_VM_UPSTREAM_INITRAMFS ?= artifacts/vm/product-upstream-$(VERIFY_RUN_ID)-$(PRODUCT_NAT_BACKEND).img
-PRODUCT_VM_STATE_DIR ?= artifacts/product-vm/$(VERIFY_RUN_ID)-$(PRODUCT_NAT_BACKEND)-state
-PRODUCT_VM_SERIAL_DIR ?= artifacts/product-vm/$(VERIFY_RUN_ID)-$(PRODUCT_NAT_BACKEND)-serial
+PRODUCT_VM_GATEWAY_INITRAMFS ?= artifacts/vm/product-gateway-$(VERIFY_RUN_ID).img
+PRODUCT_VM_CLIENT_INITRAMFS ?= artifacts/vm/product-client-$(VERIFY_RUN_ID).img
+PRODUCT_VM_UPSTREAM_INITRAMFS ?= artifacts/vm/product-upstream-$(VERIFY_RUN_ID).img
+PRODUCT_VM_STATE_DIR ?= artifacts/product-vm/$(VERIFY_RUN_ID)-state
+PRODUCT_VM_SERIAL_DIR ?= artifacts/product-vm/$(VERIFY_RUN_ID)-serial
 PRODUCT_VM_TIMEOUT ?= 300
 PRODUCT_VM_RUN_ID ?= $(VERIFY_RUN_ID)
 PRODUCT_VM_SOURCE_REVISION ?= $(shell git rev-parse HEAD)
-PRODUCT_VM_GATEWAY_BINARY ?= target/product-vm/$(PRODUCT_NAT_BACKEND)/loimi
-
-PRODUCT_NAT_BACKEND ?= ebpf
-ifneq ($(PRODUCT_NAT_BACKEND),ebpf)
-$(error PRODUCT_NAT_BACKEND must be ebpf)
-endif
-export PRODUCT_NAT_BACKEND
-
+PRODUCT_VM_GATEWAY_BINARY ?= target/product-vm/loimi
 
 .PHONY: product-vm-help product-build product-vm-initramfs product-vm-sources product-vm-run product-vm-down product-vm-test product-vm-verify
 product-vm-help:
@@ -40,7 +33,7 @@ product-vm-help:
 product-build: loimi-single
 	@mkdir -p "$(dir $(PRODUCT_VM_GATEWAY_BINARY))"
 	@cp target/release/loimi "$(PRODUCT_VM_GATEWAY_BINARY)"
-	@printf '%s\n' "product-build: $(PRODUCT_NAT_BACKEND) binary -> $(PRODUCT_VM_GATEWAY_BINARY) ($$(sha256sum '$(PRODUCT_VM_GATEWAY_BINARY)' | cut -d' ' -f1))"
+	@printf '%s\n' "product-build: binary -> $(PRODUCT_VM_GATEWAY_BINARY) ($$(sha256sum '$(PRODUCT_VM_GATEWAY_BINARY)' | cut -d' ' -f1))"
 
 product-vm-initramfs: product-build
 	@mkdir -p artifacts/vm

@@ -47,7 +47,6 @@ forwarding_state_path = "/state/forwarding.toml"
 lease_seconds = {LEASE_SECONDS}
 dns_upstreams = ["127.0.0.1:9"]
 masquerade = false
-nat_backend = "none"
 source_validation = "off"
 """
 

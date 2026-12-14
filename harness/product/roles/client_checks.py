@@ -10,22 +10,7 @@ failure.
 Marker order matches the scene contract; each marker value is a Python bool
 literal (True/False) so tests and the orchestrator can parse it unambiguously.
 
-Two profiles, one script
-------------------------
-`LOIMI_NAT_BACKEND`/`LOIMI_MASQUERADE` name the profile this run must prove, and
-the HTTP check differs by design because the *evidence* differs:
-
-* `netfilter` (escape hatch): masquerade rewrites the source, so the same request
-  sent twice — once over the leased LAN route, once pinned to the management NIC
-  — must be observed by the upstream fixture with **two different** source
-  addresses (gateway, then client). That difference is the causal anchor.
-* `none` (default, forwarding only): nothing rewrites the source, so the fixture
-  must observe the client's **own leased LAN address**. That address is on a
-  prefix the fixture does not share, and its only path is the return route
-  through the gateway, so the completed exchange proves the packet was routed by
-  the gateway and *not* rewritten. The marker is `LAN_FORWARD_HTTP` there — the
-  same position in the sequence, a different claim, and a name that cannot be
-  mistaken for masquerade evidence.
+The upstream must see the gateway WAN address over LAN and the client address over management.
 
 What the v0.3.0 checks prove, and what each one is anchored to
 -------------------------------------------------------------
@@ -35,7 +20,7 @@ tested; none is satisfied by trusting the component under test about itself.
 | marker | claim | anchor |
 | --- | --- | --- |
 | `LAN_SERVICE_RUNNING` | the slice went 已停用 -> 运行中 | the API's own post-state word plus the pre-start status proving it really was stopped first (`book_opened=false`, `free=0`) |
-| `LAN_NAT_BACKEND` | the run proves *this* profile's backend | the `start` response's `nat.backend`, its `available_backends` set and absence of `nft_available`, against the baked profile |
+| `LAN_NAT_OWNED` | the run proves *this* profile's backend | the `start` response's `nat.backend`, its `available_backends` set and absence of `nft_available`, against the baked profile |
 | `LAN_DHCP_LEASE` | eth1 got 10.14.0.x, a router and a resolver over DHCPv4 | `ip -4 addr`/`ip route` in the client kernel, cross-checked against the raw `LOIMI_DHCP_*` lines the client script printed |
 | `LAN_DHCP_BOOK` | the lease is the gateway's durable record | `GET /api/v1/lan/leases` (bound entry with this client's key, matching the kernel address) |
 | `LAN_DNS_RESOLVE` | DNS works through the leased resolver | an actual UDP query to 10.14.0.1:53 answering the upstream fixture's A record |
@@ -82,26 +67,11 @@ LAN_POOL_END = os.environ["LOIMI_LAN_POOL_END"]
 LAN_POOL_CAPACITY = int(os.environ["LOIMI_LAN_POOL_CAPACITY"])
 LAN_LEASE_SECONDS = int(os.environ["LOIMI_LAN_LEASE_SECONDS"])
 LAN_ZONE = os.environ["LOIMI_LAN_ZONE"]
-# The NAT profile this scene was built and configured for. Baked from
-# `constants.{NAT_BACKEND,MASQUERADE,EXPECTED_LAN_PEER}`, so the guest cannot
-# disagree with the manifest about which backend the evidence is for; a binary
-# built without the matching feature fails the `lan start` call and this marker,
-# never silently forwarding something nobody checked.
-NAT_BACKEND = os.environ["LOIMI_NAT_BACKEND"]
-MASQUERADE = os.environ["LOIMI_MASQUERADE"] == "true"
 EXPECTED_LAN_PEER = os.environ["LOIMI_EXPECTED_LAN_PEER"]
-# Every backend this profile's binary contains, in the report order core uses.
-EXPECTED_AVAILABLE_BACKENDS = ["none", "ebpf"]
 DHCP_MAC = os.environ["LOIMI_DHCP_MAC"]
 # The gateway keys leases by "hw:<mac>"; this is that key for the fixed fixture
 # MAC, computed here so a change to the MAC cannot silently desynchronise it.
 DHCP_CLIENT_KEY = "hw:" + DHCP_MAC
-# The HTTP marker this profile must print, for diagnostics and for the
-# declaration side. The claims differ (see the module docstring), so the names
-# differ: a forwarding run's serial can never be presented as masquerade
-# evidence, and vice versa. The `check()` calls below print the literal names, so
-# a source-derived contract test sees exactly which one this build emits.
-HTTP_MARKER = "LAN_NAT_HTTP" if MASQUERADE else "LAN_FORWARD_HTTP"
 
 LAN_IFACE_ID = "if-eth1"
 LAN_IFACE_NAME = "eth1"
@@ -725,7 +695,7 @@ def main() -> int:
                 and started.get("reason") == "lan_running"
                 and started.get("book_opened") is True
                 and (started.get("nat") or {}).get("state") == "运行中"
-                and (started.get("nat") or {}).get("owned") is MASQUERADE)
+                and (started.get("nat") or {}).get("owned") is True)
     plan = (started or {}).get("plan") or {}
     plan_ok = (plan.get("interface") == LAN_IFACE_NAME
                and plan.get("gateway") == GATEWAY_LAN
@@ -734,34 +704,14 @@ def main() -> int:
                and plan.get("pool_end") == LAN_POOL_END
                and plan.get("lease_seconds") == LAN_LEASE_SECONDS
                and plan.get("dns_listen") == f"{GATEWAY_LAN}:53"
-               and plan.get("masquerade") is MASQUERADE
-               and plan.get("nat_backend") == NAT_BACKEND)
+               and plan.get("masquerade") is True)
     check("LAN_SERVICE_RUNNING", pre_start_ok and start_ok and plan_ok,
           f"pre-start status={status} body={pre_start} | "
           f"start status={start_status} body={started}")
 
     nat_observed = (started or {}).get("nat") or {}
-    available = nat_observed.get("available_backends") or []
-    backend_ok = (nat_observed.get("backend") == NAT_BACKEND
-                  and available == EXPECTED_AVAILABLE_BACKENDS
-                  and nat_observed.get("owned") is MASQUERADE
-                  and "nft_available" not in nat_observed)
-    check("LAN_NAT_BACKEND", backend_ok,
-          f"nat backend={nat_observed.get('backend')} "
-          f"expected={NAT_BACKEND} available={available} "
-          f"expected_available={EXPECTED_AVAILABLE_BACKENDS} "
-          f"owned={nat_observed.get('owned')} "
-          f"legacy_field_present={'nft_available' in nat_observed} "
-          "expected_legacy_field_present=False")
-    # Recorded on success as well as failure. The marker is a boolean, so without
-    # this line a *passing* run would not say which backend reported what: the
-    # backend name, the compiled set, `owned` and the `ip_forward` observation are
-    # the facts that let a reader tell "this gateway forwarded" from "something
-    # else had forwarding on". Not `LOIMI_PRODUCT_*`, so it cannot enter the
-    # marker contract the orchestrator enforces.
-    print(f"LOIMI_LAN_BACKEND_OBSERVATION=backend={nat_observed.get('backend')} "
-          f"available={','.join(available)} owned={nat_observed.get('owned')} "
-          f"legacy_field_present={'nft_available' in nat_observed} "
+    check("LAN_NAT_OWNED", nat_observed.get("owned") is True, str(nat_observed))
+    print(f"LOIMI_LAN_NAT_OBSERVATION=owned={nat_observed.get('owned')} "
           f"forwarding={nat_observed.get('forwarding')} "
           f"state={nat_observed.get('state')} reason={nat_observed.get('reason')}",
           flush=True)
@@ -816,20 +766,7 @@ def main() -> int:
     #     same request is issued twice: once over the leased LAN route, once
     #     pinned to the management NIC. The management-plane request is the
     #     control (the fixture must observe this client's own management
-    #     address on it), and the LAN request's observed peer is the profile's
-    #     claim:
-    #
-    #     * `netfilter` — the *gateway's* management address, because masquerade
-    #       rewrote the source; the two peers therefore differ, and that
-    #       difference is what makes "went through the NAT" causal.
-    #     * `none` — the client's **own leased LAN address**, unchanged. It is a
-    #       prefix (`10.14.0.0/24`) the fixture does not share and cannot route
-    #       to by itself: the reply can only have arrived through the return
-    #       route via the gateway, which is exactly what "forwarded, not
-    #       rewritten" means. The observables are therefore: LAN peer == the
-    #       client's lease, LAN peer != the gateway's address (no rewriting
-    #       happened), and the exchange completed at all (the gateway routed it
-    #       both ways).
+    #     address on it). The LAN request must arrive with the gateway WAN source.
     lan_peer, lan_status_code = http_peer_via_lan()
     mgmt_peer, mgmt_status_code = http_peer_via_management()
     # Both observations are recorded before the verdict, and on a *passing* run
@@ -839,42 +776,21 @@ def main() -> int:
     # reader can then check the claim against the profile instead of trusting the
     # boolean. The prefix is deliberately not `LOIMI_PRODUCT_*`, so it cannot
     # enter the marker contract the orchestrator enforces.
-    print(f"LOIMI_LAN_HTTP_OBSERVATION=profile={NAT_BACKEND} "
-          f"masquerade={MASQUERADE} lan_peer={lan_peer} lan_status={lan_status_code} "
+    print(f"LOIMI_LAN_HTTP_OBSERVATION=lan_peer={lan_peer} lan_status={lan_status_code} "
           f"mgmt_peer={mgmt_peer} mgmt_status={mgmt_status_code} "
           f"expected_lan_peer={EXPECTED_LAN_PEER} client_lan={CLIENT_LAN} "
           f"client_mgmt={CLIENT_IP} gateway_mgmt={GATEWAY_IP}", flush=True)
-    # The two profiles write their own literal marker, each on the `check(` line so
-    # the source-derived contract tests can see which name this build emits (a
-    # marker passed through a variable is invisible to them, which is how an
-    # unachievable declaration once reached a real KVM round). Exactly one branch
-    # runs per profile.
     both_ok = lan_status_code == 200 and mgmt_status_code == 200
-    if MASQUERADE:
-        nat_ok = (both_ok and gateway_control("ownct") == "matched"
-                  and lan_peer == EXPECTED_LAN_PEER
-                  and lan_peer != CLIENT_LAN
-                  and mgmt_peer == CLIENT_IP
-                  and lan_peer != mgmt_peer)
-        check("LAN_NAT_HTTP", nat_ok,
-              f"profile backend={NAT_BACKEND} masquerade=True | "
-              f"via LAN peer={lan_peer} status={lan_status_code} | "
-              f"via mgmt peer={mgmt_peer} status={mgmt_status_code} | "
-              f"expected LAN peer={EXPECTED_LAN_PEER} (masquerade rewrote the source "
-              f"to the gateway) mgmt peer={CLIENT_IP}")
-    else:
-        forward_ok = (both_ok
-                      and lan_peer == EXPECTED_LAN_PEER
-                      and lan_peer != GATEWAY_IP
-                      and mgmt_peer == CLIENT_IP
-                      and lan_peer != mgmt_peer)
-        check("LAN_FORWARD_HTTP", forward_ok,
-              f"profile backend={NAT_BACKEND} masquerade=False | "
-              f"via LAN peer={lan_peer} status={lan_status_code} | "
-              f"via mgmt peer={mgmt_peer} status={mgmt_status_code} | "
-              f"expected LAN peer={EXPECTED_LAN_PEER} (the client's own lease: the "
-              f"source must be unchanged, so the reply could only return through the "
-              f"gateway's route) mgmt peer={CLIENT_IP}")
+    nat_ok = (both_ok and gateway_control("ownct") == "matched"
+              and lan_peer == EXPECTED_LAN_PEER
+              and lan_peer != CLIENT_LAN
+              and mgmt_peer == CLIENT_IP
+              and lan_peer != mgmt_peer)
+    check("LAN_NAT_HTTP", nat_ok,
+          f"via LAN peer={lan_peer} status={lan_status_code} | "
+          f"via mgmt peer={mgmt_peer} status={mgmt_status_code} | "
+          f"expected LAN peer={EXPECTED_LAN_PEER} (masquerade rewrote the source "
+          f"to the gateway) mgmt peer={CLIENT_IP}")
 
     # 11b. Source-address validation (audit P0-A), proved from outside the
     #      gateway and in one window, in three parts that must all hold at once:

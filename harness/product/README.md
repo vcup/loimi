@@ -1,6 +1,6 @@
 # harness/product — 三 VM 网关验收
 
-在仓库根目录运行 `make product-vm-verify`，用隔离的 gateway、client 和 upstream 验证 DHCPv4、透明 DNS 转发与 eBPF NAT。`PRODUCT_NAT_BACKEND` 只接受默认值 `ebpf`。网关使用内嵌 WebUI 和 ownct eBPF 对象的单个 `loimi`，无需部署外置 UI 或对象文件。
+在仓库根目录运行 `make product-vm-verify`，用隔离的 gateway、client 和 upstream 验证 DHCPv4、透明 DNS 转发与 eBPF NAT。网关使用内嵌 WebUI 和 ownct eBPF 对象的单个 `loimi`，无需部署外置 UI 或对象文件。
 
 客户端通过 DHCP 取址后经网关访问上游。上游 `/peer` 应看到 `10.13.0.1`。禁止预装转换程序或添加 LAN 回程路由。静态路由结果单独报告。完整单文件验收还须在干净 VM 中用同一二进制验证页面、API 和 NAT，见[发布验收清单](../../docs/product/v0.4.0-acceptance.md)。
 
@@ -54,7 +54,7 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `constants.py` | 场景常量（两平面地址/端口/token/mcast/串口标记/**NAT profile**）；单一事实来源。 |
+| `constants.py` | 场景常量（两平面地址/端口/token/mcast/串口标记/NAT 证据）；单一事实来源。 |
 | `poweroff.c` | 静态 `/init`：挂载 proc/sys/dev，`sh /init.sh`，打印 `LOIMI_VM_RESULT=<rc>`，`reboot(RB_POWER_OFF)`。 |
 | `init.sh` | 按内核命令行 `loimi.role=` 分发。 |
 | `roles/gateway.sh` | eth0 静态 + LAN eth1 `10.14.0.1/24` + 广播路由 fail-closed + 启动单文件网关 + supervisor + 本地 `/healthz` 就绪。 |
@@ -94,7 +94,7 @@ LOIMI_PRODUCT_API_STATUS=True              (client)
 LOIMI_PRODUCT_API_INTERFACES=True          (client)
 LOIMI_PRODUCT_API_RESOLVE=True             (client)
 LOIMI_PRODUCT_LAN_SERVICE_RUNNING=True     (client; 已停用 -> 运行中，nat 回读)
-LOIMI_PRODUCT_LAN_NAT_BACKEND=True         (client; ebpf)
+LOIMI_PRODUCT_LAN_NAT_OWNED=True         (client; ebpf)
 LOIMI_PRODUCT_LAN_DHCP_LEASE=True          (client; 内核 ip addr/route + wire ACK 交叉校验)
 LOIMI_PRODUCT_LAN_DHCP_BOOK=True           (client; 网关持久账本 bound 条目与本客户端匹配)
 LOIMI_PRODUCT_LAN_DNS_RESOLVE=True         (client; 向租约 resolver 10.14.0.1:53 真发 UDP 查询)

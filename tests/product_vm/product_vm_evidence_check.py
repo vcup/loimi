@@ -23,10 +23,6 @@ ACTIVE_MARKERS = constants.active_markers()
 # masquerade by comparing two *different* observed peers, `LAN_FORWARD_HTTP`
 # proves forwarding by the unchanged source. Exactly one is in the contract of a
 # run, and which one is bound to the profile in the environment.
-PROFILE_HTTP_MARKERS = {
-    "ebpf": "LOIMI_PRODUCT_LAN_NAT_HTTP",
-    "none": "LOIMI_PRODUCT_LAN_FORWARD_HTTP",
-}
 ENVIRONMENT_KEYS = (
     "PRODUCT_VM_PREFIX", "PRODUCT_VM_KERNEL", "PRODUCT_VM_INITRAMFS_GATEWAY",
     "PRODUCT_VM_INITRAMFS_CLIENT", "PRODUCT_VM_INITRAMFS_UPSTREAM",
@@ -159,9 +155,7 @@ def expected_environment():
              f"binary {expected_binary}")
     gateway_image = bound["artifacts"]["initramfs"]["gateway"]
     profile = bound["lan_plan"]
-    if profile["nat_backend"] != constants.NAT_BACKEND:
-        fail("bound LAN plan names a different NAT backend than this gate's profile")
-    if profile["masquerade"] is not constants.MASQUERADE:
+    if profile["masquerade"] is not True:
         fail("bound LAN plan masquerade flag disagrees with this gate's profile")
     if gateway_image.get("nft") is not None:
         fail("unexpected nft binding")
@@ -274,8 +268,7 @@ def main() -> int:
     # summary to the profile's *active* marker set (rather than the union) is what
     # makes a forwarding serial unusable as masquerade evidence and vice versa.
     if not isinstance(markers, dict) or set(markers) != set(ACTIVE_MARKERS):
-        fail(f"summary marker keys must equal this profile's active markers exactly "
-             f"({constants.NAT_BACKEND})")
+        fail("summary marker keys must match NAT markers exactly")
     if any(value != "True" for value in markers.values()):
         fail("summary contains a marker value other than 'True'")
     # The summary's own profile record must exist and agree. A summary that
@@ -284,12 +277,9 @@ def main() -> int:
     if not isinstance(recorded_profile, dict):
         fail("summary carries no NAT profile record")
     expected_profile = {
-        "backend": constants.NAT_BACKEND,
-        "masquerade": constants.MASQUERADE,
-        "compiled_backends": list(constants.COMPILED_BACKENDS),
+        "masquerade": True,
         "expected_lan_peer": constants.EXPECTED_LAN_PEER,
-        "upstream_return_route": (None if constants.UPSTREAM_RETURN_ROUTE is None
-                                  else list(constants.UPSTREAM_RETURN_ROUTE)),
+        "upstream_return_route": constants.UPSTREAM_RETURN_ROUTE,
         # The reverse-path policy is a claim of the run, so the summary has to
         # carry it and the gate has to compare it. A summary without it could be
         # re-read as evidence for a gateway that never asked for the check.

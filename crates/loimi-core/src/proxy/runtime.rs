@@ -1,0 +1,373 @@
+//! One LAN capture for the lifetime of the WAN supervisor. All flow and
+//! subscription futures are owned here; dropping the loop closes them synchronously.
+use super::{
+    capture::Capture,
+    config::ProxyConfig,
+    policy::{self, Action, Group, Network, Policy, Strategy},
+    subscription::Subscription,
+    transport::{self, Node},
+};
+use futures::{StreamExt, stream::FuturesUnordered};
+use std::{collections::HashMap, io, net::SocketAddr, sync::Arc, time::Duration};
+use tokio::{
+    net::TcpStream,
+    sync::mpsc,
+    time::{sleep, timeout},
+};
+
+const CONNECT: Duration = Duration::from_secs(5);
+const TCP_LIMIT: usize = 1024;
+const UDP_LIMIT: usize = 256;
+type Flow = (SocketAddr, SocketAddr);
+
+struct Routes {
+    policy: Policy,
+    nodes: HashMap<String, Node>,
+}
+impl Routes {
+    fn compile(cfg: &ProxyConfig, feeds: &[Vec<Node>]) -> Result<Self, String> {
+        let mut groups = cfg.groups.clone();
+        let mut nodes = HashMap::new();
+        for node in &cfg.nodes {
+            nodes.insert(node.name.clone(), node.clone());
+        }
+        for (index, (feed, entries)) in cfg.subscriptions.iter().zip(feeds).enumerate() {
+            let mut members = Vec::new();
+            for (slot, node) in entries.iter().enumerate() {
+                let key = format!("subscription-{index}-{slot}");
+                if nodes.insert(key.clone(), node.clone()).is_some() {
+                    return Err("subscription node collision".into());
+                }
+                members.push(key);
+            }
+            groups.push(Group {
+                name: feed.name.clone(),
+                members,
+                strategy: Strategy::Fallback,
+            });
+        }
+        let names = nodes.keys().cloned().collect::<Vec<_>>();
+        let policy = Policy::compile(&cfg.rules, &cfg.default, &groups, &names)?;
+        Ok(Self { policy, nodes })
+    }
+
+    async fn dial<T>(
+        &self,
+        net: Network,
+        (client, target): Flow,
+        domain: Option<&str>,
+        connect: impl AsyncFn(Option<&Node>, SocketAddr, Duration) -> io::Result<T>,
+    ) -> Option<T> {
+        for action in self.policy.route(net, client, target, domain) {
+            let name = match action {
+                Action::Direct => return connect(None, target, CONNECT).await.ok(),
+                Action::Node(name) => name,
+                _ => return None,
+            };
+            let node = self.nodes.get(&name)?;
+            if net == Network::Udp && !node.supports_udp() {
+                continue;
+            }
+            let result = connect(Some(node), target, CONNECT).await;
+            self.policy.report(&name, net, result.is_ok());
+            if let Ok(socket) = result {
+                return Some(socket);
+            }
+        }
+        None
+    }
+}
+
+async fn tcp(routes: Arc<Routes>, mut inbound: TcpStream, flow: Flow) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut prefix = Vec::new();
+    let domain = if routes.policy.needs_domain() {
+        prefix.reserve(16384);
+        timeout(Duration::from_millis(750), async {
+            while prefix.len() < 16384 {
+                let remaining = 16384 - prefix.len();
+                if (&mut inbound)
+                    .take(remaining as u64)
+                    .read_buf(&mut prefix)
+                    .await
+                    .ok()?
+                    == 0
+                {
+                    break;
+                }
+                if let Some(domain) = policy::sniff_domain(&prefix) {
+                    return Some(domain);
+                }
+                if prefix.windows(4).any(|w| w == b"\r\n\r\n") && prefix[0] != 22 {
+                    break;
+                }
+            }
+            None
+        })
+        .await
+        .unwrap_or(None)
+    } else {
+        None
+    };
+    if let Ok(Some(mut outbound)) = timeout(
+        Duration::from_secs(20),
+        routes.dial(
+            Network::Tcp,
+            flow,
+            domain.as_deref(),
+            transport::connect_tcp,
+        ),
+    )
+    .await
+    {
+        drop(routes);
+        if outbound.write_all(&prefix).await.is_err() {
+            return;
+        }
+        drop(prefix);
+        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+    }
+}
+
+async fn udp(
+    capture: &Capture,
+    routes: Arc<Routes>,
+    flow: Flow,
+    mut queue: mpsc::Receiver<Vec<u8>>,
+) -> Flow {
+    let Ok(Some(session)) = timeout(
+        Duration::from_secs(20),
+        routes.dial(Network::Udp, flow, None, transport::connect_udp),
+    )
+    .await
+    else {
+        return flow;
+    };
+    drop(routes);
+    let mut buffer = vec![0; 65536];
+    loop {
+        tokio::select! {
+        packet=queue.recv()=>{let Some(packet)=packet else {break}; if session.send(&packet).await.is_err(){break}},
+        result=session.recv(&mut buffer)=>{let Ok(n)=result else{break}; if capture.reply(flow.1,flow.0,&buffer[..n]).await.is_err(){break}},
+        _=sleep(Duration::from_secs(60))=>break
+        }
+    }
+    flow
+}
+
+async fn refresh(
+    index: usize,
+    feed: &Subscription,
+    delay: u64,
+) -> (usize, Result<Vec<Node>, String>) {
+    sleep(Duration::from_secs(delay)).await;
+    (index, feed.fetch().await)
+}
+
+struct Catalog {
+    feeds: Vec<Vec<Node>>,
+    routes: Arc<Routes>,
+}
+impl Catalog {
+    fn new(cfg: &ProxyConfig) -> Result<Self, String> {
+        let feeds = vec![vec![]; cfg.subscriptions.len()];
+        let routes = Arc::new(Routes::compile(cfg, &feeds)?);
+        Ok(Self { feeds, routes })
+    }
+    fn update(
+        &mut self,
+        cfg: &ProxyConfig,
+        index: usize,
+        result: Result<Vec<Node>, String>,
+    ) -> Result<(), String> {
+        let mut feeds = self.feeds.clone();
+        feeds[index] = result?;
+        let routes = Arc::new(Routes::compile(cfg, &feeds)?);
+        *self = Self { feeds, routes };
+        Ok(())
+    }
+}
+
+use serde_json::{Value, json};
+use std::sync::{
+    Mutex, Weak,
+    atomic::{AtomicUsize, Ordering},
+};
+static CURRENT: Mutex<Weak<Status>> = Mutex::new(Weak::new());
+#[derive(Default)]
+struct Status {
+    tcp: AtomicUsize,
+    udp: AtomicUsize,
+    feeds: Mutex<Vec<Value>>,
+    fixed: usize,
+}
+pub fn snapshot() -> Value {
+    let status = CURRENT.lock().unwrap().upgrade();
+    let running = status.is_some();
+    let status = status.unwrap_or_default();
+    let feeds = status.feeds.lock().unwrap();
+    let nodes = status.fixed as u64
+        + feeds
+            .iter()
+            .filter_map(|f| f["nodes"].as_u64())
+            .sum::<u64>();
+    json!({"running":running,"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
+}
+pub struct Runtime {
+    capture: Capture,
+    cfg: ProxyConfig,
+    catalog: Catalog,
+    status: Arc<Status>,
+}
+impl Runtime {
+    pub fn start(lan: &str, cfg: &ProxyConfig) -> io::Result<Self> {
+        let catalog = Catalog::new(cfg).map_err(io::Error::other)?;
+        let capture = Capture::start(lan)?;
+        let status = Arc::new(Status {
+            fixed: cfg.nodes.len(),
+            feeds: Mutex::new(
+                cfg.subscriptions
+                    .iter()
+                    .map(|f| json!({"name":f.name,"nodes":0,"state":"pending"}))
+                    .collect(),
+            ),
+            ..Status::default()
+        });
+        *CURRENT.lock().unwrap() = Arc::downgrade(&status);
+        Ok(Self {
+            capture,
+            cfg: cfg.clone(),
+            catalog,
+            status,
+        })
+    }
+    pub async fn run(&mut self) -> io::Result<()> {
+        let mut feeds = FuturesUnordered::new();
+        for (index, feed) in self.cfg.subscriptions.iter().enumerate() {
+            feeds.push(refresh(index, feed, 0));
+        }
+        let mut streams = FuturesUnordered::new();
+        let mut sessions = FuturesUnordered::new();
+        let mut queues = HashMap::<Flow, mpsc::Sender<Vec<u8>>>::new();
+        let mut buf = vec![0; 65536];
+        loop {
+            self.status.tcp.store(streams.len(), Ordering::Relaxed);
+            self.status.udp.store(sessions.len(), Ordering::Relaxed);
+            tokio::select! {
+                incoming = self.capture.accept(), if streams.len() < TCP_LIMIT => {
+                    let (socket, client, target) = incoming?;
+                    streams.push(tcp(self.catalog.routes.clone(), socket, (client, target)));
+                }
+                Some(()) = streams.next() => {}
+                packet = self.capture.recv(&mut buf) => {
+                    let (n, client, target) = packet?;
+                    let flow = (client, target);
+                    if !queues.contains_key(&flow) && queues.len() < UDP_LIMIT {
+                        let (tx, rx) = mpsc::channel(4);
+                        queues.insert(flow, tx);
+                        sessions.push(udp(&self.capture, self.catalog.routes.clone(), flow, rx));
+                    }
+                    if let Some(tx) = queues.get(&flow) {
+                        let _ = tx.try_send(buf[..n].to_vec());
+                    }
+                }
+                Some(flow) = sessions.next() => { queues.remove(&flow); }
+                Some((index, result)) = feeds.next() => {
+                    let ok = self.catalog.update(&self.cfg, index, result).is_ok();
+                    if !ok {
+                        tracing::warn!(index, "proxy subscription refresh failed; retaining previous routes");
+                    }
+                    let count = self.catalog.feeds[index].len();
+                    let state = if ok { "ready" } else if count == 0 { "failed" } else { "stale" };
+                    let feed = &self.cfg.subscriptions[index];
+                    self.status.feeds.lock().unwrap()[index] = json!({
+                        "name": feed.name, "nodes": count, "state": state
+                    });
+                    feeds.push(refresh(index, feed, feed.interval_secs));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    fn config(default: Action) -> ProxyConfig {
+        ProxyConfig {
+            nodes: vec![],
+            groups: vec![],
+            rules: vec![],
+            subscriptions: vec![],
+            default,
+        }
+    }
+    #[test]
+    fn failed_refresh_preserves_last_routes() {
+        let mut cfg = config(Action::Group("feed".into()));
+        cfg.subscriptions.push(Subscription {
+            name: "feed".into(),
+            url: "https://example.org/".into(),
+            interval_secs: 3600,
+        });
+        let mut catalog = Catalog::new(&cfg).unwrap();
+        let addr = "127.0.0.1:8080".parse().unwrap();
+        let route = |c: &Catalog| c.routes.policy.route(Network::Tcp, addr, addr, None);
+        assert_eq!(route(&catalog), vec![Action::Reject]);
+        let node = Node {
+            name: "one".into(),
+            protocol: transport::Protocol::Socks5,
+            host: "127.0.0.1".into(),
+            port: 8000,
+            username: None,
+            password: None,
+        };
+        catalog.update(&cfg, 0, Ok(vec![node])).unwrap();
+        let before = catalog.routes.clone();
+        assert!(catalog.update(&cfg, 0, Err("offline".into())).is_err());
+        assert!(Arc::ptr_eq(&before, &catalog.routes));
+        assert!(matches!(route(&catalog).as_slice(), [Action::Node(_)]));
+    }
+    #[tokio::test]
+    async fn relay_preserves_half_close_and_response() {
+        timeout(Duration::from_secs(3), async {
+            let ingress = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let dest = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = TcpStream::connect(ingress.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (socket, source) = ingress.accept().await.unwrap();
+            let mut cfg = config(Action::Reject);
+            cfg.rules.push(policy::Rule {
+                domain: Some("example.org".into()),
+                action: Action::Direct,
+                ..Default::default()
+            });
+            let routes = Catalog::new(&cfg).unwrap().routes;
+            let relay = tcp(routes, socket, (source, dest.local_addr().unwrap()));
+            let request = async {
+                client.write_all(b"GET / HTTP/1.1\r\nHo").await.unwrap();
+                sleep(Duration::from_millis(10)).await;
+                client.write_all(b"st: example.org\r\n\r\n").await.unwrap();
+                client.shutdown().await.unwrap();
+                let mut response = vec![];
+                client.read_to_end(&mut response).await.unwrap();
+                assert_eq!(response, b"world")
+            };
+            let reply = async {
+                let (mut peer, _) = dest.accept().await.unwrap();
+                let mut request = vec![];
+                peer.read_to_end(&mut request).await.unwrap();
+                assert_eq!(request, b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n");
+                peer.write_all(b"world").await.unwrap();
+            };
+            tokio::join!(relay, request, reply);
+        })
+        .await
+        .unwrap();
+    }
+}

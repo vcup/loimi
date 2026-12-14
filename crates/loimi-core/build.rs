@@ -58,35 +58,37 @@ fn configure_sources(cargo: &mut Command, out: &std::path::Path) {
 }
 
 fn main() {
-    const PROJECT: &str = "../../bpf/ownct";
-    const TARGET: &str = "bpfel-unknown-none";
-    for input in ["Cargo.toml", "Cargo.lock", "src"] {
-        println!("cargo:rerun-if-changed={PROJECT}/{input}");
-    }
-    println!("cargo:rerun-if-env-changed=__CARGO_TESTS_ONLY_SRC_ROOT");
+    for name in ["ownct", "proxy"] {
+        let project = format!("../../bpf/{name}");
+        const TARGET: &str = "bpfel-unknown-none";
+        for input in ["Cargo.toml", "Cargo.lock", "src"] {
+            println!("cargo:rerun-if-changed={project}/{input}");
+        }
+        println!("cargo:rerun-if-env-changed=__CARGO_TESTS_ONLY_SRC_ROOT");
 
-    // Keep the nested build off the parent Cargo target directory lock.
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let target_dir = out.join("ownct-target");
-    let mut cargo = Command::new(env::var_os("CARGO").unwrap());
-    configure_sources(&mut cargo, &out);
-    let status = cargo
-        .current_dir(PROJECT)
-        .args(["build", "--locked", "--release", "--bin", "ownct"])
-        .args(["-Z", "build-std=core", "--target", TARGET, "--target-dir"])
-        .arg(&target_dir)
-        .env("RUSTC_BOOTSTRAP", "1")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("RUSTC_WORKSPACE_WRAPPER")
-        .status()
-        .expect("cannot execute Cargo for ownct");
-    assert!(
-        status.success(),
-        "ownct build failed; install matching rust-src and bpf-linker"
-    );
-    fs::copy(
-        target_dir.join(TARGET).join("release/ownct"),
-        out.join("ownct.bpf.o"),
-    )
-    .expect("cannot copy ownct BPF object");
+        // Keep the nested build off the parent Cargo target directory lock.
+        let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+        let target_dir = out.join("ownct-target");
+        let mut cargo = Command::new(env::var_os("CARGO").unwrap());
+        configure_sources(&mut cargo, &out);
+        let status = cargo
+            .current_dir(project)
+            .args(["build", "--locked", "--release", "--bin", name])
+            .args(["-Z", "build-std=core", "--target", TARGET, "--target-dir"])
+            .arg(&target_dir)
+            .env("RUSTC_BOOTSTRAP", "1")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER")
+            .status()
+            .expect("cannot execute Cargo for ownct");
+        assert!(
+            status.success(),
+            "{name} build failed; install matching rust-src and bpf-linker"
+        );
+        fs::copy(
+            target_dir.join(TARGET).join(format!("release/{name}")),
+            out.join(format!("{name}.bpf.o")),
+        )
+        .expect("cannot copy ownct BPF object");
+    }
 }

@@ -1171,6 +1171,26 @@ pub async fn serve_with_lan(
         loimi_core::zone_serial::advance(&mut effective)?;
     }
     if start_lan {
+        if let Some(cfg) = &effective.proxy {
+            let lan = effective.lan.interface.as_deref().ok_or_else(|| {
+                Error::new("config_proxy", "transparent proxy requires LAN interface")
+            })?;
+            // Capture before enabling forwarding and retain ownership until WAN teardown.
+            let mut proxy = loimi_core::proxy::runtime::Runtime::start(lan, cfg)?;
+            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let gateway = wan_apply::supervise(listener, effective, async {
+                tokio::select! { _ = shutdown => {}, _ = stopped => {} }
+            });
+            tokio::pin!(gateway);
+            return tokio::select! {
+                result = &mut gateway => result,
+                result = proxy.run() => {
+                    drop(stop);
+                    gateway.await?;
+                    result.map_err(Error::from)
+                }
+            };
+        }
         return wan_apply::supervise(listener, effective, shutdown).await;
     }
     serve_access(listener, effective, start_lan, shutdown, None, &[]).await

@@ -1,5 +1,6 @@
 """Version commands are exercised through their public CLI seam."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -194,12 +195,33 @@ class VersionCliTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual((root / "VERSION").read_bytes(), before)
 
+    def test_status_is_read_only_and_works_without_git_cliff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_release(root, "1.2.4-dev.2")
+            self.seed_history(root)
+            before = (root / ".git/index").read_bytes()
+            result = self.run_version(root, "status")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for text in ("1.2.4-dev.2", "patch → 1.2.4", "dev → 1.2.4-dev.3",
+                         "minor → 1.3.0", "major → 2.0.0", "retain DNS settings", "干净"):
+                self.assertIn(text, result.stdout)
+            (root / "scratch").touch()
+            result = subprocess.run([sys.executable, str(TOOL), "--root", str(root), "status"], cwd=root,
+                                    env=dict(os.environ, GIT_CLIFF=str(root / "missing")),
+                                    capture_output=True, text=True, check=True)
+            self.assertIn("git-cliff", result.stdout)
+            self.assertIn("未提交改动", result.stdout)
+            self.assertEqual(before, (root / ".git/index").read_bytes())
+
     def test_make_commits_and_signing_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.write_release(root, "0.4.1")
             (root / "tools").mkdir()
-            shutil.copy(TOOL, root / "tools")
+            (root / ".gitignore").write_text("artifacts/\n__pycache__/\n", encoding="utf-8")
+            for script in (TOOL, ROOT / "tools/review_candidate.py", ROOT / "tools/verify.py"):
+                shutil.copy(script, root / "tools")
             shutil.copy(ROOT / "mk/release/version.mk", root / "Makefile")
             env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, MAKEFLAGS="", GIT_CLIFF=CLIFF)
 
@@ -221,11 +243,16 @@ class VersionCliTests(unittest.TestCase):
                 (root / ("test-key" + suffix)).rename(root / ".git" / ("test-key" + suffix))
             for part, expected in (("dev", "0.4.2-dev.1"), ("dev", "0.4.2-dev.2"),
                                    ("patch", "0.4.2"), ("minor", "0.5.0"), ("major", "1.0.0")):
+                # Exercise consecutive tags with identical timestamps.
+                env["GIT_COMMITTER_DATE"] = "1900000000 +0000"
                 run("git", "commit", "--allow-empty", "-m", f"feat: deliver {expected}")
                 preview = run("make", "changelog-preview")
                 self.assertIn(f"deliver {expected}", preview)
                 self.assertEqual(preview.count("deliver "), 1)
                 run("make", part)
+                receipt = json.loads((root / "artifacts/review/candidate.json").read_text())
+                self.assertEqual(receipt["commit"], run("git", "rev-parse", "HEAD"))
+                self.assertIn(f"v{expected} 指向 HEAD", run("make", "version"))
                 run("make", "changelog-check")
                 self.assertNotIn("deliver ", run("make", "changelog-preview"))
                 self.assertEqual(run("git", "show", "HEAD:VERSION"), expected)

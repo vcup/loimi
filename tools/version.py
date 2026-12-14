@@ -241,8 +241,11 @@ def commit_release(root, updates, bumped):
         commit = git("rev-parse", "HEAD")
         if git("show", f"{commit}:VERSION") != bumped:
             raise ValueError("Version commit changed before tagging")
-        subprocess.run(["git", "tag", "-a", tag, commit, "-m", f"Loimi {tag}"],
-                       cwd=root, check=True)
+        try:
+            subprocess.run(["git", "tag", "-a", tag, commit, "-m", f"Loimi {tag}"],
+                           cwd=root, check=True)
+        except subprocess.CalledProcessError as error:
+            raise ValueError(f"已提交 {commit}，标签 {tag} 创建失败。请核对后补建附注标签，勿重复升版。") from error
     except BaseException:
         # Preserve edits by hooks and never undo a commit that already landed.
         if git("rev-parse", "HEAD") == head:
@@ -268,29 +271,104 @@ def bump_release(root, part, include_cargo=True, commit=False):
     if include_cargo:
         updates.update(cargo_updates(root, version, bumped))
     if commit:
+        print(f"本地签名升版 {version} → {bumped}，目标标签 v{bumped}", flush=True)
         commit_release(root, updates, bumped)
     else:
         replace_files(updates)
     return bumped
 
 
+PARTS = ("patch", "dev", "minor", "major")
+
+
+def version_choices(version):
+    return "  ".join(f"{part} → {next_version(version, part)}" for part in PARTS)
+
+
+def preview_changes(root, *, strict=False):
+    try:
+        # Bound the preview by version, even when adjacent tags share a timestamp.
+        tag = f"v{read_version(root)}"
+        tagged = subprocess.check_output(["git", "tag", "--list", tag], cwd=root)
+        scope = f"refs/tags/{tag}..HEAD" if tagged else "--unreleased"
+        preview = subprocess.check_output(
+            [os.environ.get("GIT_CLIFF", "git-cliff"), "--config", "cliff.toml",
+             scope, "--strip", "all"], cwd=root, encoding="utf-8", stderr=None if strict else subprocess.PIPE)
+    except FileNotFoundError:
+        if strict:
+            raise
+        return "未找到 git-cliff，请运行 make changelog-install。"
+    except (OSError, subprocess.CalledProcessError):
+        if strict:
+            raise
+        return "预览失败，请运行 make changelog-preview 查看详情。"
+    return preview.strip().removeprefix("## [Unreleased]").strip() or "暂无未发布记录。"
+
+
+def show_status(root):
+    def git(*args):
+        return subprocess.check_output(["git", "--no-optional-locks", *args], cwd=root, text=True).strip()
+
+    version = read_version(root)
+    branch = git("branch", "--show-current")
+    dirty = git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+    head = git("rev-parse", "HEAD")
+    tag = f"v{version}"
+    ref = f"refs/tags/{tag}"
+    tagged = bool(git("tag", "--list", tag))
+    matches = tagged and git("rev-parse", f"{ref}^{{}}") == head
+    annotated = matches and git("cat-file", "-t", ref) == "tag"
+    if matches:
+        state = "指向 HEAD" if annotated else "指向 HEAD，但缺少附注"
+    else:
+        state = "未指向 HEAD" if tagged else "本地不存在"
+    print(f"VERSION {version}    {branch or '分离 HEAD'} @ {head[:12]}")
+    print(f"工作树 {'有未提交改动' if dirty else '干净'}    本地标签 {tag} {state}")
+    print(f"可选版本  {version_choices(version)}")
+    print(f"\n未发布变更（仅已提交）\n{preview_changes(root)}")
+    if dirty:
+        step = "先处理未提交改动，再运行 make version。"
+    elif branch != "master":
+        step = "请在 master 上确认待发布提交。"
+    elif annotated:
+        step = "当前标签已就绪。评审获批后运行 make release。"
+    elif matches or git("log", "-1", "--format=%s") == f"chore(release): {tag}":
+        step = "核对当前升版提交和附注标签，勿重复升版。"
+    else:
+        step = "选择 make major、make minor、make patch 或 make dev。"
+    print(f"\n下一步  {step}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("preview")
+    commands.add_parser("status", help="inspect local release state and pending changes")
     commands.add_parser("show", help="print VERSION")
     commands.add_parser("check", help="check VERSION, Cargo metadata and CHANGELOG agree")
     bump = commands.add_parser("bump", help="bump release files and synchronize Cargo metadata")
-    bump.add_argument("part", choices=("major", "minor", "patch", "dev"))
+    bump.add_argument("part", choices=PARTS)
     bump.add_argument("--commit", action="store_true")
     bump.add_argument("--no-cargo", action="store_true",
                       help="leave Cargo.toml and Cargo.lock unchanged")
     args = parser.parse_args(argv)
     try:
+        if args.command == "preview":
+            print(preview_changes(args.root, strict=True))
+            return 0
+        if args.command == "status":
+            show_status(args.root)
+            return 0
         if args.command == "check":
             version, errors = check_release(args.root)
         elif args.command == "bump":
-            version, errors = bump_release(args.root, args.part, include_cargo=not args.no_cargo, commit=args.commit), []
+            version = bump_release(args.root, args.part, include_cargo=not args.no_cargo, commit=args.commit)
+            if args.commit:
+                print(f"已在本地签名提交并创建标签 v{version}，尚未推送。")
+            else:
+                print(version)
+            return 0
         else:
             version, errors = read_version(args.root), []
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

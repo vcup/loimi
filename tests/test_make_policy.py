@@ -91,12 +91,13 @@ class MakePolicyTests(unittest.TestCase):
         result = self.make("-pRn")
         self.assertEqual(result.returncode, 0, result.stderr)
         names = set(re.findall(r"^([a-z][a-z0-9-]*):", result.stdout, re.MULTILINE))
-        changelog = set("changelog changelog-preview changelog-check changelog-install".split())
-        self.assertEqual(names, changelog | set("help help-all build test check accept verify verify-all major minor patch dev release-plan review-candidate release clean".split()))
+        expected = set("help help-all build test check accept verify verify-all "
+                       "version major minor patch dev release clean".split())
+        self.assertEqual(names, expected)
         # Zsh scans literal rules, independently of Make’s .PHONY database.
         source = (ROOT / "Makefile").read_text(encoding="utf-8")
         rules = re.findall(r"^([a-z][a-z0-9 -]*):", source, re.MULTILINE)
-        self.assertLessEqual(changelog, set(" ".join(rules).split()))
+        self.assertEqual(expected, set(" ".join(rules).split()))
         self.assertEqual(self.make("-n", "product-test").returncode, 0)
         plan = self.make("-n", "test")
         self.assertEqual(plan.returncode, 0, plan.stderr)
@@ -347,8 +348,16 @@ else:
                                f"CARGO=python3 {barrier} rust python")
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_version_workflow(self):
+        self.assertIn("tools/version.py --root . status", self.make("-n", "version").stdout)
+        for part in ("major", "minor", "patch", "dev"):
+            steps = self.make("-n", part).stdout
+            self.assertLess(steps.index(f"bump {part} --commit"), steps.index("tools/review_candidate.py --root ."))
+        for old in ("bump", "version-show", "version-bump"):
+            self.assertNotEqual(self.make("-n", old).returncode, 0)
+
     def test_mutating_targets_are_exclusive(self):
-        for target in ("major", "minor", "patch", "dev", "clean", "release"):
+        for target in ("major", "minor", "patch", "dev", "review-candidate", "clean", "release"):
             result = self.make("-n", target, "verify")
             self.assertNotEqual(result.returncode, 0, target)
             self.assertIn("standalone", result.stderr)

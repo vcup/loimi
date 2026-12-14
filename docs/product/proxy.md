@@ -39,6 +39,12 @@ subscription "remote" {
 
 节点组按目标 IPv4、IPv6 分别记录 TCP、UDP 53 和其他 UDP 的健康与轮询位置。TCP 发出数据后 20 秒没有首个响应会降低后续选路优先级，原连接继续等待，迟到响应可以恢复健康。已经发送的业务数据不会自动重放。UDP 53 会话在首包等待 20 秒后降级并关闭。普通 UDP 允许单向传输。
 
+## 探测和传输设置
+
+在 `proxy` 中添加 `probe-http "192.0.2.8:80"` 或 `probe-dns "192.0.2.53:53"`，用可访问的测试目标替换文档地址。每类可分别指定一个 IPv4 和 IPv6 目标。未配置时不发起主动探测。HTTP 探测通过节点访问 `/` 并要求 2xx。DNS 探测查询根域 NS 并校验应答。每 30 秒调度一轮，最多同时执行 8 个请求。代理状态的 `probe_success` 和 `probe_failure` 为本次运行的累计值。
+
+本地组可设 `strategy "min-latency"`。订阅的 url-test 组使用本地测量。延迟样本有效期 120 秒。TCP 和 UDP 独立计量。Clash 的 `udp`、`tfo` 和 Quantumult X 的 `udp-relay`、`fast-open` 控制节点传输选项。本地节点使用 `udp #false` 禁止 UDP。HTTP CONNECT 不启用 TCP 快速打开。
+
 ## 订阅和诊断
 
 每次刷新整体替换同名组。推荐使用 HTTPS。Loimi 根据响应内容识别原生 JSON 数组、SIP008 v1 的 `servers`、Clash 系列 YAML 的 `proxies`、SIP002 节点列表和 Quantumult X 节点行，支持外层 Base64 以及 Shadowrocket 的首行 `STATUS=`。默认使用节点池。配置快照保留附带信息，订阅不能写回 KDL。
@@ -53,6 +59,10 @@ subscription "remote" {
 首包没有可识别域名时，Loimi 会查询当前 DNS 服务为该客户端保留的应答。仅使用目标 IP 唯一有效的域名，按 TTL 到期。
 
 Clash 支持明文 HTTP CONNECT 和 SOCKS5。外部格式还支持 Shadowsocks AES-128-GCM，可带 HTTP obfs。手动设置时使用 `protocol "shadowsocks"`、`password` 和可选的 `obfs-host`。HTTP obfs 仅作用于 TCP。订阅更新成功表示节点信息通过校验，实际连通性需另行验证。
+
+在 `proxy` 块中使用 `geoip "/etc/loimi/geoip.dat"` 和 `geosite "/etc/loimi/geosite.dat"` 指定 V2Ray 格式的本地数据。单文件上限 64 MiB。更新文件后重启网关。
+
+使用 `loimi proxy-groups --config loimi.kdl` 查看已授权订阅的 select 组。`loimi proxy-select remote 香港 节点名 --config loimi.kdl` 固定成员，`loimi proxy-select remote 香港 --reset --config loimi.kdl` 恢复默认。选择按订阅身份、组名和成员名写入私有缓存。成员缺失时按当前订阅的默认值选路，界面标出原选择失效。订阅刷新失败后从 1 秒开始加倍重试，间隔最多为 256 秒且不超过配置周期。
 
 原生 JSON 示例
 

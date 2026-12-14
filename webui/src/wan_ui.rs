@@ -622,10 +622,24 @@ pub(crate) fn WanView(app: AppContext) -> impl IntoView {
         </form></Show><TcxOrder app=app busy=busy/></div>}
 }
 
+#[derive(Clone, serde::Deserialize)]
+struct TcxEntry {
+    program_id: u32,
+    link_id: u32,
+    name: String,
+    owned: bool,
+}
+#[derive(Clone, serde::Deserialize)]
+struct TcxChain {
+    interface: String,
+    direction: String,
+    revision: String,
+    entries: Vec<TcxEntry>,
+}
 #[derive(serde::Deserialize)]
 struct OrderStatus {
     schema_version: u32,
-    tcx_order: String,
+    chains: Vec<TcxChain>,
 }
 impl api::Contract for OrderStatus {
     fn schema_version(&self) -> u32 {
@@ -633,16 +647,13 @@ impl api::Contract for OrderStatus {
     }
 }
 
-async fn order_request(
-    token: &str,
-    next: Option<(&str, &str)>,
-) -> Result<OrderStatus, api::ApiFailure> {
-    const PATH: &str = "/api/v1/lan/tcx-order";
+async fn order_request(token: &str, next: Option<Value>) -> Result<OrderStatus, api::ApiFailure> {
+    const PATH: &str = "/api/v1/lan/tcx-chains";
     let auth = format!("Bearer {token}");
     let request = match next {
-        Some((expected, order)) => Request::put(PATH)
+        Some(body) => Request::put(PATH)
             .header("Authorization", &auth)
-            .json(&json!({"expected":expected,"tcx_order":order})),
+            .json(&body),
         None => Request::get(PATH).header("Authorization", &auth).build(),
     };
     api::json(request.map_err(|_| api::ApiFailure {
@@ -655,65 +666,100 @@ async fn order_request(
 
 #[component]
 fn TcxOrder(app: AppContext, busy: RwSignal<bool>) -> impl IntoView {
-    let saved = RwSignal::new(String::new());
-    let draft = RwSignal::new(String::new());
+    let chains = RwSignal::new(Vec::<TcxChain>::new());
+    let loading = RwSignal::new(false);
+    let dragging = RwSignal::new(None::<usize>);
     let note = RwSignal::new(String::new());
-    let sync = move |write: bool| {
+    let disabled = move || loading.get() || busy.get();
+    let sync = move |next: Option<Value>| {
         let Some(token) = app.token.get_untracked() else {
             return;
         };
-        if busy.get_untracked() {
+        let write = next.is_some();
+        if loading.get_untracked() || (write && busy.get_untracked()) {
             return;
         }
-        let expected = saved.get_untracked();
-        let next = draft.get_untracked();
-        busy.set(true);
+        dragging.set(None);
+        loading.set(true);
+        if write {
+            busy.set(true)
+        }
         note.set(
             if write {
-                "正在保存并读回…"
+                "正在移动 Loimi…"
             } else {
                 "正在读取…"
             }
             .into(),
         );
         spawn_local(async move {
-            let result = async {
-                if write {
-                    order_request(&token, Some((&expected, &next))).await?;
-                }
-                order_request(&token, None).await
-            }
-            .await;
-            if busy.try_set(false).is_some() || app.token.get_untracked().as_ref() != Some(&token) {
+            let result = order_request(&token, next).await;
+            if loading.try_set(false).is_some() {
                 return;
             }
-            saved.set(String::new());
+            if write {
+                busy.set(false)
+            }
+            if app.token.get_untracked().as_ref() != Some(&token) {
+                return;
+            }
             match result {
-                Ok(status) if matches!(status.tcx_order.as_str(), "first" | "last") => {
-                    let order = status.tcx_order;
-                    note.set(if write && next != order {
-                        format!("读回不一致，当前配置为 {order}。请核对并发修改。")
-                    } else {
-                        format!("已保存的 TCX 顺序为 {order}。")
-                    });
-                    saved.set(order.clone());
-                    draft.set(order);
+                Ok(status) => {
+                    note.set(
+                        if status.chains.is_empty() {
+                            "暂无 TCX 链"
+                        } else if write {
+                            "已更新 TCX 顺序"
+                        } else {
+                            ""
+                        }
+                        .into(),
+                    );
+                    chains.set(status.chains);
                 }
-                Ok(_) => note.set("未知 TCX 顺序，请检查网关版本。".into()),
                 Err(err) => {
-                    note.set(format!("{}。未确认 TCX 配置，请重新读取。", reason(&err)));
+                    chains.set(vec![]);
+                    note.set(if err.status == Some(503) {
+                        "无法读取内核 TCX 链，请检查服务权限和内核支持，刷新后确认实际顺序。".into()
+                    } else if err.status == Some(409) {
+                        "顺序已变化，请刷新 TCX 列表后重试。".into()
+                    } else {
+                        format!("{}。请刷新 TCX 列表。", reason(&err))
+                    });
                     handle_failure(app, err);
                 }
             }
         });
     };
+    sync(None);
     view! {<section class="card"><h2>"WAN 的 TCX 挂载顺序"</h2>
-    <p id="tcx-help">"置前时，后续程序可能看到转换后的地址。置后时，前面的程序若终止处理，loimi 将收不到该包。请自行核对其他程序的规则并处理冲突。"</p>
-    <p>"入站和出站共用此设置。保存后当前挂载不会自动重排。请重启 loimi 以确保新顺序生效。其他程序后续挂载仍可能改变顺序。"</p>
-    <div class="toolbar">
-    <button type="button" class="button secondary" disabled=busy on:click=move |_|sync(false)>"读取 TCX 配置"</button>
-    <label>"挂载位置"<select id="tcx-order" aria-describedby="tcx-help" disabled=move ||busy.get()||saved.get().is_empty() prop:value=draft on:change=move |e|draft.set(event_target_value(&e))>
-    <option value="" disabled>"请先读取"</option><option value="first">"置前（first）"</option><option value="last">"置后（last，默认）"</option></select></label>
-    <button type="button" class="button primary" disabled=move ||busy.get()||saved.get().is_empty()||saved.get()==draft.get() on:click=move |_|sync(true)>"保存 TCX 顺序"</button>
-    </div><p role="status">{note}</p></section>}
+        <p id="tcx-help">"置前时，后续程序可能看到转换后的地址。置后时，前面的程序若终止处理，loimi 将收不到该包。请自行核对其他程序的规则并处理冲突。"</p>
+    <p>"拖动 Loimi 到同一方向的目标位置，或用 Tab 选择位置并按 Enter。同一方向的 Loimi 实例一起移动。重新挂载时处理可能短暂中断，本次位置仅对当前挂载生效。"</p>
+    <button type="button" class="button secondary" disabled=disabled on:click=move |_|sync(None)>"刷新 TCX 列表"</button><p role="status">{note}</p>
+    {move ||chains.get().into_iter().enumerate().map(|(index,c)|{
+    let owned=c.entries.iter().filter(|e|e.owned).count();
+    let movable=owned>0 && owned<c.entries.len();
+    let mut rows=Vec::new(); let mut position=0;
+    let gap=|position:usize|{
+    let body=json!({"interface":c.interface,"direction":c.direction,"revision":c.revision,"position":position});
+    let apply=move ||sync(Some(body.clone()));let click=apply.clone();
+    view!{<button type="button" class="button secondary tcx-gap" data-position=position disabled=disabled
+    on:click=move |_|click() on:dragover=move |ev|if dragging.get_untracked()==Some(index){ev.prevent_default()}
+    on:drop=move |ev|{ev.prevent_default();if dragging.get_untracked()==Some(index){apply()}}>
+    {format!("移到位置 {}",position+1)}</button>}.into_view()
+    };
+    for e in &c.entries {
+    if movable && !e.owned {rows.push(gap(position));}
+    let source=e.owned && movable;
+    let label=if e.owned{"Loimi"}else{"外部"};
+    rows.push(view!{<div class="tcx-entry" draggable=move ||if source && !disabled(){"true"}else{"false"}
+    on:dragstart=move |ev|if source && !disabled(){dragging.set(Some(index))}else{ev.prevent_default()}
+    on:dragend=move |_|dragging.set(None)>
+    {format!("{label} · {} · program #{} · link #{}",e.name,e.program_id,e.link_id)}</div>}.into_view());
+    if !e.owned {position+=1;}
+    }
+    if movable {rows.push(gap(position));}
+    view!{<section class="tcx-chain" data-interface=c.interface.clone() data-direction=c.direction.clone()><h3>{format!("{} · {}",c.interface,c.direction)}</h3>
+    {if c.entries.is_empty(){"暂无 TCX 程序"}else if owned==0{"未挂载 Loimi"}else{""}}{rows}</section>}
+    }).collect_view()}</section>}
 }

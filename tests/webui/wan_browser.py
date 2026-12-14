@@ -1,5 +1,6 @@
 """After cargo build -p loimi and make webui-build, run with tests/webui/.venv/bin/python."""
 import http.client
+import json
 import os
 import socket
 import sys
@@ -10,14 +11,57 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from browser_test import By, DIST, Keys, ROOT, WebDriverWait, start_driver
+from selenium.webdriver import ActionChains
 from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.support.ui import Select
 
 TOKEN = "temporary-isolated-wan-browser-test"
 
 
+class TcxFixture:
+    """Browser-only chain responses, never used for live gateway acceptance."""
+    def __init__(self):
+        self.writes = []
+        self.reads = 0
+        self.entries = [
+            dict(program_id=i, link_id=100+i, name=name, owned=i == 1)
+            for i, name in enumerate(("ownct", "external_a", "external_b"), 1)
+        ]
+
+    def respond(self, method, body):
+        if method == "PUT":
+            self.writes.append(json.loads(body))
+        else:
+            self.reads += 1
+        own, first, last = self.entries
+        return dict(schema_version=1, chains=[dict(interface="wan0", direction="ingress",
+                                 revision="18" if self.writes else "17",
+                                 entries=[first, own, last] if self.writes else self.entries)])
+
+
+def drag_tcx(driver, wait, one, click, fixture):
+    click("刷新 TCX 列表")
+    chain = '.tcx-chain[data-interface="wan0"][data-direction="ingress"] '
+    def order(d):
+        return [row.get_attribute("draggable") == "true"
+                for row in d.find_elements(By.CSS_SELECTOR, chain + ".tcx-entry")]
+
+    wait.until(lambda d: order(d) == [True, False, False])
+    source = one(chain + '.tcx-entry[draggable="true"]')
+    target = one(chain + '.tcx-gap[data-position="1"]')
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'})", source)
+    (ActionChains(driver).click_and_hold(source).move_by_offset(8, 0)
+     .move_to_element(target).move_by_offset(1, 0).release().perform())
+    wait.until(lambda d: fixture.writes)
+    wait.until(lambda d: order(d) == [False, True, False])
+    reads = fixture.reads
+    click("刷新 TCX 列表")
+    wait.until(lambda d: fixture.reads > reads and order(d) == [False, True, False])
+    assert fixture.writes == [dict(interface="wan0", direction="ingress", revision="17", position=1)], fixture.writes
+
+
 class Front(SimpleHTTPRequestHandler):
-    """Serve the built SPA and forward API traffic unchanged to loimi serve."""
+    """Serve the built SPA and forward non-fixture API traffic to loimi serve."""
     def __init__(self, *args):
         super().__init__(*args, directory=str(DIST))
 
@@ -30,6 +74,20 @@ class Front(SimpleHTTPRequestHandler):
                 self.path = "/index.html"
             return super().do_GET()
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        fixture = self.server.tcx
+        if self.path == "/api/v1/lan/tcx-chains" and fixture is None and self.server.empty_tcx:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"schema_version":1,"chains":[]}')
+            return
+        if self.path == "/api/v1/lan/tcx-chains" and fixture:
+            response = fixture.respond(self.command, body)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(response).encode())
+            return
         conn = http.client.HTTPConnection("127.0.0.1", 8787, timeout=10)
         try:
             conn.request(self.command, self.path, body, dict(self.headers))
@@ -44,7 +102,7 @@ class Front(SimpleHTTPRequestHandler):
     do_PUT = do_POST = do_GET
 
 
-def exercise(driver, url, restart, *, settings, live=False):
+def exercise(driver, url, restart, *, settings, httpd=None, live=False):
     # The live diagnostic node is replaced once the refreshed status arrives.
     wait = WebDriverWait(driver, 55 if live else 8, ignored_exceptions=(StaleElementReferenceException,))
     def one(css):
@@ -61,13 +119,12 @@ def exercise(driver, url, restart, *, settings, live=False):
         one("#credential").send_keys(TOKEN, Keys.ENTER)
     see("已读取网关配置")
     if not live:
-        click("读取 TCX 配置")
-        see("已保存的 TCX 顺序为 last")
-        for order in ("first", "last"):
-            Select(one("#tcx-order")).select_by_value(order)
-            click("保存 TCX 顺序")
-            see(f"已保存的 TCX 顺序为 {order}")
-            assert one("#tcx-order").get_attribute("value") == order
+        see("暂无 TCX 链")
+        httpd.tcx = TcxFixture()
+        try:
+            drag_tcx(driver, wait, one, click, httpd.tcx)
+        finally:
+            httpd.tcx = None
     Select(one(".wan-fields select")).select_by_value("static")
     one(".wan-fields input").send_keys("wan0")
     one("[placeholder='192.0.2.2/24']").send_keys("192.0.2.2/24")
@@ -261,13 +318,16 @@ masquerade = false
                     return False
             WebDriverWait(None, 5).until(ready)
 
+        httpd.tcx = None
+        httpd.empty_tcx = True
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         try:
             restart()
             with start_driver()[0] as driver:
                 try:
                     url = f"http://127.0.0.1:{httpd.server_port}"
-                    exercise(driver, url, restart, settings=settings)
+                    exercise(driver, url, restart, settings=settings, httpd=httpd)
+                    httpd.empty_tcx = False
                     live = True
                     restart()
                     exercise(driver, url, restart, settings=settings, live=True)

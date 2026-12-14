@@ -1,5 +1,13 @@
 @layer base, components, responsive;
 
+@layer components {
+  .tcx-chain { display: grid; gap: var(--primitive-dimension-space-4); overflow-wrap: anywhere; }
+  .tcx-entry { padding: var(--primitive-dimension-space-8); }
+  .tcx-entry[draggable="true"] { cursor: grab; border-inline-start: var(--primitive-dimension-border-2) solid var(--semantic-color-accent-default); font-weight: bold; }
+  .tcx-chain .tcx-gap { border-style: dashed; }
+  .tcx-gap:hover, .tcx-gap:focus-visible { outline: var(--primitive-dimension-border-2) solid var(--semantic-color-accent-default); }
+}
+
 @layer base {
   :root {
     font-family: var(--primitive-font-family-ui), system-ui, sans-serif;

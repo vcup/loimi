@@ -235,7 +235,7 @@ def check_guest_runtime(root):
             raise RuntimeError(f"unexpected external gateway asset: {path}")
 
 
-def main():
+def run_vm(config, init, peer, probe):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/loimi")
     parser.add_argument("--kernel", type=Path, default=Path(f"/usr/lib/modules/{os.uname().release}/vmlinuz"))
@@ -262,11 +262,11 @@ def main():
                     print("/" + path.name, file=manifest)
         for name in ("dhcp_client.py", "dns_server.py", "http_server.py"):
             shutil.copy2(HARNESS / "roles" / name, root / name)
-        (root / "peer.py").write_text(PEER)
+        (root / "peer.py").write_text(peer)
         (root / "management.py").write_text(MANAGEMENT)
-        control = CONFIG.split("wan-interface ")[0] + "masquerade #false\n}\n"
+        control = config.split("wan-interface ")[0] + "masquerade #false\n}\n"
         (root / "control.kdl").write_text(control)
-        for name, content in (("init.sh", INIT), ("wan.kdl", CONFIG), ("probe.py", PROBE)):
+        for name, content in (("init.sh", init), ("wan.kdl", config), ("probe.py", probe)):
             (root / name).write_text(content)
         check_guest_runtime(root)
         pack(root, image)
@@ -276,18 +276,22 @@ def main():
             "-nic", "none", "-no-reboot", "-kernel", str(args.kernel), "-initrd", str(image),
             "-append", "console=ttyS0 panic=1",
         ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=60, check=True, text=True)
-        lines = result.stdout.splitlines()
-        management = next((line for line in lines if line.startswith("MANAGEMENT_OK ")), None)
-        if (not management or "WAN_OK 10.13.0.200 192.0.2.2" not in lines or "NO_NAT_TIMEOUT" not in lines
-                or "CLEAN_WAN" not in lines or "LOIMI_VM_RESULT=0" not in lines
-                or "UDP_ICMP_PEER 192.0.2.2" not in lines
-                or not any(line.startswith("default via 192.0.2.1 dev wan0") for line in lines)
-                or not any(line.startswith("10.13.0.200 via 192.0.2.1 dev wan0 src 192.0.2.2") for line in lines)):
-            raise SystemExit("\n".join(lines[-35:]))
-        print(management)
-        print("Static WAN DHCP/DNS passed, no-NAT timeout, HTTP/UDP/ICMP peer 192.0.2.2, "
-              "ICMP port unreachable, 4096-byte UDP echo, "
-              "ownct TCP forward/reverse matched, WAN filters and default route removed")
+        return result.stdout.splitlines()
+
+
+def main():
+    lines = run_vm(CONFIG, INIT, PEER, PROBE)
+    management = next((line for line in lines if line.startswith("MANAGEMENT_OK ")), None)
+    if (not management or "WAN_OK 10.13.0.200 192.0.2.2" not in lines or "NO_NAT_TIMEOUT" not in lines
+            or "CLEAN_WAN" not in lines or "LOIMI_VM_RESULT=0" not in lines
+            or "UDP_ICMP_PEER 192.0.2.2" not in lines
+            or not any(line.startswith("default via 192.0.2.1 dev wan0") for line in lines)
+            or not any(line.startswith("10.13.0.200 via 192.0.2.1 dev wan0 src 192.0.2.2") for line in lines)):
+        raise SystemExit("\n".join(lines[-35:]))
+    print(management)
+    print("Static WAN DHCP/DNS passed, no-NAT timeout, HTTP/UDP/ICMP peer 192.0.2.2, "
+          "ICMP port unreachable, 4096-byte UDP echo, "
+          "ownct TCP forward/reverse matched, WAN filters and default route removed")
 
 
 if __name__ == "__main__":

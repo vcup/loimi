@@ -4,7 +4,7 @@ use super::{
     capture::Capture,
     config::ProxyConfig,
     policy::{self, Action, Group, Network, Policy, Strategy},
-    subscription::Subscription,
+    subscription::{Candidate, Subscription, now},
     transport::{self, Node},
 };
 use futures::{StreamExt, stream::FuturesUnordered};
@@ -256,9 +256,9 @@ async fn refresh(
     index: usize,
     feed: &Subscription,
     delay: u64,
-) -> (usize, Result<Vec<Node>, String>) {
+) -> (usize, Result<Candidate, String>) {
     sleep(Duration::from_secs(delay)).await;
-    (index, feed.fetch().await)
+    (index, feed.download().await)
 }
 
 struct Catalog {
@@ -299,18 +299,57 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 static CURRENT: Mutex<Weak<Status>> = Mutex::new(Weak::new());
+struct FeedStatus {
+    name: String,
+    count: usize,
+    state: &'static str,
+    cached: bool,
+    fetched_at: Option<u64>,
+    metadata: super::metadata::Metadata,
+    profile: super::profile::ProfileSummary,
+}
+impl FeedStatus {
+    fn pending(feed: &Subscription) -> Self {
+        Self {
+            name: feed.name.clone(),
+            count: 0,
+            state: "pending",
+            cached: false,
+            fetched_at: None,
+            metadata: Default::default(),
+            profile: Default::default(),
+        }
+    }
+    fn view(&self) -> Value {
+        json!({"name":self.name,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now()),"profile":self.profile})
+    }
+    fn apply(&mut self, candidate: &Candidate, cached: bool, state: &'static str) {
+        self.count = candidate.nodes.len();
+        self.state = state;
+        self.cached = cached;
+        self.metadata = candidate.source.metadata.clone();
+        self.fetched_at = Some(candidate.source.fetched_at);
+        self.profile = candidate.profile.summary();
+    }
+}
 #[derive(Default)]
 struct Status {
     tcp: AtomicUsize,
     udp: AtomicUsize,
-    feeds: Mutex<Vec<Value>>,
+    feeds: Mutex<Vec<FeedStatus>>,
     fixed: usize,
 }
 pub fn snapshot() -> Value {
     let status = CURRENT.lock().unwrap().upgrade();
     let running = status.is_some();
     let status = status.unwrap_or_default();
-    let feeds = status.feeds.lock().unwrap();
+    let feeds: Vec<Value> = status
+        .feeds
+        .lock()
+        .unwrap()
+        .iter()
+        .map(FeedStatus::view)
+        .collect();
     let nodes = status.fixed as u64
         + feeds
             .iter()
@@ -323,24 +362,37 @@ pub struct Runtime {
     cfg: ProxyConfig,
     catalog: Catalog,
     status: Arc<Status>,
+    directory: std::path::PathBuf,
+}
+pub fn reconcile_cache(state: &std::path::Path, cfg: Option<&ProxyConfig>) -> io::Result<()> {
+    let ids: Vec<_> = cfg
+        .into_iter()
+        .flat_map(|c| &c.subscriptions)
+        .map(Subscription::identity)
+        .collect();
+    super::cache::retain(&state.with_added_extension("subscriptions"), &ids)
 }
 impl Runtime {
-    pub fn start(lan: &str, cfg: &ProxyConfig) -> io::Result<Self> {
-        let catalog = Catalog::new(cfg).map_err(io::Error::other)?;
+    pub fn start(lan: &str, cfg: &ProxyConfig, state: &std::path::Path) -> io::Result<Self> {
+        let directory = state.with_added_extension("subscriptions");
+        let mut catalog = Catalog::new(cfg).map_err(io::Error::other)?;
         let capture = Capture::start(lan)?;
         let status = Arc::new(Status {
             fixed: cfg.nodes.len(),
-            feeds: Mutex::new(
-                cfg.subscriptions
-                    .iter()
-                    .map(|f| json!({"name":f.name,"nodes":0,"state":"pending"}))
-                    .collect(),
-            ),
+            feeds: Mutex::new(cfg.subscriptions.iter().map(FeedStatus::pending).collect()),
             ..Status::default()
         });
+        for (i, feed) in cfg.subscriptions.iter().enumerate() {
+            if let Some(candidate) = feed.restore(&directory)
+                && catalog.update(cfg, i, Ok(candidate.nodes.clone())).is_ok()
+            {
+                status.feeds.lock().unwrap()[i].apply(&candidate, true, "stale");
+            }
+        }
         *CURRENT.lock().unwrap() = Arc::downgrade(&status);
         Ok(Self {
             capture,
+            directory,
             cfg: cfg.clone(),
             catalog,
             status,
@@ -380,16 +432,17 @@ impl Runtime {
                 }
                 Some(flow) = sessions.next() => { queues.remove(&flow); }
                 Some((index, result)) = feeds.next() => {
-                    let ok = self.catalog.update(&self.cfg, index, result).is_ok();
-                    if !ok {
-                        tracing::warn!(index, "proxy subscription refresh failed; retaining previous routes");
+                    let feed=&self.cfg.subscriptions[index];
+                    let accepted=result.ok().filter(|c| self.catalog.update(&self.cfg,index,Ok(c.nodes.clone())).is_ok());
+                    if let Some(candidate)=accepted {
+                        let cached=feed.persist(&self.directory,&candidate.source).is_ok();
+                        if !cached {tracing::warn!(index,"subscription cache write failed");}
+                        self.status.feeds.lock().unwrap()[index].apply(&candidate,cached,"ready");
+                    }else{
+                        let mut entries=self.status.feeds.lock().unwrap();
+                        entries[index].state=if entries[index].count==0{"failed"}else{"stale"};
+                        tracing::warn!(index,"proxy subscription refresh failed; retaining previous routes");
                     }
-                    let count = self.catalog.feeds[index].len();
-                    let state = if ok { "ready" } else if count == 0 { "failed" } else { "stale" };
-                    let feed = &self.cfg.subscriptions[index];
-                    self.status.feeds.lock().unwrap()[index] = json!({
-                        "name": feed.name, "nodes": count, "state": state
-                    });
                     feeds.push(refresh(index, feed, feed.interval_secs));
                 }
             }

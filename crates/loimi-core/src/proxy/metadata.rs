@@ -1,0 +1,316 @@
+//! Advisory account information only. Never retain free-form remote text,
+//! links, filenames or raw headers in the public snapshot or Debug output.
+use base64::{Engine, engine::general_purpose::*};
+use reqwest::header::HeaderMap;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Metadata {
+    upload_bytes: Option<u64>,
+    download_bytes: Option<u64>,
+    used_bytes: Option<u64>,
+    total_bytes: Option<u64>,
+    remaining_bytes: Option<u64>,
+    expires_at: Option<u64>,
+    update_interval_secs: Option<u64>,
+    has_title: bool,
+    has_status: bool,
+    has_filename: bool,
+    expires_date: Option<time::Date>,
+    has_web_page: bool,
+    has_support_url: bool,
+}
+
+fn decode(s: &str) -> Option<String> {
+    [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD]
+        .iter()
+        .find_map(|engine| engine.decode(s).ok())
+        .and_then(|v| String::from_utf8(v).ok())
+}
+
+impl Metadata {
+    /// Input has already passed the subscription download size limit.
+    pub fn parse(headers: &HeaderMap, body: &[u8]) -> Self {
+        let header = |key: &str| {
+            headers
+                .get(key)
+                .and_then(|h| std::str::from_utf8(h.as_bytes()).ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        let mut meta = Self {
+            has_title: header("profile-title").is_some_and(|s| match s.strip_prefix("base64:") {
+                Some(encoded) => decode(encoded).is_some_and(|text| !text.trim().is_empty()),
+                None => true,
+            }),
+            has_filename: header("content-disposition").is_some_and(|s| {
+                s.split(';')
+                    .any(|x| x.trim().to_ascii_lowercase().starts_with("filename"))
+            }),
+            has_web_page: header("profile-web-page-url").is_some(),
+            has_support_url: header("support-url").is_some(),
+            update_interval_secs: header("profile-update-interval")
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|h| *h > 0)
+                .and_then(|hours| hours.checked_mul(3600)),
+            ..Self::default()
+        };
+        if let Some(text) = header("subscription-userinfo") {
+            meta.user_info(text);
+        }
+        if let Ok(raw) = std::str::from_utf8(body) {
+            let raw = raw.trim_start_matches('\u{feff}').trim();
+            let decoded = if raw.contains(':') {
+                None
+            } else {
+                decode(&raw.split_ascii_whitespace().collect::<String>())
+            };
+            let text = decoded.as_deref().unwrap_or(raw).trim();
+            if let Some(status) = text.lines().next().and_then(|s| s.strip_prefix("STATUS=")) {
+                meta.has_status = !status.trim().is_empty();
+                meta.user_info(status);
+                meta.shadowrocket(status);
+            } else if text.starts_with('{') {
+                meta.sip008(text);
+            }
+        }
+        meta
+    }
+
+    fn user_info(&mut self, text: &str) {
+        for field in text.split([';', ',']) {
+            let Some((key, value)) = field.split_once('=') else {
+                continue;
+            };
+            let Ok(n) = value.trim().parse::<u64>() else {
+                continue;
+            };
+            let dest = match key.trim().to_ascii_lowercase().as_str() {
+                "upload" => &mut self.upload_bytes,
+                "download" => &mut self.download_bytes,
+                "total" if n > 0 => &mut self.total_bytes,
+                "expire" if n > 0 => &mut self.expires_at,
+                _ => continue,
+            };
+            dest.get_or_insert(n);
+        }
+        self.used_bytes = self
+            .upload_bytes
+            .zip(self.download_bytes)
+            .and_then(|(a, b)| a.checked_add(b));
+    }
+
+    fn shadowrocket(&mut self, status: &str) {
+        let (traffic, date) = status.split_once("Expires:").unwrap_or((status, ""));
+        if self.expires_at.is_none() {
+            self.expires_date = parse_date(date.trim());
+        }
+        for field in traffic.trim_matches(['🚀', '💡']).split(',') {
+            let Some((key, value)) = field.trim().split_once(':') else {
+                continue;
+            };
+            let Some(n) = quantity(value.trim()) else {
+                continue;
+            };
+            match key.trim() {
+                "↑" => self.upload_bytes.get_or_insert(n),
+                "↓" => self.download_bytes.get_or_insert(n),
+                "TOT" if n > 0 => self.total_bytes.get_or_insert(n),
+                _ => continue,
+            };
+        }
+        self.used_bytes = self
+            .upload_bytes
+            .zip(self.download_bytes)
+            .and_then(|(a, b)| a.checked_add(b));
+    }
+    fn sip008(&mut self, text: &str) {
+        #[derive(Deserialize)]
+        struct Account {
+            version: u32,
+            bytes_used: Option<u64>,
+            bytes_remaining: Option<u64>,
+        }
+        let Ok(Account {
+            version: 1,
+            bytes_used,
+            bytes_remaining,
+        }) = serde_json::from_str(text)
+        else {
+            return;
+        };
+        self.used_bytes = self.used_bytes.or(bytes_used);
+        if self.total_bytes.is_none() && bytes_used == self.used_bytes {
+            self.remaining_bytes = bytes_remaining;
+            self.total_bytes = bytes_used
+                .zip(bytes_remaining)
+                .and_then(|(a, b)| a.checked_add(b));
+        }
+    }
+
+    pub fn status(&self, now_unix: u64) -> Value {
+        let mut status = json!(self);
+        status["remaining_bytes"] = json!(
+            self.total_bytes
+                .zip(self.used_bytes)
+                .map(|(total, used)| total.saturating_sub(used))
+                .or(self.remaining_bytes)
+        );
+        status["expires_date"] = json!(self.expires_date.map(|d| d.to_string()));
+        // A date with no timezone is treated as valid through that UTC day.
+        let expired = self
+            .expires_at
+            .map(|expiry| expiry <= now_unix)
+            .or_else(|| {
+                let now =
+                    time::OffsetDateTime::from_unix_timestamp(now_unix.try_into().ok()?).ok()?;
+                Some(now.date() > self.expires_date?)
+            });
+        status["expired"] = json!(expired);
+        status
+    }
+}
+
+fn parse_date(text: &str) -> Option<time::Date> {
+    let mut parts = text.split('-');
+    let year = parts.next()?.parse().ok()?;
+    let month = time::Month::try_from(parts.next()?.parse::<u8>().ok()?).ok()?;
+    let day = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || year < 1970 {
+        return None;
+    }
+    time::Date::from_calendar_date(year, month, day).ok()
+}
+
+// SI and IEC units are distinct. Truncate fractions of a byte.
+fn quantity(text: &str) -> Option<u64> {
+    let idx = text
+        .find(|c: char| c.is_ascii_alphabetic())
+        .unwrap_or(text.len());
+    let (value, unit) = text.split_at(idx);
+    let factor: u128 = match unit {
+        "B" | "" => 1,
+        "KB" => 1000,
+        "MB" => 1_000_000,
+        "GB" => 1_000_000_000,
+        "TB" => 1_000_000_000_000,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        "TiB" => 1 << 40,
+        _ => return None,
+    };
+    let value = value.trim();
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if !whole
+        .bytes()
+        .chain(fraction.bytes())
+        .all(|b| b.is_ascii_digit())
+        || fraction.len() > 18
+    {
+        return None;
+    }
+    let scale = 10_u128.pow(fraction.len() as u32);
+    let whole = u128::from(whole.parse::<u64>().ok()?);
+    let part = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse::<u128>().ok()?
+    };
+    (whole * factor + part * factor / scale).try_into().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn precedence_and_redaction() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "subscription-userinfo",
+            " upload = 15; Download=11; total=20; expire=100; secret=test-private"
+                .parse()
+                .unwrap(),
+        );
+        headers.insert("profile-title", "base64:dGVzdC1wcml2YXRl".parse().unwrap());
+        headers.insert(
+            "profile-web-page-url",
+            "https://test-private.invalid/".parse().unwrap(),
+        );
+        headers.insert(
+            "content-disposition",
+            "attachment; filename=test-private".parse().unwrap(),
+        );
+        headers.insert("profile-update-interval", "6".parse().unwrap());
+        let info = Metadata::parse(
+            &headers,
+            b"STATUS=upload=2;download=1;expire=7;test-private",
+        );
+        let snapshot = info.status(100);
+        assert_eq!(snapshot["expired"], true);
+        assert_eq!(info.status(99)["expired"], false);
+        assert_eq!(snapshot["remaining_bytes"], 0);
+        assert_eq!(snapshot["used_bytes"], 26);
+        assert_eq!(snapshot["update_interval_secs"], 21600);
+        assert!(info.has_title && info.has_filename && info.has_web_page && info.has_status);
+        let encoded = serde_json::to_string(&info).unwrap();
+        assert_eq!(serde_json::from_str::<Metadata>(&encoded).unwrap(), info);
+        for text in [encoded, format!("{info:?}"), snapshot.to_string()] {
+            assert!(!text.contains("test-private") && !text.contains("dGVzdC1wcml2YXRl"));
+        }
+    }
+    #[test]
+    fn status_date_and_units() {
+        let line = "STATUS=🚀↑:1.25GB,↓:2.50GB,TOT:5GB💡Expires:1970-1-1\nss://test";
+        for body in [line.to_owned(), STANDARD.encode(line)] {
+            let m = Metadata::parse(&HeaderMap::new(), body.as_bytes());
+            assert_eq!(m.status(86399)["remaining_bytes"], 1_250_000_000);
+            assert_eq!(m.status(86399)["expired"], false);
+            assert_eq!(m.status(86400)["expired"], true);
+            assert_eq!(m.status(86400)["expires_date"], "1970-01-01");
+        }
+        assert_eq!(quantity("1.5 GiB"), Some(1_610_612_736));
+        assert_eq!(quantity("1.5.1GB"), None);
+        assert!(parse_date("2025-02-29").is_none());
+    }
+    #[test]
+    fn sip008() {
+        let h = HeaderMap::new();
+        let m = Metadata::parse(
+            &h,
+            br#"{"version":1,"bytes_used":9,"bytes_remaining":3,"servers":[]}"#,
+        );
+        assert_eq!(m.total_bytes, Some(12));
+        assert_eq!(m.status(10)["remaining_bytes"], 3);
+        assert_eq!(
+            Metadata::parse(&h, br#"{"version":2,"bytes_used":9}"#),
+            Metadata::default()
+        );
+    }
+    #[test]
+    fn unknown_and_overflow() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            "subscription-userinfo",
+            "upload=18446744073709551615;download=1;total=0;expire=0"
+                .parse()
+                .unwrap(),
+        );
+        h.insert(
+            "profile-update-interval",
+            "18446744073709551615".parse().unwrap(),
+        );
+        let m = Metadata::parse(&h, b"bad");
+        for key in [
+            "used_bytes",
+            "remaining_bytes",
+            "expired",
+            "total_bytes",
+            "update_interval_secs",
+        ] {
+            assert!(m.status(10)[key].is_null())
+        }
+    }
+}

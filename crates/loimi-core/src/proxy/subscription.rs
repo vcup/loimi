@@ -2,7 +2,7 @@ use std::{collections::HashSet, fmt, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use super::transport::Node;
+use super::{metadata::Metadata, profile::Profile, transport::Node};
 
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_NODES: usize = 1024;
@@ -28,7 +28,34 @@ impl fmt::Debug for Subscription {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+pub(super) struct Source {
+    pub fetched_at: u64,
+    pub metadata: Metadata,
+    body: String,
+}
+pub(super) struct Candidate {
+    pub nodes: Vec<Node>,
+    pub profile: Profile,
+    pub source: Source,
+}
+pub(super) fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
 impl Subscription {
+    pub(super) fn identity(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("serializable subscription")
+    }
+    pub(super) fn restore(&self, dir: &std::path::Path) -> Option<Candidate> {
+        let bytes = super::cache::load(dir, &self.identity()).ok()??;
+        self.prepare(serde_json::from_slice(&bytes).ok()?).ok()
+    }
+    pub(super) fn persist(&self, dir: &std::path::Path, source: &Source) -> std::io::Result<()> {
+        super::cache::store(dir, &self.identity(), &serde_json::to_vec(source)?)
+    }
     pub fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() || self.name.contains(char::is_control) {
             return Err("invalid subscription name".into());
@@ -57,6 +84,9 @@ impl Subscription {
 
     /// Return a complete replacement. On any error the caller keeps the previous group.
     pub async fn fetch(&self) -> Result<Vec<Node>, String> {
+        Ok(self.download().await?.nodes)
+    }
+    pub(super) async fn download(&self) -> Result<Candidate, String> {
         self.validate()?;
         // Never forward a secret URL through environment proxies or redirects.
         let mut builder = reqwest::Client::builder();
@@ -110,14 +140,31 @@ impl Subscription {
             }
             body.extend_from_slice(&chunk);
         }
-        let mut nodes = parse_nodes(&body)?;
+        let metadata = Metadata::parse(response.headers(), &body);
+        let body = String::from_utf8(body).map_err(|_| "invalid subscription text")?;
+        self.prepare(Source {
+            fetched_at: now(),
+            metadata,
+            body,
+        })
+    }
+    pub(super) fn prepare(&self, source: Source) -> Result<Candidate, String> {
+        let body = source.body.as_bytes();
+        if body.len() > MAX_BYTES {
+            return Err("subscription exceeds byte limit".into());
+        }
+        let mut nodes = parse_nodes(body)?;
         for node in &mut nodes {
             node.interface.clone_from(&self.interface);
             node.resolver = self.resolver;
             node.validate()
                 .map_err(|_| "invalid bound subscription node")?;
         }
-        Ok(nodes)
+        Ok(Candidate {
+            nodes,
+            profile: Profile::parse(body)?,
+            source,
+        })
     }
 }
 

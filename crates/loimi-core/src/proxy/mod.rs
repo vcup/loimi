@@ -1,8 +1,14 @@
+mod cache;
 pub mod capture;
 pub mod config;
 mod egress;
 mod feeds;
+mod metadata;
+pub mod profile;
 pub mod policy;
+pub mod remote_dns;
+pub mod remote_groups;
+pub mod remote_rules;
 pub mod runtime;
 mod ss;
 pub mod subscription;

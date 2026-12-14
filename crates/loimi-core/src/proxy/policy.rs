@@ -50,9 +50,9 @@ pub struct Rule {
     pub action: Action,
 }
 #[derive(Debug)]
-struct Prefix(IpAddr, u32);
+pub(super) struct Prefix(IpAddr, u32);
 impl Prefix {
-    fn parse(text: &str) -> Result<Self, String> {
+    pub(super) fn parse(text: &str) -> Result<Self, String> {
         let (host, bits) = text
             .split_once('/')
             .map_or((text, None), |(h, b)| (h, Some(b)));
@@ -70,7 +70,7 @@ impl Prefix {
         };
         Ok(Self(addr, length))
     }
-    fn contains(&self, addr: IpAddr) -> bool {
+    pub(super) fn contains(&self, addr: IpAddr) -> bool {
         match (self.0, addr) {
             (IpAddr::V4(a), IpAddr::V4(b)) => (a.to_bits() ^ b.to_bits()).leading_zeros() >= self.1,
             (IpAddr::V6(a), IpAddr::V6(b)) => (a.to_bits() ^ b.to_bits()).leading_zeros() >= self.1,
@@ -78,7 +78,7 @@ impl Prefix {
         }
     }
 }
-fn normalize(name: &str) -> Option<String> {
+pub(super) fn normalize(name: &str) -> Option<String> {
     let name = name.strip_suffix('.').unwrap_or(name);
     (name.len() <= 253
         && name.split('.').all(|s| {

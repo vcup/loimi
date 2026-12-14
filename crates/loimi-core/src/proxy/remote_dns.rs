@@ -1,0 +1,257 @@
+//! Read-only DNS policy from a subscription. Never log endpoints or query names.
+use super::profile::Profile;
+use serde::Serialize;
+use serde_yaml_ng::Value;
+use std::{collections::BTreeMap, fmt, net::IpAddr};
+
+const INVALID: &str = "invalid subscription DNS policy";
+#[derive(Clone, PartialEq, Eq)]
+pub enum Host {
+    Addresses(Vec<IpAddr>),
+    Alias(String),
+}
+impl fmt::Debug for Host {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Host(redacted)")
+    }
+}
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct RemoteDns {
+    hosts: BTreeMap<String, Host>,
+    policies: BTreeMap<String, Vec<String>>,
+    default: Vec<String>,
+    fallback: Vec<String>,
+    bootstrap: Vec<String>,
+    proxy: Vec<String>,
+    direct: Vec<String>,
+    enabled: Option<bool>,
+    use_hosts: bool,
+    ipv6: Option<bool>,
+    unsupported: usize,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct DnsSummary {
+    pub hosts: usize,
+    pub policies: usize,
+    pub nameservers: usize,
+    pub fallback: usize,
+    pub bootstrap: usize,
+    pub proxy: usize,
+    pub direct: usize,
+    pub enabled: Option<bool>,
+    pub ipv6: Option<bool>,
+    pub use_hosts: bool,
+    pub unsupported: usize,
+}
+impl fmt::Debug for RemoteDns {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.summary().fmt(f)
+    }
+}
+fn name(value: &str) -> Result<String, String> {
+    let s = value.strip_suffix('.').unwrap_or(value);
+    if s.len() > 253
+        || s.split('.').any(|l| {
+            l.is_empty()
+                || l.len() > 63
+                || l.starts_with('-')
+                || l.ends_with('-')
+                || !l
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+    {
+        return Err(INVALID.into());
+    }
+    Ok(s.to_ascii_lowercase())
+}
+fn strings(value: &Value) -> Result<Vec<String>, String> {
+    let items = value
+        .as_sequence()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(value));
+    if items.len() > 128 {
+        return Err(INVALID.into());
+    }
+    items
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 4096 && !s.contains(char::is_control))
+                .map(String::from)
+                .ok_or_else(|| INVALID.into())
+        })
+        .collect()
+}
+fn find<'a, T>(map: &'a BTreeMap<String, T>, query: &str) -> Option<&'a T> {
+    let q = name(query).ok()?;
+    if let Some(v) = map.get(&q) {
+        return Some(v);
+    }
+    let mut suffix = q.as_str();
+    let mut labels = 0;
+    loop {
+        if labels == 1
+            && let Some(v) = map.get(&format!("*.{suffix}"))
+        {
+            return Some(v);
+        }
+        if let Some(v) = map.get(&format!("+.{suffix}")) {
+            return Some(v);
+        }
+        suffix = suffix.split_once('.')?.1;
+        labels += 1;
+    }
+}
+fn key(s: &str) -> Result<String, String> {
+    for prefix in ["+.", "*."] {
+        if let Some(q) = s.strip_prefix(prefix) {
+            return Ok(format!("{prefix}{}", name(q)?));
+        }
+    }
+    name(s)
+}
+impl RemoteDns {
+    pub fn parse(profile: &Profile) -> Result<Self, String> {
+        let mut result = Self {
+            use_hosts: true,
+            ..Default::default()
+        };
+        if let Some(hosts) = profile.section("hosts") {
+            for (k, v) in hosts.as_mapping().ok_or(INVALID)? {
+                let domain = key(k.as_str().ok_or(INVALID)?)?;
+                let values = strings(v)?;
+                let host = match values.as_slice() {
+                    [] => return Err(INVALID.into()),
+                    [single] if single.parse::<IpAddr>().is_err() => Host::Alias(name(single)?),
+                    _ => Host::Addresses(
+                        values
+                            .iter()
+                            .map(|s| s.parse())
+                            .collect::<Result<_, _>>()
+                            .map_err(|_| INVALID)?,
+                    ),
+                };
+                if result.hosts.insert(domain, host).is_some() {
+                    return Err(INVALID.into());
+                }
+            }
+        }
+        let Some(dns) = profile.section("dns") else {
+            return Ok(result);
+        };
+        for (k, v) in dns.as_mapping().ok_or(INVALID)? {
+            match k.as_str().ok_or(INVALID)? {
+                "enable" => result.enabled = Some(v.as_bool().ok_or(INVALID)?),
+                "ipv6" => result.ipv6 = Some(v.as_bool().ok_or(INVALID)?),
+                "use-hosts" => result.use_hosts = v.as_bool().ok_or(INVALID)?,
+                "nameserver" => result.default = strings(v)?,
+                "fallback" => result.fallback = strings(v)?,
+                "default-nameserver" => result.bootstrap = strings(v)?,
+                "proxy-server-nameserver" => result.proxy = strings(v)?,
+                "direct-nameserver" => result.direct = strings(v)?,
+                "nameserver-policy" => {
+                    for (k, v) in v.as_mapping().ok_or(INVALID)? {
+                        let pattern = k.as_str().ok_or(INVALID)?;
+                        if pattern.starts_with("geosite:") || pattern.starts_with("rule-set:") {
+                            result.unsupported += 1;
+                            continue;
+                        }
+                        let servers = strings(v)?;
+                        if servers.is_empty()
+                            || result.policies.insert(key(pattern)?, servers).is_some()
+                        {
+                            return Err(INVALID.into());
+                        }
+                    }
+                }
+                _ => result.unsupported += 1,
+            }
+        }
+        Ok(result)
+    }
+    pub fn summary(&self) -> DnsSummary {
+        DnsSummary {
+            hosts: self.hosts.len(),
+            policies: self.policies.len(),
+            nameservers: self.default.len(),
+            fallback: self.fallback.len(),
+            bootstrap: self.bootstrap.len(),
+            proxy: self.proxy.len(),
+            direct: self.direct.len(),
+            enabled: self.enabled,
+            ipv6: self.ipv6,
+            use_hosts: self.use_hosts,
+            unsupported: self.unsupported,
+        }
+    }
+    /// Return one mapping only. The caller must bound any alias traversal.
+    pub fn lookup(&self, query: &str) -> Option<&Host> {
+        if !self.use_hosts {
+            return None;
+        }
+        find(&self.hosts, query)
+    }
+    /// Trusted inspection only. Endpoints may contain credentials or local addresses.
+    pub fn nameservers(&self, query: &str) -> &[String] {
+        if self.enabled == Some(false) || name(query).is_err() {
+            return &[];
+        }
+        find(&self.policies, query).unwrap_or(&self.default)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn parse(text: &str) -> Result<RemoteDns, String> {
+        RemoteDns::parse(&Profile::parse(text.as_bytes())?)
+    }
+    #[test]
+    fn scoped_rules_and_redaction() {
+        let d = parse(
+            r#"hosts:
+  example.test: [192.0.2.1, "2001:db8::1"]
+  "*.example.test": alias.test
+dns:
+  enable: true
+  nameserver: ["https://secret.test/?token=secret"]
+  nameserver-policy:
+    "+.example.test": 192.0.2.3
+    api.example.test: 192.0.2.4
+    "geosite:cn": 192.0.2.5
+"#,
+        )
+        .unwrap();
+        assert!(matches!(d.lookup("EXAMPLE.test."),Some(Host::Addresses(a)) if a.len()==2));
+        assert_eq!(
+            d.lookup("a.example.test"),
+            Some(&Host::Alias("alias.test".into()))
+        );
+        assert!(d.lookup("a.b.example.test").is_none());
+        assert_eq!(d.nameservers("API.example.test."), ["192.0.2.4"]);
+        assert_eq!(d.nameservers("example.test"), ["192.0.2.3"]);
+        assert_eq!(d.nameservers("a.b.example.test"), ["192.0.2.3"]);
+        assert!(d.nameservers("badexample.test")[0].contains("secret"));
+        assert_eq!(d.summary().unsupported, 1);
+        assert!(!format!("{d:?}").contains("secret"));
+        assert!(
+            !serde_json::to_string(&d.summary())
+                .unwrap()
+                .contains("secret")
+        );
+    }
+    #[test]
+    fn invalid_and_disabled() {
+        for s in [
+            "hosts: {foo: []}",
+            "hosts: {foo: secret, FOO: x}",
+            "dns: {enable: secret}",
+            "dns: {nameserver: [secret, 1]}",
+        ] {
+            assert_eq!(parse(s).unwrap_err(), INVALID)
+        }
+        let d=parse("hosts: {test: 192.0.2.1}\ndns: {enable: false, use-hosts: false, nameserver: [192.0.2.2]}").unwrap();
+        assert!(d.lookup("test").is_none());
+        assert!(d.nameservers("test").is_empty());
+    }
+}

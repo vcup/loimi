@@ -838,7 +838,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/v1/proxy/status":
                 self.reply(200, {"schema_version": 1, "running": True, "nodes": 3,
                                  "tcp_sessions": 4, "udp_sessions": 5,
-                                 "subscriptions": [{"name": "来源", "nodes": 2, "state": "stale"}]})
+                                 "subscriptions": [{"name": "来源", "nodes": 2, "state": "stale",
+                                     "cached": True, "fetched_at": 1704067200,
+                                     "account": {"used_bytes": 1024, "remaining_bytes": 0,
+                                                 "total_bytes": 1024, "expired": True, "expires_at": 1704153600},
+                                     "profile": {"rules": 5, "proxy_groups": 3, "rule_providers": 1,
+                                                 "dns": True, "secret": "DO_NOT_DISPLAY"}}]})
                 return
             if path == "/api/v1/lan/status":
                 if Api.lan_record_refusal is not None and not Api.lan_record_refusal_verbs_only:
@@ -3797,6 +3802,12 @@ def main():
             check(f"{sweep} overview renders at {width}px", "组件状态摘要" in driver.page_source)
             proxy = (By.CSS_SELECTOR, "section[aria-labelledby='proxy-title']")
             wait.until(EC.text_to_be_present_in_element(proxy, "来源 · 2 个节点 · 数据已过期"))
+            details = driver.find_element(*proxy).text
+            check(f"proxy feed metadata renders at {width}px",
+                  all(text in details for text in ("正在使用缓存", "上次获取 2024-01-01 00:00:00 UTC",
+                      "已用 1.00 KiB · 剩余 0 B · 总量 1.00 KiB", "账户到期 2024-01-02 00:00:00 UTC",
+                      "账户已过期", "5 条规则 · 3 个代理组 · 1 个规则源 · DNS 已配置"))
+                  and "DO_NOT_DISPLAY" not in details)
             check(f"proxy snapshot renders at {width}px",
                   "运行中 · 3 个节点 · TCP 会话 4 · UDP 会话 5" in driver.find_element(*proxy).text)
             check(f"no {sweep} page-level horizontal overflow at {width}px", not overflow())

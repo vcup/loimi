@@ -22,7 +22,7 @@ proxy {
 
 按书写顺序取第一条匹配的规则，单条规则的条件要同时满足。`source` 与 `destination` 接受 IP 或 CIDR。`port` 是目标端口或闭区间，上例包含 80 和 443 之间的全部端口。`direct` 由网关连接目的端。`reject` 终止转发。节点失败不会隐式切换为直连。
 
-TCP 可从 HTTP Host 或 TLS ClientHello SNI 获取域名。`domain` 匹配完整名称，`domain-suffix` 匹配域及其子域。UDP、加密的真实域名和无法识别的握手会跳过域名条件。域名由客户端提供，不宜作为访问授权依据。
+TCP 可从 HTTP Host 或 TLS ClientHello SNI 获取域名。`domain` 匹配完整名称，`domain-suffix` 匹配域及其子域。没有可识别域名时，TCP 和 UDP 均可使用当前客户端的 DNS 记录。域名由客户端提供，不宜作为访问授权依据。
 
 HTTP CONNECT 仅用于 TCP。SOCKS5 支持 TCP 和 UDP，UDP 需要上游支持 UDP ASSOCIATE。认证时在节点内同时指定 `username` 和 `password`。两种代理握手均不提供传输加密，应使用可信网络。`fallback` 按顺序选择成员，`round-robin` 轮换起点，失败节点按传输协议暂时降级。
 
@@ -45,6 +45,12 @@ subscription "remote" {
 
 外部 A 记录按客户端分配，TTL 最长 60 秒。AAAA、权威应答及 DNSSEC 相关查询保留原结果。使用 TCP 或 UDP 时按原客户端和合成地址查询目标。每个组合占用一个地址直到服务重启，池满返回 SERVFAIL。私有目录保留已用地址位图，重启后这些地址隔离 65 秒。
 
+## 在线操作与出口限制
+
+`loimi proxy-pause` 保持已有连接，拒绝新连接。`loimi proxy-resume` 恢复接收新连接。`loimi proxy-reload` 读取启动时的配置文件，在后台加载代理配置。校验失败时继续使用原配置。成功时 `generation` 递增，原有会话可以继续使用各自的通道。更换 LAN 或网络状态路径需要重启。
+
+`proxy` 块内的 `deny-target "192.0.2.0/24"` 限制实际目的地址，`deny-endpoint "127.0.0.0/8"` 限制代理节点与 UDP 中继。两个字段均可重复。`no_alive` 记录多节点自动组因全部降级而拒绝的次数。`last_error` 提供最近一次订阅失败分类。
+
 ## 探测和传输设置
 
 在 `proxy` 中添加 `probe-http "192.0.2.8:80"` 或 `probe-dns "192.0.2.53:53"`，用可访问的测试目标替换文档地址。每类可分别指定一个 IPv4 和 IPv6 目标。未配置时不发起主动探测。HTTP 探测通过节点访问 `/` 并要求 2xx。DNS 探测查询根域 NS 并校验应答。每 30 秒调度一轮，最多同时执行 8 个请求。代理状态的 `probe_success` 和 `probe_failure` 为本次运行的累计值。
@@ -64,7 +70,7 @@ subscription "remote" {
 
 首包没有可识别域名时，Loimi 会查询当前 DNS 服务为该客户端保留的应答。仅使用目标 IP 唯一有效的域名，按 TTL 到期。
 
-Clash 支持明文 HTTP CONNECT 和 SOCKS5。外部格式还支持 Shadowsocks AES-128-GCM，可带 HTTP obfs。手动设置时使用 `protocol "shadowsocks"`、`password` 和可选的 `obfs-host`。HTTP obfs 仅作用于 TCP。订阅更新成功表示节点信息通过校验，实际连通性需另行验证。
+Clash 和 URI 可导入 `http`、`https`、`socks4`、`socks4a`、`socks5`、`vless`、`trojan`。SOCKS4 和 SOCKS4a 仅支持 IPv4 TCP。HTTPS 和 Trojan 强制校验 TLS 证书。VLESS 以 `password` 配置 UUID，使用 `tls #true` 启用 TLS。可用 `sni` 指定证书名称。VLESS 和 Trojan 当前仅提供 TCP。Shadowsocks 的 `cipher` 可选 `aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`，可带 HTTP obfs。手动设置时使用 `protocol "shadowsocks"`、`password` 和可选的 `obfs-host`。HTTP obfs 仅作用于 TCP。订阅更新成功表示节点信息通过校验，实际连通性需另行验证。
 
 在 `proxy` 块中使用 `geoip "/etc/loimi/geoip.dat"` 和 `geosite "/etc/loimi/geosite.dat"` 指定 V2Ray 格式的本地数据。单文件上限 64 MiB。更新文件后重启网关。
 

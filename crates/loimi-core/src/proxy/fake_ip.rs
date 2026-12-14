@@ -1,0 +1,310 @@
+//! Addresses are reserved for one client/name/address tuple for the pool lifetime.
+//! Expiry disables lookup without redirecting stale client traffic to a new owner.
+use super::profile::Profile;
+use std::{
+    collections::{HashMap, HashSet},
+    net::{IpAddr, Ipv4Addr},
+    sync::{Arc, Mutex, RwLock},
+    time::Duration,
+};
+use tokio::time::Instant;
+
+#[derive(Clone, Default)]
+struct Filters {
+    exact: HashSet<String>,
+    suffix: HashSet<String>,
+    child: HashSet<String>,
+}
+fn canonical(s: &str) -> Option<String> {
+    let s = s.strip_suffix('.').unwrap_or(s);
+    (s.len() <= 253
+        && s.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        }))
+    .then(|| s.to_ascii_lowercase())
+}
+impl Filters {
+    fn add(&mut self, pattern: &str) -> Result<(), String> {
+        let invalid = || "invalid fake-ip-filter".to_string();
+        if let Some(p) = pattern.strip_prefix("+.") {
+            let name = canonical(p).ok_or_else(invalid)?;
+            self.exact.insert(name.clone());
+            self.suffix.insert(name);
+        } else if let Some(p) = pattern.strip_prefix("*.") {
+            self.child.insert(canonical(p).ok_or_else(invalid)?);
+        } else if let Some(p) = pattern.strip_prefix('.') {
+            self.suffix.insert(canonical(p).ok_or_else(invalid)?);
+        } else {
+            self.exact.insert(canonical(pattern).ok_or_else(invalid)?);
+        }
+        Ok(())
+    }
+    fn matches(&self, name: &str) -> bool {
+        self.exact.contains(name)
+            || name
+                .split_once('.')
+                .is_some_and(|(_, s)| self.child.contains(s))
+            || name
+                .match_indices('.')
+                .any(|(i, _)| self.suffix.contains(&name[i + 1..]))
+    }
+}
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct Key {
+    client: IpAddr,
+    domain: Arc<str>,
+    real: Ipv4Addr,
+}
+#[derive(Default)]
+struct Leases {
+    guard: Option<Reservation>,
+    index: HashMap<Key, usize>,
+    entries: HashMap<usize, (Key, Instant)>,
+    cursor: usize,
+}
+// A durable bitmap covers all subnets, including changes in the configured prefix.
+struct Reservation {
+    dir: std::path::PathBuf,
+    bits: Vec<u8>,
+    prior: Vec<u8>,
+    expires: Instant,
+}
+const BITMAP: usize = 16384;
+const ID: &[u8] = b"fake-ip-reservations-v1";
+impl Reservation {
+    fn reserve(&mut self, ip: u32) -> Option<bool> {
+        let offset = (ip & 0x1ffff) as usize;
+        let byte = offset / 8;
+        let mask = 1 << (offset % 8);
+        if Instant::now() < self.expires && self.prior[byte] & mask != 0 {
+            return Some(false);
+        }
+        if self.bits[byte] & mask == 0 {
+            let mut next = self.bits.clone();
+            next[byte] |= mask;
+            super::cache::store(&self.dir, ID, &next).ok()?;
+            self.bits = next;
+        }
+        Some(true)
+    }
+}
+pub struct Pool {
+    base: u32,
+    end: u32,
+    local: Filters,
+    filters: RwLock<Filters>,
+    leases: Mutex<Leases>,
+}
+impl Pool {
+    pub(super) fn protect(&self, dir: std::path::PathBuf) -> std::io::Result<()> {
+        let bits = super::cache::load(&dir, ID)?.unwrap_or_else(|| vec![0; BITMAP]);
+        if bits.len() != BITMAP {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        self.leases.lock().unwrap().guard = Some(Reservation {
+            dir,
+            prior: bits.clone(),
+            bits,
+            expires: Instant::now() + Duration::from_secs(65),
+        });
+        Ok(())
+    }
+    pub fn new(cidr: &str) -> Result<Self, String> {
+        Self::with_filters(cidr, &[])
+    }
+    pub fn with_filters(cidr: &str, filters: &[String]) -> Result<Self, String> {
+        let invalid = || {
+            "fake IP pool must be an aligned subnet of 198.18.0.0/15 with prefix /15 to /30"
+                .to_string()
+        };
+        let (ip, bits) = cidr.split_once('/').ok_or_else(invalid)?;
+        let base = u32::from(ip.parse::<Ipv4Addr>().map_err(|_| invalid())?);
+        let bits = bits.parse::<u8>().map_err(|_| invalid())?;
+        if !(15..=30).contains(&bits) || base >> 17 != u32::from(Ipv4Addr::new(198, 18, 0, 0)) >> 17
+        {
+            return Err(invalid());
+        }
+        let mask = u32::MAX >> bits;
+        if base & mask != 0 {
+            return Err(invalid());
+        }
+        let mut local = Filters::default();
+        for item in filters {
+            local.add(item)?;
+        }
+        Ok(Self {
+            base,
+            end: base | mask,
+            filters: RwLock::new(local.clone()),
+            local,
+            leases: Mutex::default(),
+        })
+    }
+    pub fn replace_filters(&self, profiles: &[Arc<Profile>]) {
+        let mut filters = self.local.clone();
+        for profile in profiles {
+            let Some(dns) = profile.section("dns") else {
+                continue;
+            };
+            if !matches!(
+                dns.get("fake-ip-filter-mode").and_then(|v| v.as_str()),
+                None | Some("blacklist")
+            ) {
+                continue;
+            }
+            if let Some(list) = dns.get("fake-ip-filter").and_then(|v| v.as_sequence()) {
+                for item in list.iter().filter_map(|v| v.as_str()) {
+                    let _ = filters.add(item);
+                }
+            }
+        }
+        *self.filters.write().unwrap() = filters;
+    }
+    pub fn excluded(&self, domain: &str) -> bool {
+        canonical(domain).is_none_or(|name| self.filters.read().unwrap().matches(&name))
+    }
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        matches!(ip,IpAddr::V4(a) if (self.base..=self.end).contains(&u32::from(a)))
+    }
+    pub fn allocate(
+        &self,
+        client: IpAddr,
+        domain: &str,
+        real: Ipv4Addr,
+        ttl: u32,
+    ) -> Option<Ipv4Addr> {
+        if ttl == 0 || self.contains(real.into()) {
+            return None;
+        }
+        let name = canonical(domain)?;
+        if self.filters.read().unwrap().matches(&name) {
+            return None;
+        }
+        let key = Key {
+            client,
+            domain: name.into(),
+            real,
+        };
+        let mut leases = self.leases.lock().unwrap();
+        let until = Instant::now() + Duration::from_secs(ttl.into());
+        let i = if let Some(&i) = leases.index.get(&key) {
+            leases.entries.get_mut(&i)?.1 = until;
+            i
+        } else {
+            let n = (self.end - self.base - 1) as usize;
+            let mut found = None;
+            for _ in 0..n {
+                let i = leases.cursor;
+                leases.cursor = (i + 1) % n;
+                if leases.entries.contains_key(&i) {
+                    continue;
+                }
+                if let Some(guard) = leases.guard.as_mut()
+                    && !guard.reserve(self.base + 1 + i as u32)?
+                {
+                    continue;
+                }
+                found = Some(i);
+                break;
+            }
+            let i = found?;
+            leases.index.insert(key.clone(), i);
+            leases.entries.insert(i, (key, until));
+            i
+        };
+        Some((self.base + 1 + i as u32).into())
+    }
+    pub fn lookup(&self, client: IpAddr, fake: Ipv4Addr) -> Option<(String, Ipv4Addr)> {
+        let i = u32::from(fake).checked_sub(self.base + 1)?;
+        let leases = self.leases.lock().unwrap();
+        let (key, until) = leases.entries.get(&(i as usize))?;
+        (key.client == client && Instant::now() < *until)
+            .then(|| (key.domain.to_string(), key.real))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn restart_quarantines_previous_addresses() {
+        let root = tempfile::tempdir().unwrap();
+        let client = "192.0.2.1".parse().unwrap();
+        let real = Ipv4Addr::new(203, 0, 113, 1);
+        let start = || {
+            let p = Pool::new("198.18.0.0/30").unwrap();
+            p.protect(root.path().join("pool")).unwrap();
+            p
+        };
+        let first = start().allocate(client, "first.test", real, 60).unwrap();
+        let pool = start();
+        assert!(pool.lookup(client, first).is_none());
+        assert_ne!(
+            pool.allocate(client, "second.test", real, 60).unwrap(),
+            first
+        );
+        assert!(pool.allocate(client, "third.test", real, 60).is_none());
+        tokio::time::advance(Duration::from_secs(66)).await;
+        assert_eq!(pool.allocate(client, "third.test", real, 60), Some(first));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn leases_are_client_scoped_and_never_rebound() {
+        let pool = Pool::new("198.19.255.252/30").unwrap();
+        let a = "192.0.2.1".parse().unwrap();
+        let b = "2001:db8::2".parse().unwrap();
+        let real = Ipv4Addr::new(203, 0, 113, 4);
+        assert_eq!(pool.allocate(a, "a.example", real, 0), None);
+        let first = pool.allocate(a, "A.Example.", real, 1).unwrap();
+        assert_eq!(first, Ipv4Addr::new(198, 19, 255, 253));
+        assert_eq!(pool.allocate(a, "a.example", first, 1), None);
+        assert_eq!(pool.lookup(b, first), None);
+        let second = pool.allocate(b, "a.example", real, 2).unwrap();
+        assert_ne!(first, second);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(pool.lookup(a, first), None);
+        assert_eq!(pool.lookup(b, second), Some(("a.example".into(), real)));
+        assert_eq!(pool.allocate(a, "b.example", real, 2), None);
+        assert_eq!(pool.allocate(a, "a.example", real, 2), Some(first));
+        assert_eq!(pool.lookup(a, first), Some(("a.example".into(), real)));
+    }
+    #[test]
+    fn address_boundaries() {
+        for cidr in [
+            "192.0.2.0/24",
+            "198.18.0.0/14",
+            "198.18.0.0/31",
+            "198.19.0.1/24",
+            "198.20.0.0/16",
+        ] {
+            assert!(Pool::new(cidr).is_err());
+        }
+        let pool = Pool::new("198.18.0.0/15").unwrap();
+        assert!(pool.contains("198.19.255.255".parse().unwrap()));
+        assert!(!pool.contains("198.20.0.0".parse().unwrap()));
+    }
+    #[test]
+    fn profile_refresh_preserves_local_exceptions() {
+        let pool = Pool::with_filters("198.18.1.0/24", &["+.local".into()]).unwrap();
+        let profile =
+            Profile::parse(b"dns: {fake-ip-filter: ['*.lan', time.example, .internal]}").unwrap();
+        pool.replace_filters(&[Arc::new(profile)]);
+        for name in [
+            "local",
+            "host.local",
+            "h.lan",
+            "TIME.EXAMPLE.",
+            "a.b.internal",
+        ] {
+            assert!(pool.excluded(name))
+        }
+        for name in ["notlocal", "lan", "x.h.lan", "internal", "a.time.example"] {
+            assert!(!pool.excluded(name))
+        }
+        pool.replace_filters(&[]);
+        assert!(!pool.excluded("time.example"));
+        assert!(pool.excluded("h.local"));
+    }
+}

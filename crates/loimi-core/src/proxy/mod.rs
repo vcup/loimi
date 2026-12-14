@@ -4,6 +4,7 @@ mod cache;
 pub mod capture;
 pub mod config;
 mod egress;
+pub mod fake_ip;
 mod feeds;
 pub mod geo;
 mod metadata;

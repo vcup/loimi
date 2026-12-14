@@ -10,6 +10,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 #[serde(deny_unknown_fields)]
 pub struct ProxyConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fake_ip_range: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fake_ip_filter: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geoip: Option<std::path::PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geosite: Option<std::path::PathBuf>,
@@ -30,6 +34,15 @@ pub struct ProxyConfig {
 
 impl ProxyConfig {
     pub fn validate(&self) -> Result<(), Error> {
+        if let Some(range) = &self.fake_ip_range {
+            super::fake_ip::Pool::with_filters(range, &self.fake_ip_filter)
+                .map_err(|e| Error::new("config_proxy", e))?;
+        } else if !self.fake_ip_filter.is_empty() {
+            return Err(Error::new(
+                "config_proxy",
+                "fake-ip-filter requires fake-ip-range",
+            ));
+        }
         for targets in [&self.probe_http, &self.probe_dns] {
             if targets.len() > 2
                 || targets

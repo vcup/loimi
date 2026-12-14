@@ -100,6 +100,7 @@ impl Imported {
     }
 }
 struct Routes {
+    pool: Option<Arc<super::fake_ip::Pool>>,
     imported: HashMap<String, Imported>,
     policy: Policy,
     nodes: HashMap<String, Node>,
@@ -147,6 +148,7 @@ impl Routes {
         let names = nodes.keys().cloned().collect::<Vec<_>>();
         let policy = Policy::compile(&cfg.rules, &cfg.default, &groups, &names)?;
         Ok(Self {
+            pool: None,
             policy,
             nodes,
             imported,
@@ -184,7 +186,20 @@ impl Routes {
         domain: Option<&str>,
         connect: impl AsyncFn(Option<&Node>, SocketAddr, Duration) -> io::Result<T>,
     ) -> Option<(T, Option<policy::Health>)> {
-        for action in self.route(net, client, target, domain) {
+        let mut target = target;
+        let mapping = if let Some(pool) = &self.pool
+            && pool.contains(target.ip())
+        {
+            let std::net::IpAddr::V4(fake) = target.ip() else {
+                return None;
+            };
+            let (name, real) = pool.lookup(client.ip(), fake)?;
+            target.set_ip(real.into());
+            Some(name)
+        } else {
+            None
+        };
+        for action in self.route(net, client, target, mapping.as_deref().or(domain)) {
             let name = match action {
                 Action::Direct => {
                     return connect(None, target, CONNECT).await.ok().map(|s| (s, None));
@@ -396,7 +411,13 @@ impl Catalog {
         let empty = Arc::new(Profile::default());
         let profiles = vec![empty; feeds.len()];
         let geo = super::geo::Geo::load(cfg.geoip.as_deref(), cfg.geosite.as_deref())?;
-        let routes = Arc::new(Routes::compile(cfg, &feeds, &profiles, &geo)?);
+        let mut routes = Routes::compile(cfg, &feeds, &profiles, &geo)?;
+        routes.pool = cfg
+            .fake_ip_range
+            .as_ref()
+            .map(|s| super::fake_ip::Pool::with_filters(s, &cfg.fake_ip_filter).map(Arc::new))
+            .transpose()?;
+        let routes = Arc::new(routes);
         Ok(Self {
             geo,
             feeds,
@@ -420,6 +441,16 @@ impl Catalog {
         let mut profiles = self.profiles.clone();
         profiles[index] = Arc::new(profile.clone());
         let mut next = Routes::compile(cfg, &feeds, &profiles, &self.geo)?;
+        next.pool.clone_from(&self.routes.pool);
+        if let Some(pool) = &next.pool {
+            let authorized: Vec<_> = profiles
+                .iter()
+                .zip(&cfg.subscriptions)
+                .filter(|(_, s)| s.import_dns == Some(true))
+                .map(|(p, _)| p.clone())
+                .collect();
+            pool.replace_filters(&authorized);
+        }
         next.policy.inherit(&self.routes.policy, |name| {
             next.nodes.get(name) == self.routes.nodes.get(name)
         });
@@ -437,6 +468,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 static CURRENT: Mutex<Weak<Status>> = Mutex::new(Weak::new());
+pub fn fake_pool() -> Option<Arc<super::fake_ip::Pool>> {
+    CURRENT.lock().unwrap().upgrade()?.pool.clone()
+}
 pub fn dns_profiles() -> Vec<Arc<super::remote_dns::RemoteDns>> {
     let Some(status) = CURRENT.lock().unwrap().upgrade() else {
         return vec![];
@@ -495,6 +529,7 @@ impl FeedStatus {
 }
 #[derive(Default)]
 struct Status {
+    pool: Option<Arc<super::fake_ip::Pool>>,
     tcp: AtomicUsize,
     udp: AtomicUsize,
     feeds: Mutex<Vec<FeedStatus>>,
@@ -650,8 +685,12 @@ impl Runtime {
     pub fn start(lan: &str, cfg: &ProxyConfig, state: &std::path::Path) -> io::Result<Self> {
         let directory = state.with_added_extension("subscriptions");
         let mut catalog = Catalog::new(cfg).map_err(io::Error::other)?;
+        if let Some(pool) = &catalog.routes.pool {
+            pool.protect(state.with_added_extension("fake-ip"))?;
+        }
         let capture = Capture::start(lan)?;
         let status = Arc::new(Status {
+            pool: catalog.routes.pool.clone(),
             fixed: cfg.nodes.len(),
             directory: directory.clone(),
             feeds: Mutex::new(cfg.subscriptions.iter().map(FeedStatus::pending).collect()),
@@ -758,6 +797,8 @@ mod tests {
     };
     fn config(default: Action) -> ProxyConfig {
         ProxyConfig {
+            fake_ip_range: None,
+            fake_ip_filter: Vec::new(),
             geoip: None,
             geosite: None,
             probe_http: vec![],

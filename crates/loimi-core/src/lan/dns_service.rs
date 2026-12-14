@@ -32,6 +32,7 @@
 //! DO or AD. CD requests bypass validation and never use the cache.
 
 mod cache;
+mod fake;
 mod privacy;
 pub(crate) mod routes;
 mod validator;
@@ -306,7 +307,15 @@ impl DnsService {
         };
         let query = filtered.as_ref();
         let ticket = self.projection.as_ref().map(|p| p.begin(peer));
-        let respond = |outcome, upstream, reply| {
+        let respond = |outcome, upstream, reply: Vec<u8>| {
+            let reply = if matches!(outcome, "cached" | "forwarded")
+                && let Some(client) = peer
+                && let Some(pool) = crate::proxy::runtime::fake_pool()
+            {
+                fake::answer(&pool, client, query, &question, &reply).unwrap_or(reply)
+            } else {
+                reply
+            };
             let reply = match transport {
                 DnsTransport::Udp => fit_to_client(query, reply),
                 DnsTransport::Tcp => reply,

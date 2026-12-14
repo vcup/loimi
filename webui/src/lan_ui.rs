@@ -7,7 +7,7 @@
 //!
 //! The view is read-only apart from the two lifecycle verbs the gateway itself
 //! publishes (`POST /api/v1/lan/start`, `/stop`). There is no configuration
-//! write surface: `[lan]` is file-owned, and `GET /api/v1/lan/config` exists to
+//! write surface: `lan` is file-owned, and `GET /api/v1/lan/config` exists to
 //! be read.
 
 use crate::api::{
@@ -710,9 +710,9 @@ fn Plan(plan: crate::lan::LanPlanView) -> impl IntoView {
         <section class="card" aria-labelledby="lan-plan-title">
             <h2 id="lan-plan-title">"计划（配置投影，只读）"</h2>
             <p class="secondary">
-                "这些值是配置事实，不是观测：本视图不会因为读到 lease_path 就认为文件可写，也不会因为读到 dns_listen 就认为端口已绑定。"
+                "这些值是配置事实，不是观测：本视图不会因为读到 lease-path 就认为文件可写，也不会因为读到 dns-listen 就认为端口已绑定。"
                 "forwarding_state_path 是命名空间化身的（netns_id、boot_id、netns_cookie 三元组）那条转发记录的位置，不是本切片的账本：读到它不代表记录存在、可读或属于本切片。"
-                "source_validation 同样是配置：策略词说的是「要求了什么」，是否真的受保护由 NAT 卡片上的 strict 位回答。"
+                "source-validation 同样是配置：策略词说的是「要求了什么」，是否真的受保护由 NAT 卡片上的 strict 位回答。"
             </p>
             <dl class="evidence-list" id="lan-plan">
                 {rows.into_iter().map(|(label, value)| view! { <Row label=label value=value/> }).collect::<Vec<_>>()}
@@ -786,7 +786,7 @@ fn Nat(nat: crate::lan::NatStatus) -> impl IntoView {
                 "转发、地址改写和源地址校验分别报告。请在这里查看源地址校验状态。"
             </p>
             <dl class="evidence-list" id="lan-nat-source">
-                <div class="evidence-field"><dt>"source_validation（配置的策略词）"</dt>
+                <div class="evidence-field"><dt>"source-validation（配置的策略词）"</dt>
                     <dd class="mono" id="lan-nat-source-policy">{source_policy.clone()}</dd></div>
                 <div class="evidence-field"><dt>"source_validation_strict（此刻是否真的生效）"</dt>
                     <dd class="mono" id="lan-nat-source-strict" data-strict=source_strict.to_string()>{source_strict.to_string()}</dd></div>

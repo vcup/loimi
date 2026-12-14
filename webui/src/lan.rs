@@ -89,7 +89,7 @@ pub struct DnsCounters {
 /// the one the sysctl cannot answer: `net.ipv4.ip_forward` is one value for the
 /// whole network namespace, so `forwarding == "1"` says nothing about *who* set
 /// it. The gateway keeps one ownership record per namespace
-/// (`lan.forwarding_state_path`), and this field is the lease digest that record
+/// (`lan.forwarding-state-path`), and this field is the lease digest that record
 /// names — `Some` when a record names an owner, `None` when this observation
 /// yields no owner at all (no record, a pre-global record this build refuses, or
 /// an unreadable record; the `reason` says which).
@@ -362,12 +362,11 @@ pub struct LanPolicy {
 /// Why `start` is refused while the slice is unconfigured. The gateway answers
 /// `POST /api/v1/lan/start` with `lan_disabled`; the control says so up front.
 pub const UNCONFIGURED_START: &str =
-    "配置中没有 [lan]，起点被拒（lan_disabled）；界面不提供伪造的启动入口";
+    "LAN 未启用（lan_disabled）。请在 loimi.kdl 的 lan 节点中设置 enabled #true 并补齐必填项。";
 
 /// Why `stop` is refused while the slice is unconfigured: there is nothing the
 /// gateway could release.
-pub const UNCONFIGURED_STOP: &str =
-    "配置中没有 [lan]，没有可释放的资源（停用是当前状态，不是动作结果）";
+pub const UNCONFIGURED_STOP: &str = "LAN 未启用，无需停止。";
 
 /// Why a running slice refuses a second start: the gateway's own kind is
 /// `already_started`, and a second NAT apply is explicitly not performed.
@@ -1454,7 +1453,7 @@ pub fn record_refusal_family_label(kind: &str) -> Option<&'static str> {
         return Some("命名空间身份拒绝（四个已导出的命名空间词之一）");
     }
     if kind == LEGACY_BASELINE_KIND {
-        return Some("旧式基线拒绝（旧裸 <lease_path>.forwarding，本构建不认领）");
+        return Some("旧式基线拒绝（旧裸 <lease-path>.forwarding，本构建不认领）");
     }
     None
 }
@@ -1525,11 +1524,11 @@ const REASON_NOTES: [(&str, &str); 41] = [
     ),
     (
         "nat_forwarding_enabled_elsewhere",
-        "转发开着，但不归本实例：本实例没有 apply 过，回读的 net.ipv4.ip_forward 却是 1。这个 1 可能是别的工具或先前进程打开的，本网关不能据此宣称拥有任何东西；它还原转发只按命名空间化身的那条转发记录（lan.forwarding_state_path，默认按命名空间化身派生为 /run/loimi/forwarding-<inode>-<cookie>.toml）写回，记录不指向本切片就一个字节也不写，所以不会替你把这个 1 关掉。已停用说的是本切片没有东西被本实例持有，不是这台机器的转发关着",
+        "转发开着，但不归本实例：本实例没有 apply 过，回读的 net.ipv4.ip_forward 却是 1。这个 1 可能是别的工具或先前进程打开的，本网关不能据此宣称拥有任何东西；它还原转发只按命名空间化身的那条转发记录（lan.forwarding-state-path，默认按命名空间化身派生为 /run/loimi/forwarding-<inode>-<cookie>.toml）写回，记录不指向本切片就一个字节也不写，所以不会替你把这个 1 关掉。已停用说的是本切片没有东西被本实例持有，不是这台机器的转发关着",
     ),
     (
         "nat_forwarding_disabled",
-        "已停用且本实例无债：本实例没有 apply 过，回读的 net.ipv4.ip_forward 也不是 1。开关是关的，故没有需要回写的原值；这是转发档最常见的一支，是干净状态而不是故障。它也不证明本切片没欠别的账——若命名空间的转发记录仍指向本切片（lan.forwarding_state_path 有本片 owner 与未还的原值），本片仍会以 nat_residual: forwarding_restore_pending 报需恢复，那一条由状态词的 reason 说明",
+        "已停用且本实例无债：本实例没有 apply 过，回读的 net.ipv4.ip_forward 也不是 1。开关是关的，故没有需要回写的原值；这是转发档最常见的一支，是干净状态而不是故障。它也不证明本切片没欠别的账——若命名空间的转发记录仍指向本切片（lan.forwarding-state-path 有本片 owner 与未还的原值），本片仍会以 nat_residual: forwarding_restore_pending 报需恢复，那一条由状态词的 reason 说明",
     ),
     (
         "bind_failed_after_nat_rollback",
@@ -1554,7 +1553,7 @@ const REASON_NOTES: [(&str, &str); 41] = [
     // Residual backend, forwarding and source-validation state may coexist.
     (
         "nat_residual",
-        "停止后仍有残留：服务已停，但这次观测不能证明本网关已把东西还清，故报需恢复而非已停用。冒号后的具名原因说明是哪一种来源，共三种，且三者是三笔不同的债：一是 NAT 回读异常（如 ownct_present 或 ownct_readback），归属不明或属他人所有的资源不能当自己的删；二是转发基线待还——forwarding_restore_pending：ownct 可能已经释放，而命名空间化身的转发记录（lan.forwarding_state_path，默认按命名空间化身派生为 /run/loimi/forwarding-<inode>-<cookie>.toml，每命名空间化身一份）仍记着本切片的 owner 与启用转发前的原值，说明尚未还原并删除（读不出或不是 0/1 也算待还），判定依据是这条记录而非 ip_forward 当前读数，所以转发开关看着干净也不等于已还；三是反向路径记录待还——source_validation_pending：rp_filter 的每命名空间化身记录仍指向本切片，说明本网关写过的 strict 反向路径过滤还没还回去，此时补的是 rp_filter 而不是 ip_forward，把这一笔并进转发那笔会对操作员报错一个 sysctl，忽略它则会让已停用盖住一个本网关仍旧 strict 的命名空间。三者可能同时成立，此时冒号后按上列顺序引最靠前的那一路，其余由 last= 与前一次观测各自说明。last= 是先前存下的旧原因，可能描述本轮看不到的事实，原样显示且不声称属于本轮观测；需恢复只说明还欠一次释放或还原，不代表已恢复，也不代表重试能成功",
+        "停止后仍有残留：服务已停，但这次观测不能证明本网关已把东西还清，故报需恢复而非已停用。冒号后的具名原因说明是哪一种来源，共三种，且三者是三笔不同的债：一是 NAT 回读异常（如 ownct_present 或 ownct_readback），归属不明或属他人所有的资源不能当自己的删；二是转发基线待还——forwarding_restore_pending：ownct 可能已经释放，而命名空间化身的转发记录（lan.forwarding-state-path，默认按命名空间化身派生为 /run/loimi/forwarding-<inode>-<cookie>.toml，每命名空间化身一份）仍记着本切片的 owner 与启用转发前的原值，说明尚未还原并删除（读不出或不是 0/1 也算待还），判定依据是这条记录而非 ip_forward 当前读数，所以转发开关看着干净也不等于已还；三是反向路径记录待还——source_validation_pending：rp_filter 的每命名空间化身记录仍指向本切片，说明本网关写过的 strict 反向路径过滤还没还回去，此时补的是 rp_filter 而不是 ip_forward，把这一笔并进转发那笔会对操作员报错一个 sysctl，忽略它则会让已停用盖住一个本网关仍旧 strict 的命名空间。三者可能同时成立，此时冒号后按上列顺序引最靠前的那一路，其余由 last= 与前一次观测各自说明。last= 是先前存下的旧原因，可能描述本轮看不到的事实，原样显示且不声称属于本轮观测；需恢复只说明还欠一次释放或还原，不代表已恢复，也不代表重试能成功",
     ),
     // `LanService::stop_stopped`: residue exists and the cross-process lease lock
     // cannot be taken, so this process cannot prove the table is its own. No
@@ -1564,7 +1563,7 @@ const REASON_NOTES: [(&str, &str); 41] = [
         "残留归属无法证明：本进程取不到该切片的租约锁，因此残留资源不能当自己的删除，停止被拒绝且零改动（没有 ownct 删除、没有 ip_forward 写入）；冒号后是网关给出的具名锁原因，持有方结束后再停止才是释放",
     ),
     // The ownership record the forwarding module keeps: **one per network
-    // namespace incarnation** (`lan.forwarding_state_path`, default
+    // namespace incarnation** (`lan.forwarding-state-path`, default
     // `/run/loimi/forwarding-<inode>-<cookie>.toml`), carrying
     // `schema_version`/`netns_id`/`boot_id`/`netns_cookie`/`owner`/`baseline`/
     // `applied`. The default *name* carries both numbers on purpose: nsfs inode
@@ -1580,7 +1579,7 @@ const REASON_NOTES: [(&str, &str); 41] = [
     // restore a value nobody observed for it.
     (
         "forwarding_foreign",
-        "转发记录属于别的切片：命名空间里那条记录（lan.forwarding_state_path，默认按命名空间化身派生为 /run/loimi/forwarding-<inode>-<cookie>.toml）写的 owner 不是本切片，因此本切片零 sysctl 写地拒绝，绝不接管、绝不覆盖、也不还原别人的原值。原因文本里列出记录路径、持有者的 lease 摘要与它记下的 baseline。要恢复转发请找到持有者由它停止，或由操作员确认无人使用后删除该记录，再让本切片重新记录原值——本视图不替你做这一步",
+        "转发记录属于别的切片：命名空间里那条记录（lan.forwarding-state-path，默认按命名空间化身派生为 /run/loimi/forwarding-<inode>-<cookie>.toml）写的 owner 不是本切片，因此本切片零 sysctl 写地拒绝，绝不接管、绝不覆盖、也不还原别人的原值。原因文本里列出记录路径、持有者的 lease 摘要与它记下的 baseline。要恢复转发请找到持有者由它停止，或由操作员确认无人使用后删除该记录，再让本切片重新记录原值——本视图不替你做这一步",
     ),
     // **Another namespace incarnation** (another namespace, another boot, or the
     // same reused nsfs inode in one boot), which is a different fact from another
@@ -1601,7 +1600,7 @@ const REASON_NOTES: [(&str, &str); 41] = [
     // refused rather than adopted.
     (
         "forwarding_foreign_namespace",
-        "转发记录写在另一个网络命名空间（或另一次启动，或同一次启动里复用同一 inode 的另一次化身）里：那条记录（lan.forwarding_state_path，默认按命名空间化身派生为 /run/loimi/forwarding-<inode>-<cookie>.toml，每命名空间化身一份，记录自带 netns_id/boot_id/netns_cookie）写的命名空间化身不是本网关所在的命名空间化身。网络命名空间隔离的是网络栈，`/run` 并不隔离，所以两条记录可以撞在同一个路径上——这正是记录要带命名空间身份的原因。身份是三元组，比较顺序是 inode → boot → cookie：inode 跨启动会复用，而同一次启动内 nsfs 的 inode 号也会被内核收回再发出去（实测同一个 inode 出现过两次、cookie 不同），只有 cookie（SO_NETNS_COOKIE，命名空间建立时分配一次、本次启动内不再复用）能区分两次化身。本切片因此零 sysctl 写、不还原任何原值，也绝不接管或删除那份记录：它是那个命名空间化身唯一的原值证据。它与 forwarding_foreign 是两件事：那一个是同一命名空间里的另一个切片，可让持有者停止；这一个是记录指错了命名空间化身，只能改路径。原因文本里依次是记录路径、写入时的命名空间化身（net:[inode] boot <uuid> cookie <cookie>）、持有者的 lease 摘要与它记下的 baseline。下一步只有两条：把 lan.forwarding_state_path 指到本命名空间化身自己的记录（默认路径本来就按命名空间化身派生），或确认无人使用后删除那份陈旧文件、让下一次 start 重新记录原值。本视图不替你做这一步。这一支报需恢复而不是已停用，是因为「已停用」会替一个本网关读不懂原值的命名空间作答；需恢复只说明还欠一次释放或还原，不代表已恢复，也不代表重试即成功",
+        "转发记录写在另一个网络命名空间（或另一次启动，或同一次启动里复用同一 inode 的另一次化身）里：那条记录（lan.forwarding-state-path，默认按命名空间化身派生为 /run/loimi/forwarding-<inode>-<cookie>.toml，每命名空间化身一份，记录自带 netns_id/boot_id/netns_cookie）写的命名空间化身不是本网关所在的命名空间化身。网络命名空间隔离的是网络栈，`/run` 并不隔离，所以两条记录可以撞在同一个路径上——这正是记录要带命名空间身份的原因。身份是三元组，比较顺序是 inode → boot → cookie：inode 跨启动会复用，而同一次启动内 nsfs 的 inode 号也会被内核收回再发出去（实测同一个 inode 出现过两次、cookie 不同），只有 cookie（SO_NETNS_COOKIE，命名空间建立时分配一次、本次启动内不再复用）能区分两次化身。本切片因此零 sysctl 写、不还原任何原值，也绝不接管或删除那份记录：它是那个命名空间化身唯一的原值证据。它与 forwarding_foreign 是两件事：那一个是同一命名空间里的另一个切片，可让持有者停止；这一个是记录指错了命名空间化身，只能改路径。原因文本里依次是记录路径、写入时的命名空间化身（net:[inode] boot <uuid> cookie <cookie>）、持有者的 lease 摘要与它记下的 baseline。下一步只有两条：把 lan.forwarding-state-path 指到本命名空间化身自己的记录（默认路径本来就按命名空间化身派生），或确认无人使用后删除那份陈旧文件、让下一次 start 重新记录原值。本视图不替你做这一步。这一支报需恢复而不是已停用，是因为「已停用」会替一个本网关读不懂原值的命名空间作答；需恢复只说明还欠一次释放或还原，不代表已恢复，也不代表重试即成功",
     ),
     // A pre-global `<lease_path>.forwarding` names no slice and no namespace-wide
     // owner, so adopting it would let one slice restore a value recorded by
@@ -1629,7 +1628,7 @@ const REASON_NOTES: [(&str, &str); 41] = [
     // records a fresh pre-state.
     (
         "forwarding_state_no_namespace",
-        "转发记录不带网络命名空间化身身份：记录存在也能解析，但 netns_id、boot_id 或 netns_cookie 缺失、为空或形状不对（也就是 B8 之前的形状：v1 连命名空间字段都没有，v2 带 inode 与 boot 却没有 cookie）。这一支既不是「读不出来」，也不是「属于别人」：一条不带命名空间化身的记录没有任何命名空间能证明它是自己的——包括它所在的那个——所以本切片零 sysctl 写地拒绝，不去认领、不覆盖、也不猜它的原值。记录是每命名空间化身一份（lan.forwarding_state_path 默认按命名空间化身派生为 /run/loimi/forwarding-<inode>-<cookie>.toml），身份是 netns_id、boot_id、netns_cookie 三元组：inode 号跨启动会复用，同一次启动内也会被回收再发，只有再配上 cookie 才能唯一。冒号后是网关给出的具名 kind 与消息，通常含它读到的 netns_cookie 原值。另一条相邻的拒绝属于另一个词：文件若还显式写着旧 schema_version（当前记录是 3），网关先按版本不符拒绝，那一条走 forwarding_state_unreadable——它的消息同样给出升级步骤。这一支报需恢复而不是已停用：没有记录能让本网关证明自己没欠东西。需恢复只说明还欠一次释放或还原，不代表已恢复，也不代表重试即成功。操作员该做的一步是升级：先读这份文件（它是上一版观测到的原值的唯一证据）、再删除它、必要时先把 net.ipv4.ip_forward 改回应有的值、最后重新 start；让下一次 start 观测当前 ip_forward 并记录原值——本视图不替你做，也不把它读成已还原",
+        "转发记录不带网络命名空间化身身份：记录存在也能解析，但 netns_id、boot_id 或 netns_cookie 缺失、为空或形状不对（也就是 B8 之前的形状：v1 连命名空间字段都没有，v2 带 inode 与 boot 却没有 cookie）。这一支既不是「读不出来」，也不是「属于别人」：一条不带命名空间化身的记录没有任何命名空间能证明它是自己的——包括它所在的那个——所以本切片零 sysctl 写地拒绝，不去认领、不覆盖、也不猜它的原值。记录是每命名空间化身一份（lan.forwarding-state-path 默认按命名空间化身派生为 /run/loimi/forwarding-<inode>-<cookie>.toml），身份是 netns_id、boot_id、netns_cookie 三元组：inode 号跨启动会复用，同一次启动内也会被回收再发，只有再配上 cookie 才能唯一。冒号后是网关给出的具名 kind 与消息，通常含它读到的 netns_cookie 原值。另一条相邻的拒绝属于另一个词：文件若还显式写着旧 schema_version（当前记录是 3），网关先按版本不符拒绝，那一条走 forwarding_state_unreadable——它的消息同样给出升级步骤。这一支报需恢复而不是已停用：没有记录能让本网关证明自己没欠东西。需恢复只说明还欠一次释放或还原，不代表已恢复，也不代表重试即成功。操作员该做的一步是升级：先读这份文件（它是上一版观测到的原值的唯一证据）、再删除它、必要时先把 net.ipv4.ip_forward 改回应有的值、最后重新 start；让下一次 start 观测当前 ip_forward 并记录原值——本视图不替你做，也不把它读成已还原",
     ),
     // The sysctl itself could not be read at all. This is the one forwarding kind
     // whose text after the colon is a read error, not a fixed vocabulary.
@@ -1663,7 +1662,7 @@ const REASON_NOTES: [(&str, &str); 41] = [
     // a *readback*, not an intention.
     (
         "source_validation_strict",
-        "反向路径校验已生效：本切片把 wan_interface 命名的 WAN 入口写成 rp_filter=1，且此刻每个接口的生效值（内核取 max(conf.<接口>, conf.all)）都是 strict。被丢弃的包不会出现在任何计数器里——实测 strict 丢弃只让 InReceives +1，InAddrErrors/InDiscards 与接口 drop 全为 0——所以证据只能是回读的生效 sysctl 值，不是计数。两个方向不在本机制内：LAN 入口按设计留 loose（被路由的 LAN 客户端反向路径本就不对称，写 strict 会丢合法客户端），因此 LAN 主机伪造 WAN 源地址的包仍会被转发，那属于 eBPF 数据面的源前缀检查",
+        "反向路径校验已生效：本切片把 wan-interface 命名的 WAN 入口写成 rp_filter=1，且此刻每个接口的生效值（内核取 max(conf.<接口>, conf.all)）都是 strict。被丢弃的包不会出现在任何计数器里——实测 strict 丢弃只让 InReceives +1，InAddrErrors/InDiscards 与接口 drop 全为 0——所以证据只能是回读的生效 sysctl 值，不是计数。两个方向不在本机制内：LAN 入口按设计留 loose（被路由的 LAN 客户端反向路径本就不对称，写 strict 会丢合法客户端），因此 LAN 主机伪造 WAN 源地址的包仍会被转发，那属于 eBPF 数据面的源前缀检查",
     ),
     // All six of this module's reason kinds are `source_validation_<kind>:` shaped,
     // and `off` is no exception: `source_validation_off` is the kind core emits, so
@@ -1688,7 +1687,7 @@ const REASON_NOTES: [(&str, &str); 41] = [
     ),
     (
         "source_validation_unconfigured",
-        "策略开着却没有可写的接口：lan.source_validation = rp_filter，而 lan.wan_interface 没有命名任何能被写成 strict 的入口（LAN 入口与 lo 按设计永不写）。配置阶段不能拒绝它（off 的切片合法地什么都不写），所以拒绝落在 apply：这样的网关会转发伪造源、却读起来像「已配置校验」，是最危险的失败方向。这是具名缺口，不是静默 no-op",
+        "策略开着却没有可写的接口：lan.source-validation rp_filter，而 lan.wan-interface 没有命名任何能被写成 strict 的入口（LAN 入口与 lo 按设计永不写）。配置阶段不能拒绝它（off 的切片合法地什么都不写），所以拒绝落在 apply：这样的网关会转发伪造源、却读起来像「已配置校验」，是最危险的失败方向。这是具名缺口，不是静默 no-op",
     ),
     (
         "source_validation_unreadable",
@@ -1705,7 +1704,7 @@ const REASON_NOTES: [(&str, &str); 41] = [
     // delete them.
     (
         "source_validation_foreign_namespace",
-        "反向路径记录写在另一个网络命名空间（或另一次启动，或同一次启动里复用同一 inode 的另一次化身）里：那份 rp_filter 记录（与转发记录同目录的 source-validation.toml，默认按命名空间化身派生为 /run/loimi/source-validation-<inode>-<cookie>.toml，每命名空间化身一份，记录自带 netns_id/boot_id/netns_cookie）写的命名空间化身不是本网关所在的命名空间化身。按接口记下的 rp_filter 原值属于「观测它们时那个命名空间化身的接口」，本网关在这里既不该还原、也不能删除它们：那份记录是那个命名空间化身唯一的原值证据。因此本切片零 sysctl 写、零还原地拒绝，绝不接管。它与 source_validation_foreign 是两件事：那一个是同一命名空间里的另一个切片，可让持有者停止；这一个是记录指错了命名空间化身，只能改路径。原因文本里依次是记录路径、写入时的命名空间化身（net:[inode] boot <uuid> cookie <cookie>）、持有者的 lease 摘要与它记下的策略与基线。下一步只有两条：把记录路径指到本命名空间化身自己的那份——反向路径记录的路径由 lan.forwarding_state_path 派生（同目录的 source-validation.toml；不配置时按命名空间化身派生）——或确认无人使用后删除那份陈旧文件、让下一次 start 重新观测并记录原值。本视图不替你做这一步。报需恢复而不是已停用，是因为「已停用」不能替一个本网关读不懂原值的命名空间作答；需恢复只说明还欠一次释放或还原，不代表已恢复，也不代表重试即成功",
+        "反向路径记录写在另一个网络命名空间（或另一次启动，或同一次启动里复用同一 inode 的另一次化身）里：那份 rp_filter 记录（与转发记录同目录的 source-validation.toml，默认按命名空间化身派生为 /run/loimi/source-validation-<inode>-<cookie>.toml，每命名空间化身一份，记录自带 netns_id/boot_id/netns_cookie）写的命名空间化身不是本网关所在的命名空间化身。按接口记下的 rp_filter 原值属于「观测它们时那个命名空间化身的接口」，本网关在这里既不该还原、也不能删除它们：那份记录是那个命名空间化身唯一的原值证据。因此本切片零 sysctl 写、零还原地拒绝，绝不接管。它与 source_validation_foreign 是两件事：那一个是同一命名空间里的另一个切片，可让持有者停止；这一个是记录指错了命名空间化身，只能改路径。原因文本里依次是记录路径、写入时的命名空间化身（net:[inode] boot <uuid> cookie <cookie>）、持有者的 lease 摘要与它记下的策略与基线。下一步只有两条：把记录路径指到本命名空间化身自己的那份——反向路径记录的路径由 lan.forwarding-state-path 派生（同目录的 source-validation.toml；不配置时按命名空间化身派生）——或确认无人使用后删除那份陈旧文件、让下一次 start 重新观测并记录原值。本视图不替你做这一步。报需恢复而不是已停用，是因为「已停用」不能替一个本网关读不懂原值的命名空间作答；需恢复只说明还欠一次释放或还原，不代表已恢复，也不代表重试即成功",
     ),
     // The reverse-path record that names **no** namespace incarnation at all: a
     // pre-B7 (v1) or B7 (v2) file. Same answer as the forwarding side, for the
@@ -1717,7 +1716,7 @@ const REASON_NOTES: [(&str, &str); 41] = [
     ),
     (
         "source_validation_unknown_interface",
-        "配置里的 wan_interface 在本命名空间不存在：没有该接口就没有可写的 sysctl，按具名失败处理，而不是跳过它把剩下的写完——跳过会让操作员以为整个列表都被校验了",
+        "配置里的 wan-interface 在本命名空间不存在：没有该接口就没有可写的 sysctl，按具名失败处理，而不是跳过它把剩下的写完——跳过会让操作员以为整个列表都被校验了",
     ),
     (
         "source_validation_readback",
@@ -1995,16 +1994,16 @@ pub fn source_validation_interfaces_text(nat: &NatStatus) -> String {
 }
 
 /// Why `off` is not "unknown", said where an operator meets it.
-pub const SOURCE_VALIDATION_OFF_NOTE: &str = "未启用源地址校验：本网关不校验转发流量的源地址，从 WAN 侧带伪造 LAN 源地址到达的帧会被原样转发。这是公开标准审计 v2 的 P0-A 缺口被明示接受的状态，也是出厂默认 auto 在未命名 wan_interface 时的解析结果（显式写 off 得到同一档）。它是「选定了不开启」，不是「没有数据」，也不是故障：因此这一档仍报 strict=false 并具名原因，既不隐藏这一行，也不把它读成受保护。";
+pub const SOURCE_VALIDATION_OFF_NOTE: &str = "未启用源地址校验：本网关不校验转发流量的源地址，从 WAN 侧带伪造 LAN 源地址到达的帧会被原样转发。这是公开标准审计 v2 的 P0-A 缺口被明示接受的状态，也是出厂默认 auto 在未命名 wan-interface 时的解析结果（显式写 off 得到同一档）。它是「选定了不开启」，不是「没有数据」，也不是故障：因此这一档仍报 strict=false 并具名原因，既不隐藏这一行，也不把它读成受保护。";
 
 /// Why a configured policy can be `strict = false`, and what each cause means.
 pub const SOURCE_VALIDATION_UNENFORCED_NOTE: &str = "配置要求 rp_filter，但此刻并非每一个接口都生效 strict：判据是内核的生效值 max(conf.<if>, conf.all) 回读，不是配置文件。具体是哪一种（drift／override／unconfigured／unreadable）由 reason 具名，本视图不替它猜。strict=false 期间不要读成受保护：这正是本字段存在的理由。";
 
 /// The escape hatch's word for `rp_filter`.
-pub const SOURCE_VALIDATION_STRICT_NOTE: &str = "已生效：本切片把 wan_interface 命名的 WAN 入口写成 rp_filter=1，且此刻每一个都读回生效 strict（内核生效值 max(conf.<接口>, conf.all)，conf.all 未以 loose 压过接口值）。被丢弃的包不会出现在任何计数器里——实测 strict 丢弃只让 InReceives +1，InAddrErrors/InDiscards 与接口 drop 计数全为 0，所以证据只能是回读的生效 sysctl 值，不是计数。LAN 入口与 lo 永远不写：被路由的 LAN 客户端反向路径本就不对称。";
+pub const SOURCE_VALIDATION_STRICT_NOTE: &str = "已生效：本切片把 wan-interface 命名的 WAN 入口写成 rp_filter=1，且此刻每一个都读回生效 strict（内核生效值 max(conf.<接口>, conf.all)，conf.all 未以 loose 压过接口值）。被丢弃的包不会出现在任何计数器里——实测 strict 丢弃只让 InReceives +1，InAddrErrors/InDiscards 与接口 drop 计数全为 0，所以证据只能是回读的生效 sysctl 值，不是计数。LAN 入口与 lo 永远不写：被路由的 LAN 客户端反向路径本就不对称。";
 
 /// A policy word this build does not know: named, never interpreted.
-pub const SOURCE_VALIDATION_FOREIGN_NOTE: &str = "网关报告的 source_validation 是本视图不认识的词：原样显示，不推断它是否提供保护，也不把 strict=false 读成任何结论。";
+pub const SOURCE_VALIDATION_FOREIGN_NOTE: &str = "网关报告的 source-validation 是本视图不认识的词：原样显示，不推断它是否提供保护，也不把 strict=false 读成任何结论。";
 
 /// The note for one branch, or `None` for an unknown word (the raw value is still
 /// printed beside it).
@@ -2101,17 +2100,17 @@ pub fn plan_rows(plan: &LanPlanView) -> Vec<(&'static str, String)> {
         ("gateway（网关地址）", plan.gateway.clone()),
         ("prefixlen", plan.prefixlen.to_string()),
         ("lan_cidr", plan.lan_cidr.clone()),
-        ("pool_start", plan.pool_start.clone()),
-        ("pool_end", plan.pool_end.clone()),
+        ("pool-start", plan.pool_start.clone()),
+        ("pool-end", plan.pool_end.clone()),
         ("pool_capacity（地址数）", plan.pool_capacity.to_string()),
-        ("lease_seconds（租期）", plan.lease_seconds.to_string()),
+        ("lease-seconds（租期）", plan.lease_seconds.to_string()),
         (
-            "offer_seconds（OFFER 保留）",
+            "offer-seconds（OFFER 保留）",
             plan.offer_seconds.to_string(),
         ),
-        ("dns_listen（LAN 侧 DNS）", plan.dns_listen.clone()),
+        ("dns-listen（LAN 侧 DNS）", plan.dns_listen.clone()),
         (
-            "dns_upstreams（仅 LAN 客户端）",
+            "dns-upstream（仅 LAN 客户端）",
             if plan.dns_upstreams.is_empty() {
                 "—（未声明）".to_string()
             } else {
@@ -2126,7 +2125,7 @@ pub fn plan_rows(plan: &LanPlanView) -> Vec<(&'static str, String)> {
                 "未声明（只转发、不改写地址）".to_string()
             },
         ),
-        ("lease_path（配置文件所有，只读）", plan.lease_path.clone()),
+        ("lease-path（配置文件所有，只读）", plan.lease_path.clone()),
         // The *namespace's* record, not this slice's: one file describes one
         // `net.ipv4.ip_forward`, and the slice that owns it is named inside it.
         // Configuration again, so the row says what it is and claims nothing
@@ -2139,7 +2138,7 @@ pub fn plan_rows(plan: &LanPlanView) -> Vec<(&'static str, String)> {
         // word is the *request*, and `rp_filter` with no ingress is the named gap
         // `apply` refuses rather than a plan that would protect anything.
         (
-            "source_validation（配置的源地址校验策略）",
+            "source-validation（配置的源地址校验策略）",
             source_validation_row(plan),
         ),
     ]
@@ -2159,7 +2158,7 @@ pub fn forwarding_state_path_row(plan: &LanPlanView) -> String {
     }
     if plan.forwarding_state_path == plan.lease_path {
         return format!(
-            "{} — 这是租约账本的拼写，不是转发记录：记录每个网络命名空间化身一份（默认名带 inode 与 cookie），由 lan.forwarding_state_path 给出",
+            "{} — 这是租约账本的拼写，不是转发记录：记录每个网络命名空间化身一份（默认名带 inode 与 cookie），由 lan.forwarding-state-path 给出",
             plan.forwarding_state_path
         );
     }
@@ -2308,7 +2307,7 @@ mod tests {
             "source_validation": "off",
             "source_validation_interfaces": [],
             "source_validation_strict": false,
-            "source_validation_reason": "source_validation_off: lan.source_validation = \"off\" states that this gateway does not verify source addresses; the reverse-path gap of the public-standard audit (P0-A) applies"
+            "source_validation_reason": "source_validation_off: lan.source-validation \"off\" states that this gateway does not verify source addresses; the reverse-path gap of the public-standard audit (P0-A) applies"
         },
         "dhcp": {"discover": 1, "request": 1, "decline": 0, "release": 0,
                  "offers": 1, "acks": 1, "naks": 0, "other_server": 0,
@@ -2348,7 +2347,7 @@ mod tests {
             "source_validation": "rp_filter",
             "source_validation_interfaces": [],
             "source_validation_strict": false,
-            "source_validation_reason": "source_validation_unconfigured: no lan.wan_interface names the ingress this gateway's untrusted traffic arrives on, so no interface can be made strict (apply refuses this plan) and the reverse-path gap (P0-A) stands"
+            "source_validation_reason": "source_validation_unconfigured: no lan.wan-interface names the ingress this gateway's untrusted traffic arrives on, so no interface can be made strict (apply refuses this plan) and the reverse-path gap (P0-A) stands"
         },
         "dhcp": {"discover": 0, "request": 0, "decline": 0, "release": 0,
                  "offers": 0, "acks": 0, "naks": 0, "other_server": 0,
@@ -2563,7 +2562,7 @@ mod tests {
         nat.source_validation = SOURCE_VALIDATION_AUTO.into();
         nat.source_validation_strict = false;
         nat.source_validation_reason = format!(
-            "{SOURCE_VALIDATION_OFF_KIND}: lan.source_validation = \"off\" states that \
+            "{SOURCE_VALIDATION_OFF_KIND}: lan.source-validation \"off\" states that \
                      this gateway does not verify source addresses"
         );
         assert_eq!(source_validation(&nat), SourceValidation::Off);
@@ -2606,7 +2605,7 @@ mod tests {
         // than itself the default policy word.
         assert!(note.contains("默认"), "{note}");
         assert!(note.contains("auto"), "{note}");
-        assert!(note.contains("wan_interface"), "{note}");
+        assert!(note.contains("wan-interface"), "{note}");
         // The interfaces row states the epoch's set rather than an empty cell.
         assert!(source_validation_interfaces_text(&off).contains("尚未"));
         // And a configured policy with no usable interface is the *named gap*, not
@@ -2695,7 +2694,7 @@ mod tests {
 
     #[test]
     fn forwarding_without_rewriting() {
-        // Forwarding only: `masquerade = false`.
+        // Forwarding only: `masquerade #false`.
         let status = decode(FORWARD_ONLY);
         let plan = status.plan.clone().expect("a plan");
         let nat = status.nat.clone().expect("a NAT observation");
@@ -2868,7 +2867,7 @@ mod tests {
     #[test]
     fn the_initial_reason_is_explained_without_claiming_the_slice_is_unconfigured() {
         // `api::LAN_STOPPED_REASON_NOTE`: a configured-but-stopped slice reports
-        // core's initial `lan_disabled`, so this word cannot prove "no [lan]".
+        // core's initial `lan_disabled`, so this word cannot prove "no lan".
         let note = reason_note("lan_disabled").expect("explained");
         assert!(note.contains("配置过但从未启动"), "{note}");
         assert!(note.contains("/api/v1/lan/config"), "{note}");
@@ -3015,7 +3014,7 @@ mod tests {
             assert!(foreign.contains(phrase), "{phrase}: {foreign}");
         }
         assert!(
-            foreign.contains("lan.forwarding_state_path"),
+            foreign.contains("lan.forwarding-state-path"),
             "the note names the record, not the lease book: {foreign}"
         );
         // The pre-global file is refused by name and is still readable evidence.
@@ -3085,7 +3084,7 @@ mod tests {
             "a namespace refusal that does not name the identity is unactionable: {namespace}"
         );
         assert!(
-            namespace.contains("lan.forwarding_state_path"),
+            namespace.contains("lan.forwarding-state-path"),
             "the fix is the path, so the note names the key that sets it: {namespace}"
         );
         assert!(
@@ -3232,7 +3231,7 @@ mod tests {
             "`enabled_elsewhere` is the stopped word with a foreign `1`: {elsewhere}"
         );
         assert!(
-            elsewhere.contains("lan.forwarding_state_path")
+            elsewhere.contains("lan.forwarding-state-path")
                 && elsewhere.contains("forwarding-<inode>-<cookie>.toml")
                 && elsewhere.contains("一个字节也不写"),
             "restoring forwarding is the namespace record's job, not this view's: {elsewhere}"
@@ -3360,7 +3359,7 @@ mod tests {
         assert_eq!(find("interface（LAN 侧接口）"), "eth1");
         assert_eq!(find("lan_cidr"), "10.14.0.0/24");
         assert_eq!(find("pool_capacity（地址数）"), "21");
-        assert_eq!(find("dns_upstreams（仅 LAN 客户端）"), "192.0.2.53:53");
+        assert_eq!(find("dns-upstream（仅 LAN 客户端）"), "192.0.2.53:53");
         assert!(find("masquerade（是否要求地址改写）").contains("已声明"));
         let masquerade_label = rows
             .iter()
@@ -3369,7 +3368,7 @@ mod tests {
             .expect("the masquerade row");
         assert_eq!(masquerade_label, "masquerade（是否要求地址改写）");
         assert!(find(masquerade_label).contains("流量验证"));
-        assert!(find("lease_path（配置文件所有，只读）").contains("leases.toml"));
+        assert!(find("lease-path（配置文件所有，只读）").contains("leases.toml"));
         // The forwarding record is the *namespace's*, and its row says so: one
         // `ip_forward` per namespace means one record, not one per lease file.
         assert_eq!(
@@ -3383,7 +3382,7 @@ mod tests {
         assert!(
             bare_rows
                 .iter()
-                .any(|(label, value)| *label == "dns_upstreams（仅 LAN 客户端）"
+                .any(|(label, value)| *label == "dns-upstream（仅 LAN 客户端）"
                     && value.starts_with("—（未声明）"))
         );
         // A plan without masquerade names the consequence, not just false.
@@ -4774,7 +4773,7 @@ mod tests {
             assert!(record_refusal(&record_refusal_envelope(kind, action, "note")).is_none());
         }
         let gloss = reason_note("forwarding_legacy_baseline").unwrap();
-        assert!(gloss.contains("租约路径追加 .forwarding") && !gloss.contains("{lease_path}"));
+        assert!(gloss.contains("租约路径追加 .forwarding") && !gloss.contains("{lease-path}"));
         // And an envelope with no action at all stays what it was: a named failure.
         let plain = failure_with(500, "lan_forwarding", Some("forwarding_write"), None);
         assert_eq!(record_refusal(&plain), None);

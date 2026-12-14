@@ -59,17 +59,6 @@ pub enum TcxOrder {
     Last,
 }
 
-#[test]
-fn tcx_order_config() {
-    let parse = toml::from_str::<LanConfig>;
-    assert_eq!(parse("").unwrap().tcx_order, TcxOrder::Last);
-    assert_eq!(
-        parse("tcx_order = 'first'").unwrap().tcx_order,
-        TcxOrder::First
-    );
-    assert!(parse("tcx_order = 'middle'").is_err());
-}
-
 /// LAN slice contract. Disabled by default; an enabled section must fully
 /// describe the interface, gateway address, pool and durable lease file so a
 /// half-configured gateway can never start serving DHCP.
@@ -295,32 +284,11 @@ pub(crate) fn validate_resolvers(addresses: &[SocketAddr]) -> Result<(), Error> 
 }
 
 impl Config {
-    pub fn parse(text: &str) -> Result<Self, Error> {
-        let config: Self = toml::from_str(text).map_err(|error| {
-            if error.message().starts_with("unknown field `nat_backend`") {
-                return Error::new("config_lan", "remove lan.nat_backend and set lan.masquerade = false for forwarding only or true for ownct NAT").with_kind("invalid_lan_config");
-            }
-            // TOML diagnostics can quote arbitrary input, including management tokens.
-            let location = error.span().and_then(|span| text.get(..span.start));
-            let message = match location {
-                Some(prefix) => {
-                    let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
-                    let column = prefix.rsplit('\n').next().unwrap_or_default().chars().count() + 1;
-                    format!("invalid configuration TOML at line {line}, column {column}; check syntax and field types")
-                }
-                None => "invalid configuration TOML; check required sections and field types".into(),
-            };
-            Error::new("config_parse", message)
-        })?;
-        config.validate()?;
-        Ok(config)
-    }
-
     pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
         let text = std::fs::read_to_string(path)
             .map_err(|error| Error::new("config_read", format!("{}: {error}", path.display())))?;
-        Self::parse(&text)
+        Self::parse_kdl(&text)
     }
 
     pub fn validate(&self) -> Result<(), Error> {
@@ -336,14 +304,14 @@ impl Config {
         if self.network.state_path.as_os_str().is_empty() {
             return Err(Error::new(
                 "config_network_state_path",
-                "network.state_path must not be empty",
+                "network.state-path must not be empty",
             ));
         }
         if self.network.state_path.is_dir() {
             return Err(Error::new(
                 "config_network_state_path",
                 format!(
-                    "network.state_path must name a file, not a directory: {}",
+                    "network.state-path must name a file, not a directory: {}",
                     self.network.state_path.display()
                 ),
             ));
@@ -354,7 +322,7 @@ impl Config {
         if !self.management.allow_remote && !self.management.listen.ip().is_loopback() {
             return Err(Error::new(
                 "config_listen",
-                "non-loopback listen requires allow_remote = true",
+                "non-loopback listen requires allow-remote #true",
             ));
         }
         let token = self.management.token.trim();
@@ -379,13 +347,13 @@ impl Config {
         {
             return Err(Error::new(
                 "config_dns_anchor",
-                "dns.dnssec_trust_anchor must be an absolute path",
+                "dns.dnssec-trust-anchor must be an absolute path",
             ));
         }
         if self.dns.cache_entries > 65536 {
             return Err(Error::new(
                 "config_dns_cache",
-                "dns.cache_entries must not exceed 65536",
+                "dns.cache-entries must not exceed 65536",
             ));
         }
         crate::lan::dns_service::zone::Zones::new(&self.dns.zones)?;
@@ -437,7 +405,7 @@ impl Config {
         if self.dns.timeout_ms == 0 || self.dns.timeout_ms > 60_000 {
             return Err(Error::new(
                 "config_dns_timeout",
-                "timeout_ms must be between 1 and 60000",
+                "timeout-ms must be between 1 and 60000",
             ));
         }
         self.lan.validate()?;
@@ -552,8 +520,8 @@ impl LanConfig {
         let names = [
             ("lan.interface", self.interface.as_deref()),
             ("lan.address", self.address.as_deref()),
-            ("lan.pool_start", self.pool_start.as_deref()),
-            ("lan.pool_end", self.pool_end.as_deref()),
+            ("lan.pool-start", self.pool_start.as_deref()),
+            ("lan.pool-end", self.pool_end.as_deref()),
         ];
         if !self.enabled {
             // A disabled section is inert: every field is rejected, not only the
@@ -564,14 +532,14 @@ impl LanConfig {
             let stray = [
                 ("lan.interface", self.interface.as_deref()),
                 ("lan.address", self.address.as_deref()),
-                ("lan.pool_start", self.pool_start.as_deref()),
-                ("lan.pool_end", self.pool_end.as_deref()),
+                ("lan.pool-start", self.pool_start.as_deref()),
+                ("lan.pool-end", self.pool_end.as_deref()),
                 (
-                    "lan.lease_path",
+                    "lan.lease-path",
                     self.lease_path.to_str().filter(|text| !text.is_empty()),
                 ),
                 (
-                    "lan.forwarding_state_path",
+                    "lan.forwarding-state-path",
                     self.forwarding_state_path
                         .as_deref()
                         .and_then(|path| path.to_str())
@@ -582,52 +550,52 @@ impl LanConfig {
                 if value.is_some() {
                     return Err(Error::new(
                         "config_lan",
-                        format!("{label} is set while lan.enabled = false"),
+                        format!("{label} is set while lan.enabled #false"),
                     ));
                 }
             }
             let numeric = [
-                ("lan.lease_seconds", self.lease_seconds),
-                ("lan.offer_seconds", self.offer_seconds),
-                ("lan.quarantine_seconds", self.quarantine_seconds),
-                ("lan.dns_timeout_ms", self.dns_timeout_ms),
+                ("lan.lease-seconds", self.lease_seconds),
+                ("lan.offer-seconds", self.offer_seconds),
+                ("lan.quarantine-seconds", self.quarantine_seconds),
+                ("lan.dns-timeout-ms", self.dns_timeout_ms),
             ];
             for (label, value) in numeric {
                 if value.is_some() {
                     return Err(Error::new(
                         "config_lan",
-                        format!("{label} is set while lan.enabled = false"),
+                        format!("{label} is set while lan.enabled #false"),
                     ));
                 }
             }
             if self.dns_listen.is_some() {
                 return Err(Error::new(
                     "config_lan",
-                    "lan.dns_listen is set while lan.enabled = false",
+                    "lan.dns-listen is set while lan.enabled #false",
                 ));
             }
             if !self.dns_upstreams.is_empty() {
                 return Err(Error::new(
                     "config_lan",
-                    "lan.dns_upstreams is set while lan.enabled = false",
+                    "lan.dns-upstream is set while lan.enabled #false",
                 ));
             }
             if self.masquerade.is_some() {
                 return Err(Error::new(
                     "config_lan",
-                    "lan.masquerade is set while lan.enabled = false",
+                    "lan.masquerade is set while lan.enabled #false",
                 ));
             }
             if self.source_validation.is_some() {
                 return Err(Error::new(
                     "config_lan",
-                    "lan.source_validation is set while lan.enabled = false",
+                    "lan.source-validation is set while lan.enabled #false",
                 ));
             }
             if self.wan_interface.is_some() {
                 return Err(Error::new(
                     "config_lan",
-                    "lan.wan_interface is set while lan.enabled = false",
+                    "lan.wan-interface is set while lan.enabled #false",
                 ));
             }
             return Ok(());
@@ -637,7 +605,7 @@ impl LanConfig {
                 None => {
                     return Err(Error::new(
                         "config_lan",
-                        format!("{label} is required when lan.enabled = true"),
+                        format!("{label} is required when lan.enabled #true"),
                     ));
                 }
                 Some(value) if value.trim().is_empty() => {
@@ -652,7 +620,7 @@ impl LanConfig {
         if self.lease_path.as_os_str().is_empty() {
             return Err(Error::new(
                 "config_lan",
-                "lan.lease_path is required when lan.enabled = true",
+                "lan.lease-path is required when lan.enabled #true",
             ));
         }
         // A relative lease path is refused at the configuration boundary, not
@@ -685,7 +653,7 @@ impl LanConfig {
             return Err(Error::new(
                 "config_lan",
                 format!(
-                    "lan.lease_path must name a file, not a directory: {}",
+                    "lan.lease-path must name a file, not a directory: {}",
                     self.lease_path.display()
                 ),
             ));
@@ -700,7 +668,7 @@ impl LanConfig {
             if state_path.as_os_str().is_empty() {
                 return Err(Error::new(
                     "config_lan",
-                    "lan.forwarding_state_path must not be empty",
+                    "lan.forwarding-state-path must not be empty",
                 ));
             }
             if !state_path.is_absolute() {
@@ -719,7 +687,7 @@ impl LanConfig {
                 return Err(Error::new(
                     "config_lan",
                     format!(
-                        "lan.forwarding_state_path must name a file, not a directory: {}",
+                        "lan.forwarding-state-path must name a file, not a directory: {}",
                         state_path.display()
                     ),
                 ));
@@ -756,20 +724,20 @@ impl LanConfig {
             .as_deref()
             .unwrap_or_default()
             .parse()
-            .map_err(|_| Error::new("config_lan", "lan.pool_start is not a valid IPv4 address"))?;
+            .map_err(|_| Error::new("config_lan", "lan.pool-start is not a valid IPv4 address"))?;
         let pool_end: std::net::Ipv4Addr = self
             .pool_end
             .as_deref()
             .unwrap_or_default()
             .parse()
-            .map_err(|_| Error::new("config_lan", "lan.pool_end is not a valid IPv4 address"))?;
+            .map_err(|_| Error::new("config_lan", "lan.pool-end is not a valid IPv4 address"))?;
         if pool_start > pool_end {
             return Err(Error::new(
                 "config_lan",
-                "lan.pool_start must not be greater than lan.pool_end",
+                "lan.pool-start must not be greater than lan.pool-end",
             ));
         }
-        for (label, value) in [("lan.pool_start", pool_start), ("lan.pool_end", pool_end)] {
+        for (label, value) in [("lan.pool-start", pool_start), ("lan.pool-end", pool_end)] {
             if value < network || value > broadcast {
                 return Err(Error::new(
                     "config_lan",
@@ -800,13 +768,13 @@ impl LanConfig {
         }
         for (label, value, min, max) in [
             (
-                "lan.lease_seconds",
+                "lan.lease-seconds",
                 self.lease_seconds,
                 crate::lan::plan::MIN_LEASE_SECONDS,
                 crate::lan::plan::MAX_LEASE_SECONDS,
             ),
             (
-                "lan.offer_seconds",
+                "lan.offer-seconds",
                 self.offer_seconds,
                 crate::lan::plan::MIN_OFFER_SECONDS,
                 crate::lan::plan::MAX_OFFER_SECONDS,
@@ -827,7 +795,7 @@ impl LanConfig {
         {
             return Err(Error::new(
                 "config_lan",
-                "lan.offer_seconds must be smaller than lan.lease_seconds",
+                "lan.offer-seconds must be smaller than lan.lease-seconds",
             ));
         }
         if self
@@ -836,20 +804,20 @@ impl LanConfig {
         {
             return Err(Error::new(
                 "config_lan",
-                "lan.quarantine_seconds must be between 1 and 86400",
+                "lan.quarantine-seconds must be between 1 and 86400",
             ));
         }
         if let Some(listen) = self.dns_listen {
             if listen.port() == 0 {
                 return Err(Error::new(
                     "config_lan",
-                    "lan.dns_listen port must not be zero",
+                    "lan.dns-listen port must not be zero",
                 ));
             }
             if listen.ip() != std::net::IpAddr::V4(gateway) {
                 return Err(Error::new(
                     "config_lan",
-                    "lan.dns_listen must name the LAN gateway address",
+                    "lan.dns-listen must name the LAN gateway address",
                 ));
             }
         }
@@ -858,13 +826,13 @@ impl LanConfig {
             if upstream.port() == 0 {
                 return Err(Error::new(
                     "config_lan",
-                    "lan.dns_upstreams port must not be zero",
+                    "lan.dns-upstream port must not be zero",
                 ));
             }
             if !seen.insert(*upstream) {
                 return Err(Error::new(
                     "config_lan",
-                    "duplicate address in lan.dns_upstreams",
+                    "duplicate address in lan.dns-upstream",
                 ));
             }
         }
@@ -874,7 +842,7 @@ impl LanConfig {
         {
             return Err(Error::new(
                 "config_lan",
-                "lan.dns_timeout_ms must be between 1 and 60000",
+                "lan.dns-timeout-ms must be between 1 and 60000",
             ));
         }
         self.validate_source_validation()?;
@@ -971,7 +939,7 @@ impl LanConfig {
             }
             if !seen.insert(interface.clone()) {
                 return Err(
-                    Error::new("config_lan", "duplicate interface in lan.wan_interface")
+                    Error::new("config_lan", "duplicate interface in lan.wan-interface")
                         .with_kind("invalid_lan_config"),
                 );
             }

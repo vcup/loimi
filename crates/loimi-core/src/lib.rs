@@ -3,6 +3,7 @@ pub mod dhcp_client;
 pub mod dns;
 pub mod error;
 pub mod ipv6;
+mod kdl_config;
 pub mod lan;
 pub mod network;
 pub mod network_config;

@@ -228,7 +228,6 @@ lease_path = "{tmp}/leases.toml"
 forwarding_state_path = "{tmp}/forwarding.toml"
 dns_listen = "10.14.0.1:5353"
 masquerade = false
-nat_backend = "none"
 ''')
         service = None
         live = False

@@ -366,19 +366,15 @@ pub(super) async fn serve(
 #[derive(Default)]
 struct LocalOnly(std::sync::atomic::AtomicBool);
 use loimi_core::lan::{
-    LanDependencies, LanPlan, LanService, NatAvailability, NatBackend, NatBackendKind, NatStatus,
+    LanDependencies, LanPlan, LanService, NatAvailability, NatController, NatStatus,
 };
 use std::sync::atomic::Ordering;
-impl NatBackend for LocalOnly {
-    fn kind(&self) -> NatBackendKind {
-        NatBackendKind::None
-    }
+impl NatController for LocalOnly {
     fn availability(&self) -> NatAvailability {
         NatAvailability::Available
     }
     fn status(&self) -> NatStatus {
         NatStatus::without_table(
-            self.kind(),
             if self.0.load(Ordering::Relaxed) {
                 "运行中"
             } else {

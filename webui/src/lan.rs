@@ -85,9 +85,6 @@ pub struct DnsCounters {
 
 /// NAT ownership as the gateway reports it: readback, not a claim.
 ///
-/// `backend` identifies this observation. `available_backends` reports compiled
-/// choices (`none`, `ebpf`), independent of host readiness. Both are required.
-///
 /// `forwarding_owner` is a **third** fact beside the sysctl and `owned`, and it is
 /// the one the sysctl cannot answer: `net.ipv4.ip_forward` is one value for the
 /// whole network namespace, so `forwarding == "1"` says nothing about *who* set
@@ -104,8 +101,6 @@ pub struct DnsCounters {
 /// understand.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct NatStatus {
-    pub backend: String,
-    pub available_backends: Vec<String>,
     pub state: String,
     pub forwarding: Option<String>,
     pub reason: String,
@@ -177,8 +172,6 @@ pub struct LanPlanView {
     pub dns_listen: String,
     pub dns_upstreams: Vec<String>,
     pub masquerade: bool,
-    /// Requested backend, separate from the observed backend and compiled list.
-    pub nat_backend: String,
     pub lease_path: String,
     /// Where this network namespace keeps the forwarding ownership record.
     ///
@@ -1516,23 +1509,13 @@ const REASON_NOTES: [(&str, &str); 41] = [
     ("ownct_present", "观测到 ownct 残留，请核对归属与转发状态"),
     ("ownct_missing", "未观测到预期的 ownct 状态"),
     ("ownct_readback", "ownct 回读失败，详见原始原因"),
-    // The default profile (`NoneNatBackend`, `crates/loimi-core/src/lan/backend.rs`)
-    // has no address-rewriting resource, so its whole verdict is one `ip_forward` read plus
-    // this instance's own `apply` claim. Those are *two* inputs and four words, and
-    // each word is a different fact — a single note for all four would have to say
-    // "forwarding is on/off and maybe ours", which is the conflation the words
-    // exist to prevent. `owned` stays `false` in every one of them: `ip_forward` is
-    // machine-global, so observing `1` never proves this process wrote it, and only
-    // `apply` can say "this instance took it". None of the four may be read as
-    // "masquerade is working": this backend rewrites nothing (§5.4).
-    //
     // A forwarding sysctl that cannot be *read* is not one of these four at all —
     // it reports `forwarding_unreadable: …` with `需恢复` and no note here, because
     // the text after the colon is the read error's own kind and message, not a
     // fixed vocabulary this view may paraphrase.
     (
         "nat_forwarding_owned",
-        "转发档（none：只转发、不改写地址）的运行中形状：本实例确实 apply 过，且这次回读 net.ipv4.ip_forward 是 1。owned 仍为 false——ip_forward 是机器全局状态，读到 1 不证明是本进程写的，只有本实例的 apply 声明能说明「我接管了它」。这一支不证明有 masquerade 规则（本档不写任何表），也不证明本片不欠还原：是否还有转发基线待还，由状态词的 reason（nat_residual: forwarding_restore_pending）回答，不由这个 1 回答",
+        "转发档（只转发、不改写地址）的运行中形状：本实例确实 apply 过，且这次回读 net.ipv4.ip_forward 是 1。owned 仍为 false——ip_forward 是机器全局状态，读到 1 不证明是本进程写的，只有本实例的 apply 声明能说明「我接管了它」。这一支不证明有 masquerade 规则（本档不写任何表），也不证明本片不欠还原：是否还有转发基线待还，由状态词的 reason（nat_residual: forwarding_restore_pending）回答，不由这个 1 回答",
     ),
     (
         "nat_forwarding_drift",
@@ -1586,7 +1569,7 @@ const REASON_NOTES: [(&str, &str); 41] = [
     // numbers are handed back when a namespace dies, so an inode-only default put
     // a dead incarnation's record exactly where the live one's default pointed
     // (the measured B8 adoption). These kinds are the record's own vocabulary, and
-    // they are not the table's: a slice can own no address-rewriting resource at all (`none`)
+    // they are not the table's: a slice can own no address-rewriting resource at all (forward-only)
     // and still meet every one of them.
     //
     // `forwarding_foreign` is the collision the record exists to expose, so the
@@ -1898,77 +1881,7 @@ pub fn lease_state_label(state: &str) -> (&'static str, bool) {
 
 /// Which NAT capability the card is looking at.
 ///
-/// Observed backend and the forwarding-only configuration conflict.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NatBackend {
-    NoneForwardOnly,
-    NoneMasqueradeRefused,
-    Ebpf,
-    Foreign,
-}
-
-/// The card's branch decision, from the observation plus the plan's
-/// `masquerade` declaration.
-///
-/// `masquerade` is `Option<bool>` because the plan is a separate read: when it is
-/// absent the card may not claim the `none` backend is refusing anything. The
-/// backend names are the gateway's own wire words, never translated.
-pub fn nat_backend(nat: &NatStatus, masquerade: Option<bool>) -> NatBackend {
-    match nat.backend.as_str() {
-        "none" => match masquerade {
-            Some(true) => NatBackend::NoneMasqueradeRefused,
-            _ => NatBackend::NoneForwardOnly,
-        },
-        "ebpf" => NatBackend::Ebpf,
-        _ => NatBackend::Foreign,
-    }
-}
-
-/// The card's title. It names both capabilities because they are two different
-/// facts: a `none` slice forwards and rewrites nothing, and calling the card
-/// "NAT ownership" alone would read as a missing feature rather than a chosen
-/// profile.
 pub const NAT_CARD_TITLE: &str = "NAT 与转发";
-
-pub const NAT_NONE_FORWARD_ONLY_NOTE: &str =
-    "本档后端是 none：只转发、不改写地址。这是受支持的配置，不是「不支持 NAT」。";
-pub const NAT_NONE_MASQUERADE_NOTE: &str = "none 无法满足地址改写要求（nat_unavailable）。请将 lan.masquerade 设为 false，或选择 lan.nat_backend = ebpf。";
-pub const NAT_EBPF_NOTE: &str = "本档后端是 ebpf：由 ownct 在 tc 上处理地址改写。请结合状态、归属与原始原因判断运行情况，实际改写需流量验证。";
-
-/// A backend word this build does not know is named, and nothing is inferred.
-pub const NAT_FOREIGN_BACKEND_NOTE: &str =
-    "网关报告的 backend 是本视图不认识的词：原样显示，不推断它的能力，也不把未知后端读成任何结论。";
-
-/// The note that explains a backend branch, or `None` for an unknown word (the
-/// view still names the raw value, and the branch carries no gloss).
-pub fn nat_backend_note(backend: NatBackend) -> Option<&'static str> {
-    match backend {
-        NatBackend::NoneForwardOnly => Some(NAT_NONE_FORWARD_ONLY_NOTE),
-        NatBackend::NoneMasqueradeRefused => Some(NAT_NONE_MASQUERADE_NOTE),
-        NatBackend::Ebpf => Some(NAT_EBPF_NOTE),
-        NatBackend::Foreign => None,
-    }
-}
-
-/// The build's compiled backends, comma separated in report order.
-///
-/// An empty list means the gateway reported no choices.
-pub fn available_backends_text(available: &[String]) -> String {
-    if available.is_empty() {
-        return "—（网关未报告可用后端）".to_string();
-    }
-    available.join("，")
-}
-
-/// The plan's configured backend, as one labelled row value.
-///
-/// Configuration does not establish runtime readiness.
-pub fn nat_backend_row(plan: &LanPlanView) -> String {
-    if plan.nat_backend.is_empty() {
-        return "—（未报告）".to_string();
-    }
-    plan.nat_backend.clone()
-}
 
 /// The source-validation policy words this view knows.
 ///
@@ -2205,20 +2118,12 @@ pub fn plan_rows(plan: &LanPlanView) -> Vec<(&'static str, String)> {
         ),
         (
             "masquerade（是否要求地址改写）",
-            // A *declaration*, scoped to the backend in both branches: whether a
-            // rule exists is the backend's readback, and a config projection that
-            // claimed a table from this flag would be reporting an observation it
-            // never made. The `false` branch needs the scope too, or "no rewrite"
-            // would read as a property of this field alone.
             if plan.masquerade {
-                "已声明（要求改写；真正的改写由 nat_backend 决定，本字段本身不建立任何规则）"
-                    .to_string()
+                "已声明（要求改写；实际改写仍需流量验证）".to_string()
             } else {
-                "未声明（不要求改写，因此不建立 masquerade 规则；是否改写同样由 nat_backend 决定，本字段只表达要求）"
-                    .to_string()
+                "未声明（只转发、不改写地址）".to_string()
             },
         ),
-        ("nat_backend（配置的后端）", nat_backend_row(plan)),
         ("lease_path（配置文件所有，只读）", plan.lease_path.clone()),
         // The *namespace's* record, not this slice's: one file describes one
         // `net.ipv4.ip_forward`, and the slice that owns it is named inside it.
@@ -2346,7 +2251,7 @@ mod tests {
             "pool_end": "10.14.0.120", "pool_capacity": 21,
             "lease_seconds": 600, "offer_seconds": 60,
             "dns_listen": "10.14.0.1:53", "dns_upstreams": ["192.0.2.53:53"],
-            "masquerade": true, "nat_backend": "ebpf",
+            "masquerade": true,
             "lease_path": "/var/lib/loimi/leases.toml",
             "forwarding_state_path": "/run/loimi/forwarding-4026531833-14330.toml",
             "source_validation": "rp_filter",
@@ -2354,7 +2259,6 @@ mod tests {
             "wan_interfaces": ["wan0"]
         },
         "nat": {
-            "backend": "ebpf", "available_backends": ["none", "ebpf"],
             "state": "运行中",
             "forwarding": "1", "reason": "ownct_active",
             "owned": true,
@@ -2375,7 +2279,7 @@ mod tests {
     }"#;
 
     /// Forward-only slice in the same build.
-    pub(crate) const NONE_FORWARD_ONLY: &str = r#"{
+    pub(crate) const FORWARD_ONLY: &str = r#"{
         "schema_version": 1,
         "captured_at": "2026-12-10T08:00:00Z",
         "source_revision": "loimi-0.3.0",
@@ -2387,7 +2291,7 @@ mod tests {
             "pool_end": "10.14.0.120", "pool_capacity": 21,
             "lease_seconds": 600, "offer_seconds": 60,
             "dns_listen": "10.14.0.1:53", "dns_upstreams": ["192.0.2.53:53"],
-            "masquerade": false, "nat_backend": "none",
+            "masquerade": false,
             "lease_path": "/var/lib/loimi/leases.toml",
             "forwarding_state_path": "/run/loimi/forwarding-4026531833-14330.toml",
             "source_validation": "rp_filter",
@@ -2395,7 +2299,6 @@ mod tests {
             "wan_interfaces": ["wan0"]
         },
         "nat": {
-            "backend": "none", "available_backends": ["none", "ebpf"],
             "state": "运行中",
             "forwarding": "1", "reason": "nat_forwarding_owned",
             "owned": false,
@@ -2415,24 +2318,19 @@ mod tests {
         "restored": 0
     }"#;
 
-    /// The default build **with `masquerade = true`**: the plan asks for
-    /// rewriting the selected backend cannot do, so the slice is `已停用` and
-    /// `start` is refused before the book opens. Distinct from the profile above
-    /// because only this one is a configuration refusal, and from a broken slice
-    /// because nothing is damaged.
-    pub(crate) const NONE_MASQUERADE_REFUSED: &str = r#"{
+    pub(crate) const UNCONFIGURED_SOURCE_VALIDATION: &str = r#"{
         "schema_version": 1,
         "captured_at": "2026-12-10T08:00:00Z",
         "source_revision": "loimi-0.3.0",
         "state": "已停用",
-        "reason": "nat_unavailable",
+        "reason": "source_validation_unconfigured",
         "plan": {
             "interface": "eth1", "gateway": "10.14.0.1", "prefixlen": 24,
             "lan_cidr": "10.14.0.0/24", "pool_start": "10.14.0.100",
             "pool_end": "10.14.0.120", "pool_capacity": 21,
             "lease_seconds": 600, "offer_seconds": 60,
             "dns_listen": "10.14.0.1:53", "dns_upstreams": ["192.0.2.53:53"],
-            "masquerade": true, "nat_backend": "none",
+            "masquerade": true,
             "lease_path": "/var/lib/loimi/leases.toml",
             "forwarding_state_path": "/run/loimi/forwarding-4026531833-14330.toml",
             "source_validation": "rp_filter",
@@ -2440,10 +2338,9 @@ mod tests {
             "wan_interfaces": ["wan0"]
         },
         "nat": {
-            "backend": "none", "available_backends": ["none", "ebpf"],
             "state": "已停用",
             "forwarding": "0",
-            "reason": "nat_unavailable: backend=\"none\" cannot masquerade; set lan.masquerade = false or install a NAT backend",
+            "reason": "source_validation_unconfigured",
             "owned": false,
             "forwarding_owner": null,
             "source_validation": "rp_filter",
@@ -2480,17 +2377,11 @@ mod tests {
         assert_eq!(plan.pool_capacity, 21);
         assert_eq!(plan.dns_upstreams, vec!["192.0.2.53:53".to_string()]);
         assert!(plan.masquerade);
-        assert_eq!(plan.nat_backend, "ebpf");
         let nat = status
             .nat
             .clone()
             .expect("a configured slice carries NAT evidence");
         assert_eq!(nat.state, "运行中");
-        assert_eq!(nat.backend, "ebpf");
-        assert_eq!(
-            nat.available_backends,
-            vec!["none".to_string(), "ebpf".to_string()]
-        );
         assert_eq!(nat.reason, "ownct_active");
         assert!(nat.owned);
         assert_eq!(nat.forwarding.as_deref(), Some("1"));
@@ -2500,25 +2391,6 @@ mod tests {
         assert_eq!(status.leases.free, 19);
         assert_eq!(status.restored, 1);
         assert_eq!(crate::api::require_schema(&status), Ok(()));
-    }
-
-    #[test]
-    fn the_backend_dimension_is_required_so_a_reader_never_guesses_from_empty_strings() {
-        for missing in [
-            r#""backend": "ebpf", "#,
-            r#", "available_backends": ["none", "ebpf"]"#,
-        ] {
-            let text = RUNNING.replace(missing, "");
-            assert_ne!(text, RUNNING, "the fixture carries {missing}");
-            assert!(
-                serde_json::from_str::<LanStatus>(&text).is_err(),
-                "a status without {missing} must not decode"
-            );
-        }
-        // Same rule for the plan's own backend field.
-        let no_plan_backend = RUNNING.replace(r#""nat_backend": "ebpf","#, "");
-        assert_ne!(no_plan_backend, RUNNING);
-        assert!(serde_json::from_str::<LanStatus>(&no_plan_backend).is_err());
     }
 
     #[test]
@@ -2532,7 +2404,7 @@ mod tests {
             status.nat.expect("a NAT observation").forwarding_owner,
             Some("0123456789abcdef".to_string())
         );
-        let refused = decode(NONE_MASQUERADE_REFUSED);
+        let refused = decode(UNCONFIGURED_SOURCE_VALIDATION);
         assert_eq!(
             refused.nat.expect("a NAT observation").forwarding_owner,
             None
@@ -2654,7 +2526,7 @@ mod tests {
         // `off` is a policy outcome — the shipped default `auto` resolves to it when
         // no ingress is named — and it is not the same fact as a
         // configured-but-unenforced one.
-        let forward_only = decode(NONE_FORWARD_ONLY).nat.expect("a NAT observation");
+        let forward_only = decode(FORWARD_ONLY).nat.expect("a NAT observation");
         assert_eq!(forward_only.source_validation, SOURCE_VALIDATION_OFF);
         assert_eq!(source_validation(&forward_only), SourceValidation::Off);
         assert_ne!(
@@ -2721,7 +2593,7 @@ mod tests {
     fn an_off_policy_is_stated_never_hidden_and_never_read_as_protected() {
         // `off` must not read as "no data": the row exists, the reason is printed,
         // and the note says it is the accepted P0-A gap rather than a missing value.
-        let off = decode(NONE_FORWARD_ONLY).nat.expect("a NAT observation");
+        let off = decode(FORWARD_ONLY).nat.expect("a NAT observation");
         let note = source_validation_note(SourceValidation::Off).expect("a note");
         assert!(note.contains("P0-A"), "{note}");
         assert!(note.contains("不是「没有数据」"), "{note}");
@@ -2737,7 +2609,7 @@ mod tests {
         assert!(source_validation_interfaces_text(&off).contains("尚未"));
         // And a configured policy with no usable interface is the *named gap*, not
         // an empty list to skip: `apply` refuses it.
-        let refused = decode(NONE_MASQUERADE_REFUSED)
+        let refused = decode(UNCONFIGURED_SOURCE_VALIDATION)
             .nat
             .expect("a NAT observation");
         assert_eq!(
@@ -2820,89 +2692,14 @@ mod tests {
     }
 
     #[test]
-    fn the_default_profile_forwards_without_rewriting_and_is_not_read_as_no_nat() {
-        // The default build's supported profile: `none` + `masquerade = false`.
-        let status = decode(NONE_FORWARD_ONLY);
+    fn forwarding_without_rewriting() {
+        // Forwarding only: `masquerade = false`.
+        let status = decode(FORWARD_ONLY);
         let plan = status.plan.clone().expect("a plan");
         let nat = status.nat.clone().expect("a NAT observation");
-        assert_eq!(nat.backend, "none");
-        assert_eq!(nat.available_backends, ["none", "ebpf"]);
         // The state word is still the gateway's own, read verbatim.
         assert_eq!(lan_word(&nat.state), ("运行中", false));
-        assert_eq!(
-            nat_backend(&nat, Some(plan.masquerade)),
-            NatBackend::NoneForwardOnly
-        );
-        // The note says what the empty words mean, and it says the supported
-        // profile out loud instead of implying a capability gap.
-        let note = nat_backend_note(NatBackend::NoneForwardOnly).expect("a note");
-        assert!(note.contains("只转发"), "{note}");
-        assert!(note.contains("不是「不支持 NAT」"), "{note}");
-        // An absent plan may not turn a forward-only slice into a refusal.
-        assert_eq!(nat_backend(&nat, None), NatBackend::NoneForwardOnly);
-    }
-
-    #[test]
-    fn a_default_build_asked_to_masquerade_is_a_named_refusal_not_a_broken_slice() {
-        // `masquerade = true` on `none`: the selected backend cannot rewrite, so the
-        // gateway refuses `start` before opening the book and the state stays
-        // 已停用. That is a configuration verdict, and the branch must say so.
-        let status = decode(NONE_MASQUERADE_REFUSED);
-        let plan = status.plan.clone().expect("a plan");
-        let nat = status.nat.clone().expect("a NAT observation");
-        assert_eq!(nat.backend, "none");
-        assert!(plan.masquerade);
-        assert_eq!(nat.state, LAN_STOPPED);
-        assert!(nat.reason.starts_with("nat_unavailable"));
-        assert_eq!(
-            nat_backend(&nat, Some(plan.masquerade)),
-            NatBackend::NoneMasqueradeRefused
-        );
-        let note = nat_backend_note(NatBackend::NoneMasqueradeRefused).expect("a note");
-        assert!(note.contains("nat_unavailable"), "{note}");
-        assert!(note.contains("lan.masquerade"), "{note}");
-        // The two `none` branches are different facts, so they may not share copy.
-        assert_ne!(
-            NAT_NONE_FORWARD_ONLY_NOTE, NAT_NONE_MASQUERADE_NOTE,
-            "a forward-only profile is not a refused masquerade request"
-        );
-    }
-
-    #[test]
-    fn a_backend_word_this_build_does_not_know_earns_no_invented_capability() {
-        let mut nat = decode(RUNNING).nat.expect("a NAT observation");
-        nat.backend = "future".into();
-        assert_eq!(nat_backend(&nat, Some(true)), NatBackend::Foreign);
-        assert_eq!(nat_backend_note(NatBackend::Foreign), None);
-        // The raw word is still shown, so the operator can search for it.
-        assert_eq!(nat.backend, "future");
-        assert!(NAT_FOREIGN_BACKEND_NOTE.contains("不推断"));
-        // `ebpf` and `none` are the only words this view branches on.
-        nat.backend = "ebpf".into();
-        assert_eq!(nat_backend(&nat, Some(true)), NatBackend::Ebpf);
-    }
-
-    #[test]
-    fn the_build_available_backends_and_the_configured_backend_stay_two_facts() {
-        let status = decode(RUNNING);
-        let nat = status.nat.clone().expect("a NAT observation");
-        assert_eq!(
-            available_backends_text(&nat.available_backends),
-            "none，ebpf"
-        );
-        let forward_only = decode(NONE_FORWARD_ONLY).nat.expect("a NAT observation");
-        assert_eq!(
-            available_backends_text(&forward_only.available_backends),
-            "none，ebpf"
-        );
-        // An empty list is unknown, never an empty set rendered as falsy.
-        assert!(available_backends_text(&[]).contains("未报告"));
-        // The configured value is the plan's, and an absent one is named.
-        let plan = status.plan.expect("a plan");
-        assert_eq!(nat_backend_row(&plan), "ebpf");
-        let mut bare = plan;
-        bare.nat_backend = String::new();
-        assert!(nat_backend_row(&bare).contains("未报告"));
+        assert!(!plan.masquerade && !nat.owned);
     }
 
     #[test]
@@ -2954,7 +2751,7 @@ mod tests {
                         "pool_end":"10.14.0.120","pool_capacity":21,
                         "lease_seconds":600,"offer_seconds":60,
                         "dns_listen":"10.14.0.1:53","dns_upstreams":["192.0.2.53:53"],
-                        "masquerade":true,"nat_backend":"ebpf",
+                        "masquerade":true,
                         "lease_path":"/var/lib/loimi/leases.toml",
                         "forwarding_state_path":"/run/loimi/forwarding-4026531833-14330.toml",
                         "source_validation":"rp_filter",
@@ -3460,7 +3257,7 @@ mod tests {
             "the owned word is the running shape; it may not also claim recovery: {owned}"
         );
         // The one of the four that carries the *running* word must not let the
-        // switch be read as rewriting: the default backend owns no table at all.
+        // switch be read as rewriting: the forwarding switch does not imply NAT ownership.
         // The three non-running notes need no such clause — `已停用`/`需恢复`
         // already claim nothing about masquerade.
         assert!(
@@ -3550,9 +3347,7 @@ mod tests {
     fn the_plan_projection_names_configuration_not_observations() {
         let plan = decode(RUNNING).plan.expect("a plan");
         let rows = plan_rows(&plan);
-        // 13 pre-existing rows, plus the backend dimension, plus the namespace's
-        // forwarding record, plus the source-validation policy.
-        assert_eq!(rows.len(), 16);
+        assert_eq!(rows.len(), 15);
         let find = |label: &str| {
             rows.iter()
                 .find(|(name, _)| *name == label)
@@ -3565,17 +3360,13 @@ mod tests {
         assert_eq!(find("pool_capacity（地址数）"), "21");
         assert_eq!(find("dns_upstreams（仅 LAN 客户端）"), "192.0.2.53:53");
         assert!(find("masquerade（是否要求地址改写）").contains("已声明"));
-        // `masquerade` is a *declaration*: the rewriting itself is the backend's.
-        // The label and the value both say so, because "已声明" alone read as "the
-        // table exists" and that is the one claim a config projection cannot make.
         let masquerade_label = rows
             .iter()
             .find(|(label, _)| label.contains("masquerade"))
             .map(|(label, _)| *label)
             .expect("the masquerade row");
         assert_eq!(masquerade_label, "masquerade（是否要求地址改写）");
-        assert!(find(masquerade_label).contains("由 nat_backend 决定"));
-        assert_eq!(find("nat_backend（配置的后端）"), "ebpf");
+        assert!(find(masquerade_label).contains("流量验证"));
         assert!(find("lease_path（配置文件所有，只读）").contains("leases.toml"));
         // The forwarding record is the *namespace's*, and its row says so: one
         // `ip_forward` per namespace means one record, not one per lease file.
@@ -3600,18 +3391,7 @@ mod tests {
         assert!(
             plain_rows
                 .iter()
-                .any(|(label, value)| label.contains("masquerade") && value.contains("不建立"))
-        );
-        // The default profile's backend is its own row, and the default build's
-        // refusals stay visible there rather than in the masquerade row.
-        let mut none = plan;
-        none.nat_backend = "none".to_string();
-        none.masquerade = false;
-        let none_rows = plan_rows(&none);
-        assert!(
-            none_rows
-                .iter()
-                .any(|(label, value)| *label == "nat_backend（配置的后端）" && value == "none")
+                .any(|(label, value)| label.contains("masquerade") && value.contains("只转发"))
         );
     }
 

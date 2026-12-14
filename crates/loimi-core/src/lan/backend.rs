@@ -1,4 +1,4 @@
-//! WAN gateways use ownct on tc hooks. Forwarding-only plans use `none`.
+//! WAN gateways use ownct when masquerading is enabled.
 //!
 //! # What a backend may not do
 //!
@@ -27,56 +27,6 @@ use serde::Serialize;
 use std::sync::Arc;
 mod ebpf;
 
-/// Which datapath rewrites addresses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NatBackendKind {
-    /// Forwarding without address rewriting.
-    None,
-    Ebpf,
-}
-
-impl NatBackendKind {
-    /// The stable wire name: what `[lan].nat_backend` accepts and what the API
-    /// reports.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Ebpf => "ebpf",
-        }
-    }
-
-    /// Parses a configured backend name.
-    ///
-    pub fn parse(value: &str) -> Result<Self, Error> {
-        match value {
-            "none" => Ok(Self::None),
-            "ebpf" => Ok(Self::Ebpf),
-            other => Err(Error::new(
-                "config_lan",
-                format!("lan.nat_backend {other:?} is unsupported; expected \"ebpf\" or \"none\""),
-            )
-            .with_kind("invalid_lan_config")),
-        }
-    }
-}
-
-/// Every backend compiled into this binary, in report order.
-///
-/// `available_backends` on the wire is this list: a fact about the build, not a
-/// guess about the host. It always contains [`NatBackendKind::None`].
-pub fn compiled_backends() -> Vec<NatBackendKind> {
-    vec![NatBackendKind::None, NatBackendKind::Ebpf]
-}
-
-/// The report-order wire names of [`compiled_backends`].
-pub fn compiled_backend_names() -> Vec<&'static str> {
-    compiled_backends()
-        .into_iter()
-        .map(NatBackendKind::as_str)
-        .collect()
-}
-
 /// Whether a backend can act on this host and this plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NatAvailability {
@@ -103,10 +53,6 @@ impl NatAvailability {
 /// Operator-visible NAT state, using the closed L1 vocabulary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NatStatus {
-    /// The backend that produced this observation ([`NatBackendKind::as_str`]).
-    pub backend: &'static str,
-    /// Every backend this binary contains, in report order.
-    pub available_backends: Vec<&'static str>,
     /// `运行中`, `已停用` or `需恢复`.
     pub state: &'static str,
     pub reason: String,
@@ -141,15 +87,12 @@ pub struct NatStatus {
 
 impl NatStatus {
     pub fn without_table(
-        backend: NatBackendKind,
         state: &'static str,
         reason: String,
         owned: bool,
         forwarding: Option<String>,
     ) -> Self {
         Self {
-            backend: backend.as_str(),
-            available_backends: compiled_backend_names(),
             state,
             reason,
             owned,
@@ -165,14 +108,10 @@ impl NatStatus {
 
 /// The only interface the LAN lifecycle has for address rewriting.
 ///
-/// Implementations are shared behind `Arc<dyn NatBackend>`, so every method takes
+/// Implementations are shared behind `Arc<dyn NatController>`, so every method takes
 /// `&self`: a backend owns its synchronization, and the lifecycle never holds a
 /// `&mut` across a seam call.
-pub trait NatBackend: Send + Sync {
-    /// Which backend this is. Never derived from configuration: the value is a
-    /// property of the implementation.
-    fn kind(&self) -> NatBackendKind;
-
+pub trait NatController: Send + Sync {
     /// Zero-side-effect probe of whether this backend can act here and now.
     ///
     /// `start` consults it once and refuses with [`NAT_UNAVAILABLE`] rather than
@@ -219,7 +158,7 @@ pub trait NatBackend: Send + Sync {
     /// True when this namespace's reverse-path (`rp_filter`) record still owes a
     /// restore.
     ///
-    /// A **separate** question from [`NatBackend::forwarding_restore_pending`],
+    /// A **separate** question from [`NatController::forwarding_restore_pending`],
     /// not a second spelling of it: the two halves can be owed apart (a gateway
     /// that put `ip_forward` back but died before restoring `rp_filter`, or the
     /// other way round), and reporting one as the other names the wrong sysctl to
@@ -232,21 +171,19 @@ pub trait NatBackend: Send + Sync {
 /// The name of the refusal a capability gap produces.
 pub const NAT_UNAVAILABLE: &str = "nat_unavailable";
 
-/// The backend a plan asks for, or a named refusal.
-pub fn backend_for(plan: &LanPlan) -> Result<Arc<dyn NatBackend>, Error> {
-    match plan.nat_backend() {
-        NatBackendKind::Ebpf => Ok(Arc::new(ebpf::Backend::new(plan)?)),
-        NatBackendKind::None => Ok(Arc::new(NoneNatBackend::new(plan))),
+pub fn nat_controller(plan: &LanPlan) -> Result<Arc<dyn NatController>, Error> {
+    if plan.masquerade() {
+        Ok(Arc::new(ebpf::Backend::new(plan)?))
+    } else {
+        Ok(Arc::new(Forwarding::new(plan)))
     }
 }
 
-/// The default backend: forwards, rewrites nothing.
-///
-/// It is a real backend, not a stub. A gateway with `masquerade = false` is a
+/// Forwarding without address translation is a
 /// supported configuration — an upstream router does the NAT, or the LAN is
 /// routed — and it must still own `ip_forward` and its durable baseline, or a
 /// stopped gateway would silently keep forwarding.
-pub struct NoneNatBackend {
+pub struct Forwarding {
     plan: LanPlan,
     forwarding: ForwardingOwnership,
     /// This namespace's reverse-path (§ `rp_filter`) ownership for this slice.
@@ -266,7 +203,7 @@ pub struct NoneNatBackend {
     applied: std::sync::atomic::AtomicBool,
 }
 
-impl NoneNatBackend {
+impl Forwarding {
     /// Production wiring for `plan`.
     pub fn new(plan: &LanPlan) -> Self {
         Self {
@@ -368,17 +305,10 @@ impl NoneNatBackend {
         }
     }
 
-    /// The refusal a masquerade plan meets here: named, and with the two ways
-    /// out spelled out. `已停用` is the state word because a missing capability is
-    /// not a damaged slice (design §8.1, `nat_unavailable`).
     fn masquerade_refusal(&self) -> Error {
         Error::new(
             "lan_start",
-            format!(
-                "lan.masquerade = true needs a NAT backend, but the configured backend is {:?}: set \
-                 lan.masquerade = false to forward without NAT, or set lan.nat_backend = \"ebpf\"",
-                self.plan.nat_backend().as_str()
-            ),
+            "forwarding alone cannot masquerade: configure a WAN for ownct or set lan.masquerade = false",
         )
         .with_kind(NAT_UNAVAILABLE)
     }
@@ -393,11 +323,7 @@ impl NoneNatBackend {
     }
 }
 
-impl NatBackend for NoneNatBackend {
-    fn kind(&self) -> NatBackendKind {
-        NatBackendKind::None
-    }
-
+impl NatController for Forwarding {
     /// The reverse-path capability refusals, read-only.
     ///
     /// `masquerade = true` is already `Unavailable` through `availability`, which
@@ -418,7 +344,7 @@ impl NatBackend for NoneNatBackend {
     fn availability(&self) -> NatAvailability {
         if self.plan.masquerade() {
             NatAvailability::Unavailable {
-                why: "nat_masquerade_requires_a_compiled_backend",
+                why: "forwarding_only_cannot_masquerade",
             }
         } else {
             NatAvailability::Available
@@ -433,7 +359,6 @@ impl NatBackend for NoneNatBackend {
             // second start on top of it.
             Err(error) => {
                 return self.with_source_observation(NatStatus::without_table(
-                    NatBackendKind::None,
                     "需恢复",
                     format!(
                         "forwarding_unreadable: {}: {}",
@@ -448,12 +373,8 @@ impl NatBackend for NoneNatBackend {
         if self.plan.masquerade() {
             // Named, and `已停用`: a capability gap is not a damaged slice.
             return self.with_source_observation(NatStatus::without_table(
-                NatBackendKind::None,
                 "已停用",
-                format!(
-                    "{NAT_UNAVAILABLE}: backend=\"none\" cannot masquerade; set lan.masquerade = \
-                     false or install a NAT backend"
-                ),
+                format!("{NAT_UNAVAILABLE}: {}", self.masquerade_refusal().message()),
                 false,
                 forwarding,
             ));
@@ -558,7 +479,7 @@ impl NatBackend for NoneNatBackend {
         };
         self.with_source_observation(NatStatus {
             forwarding_owner,
-            ..NatStatus::without_table(NatBackendKind::None, state, reason, false, forwarding)
+            ..NatStatus::without_table(state, reason, false, forwarding)
         })
     }
 

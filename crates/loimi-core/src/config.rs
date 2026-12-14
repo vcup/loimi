@@ -92,12 +92,9 @@ pub struct LanConfig {
     pub dns_upstreams: Vec<SocketAddr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns_timeout_ms: Option<u64>,
-    /// Defaults to true with WAN and automatic backend selection.
+    /// Defaults to true when a WAN is configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub masquerade: Option<bool>,
-    /// `ebpf` requires explicit masquerading when selected manually. `none` only forwards.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nat_backend: Option<String>,
     /// Source-address validation for **forwarded** traffic: `"rp_filter"` (strict
     /// reverse-path filtering on the ingress named by `wan_interface`) or `"off"`.
     ///
@@ -278,6 +275,9 @@ pub(crate) fn validate_resolvers(addresses: &[SocketAddr]) -> Result<(), Error> 
 impl Config {
     pub fn parse(text: &str) -> Result<Self, Error> {
         let config: Self = toml::from_str(text).map_err(|error| {
+            if error.message().starts_with("unknown field `nat_backend`") {
+                return Error::new("config_lan", "remove lan.nat_backend and set lan.masquerade = false for forwarding only or true for ownct NAT").with_kind("invalid_lan_config");
+            }
             // TOML diagnostics can quote arbitrary input, including management tokens.
             let location = error.span().and_then(|span| text.get(..span.start));
             let message = match location {
@@ -596,12 +596,6 @@ impl LanConfig {
                     "lan.masquerade is set while lan.enabled = false",
                 ));
             }
-            if self.nat_backend.is_some() {
-                return Err(Error::new(
-                    "config_lan",
-                    "lan.nat_backend is set while lan.enabled = false",
-                ));
-            }
             if self.source_validation.is_some() {
                 return Err(Error::new(
                     "config_lan",
@@ -861,7 +855,6 @@ impl LanConfig {
                 "lan.dns_timeout_ms must be between 1 and 60000",
             ));
         }
-        self.validate_nat_backend()?;
         self.validate_source_validation()?;
         Ok(())
     }
@@ -962,37 +955,5 @@ impl LanConfig {
             }
         }
         Ok(())
-    }
-
-    /// Validates `[lan].nat_backend`.
-    fn validate_nat_backend(&self) -> Result<(), Error> {
-        let Some(configured) = self.nat_backend.as_deref() else {
-            return Ok(());
-        };
-        let kind = crate::lan::backend::NatBackendKind::parse(configured)?;
-        if matches!(kind, crate::lan::backend::NatBackendKind::None) {
-            return Ok(());
-        }
-        match self.masquerade {
-            Some(true) => Ok(()),
-            Some(false) => Err(Error::new(
-                "config_lan",
-                format!(
-                    "lan.nat_backend = {configured:?} is set while lan.masquerade = false: a NAT \
-                     backend that is not allowed to rewrite addresses must not be configured"
-                ),
-            )
-            .with_kind("invalid_lan_config")),
-            None => Err(Error::new(
-                "config_lan",
-                format!(
-                    "lan.nat_backend = {configured:?} requires an explicit lan.masquerade = true: \
-                     masquerade defaults to false (forward without rewriting), and a rewriting \
-                     backend that is not asked to rewrite is a contradiction rather than a \
-                     configuration"
-                ),
-            )
-            .with_kind("invalid_lan_config")),
-        }
     }
 }

@@ -64,7 +64,7 @@ fn lease_targets<'a>(
 }
 
 pub(crate) fn validate(config: &Config) -> Result<(), Error> {
-    if config.lan.masquerade == Some(false) || config.lan.nat_backend.as_deref() == Some("none") {
+    if config.lan.masquerade == Some(false) {
         return Err(Error::new(
             "config_wan",
             "weighted uplinks require eBPF NAT",
@@ -995,7 +995,6 @@ wan={interface="wan1",address="198.51.100.2/24",gateway="198.51.100.1"}
             );
             assert_eq!(Config::parse(&text).is_ok(), valid, "{servers}");
         }
-        let mut config = Config::parse(CONFIG).unwrap();
         for (target, valid) in [
             ("198.51.100.1", true),
             ("192.0.2.1", false),
@@ -1009,9 +1008,6 @@ wan={interface="wan1",address="198.51.100.2/24",gateway="198.51.100.1"}
             );
             assert_eq!(Config::parse(&text).is_ok(), valid, "{target}");
         }
-        config.lan.masquerade = Some(true);
-        config.lan.nat_backend = Some("none".into());
-        assert!(validate(&config).is_err());
         for (from, to) in [
             ("weight=256", ""),
             ("weight=256", "weight=257"),

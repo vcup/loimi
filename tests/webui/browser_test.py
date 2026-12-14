@@ -153,8 +153,6 @@ LAN_CAPTURED = "2026-12-10T08:00:00Z"
 LAN_REVISION = "loimi-0.3.0"
 
 
-# The two profiles this build can serve, as `available_backends` reports them.
-AVAILABLE_BACKENDS = ["none", "ebpf"]
 
 
 # The namespace incarnation's forwarding record: one file per namespace
@@ -208,14 +206,11 @@ FORWARDING_STATE_NO_NAMESPACE = "forwarding_state_no_namespace"
 SOURCE_VALIDATION_STATE_NO_NAMESPACE = "source_validation_state_no_namespace"
 
 
-def lan_plan(masquerade=True, nat_backend="ebpf",
+def lan_plan(masquerade=True,
              source_validation=SOURCE_VALIDATION_RP_FILTER, wan_interfaces=None,
              source_validation_resolved=None):
     """The plan projection: configuration facts, never observations.
 
-    `nat_backend` is what `[lan].nat_backend` asks for and `masquerade` is the
-    request for address rewriting; neither says whether this binary contains the
-    backend (that is `available_backends` on the NAT observation). The
     `forwarding_state_path` is configuration too: naming it claims nothing about
     whether the record exists, is readable, or belongs to this slice. Both
     source-validation keys are configuration as well: the policy word is the
@@ -238,7 +233,7 @@ def lan_plan(masquerade=True, nat_backend="ebpf",
             "pool_end": "10.14.0.120", "pool_capacity": 21,
             "lease_seconds": 600, "offer_seconds": 60,
             "dns_listen": "10.14.0.1:53", "dns_upstreams": ["192.0.2.53:53"],
-            "masquerade": masquerade, "nat_backend": nat_backend,
+            "masquerade": masquerade,
             "lease_path": "/var/lib/loimi/leases.toml",
             "forwarding_state_path": FORWARDING_STATE_PATH,
             "source_validation": source_validation,
@@ -248,18 +243,16 @@ def lan_plan(masquerade=True, nat_backend="ebpf",
 
 def lan_status(state="运行中", reason="lan_running", nat_state="运行中",
                nat_owned=True, plan=True, free=19, bound=2, restored=1,
-               quarantined=2, silent=3, nat_backend="ebpf",
-               available_backends=None, masquerade=True, nat_reason=None,
+               quarantined=2, silent=3,
+               masquerade=True, nat_reason=None,
                forwarding="1", forwarding_owner="auto",
                source_validation=SOURCE_VALIDATION_RP_FILTER, source_validation_strict=True,
                source_validation_interfaces=None, source_validation_reason="auto",
                source_validation_resolved=None, wan_interfaces=None):
     """`GET /api/v1/lan/status` as `lan_api::LanSurface` projects it.
     """
-    if available_backends is None:
-        available_backends = AVAILABLE_BACKENDS
     if nat_reason is None:
-        nat_reason = "ownct_active: nat_forwarding_owned" if nat_backend == "ebpf" else "nat_forwarding_owned"
+        nat_reason = "ownct_active: nat_forwarding_owned" if masquerade else "nat_forwarding_owned"
     # `forwarding_owner` is the record's owner, not this instance's claim, so it is
     # its own parameter: a page that printed `owned` here, or that rendered `null`
     # as an empty cell, must fail the owner checks. The default follows the reason,
@@ -305,12 +298,11 @@ def lan_status(state="运行中", reason="lan_running", nat_state="运行中",
     return {
         "schema_version": 1, "captured_at": LAN_CAPTURED, "source_revision": LAN_REVISION,
         "state": state, "reason": reason,
-        "plan": lan_plan(masquerade=masquerade, nat_backend=nat_backend,
+        "plan": lan_plan(masquerade=masquerade,
                          source_validation=source_validation,
                          source_validation_resolved=source_validation_resolved,
                          wan_interfaces=wan_interfaces) if plan else None,
         "nat": None if not plan else {
-            "backend": nat_backend, "available_backends": list(available_backends),
             "state": nat_state,
             "forwarding": forwarding, "reason": nat_reason,
             "owned": nat_owned,
@@ -335,12 +327,12 @@ def lan_status(state="运行中", reason="lan_running", nat_state="运行中",
     }
 
 
-def lan_config(enabled=True, plan=True, masquerade=True, nat_backend="ebpf",
+def lan_config(enabled=True, plan=True, masquerade=True,
                source_validation=SOURCE_VALIDATION_RP_FILTER, wan_interfaces=None,
                source_validation_resolved=None):
     return {"schema_version": 1, "captured_at": LAN_CAPTURED, "source_revision": LAN_REVISION,
             "enabled": enabled, "state": "configured" if enabled else "disabled",
-            "plan": lan_plan(masquerade=masquerade, nat_backend=nat_backend,
+            "plan": lan_plan(masquerade=masquerade,
                              source_validation=source_validation,
                              source_validation_resolved=source_validation_resolved,
                              wan_interfaces=wan_interfaces) if plan else None}
@@ -680,8 +672,6 @@ class Api:
     lan_enabled = True
     lan_nat_state = "运行中"
     lan_nat_owned = True
-    lan_nat_backend = "ebpf"
-    lan_available_backends = list(AVAILABLE_BACKENDS)
     lan_masquerade = True
     lan_nat_reason = "ownct_active: nat_forwarding_owned"
     lan_forwarding = "1"
@@ -740,8 +730,6 @@ class Api:
         cls.lan_enabled = True
         cls.lan_nat_state = "运行中"
         cls.lan_nat_owned = True
-        cls.lan_nat_backend = "ebpf"
-        cls.lan_available_backends = list(AVAILABLE_BACKENDS)
         cls.lan_masquerade = True
         cls.lan_nat_reason = "ownct_active: nat_forwarding_owned"
         cls.lan_forwarding = "1"
@@ -768,12 +756,9 @@ class Api:
 
 
     @classmethod
-    def use_backend_profile(cls, backend: str, masquerade: bool | None = None):
-        """Select a plan without changing compiled capabilities."""
-        cls.lan_nat_backend = backend
-        cls.lan_available_backends = list(AVAILABLE_BACKENDS)
-        if backend == "none":
-            cls.lan_masquerade = False if masquerade is None else masquerade
+    def set_masquerade(cls, enabled: bool):
+        cls.lan_masquerade = enabled
+        if not enabled:
             cls.lan_nat_reason = "nat_forwarding_owned"
             cls.lan_forwarding = "1"
             # The forwarding profile keeps the record too: `ip_forward` is a
@@ -794,7 +779,6 @@ class Api:
             cls.lan_wan_interfaces = []
             cls.lan_nat_owned = False
         else:
-            cls.lan_masquerade = True if masquerade is None else masquerade
             cls.lan_nat_reason = "ownct_active: nat_forwarding_owned"
             cls.lan_forwarding = "1"
             cls.lan_forwarding_owner = FORWARDING_OWNER
@@ -871,10 +855,6 @@ class Handler(BaseHTTPRequestHandler):
                                            restored=Api.lan_restored,
                                            quarantined=Api.lan_quarantined,
                                            silent=Api.lan_silent,
-                                           nat_backend=override.get("nat_backend",
-                                                                    Api.lan_nat_backend),
-                                           available_backends=override.get(
-                                               "available_backends", Api.lan_available_backends),
                                            masquerade=override.get("masquerade", Api.lan_masquerade),
                                            nat_reason=override.get("nat_reason",
                                                                    Api.lan_nat_reason),
@@ -906,7 +886,6 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 value = lan_config(Api.lan_enabled, plan=Api.lan_enabled,
                                    masquerade=Api.lan_masquerade,
-                                   nat_backend=Api.lan_nat_backend,
                                    source_validation=Api.lan_source_validation,
                                    source_validation_resolved=Api.lan_source_validation_resolved,
                                    wan_interfaces=Api.lan_wan_interfaces)
@@ -1050,8 +1029,6 @@ class Handler(BaseHTTPRequestHandler):
                                        nat_owned=Api.lan_nat_owned,
                                        plan=Api.lan_enabled, free=19, bound=2,
                                        restored=Api.lan_restored,
-                                       nat_backend=Api.lan_nat_backend,
-                                       available_backends=Api.lan_available_backends,
                                        masquerade=Api.lan_masquerade,
                                        nat_reason=Api.lan_nat_reason,
                                        forwarding=Api.lan_forwarding,
@@ -1251,12 +1228,6 @@ def main():
             "const node = document.getElementById('lan-nat-state');"
             "return node ? node.getAttribute('data-state') : null;")
 
-    def lan_nat_backend():
-        """The backend word the NAT card is branching on, read from the DOM."""
-        return driver.execute_script(
-            "const node = document.getElementById('lan-nat-backend');"
-            "return node ? node.textContent.trim() : null;")
-
     def lan_forwarding_owner():
         """The forwarding record's owner, read from the NAT card itself.
 
@@ -1294,12 +1265,6 @@ def main():
         """The verdict word the card shows, and whether it says protected."""
         return driver.execute_script(
             "const node = document.getElementById('lan-nat-source-label');"
-            "return node ? node.textContent.trim() : null;")
-
-    def lan_nat_available_backends():
-        """The build's compiled backend list, as the card renders it."""
-        return driver.execute_script(
-            "const node = document.getElementById('lan-nat-available-backends');"
             "return node ? node.textContent.trim() : null;")
 
     def lan_state_attr(name):
@@ -2358,12 +2323,6 @@ def main():
               and "ownct_active" in driver.page_source)
         check("the NAT card is titled for forwarding as well as rewriting",
               driver.find_element(By.ID, "lan-nat-title").text.strip() == "NAT 与转发")
-        check("the NAT card names the backend that produced this observation",
-              lan_nat_backend() == "ebpf")
-        check("the NAT card names every backend this build contains",
-              lan_nat_available_backends() == "none，ebpf")
-        check("the eBPF card explains ownct on tc",
-              "ownct 在 tc" in driver.find_element(By.ID, "lan-nat-backend-note").text)
         # ---- the forwarding record: the third fact beside the sysctl and `owned` ----
         # `net.ipv4.ip_forward` is one value for the whole namespace, so a `1`
         # cannot say whose it is. The record does, and the card shows its owner —
@@ -2433,13 +2392,7 @@ def main():
               and "ingress：wan0" in (lan_row("source_validation（配置的源地址校验策略）") or ""))
         check("the plan row does not claim a source-validation gap it does not have",
               "具名缺口" not in (lan_row("source_validation（配置的源地址校验策略）") or ""))
-        # The plan carries the *configured* backend, which is a different fact
-        # from the build's `available_backends`: a plan may name a backend this
-        # binary lacks, and that is a build decision (`nat_backend_not_compiled`).
-        check("the plan projection names the configured backend as configuration",
-              lan_row("nat_backend（配置的后端）") == "ebpf")
-        check("the masquerade row states that the rewriting is the backend's decision",
-              "由 nat_backend 决定" in lan_row("masquerade（是否要求地址改写）"))
+        check("the plan requests rewriting", "流量验证" in lan_row("masquerade（是否要求地址改写）"))
         check("DHCP counters keep every wire name, including zeros",
               all(lan_counter_row(name) is not None
                   for name in ("discover", "request", "decline", "release", "offers",
@@ -2518,27 +2471,22 @@ def main():
         shot("lan-running.png")
 
         # Forwarding without rewriting is a supported configuration.
-        Api.use_backend_profile("none")
+        Api.set_masquerade(False)
         Api.lan_state, Api.lan_reason = "运行中", "lan_running"
         Api.lan_nat_state = "运行中"
         driver.get(base + "/lan")
         wait.until(EC.presence_of_element_located((By.ID, "lan-lifecycle-title")))
-        check("the forwarding plan still advertises both compiled backends",
-              lan_nat_backend() == "none" and lan_nat_available_backends() == "none，ebpf")
-        check("a none slice explains forwarding without rewriting",
-              "转发" in driver.find_element(By.ID, "lan-nat-backend-note").text
-              and "改写" in driver.find_element(By.ID, "lan-nat-backend-note").text)
-        check("a none slice still shows the forwarding switch it does own",
+        check("a forward-only slice still shows the forwarding switch it does own",
               lan_row("net.ipv4.ip_forward") == "1"
               and lan_row("owned（本网关持有）") == "false")
         # The record belongs to the *forwarding* half, not the rewriting half, so a
-        # `none` slice has an owner even though `owned` is false. A card that
+        # forward-only slice has an owner even though `owned` is false. A card that
         # printed the record only on the ebpf branch would hide the owner on
         # the profile where ownership is the only question left.
-        check("a none slice still shows the record's owner beside owned=false",
+        check("a forward-only slice still shows the record's owner beside owned=false",
               lan_forwarding_owner() == FORWARDING_OWNER
               and lan_row("owned（本网关持有）") == "false")
-        check("the none profile's plan names the namespace record too",
+        check("the forward-only profile's plan names the namespace record too",
               lan_row("forwarding_state_path（命名空间转发记录，配置文件所有）")
               == FORWARDING_STATE_PATH)
         # The shipped default is `auto`, which resolves to `off` on a profile that
@@ -2565,7 +2513,7 @@ def main():
         check("an off outcome states it made no interface strict",
               "尚未" in (lan_source("interfaces") or "")
               and lan_source("interfaces") != Api.lan_forwarding_owner)
-        check("the none profile's plan row shows auto and its resolution, not a gap",
+        check("the forward-only profile's plan row shows auto and its resolution, not a gap",
               (lan_row("source_validation（配置的源地址校验策略）") or "").startswith("auto")
               and "解析为 off" in
               (lan_row("source_validation（配置的源地址校验策略）") or "")
@@ -2595,12 +2543,10 @@ def main():
         Api.lan_source_validation_resolved = SOURCE_VALIDATION_RP_FILTER
         Api.lan_source_validation_reason = "auto"
         Api.lan_source_validation_strict = True
-        check("the none profile's plan row names the configured backend, not a table",
-              lan_row("nat_backend（配置的后端）") == "none"
-              and "由 nat_backend 决定" in lan_row("masquerade（是否要求地址改写）"))
-        check("the none profile keeps the card's title about both capabilities",
+        check("the plan requests forwarding only", "只转发" in lan_row("masquerade（是否要求地址改写）"))
+        check("the forward-only profile keeps the card's title about both capabilities",
               driver.find_element(By.ID, "lan-nat-title").text.strip() == "NAT 与转发")
-        check_accessible_names("LAN view (none profile)")
+        check_accessible_names("LAN view (forward-only profile)")
         # The card under test is the NAT card, so the shot scrolls it into view:
         # a screenshot of the lifecycle card would prove nothing about the profile.
         driver.execute_script(
@@ -2909,7 +2855,7 @@ def main():
               not driver.find_elements(By.ID, "lan-reason-nested-note"))
         Api.lan_state, Api.lan_reason = "运行中", "lan_running"
         Api.lan_forwarding_owner = FORWARDING_OWNER
-        Api.use_backend_profile("none")
+        Api.set_masquerade(False)
 
         # Forward-compatibility simulation only. Production GET returns 200 with
         # nat.reason (tested above), not the hypothetical GET 409 below.
@@ -3029,33 +2975,13 @@ def main():
         Api.lan_nat_state = "运行中"
         Api.lan_nat_reason = "nat_forwarding_owned"
 
-        # The default build asked for masquerade: the plan and the binary disagree,
-        # so `start` is refused by name before the book opens. The card must name
-        # that configuration refusal instead of implying a damaged slice.
-        Api.use_backend_profile("none", masquerade=True)
-        Api.lan_state, Api.lan_reason = "已停用", "nat_unavailable"
-        Api.lan_nat_state = "已停用"
-        Api.lan_nat_reason = ("nat_unavailable: backend=\"none\" cannot masquerade; "
-                              'set lan.masquerade = false or set lan.nat_backend = "ebpf"')
-        driver.get(base + "/lan")
-        wait.until(EC.presence_of_element_located((By.ID, "lan-lifecycle-title")))
-        check("a none slice with masquerade names the configuration refusal by kind",
-              lan_nat_backend() == "none"
-              and "nat_unavailable" in driver.find_element(By.ID, "lan-nat-backend-note").text
-              and "lan.masquerade" in driver.find_element(By.ID, "lan-nat-backend-note").text)
-        check("a none+masquerade card still claims no rewrite ownership",
-              lan_row("owned（本网关持有）") == "false"
-              and lan_nat_word() == "已停用")
-
-        Api.use_backend_profile("ebpf")
+        Api.set_masquerade(True)
         Api.lan_state, Api.lan_reason = "运行中", "lan_running"
         Api.lan_nat_state, Api.lan_nat_owned = "运行中", True
         driver.get(base + "/lan")
         wait.until(EC.presence_of_element_located((By.ID, "lan-lifecycle-title")))
         check("the eBPF profile carries ownct readback",
-              lan_nat_backend() == "ebpf"
-              and lan_nat_available_backends() == "none，ebpf"
-              and lan_row("owned（本网关持有）") == "true"
+              lan_row("owned（本网关持有）") == "true"
               and "ownct_active" in driver.find_element(By.ID, "lan-nat").text)
         check("the eBPF card distinguishes activation from verified traffic",
               "实际改写仍需流量验证" in lan_nat_reason_note()

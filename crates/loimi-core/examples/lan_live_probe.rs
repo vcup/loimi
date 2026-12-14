@@ -8,7 +8,7 @@ use loimi_core::{
     config::Config,
     lan::{
         LanDependencies, LanPlan, LanService, SocketLanRuntime, SystemClock, TomlLeaseStore,
-        backend_for,
+        nat_controller,
     },
 };
 use std::{net::UdpSocket, sync::Arc, time::Duration};
@@ -24,7 +24,7 @@ fn main() {
         .expect("lan enabled");
     println!("PLAN {}", serde_json::to_string(&plan.view()).unwrap());
 
-    let controller = backend_for(&plan).expect("LAN backend");
+    let controller = nat_controller(&plan).expect("LAN backend");
     println!(
         "NAT_BEFORE {}",
         serde_json::to_string(&controller.status()).unwrap()

@@ -97,7 +97,6 @@ fn project(config: &Config, routes: &[Option<Route>]) -> Config {
             .any(|link| link.wan.mode == WanMode::Dhcp || link.wan.peer.is_some());
     if effective.uplinks.is_empty() {
         effective.lan.masquerade = Some(false);
-        effective.lan.nat_backend = None;
         effective.lan.wan_interface = None;
         effective.lan.source_validation = Some("off".into());
     }

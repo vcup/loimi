@@ -90,7 +90,7 @@ impl LanSurface {
                 config,
                 LanDependencies {
                     runtime: Arc::new(loimi_core::lan::SocketLanRuntime::new()),
-                    nat: loimi_core::lan::backend_for(plan)?,
+                    nat: loimi_core::lan::nat_controller(plan)?,
                     leases: Arc::new(TomlLeaseStore::new(plan.lease_path())),
                     clock: Arc::new(loimi_core::lan::SystemClock),
                 },
@@ -655,7 +655,7 @@ mod tests {
         std::path::PathBuf::from(name)
     }
 
-    use loimi_core::lan::{NatAvailability, NatBackend, NatBackendKind, NatStatus};
+    use loimi_core::lan::{NatAvailability, NatController, NatStatus};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     struct NoBindRuntime;
@@ -682,17 +682,14 @@ mod tests {
         running: AtomicBool,
     }
 
-    impl NatBackend for TestBackend {
-        fn kind(&self) -> NatBackendKind {
-            NatBackendKind::Ebpf
-        }
+    impl NatController for TestBackend {
         fn availability(&self) -> NatAvailability {
             NatAvailability::Available
         }
         fn status(&self) -> NatStatus {
             let running = self.running.load(Ordering::Relaxed);
             let state = if running { "运行中" } else { "已停用" };
-            NatStatus::without_table(self.kind(), state, state.into(), false, None)
+            NatStatus::without_table(state, state.into(), false, None)
         }
         fn apply(&self) -> Result<NatStatus, Error> {
             if self.fail_apply {

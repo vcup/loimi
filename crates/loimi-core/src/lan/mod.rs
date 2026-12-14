@@ -35,8 +35,7 @@ pub mod service;
 pub mod source_validation;
 
 pub use backend::{
-    NAT_UNAVAILABLE, NatAvailability, NatBackend, NatBackendKind, NatStatus, NoneNatBackend,
-    backend_for, compiled_backend_names, compiled_backends,
+    Forwarding, NAT_UNAVAILABLE, NatAvailability, NatController, NatStatus, nat_controller,
 };
 pub use dhcp::{DhcpCounters, DhcpHandler, DhcpOutcome, DhcpService};
 pub use dns_service::{

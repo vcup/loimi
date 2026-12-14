@@ -9,10 +9,9 @@ use loimi_core::Error;
 use loimi_core::config::Config;
 use loimi_core::lan::{
     BindSummary, DhcpCounters, DhcpHandler, DhcpOutcome, DhcpService, DnsHandler, DnsTransport,
-    LanClock, LanPlan, LanRuntime, LanService, LeaseBook, LeasePersistence, LeaseRecord,
-    LeaseState, LeaseSummary, NatAvailability, NatBackend, NatBackendKind, NoneNatBackend,
-    ProcRpFilter, ProcSysctl, RequestOutcome, RequestPath, RestoreReport, TomlLeaseStore,
-    backend_for,
+    Forwarding, LanClock, LanPlan, LanRuntime, LanService, LeaseBook, LeasePersistence,
+    LeaseRecord, LeaseState, LeaseSummary, NatAvailability, NatController, ProcRpFilter,
+    ProcSysctl, RequestOutcome, RequestPath, RestoreReport, TomlLeaseStore, nat_controller,
 };
 use loimi_core::lan::{LanDependencies, SystemClock};
 use std::io::{Read, Write};
@@ -3377,13 +3376,13 @@ impl LanClock for FixedClock {
     }
 }
 
-// --------------------------- nat-none lifecycle (both feature builds)
+// --------------------------- forwarding lifecycle
 
-/// A `[lan]` slice whose only backend is `none`, wired through `LanService`.
+/// A `[lan]` slice with forwarding only, wired through `LanService`.
 ///
 /// `section` is the `[lan]` body verbatim, so a caller can leave `masquerade` out
 /// entirely and exercise the shipped default rather than a spelled-out one.
-fn none_service_with(section: &str) -> (tempfile::TempDir, tempfile::TempDir, LanService) {
+fn forwarding_service_with(section: &str) -> (tempfile::TempDir, tempfile::TempDir, LanService) {
     let config = config(section);
     let plan = LanPlan::from_config(&config).unwrap().unwrap();
     let proc = proc_dir("0");
@@ -3392,7 +3391,7 @@ fn none_service_with(section: &str) -> (tempfile::TempDir, tempfile::TempDir, La
         &config,
         loimi_core::lan::LanDependencies {
             runtime: FakeRuntime::new(false, false),
-            nat: Arc::new(NoneNatBackend::with_sysctl(
+            nat: Arc::new(Forwarding::with_sysctl(
                 &plan,
                 Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
             )),
@@ -3404,7 +3403,7 @@ fn none_service_with(section: &str) -> (tempfile::TempDir, tempfile::TempDir, La
     (tempfile::tempdir().unwrap(), proc, service)
 }
 
-fn none_service(masquerade: bool) -> (tempfile::TempDir, tempfile::TempDir, LanService) {
+fn forwarding_service(masquerade: bool) -> (tempfile::TempDir, tempfile::TempDir, LanService) {
     let dir = tempfile::tempdir().unwrap();
     let lease = dir.path().join("leases.toml");
     let section = format!(
@@ -3422,17 +3421,16 @@ masquerade = {masquerade}
         lease.display(),
         state_path(&lease).display()
     );
-    let (_keepalive, proc, service) = none_service_with(&section);
+    let (_keepalive, proc, service) = forwarding_service_with(&section);
     (dir, proc, service)
 }
 
 #[test]
-fn a_nat_none_slice_owns_forwarding_and_serves_the_lifecycle() {
-    let (_dir, proc, service) = none_service(false);
+fn a_forwarding_only_slice_owns_forwarding_and_serves_the_lifecycle() {
+    let (_dir, proc, service) = forwarding_service(false);
     let started = service.start().unwrap();
     assert_eq!(started.state, "运行中");
     let nat = started.nat.expect("a NAT observation");
-    assert_eq!(nat.backend, "none");
     assert_eq!(nat.state, "运行中");
     assert_eq!(nat.reason, "nat_forwarding_owned");
     assert_eq!(nat.forwarding.as_deref(), Some("1"));
@@ -3455,12 +3453,12 @@ fn a_nat_none_slice_owns_forwarding_and_serves_the_lifecycle() {
 }
 
 #[test]
-fn a_masquerade_plan_on_nat_none_is_refused_before_it_opens_the_book() {
+fn a_masquerade_plan_on_forwarding_only_is_refused_before_it_opens_the_book() {
     // The refusal must be a *capability* verdict, not a broken slice: the phase
     // stays `已停用`, the lease book is never opened, the sysctl is never written
     // and no socket is bound. Anything else would report `需恢复` and send an
     // operator looking for damage that does not exist.
-    let (directory, proc, service) = none_service(true);
+    let (directory, proc, service) = forwarding_service(true);
     let error = service.start().unwrap_err();
     assert_eq!(
         error.kind(),
@@ -3496,13 +3494,6 @@ fn a_masquerade_plan_on_nat_none_is_refused_before_it_opens_the_book() {
 // ---------------------------------------------------------------------------
 // Default-configuration availability (task-213)
 //
-// A default that cannot start is not a default. `nat_backend` defaults to `none`,
-// which rewrites nothing, so `masquerade` must default to `false` as well: the old
-// pairing (request rewriting by default, contain no rewriting backend by default)
-// made every out-of-the-box `start` fail with `nat_unavailable`. These tests pin
-// the shipped combination — and, because the flip could also be "fixed" by
-// loosening the refusal, they pin that a rewriting backend still needs an explicit
-// `masquerade = true`.
 // ---------------------------------------------------------------------------
 
 /// The minimal `[lan]` section: every required field, no optional one. This is the
@@ -3532,11 +3523,6 @@ fn a_bare_section_defaults_to_forwarding_without_rewriting() {
     let plan = LanPlan::from_config(&config(&bare_section(&lease)))
         .unwrap()
         .unwrap();
-    assert_eq!(
-        plan.nat_backend(),
-        NatBackendKind::None,
-        "the default backend does not rewrite addresses"
-    );
     assert!(
         !plan.masquerade(),
         "a slice that asks for nothing must not ask for rewriting: {}",
@@ -3547,9 +3533,9 @@ fn a_bare_section_defaults_to_forwarding_without_rewriting() {
         "the projection agrees with the plan"
     );
     assert!(
-        backend_for(&plan).unwrap().availability().is_available(),
+        nat_controller(&plan).unwrap().availability().is_available(),
         "the shipped default must be able to act: {:?}",
-        backend_for(&plan).unwrap().availability()
+        nat_controller(&plan).unwrap().availability()
     );
 }
 
@@ -3561,11 +3547,10 @@ fn the_out_of_the_box_default_slice_starts_and_only_forwards() {
     let dir = tempfile::tempdir().unwrap();
     let lease = dir.path().join("leases.toml");
     let section = bare_section(&lease);
-    let (_keepalive, proc, service) = none_service_with(&section);
+    let (_keepalive, proc, service) = forwarding_service_with(&section);
     let started = service.start().unwrap();
     assert_eq!(started.state, "运行中", "{}", started.reason);
     let nat = started.nat.expect("a NAT observation");
-    assert_eq!(nat.backend, "none");
     assert_eq!(nat.reason, "nat_forwarding_owned");
     assert_eq!(nat.forwarding.as_deref(), Some("1"));
     assert_eq!(
@@ -3598,37 +3583,15 @@ fn the_out_of_the_box_default_slice_starts_and_only_forwards() {
 }
 
 #[test]
-fn a_rewriting_backend_requires_an_explicit_masquerade() {
+fn explicit_masquerade_false_keeps_a_wan_gateway_forwarding_only() {
     let lease = unique_lease_path();
-    let base = bare_section(&lease);
-
-    let omitted =
-        Config::parse(&base_config(&format!("{base}nat_backend = \"ebpf\"\n"))).unwrap_err();
-    assert_eq!(omitted.stage(), "config_lan", "{omitted}");
-    let explicit_false = Config::parse(&base_config(&format!(
-        "{base}masquerade = false\nnat_backend = \"ebpf\"\n"
-    )))
-    .unwrap_err();
-    assert_eq!(explicit_false.stage(), "config_lan", "{explicit_false}");
-
-    for error in [omitted, explicit_false] {
-        assert_eq!(error.kind(), Some("invalid_lan_config"));
-        assert!(error.message().contains("masquerade"), "{error}");
-    }
-}
-
-#[test]
-fn an_explicit_masquerade_false_next_to_the_default_backend_is_accepted() {
-    // Writing the default out is not a contradiction: `none` + `false` is the
-    // supported forward-only configuration whether the field is implicit or not.
-    // (The old default made this the *only* way to start, which is why the field
-    // was mandatory in the documentation.)
-    let lease = unique_lease_path();
-    let text = format!("{}masquerade = false\n", bare_section(&lease));
+    let text = format!(
+        "{}wan_interface = [\"wan0\"]\nmasquerade = false\n",
+        bare_section(&lease)
+    );
     let plan = LanPlan::from_config(&config(&text)).unwrap().unwrap();
-    assert_eq!(plan.nat_backend(), NatBackendKind::None);
     assert!(!plan.masquerade());
-    assert!(backend_for(&plan).unwrap().availability().is_available());
+    assert!(nat_controller(&plan).unwrap().availability().is_available());
 }
 
 mod lifecycle {
@@ -3769,7 +3732,7 @@ mod lifecycle {
 
     #[test]
     fn stopped_successor_recovers_forwarding_without_binding() {
-        let (_dir, proc, plan, backend) = none_backend(false);
+        let (_dir, proc, plan, backend) = forwarding_controller(false);
         backend.apply().unwrap();
         drop(backend);
         let runtime = FakeRuntime::new(false, false);
@@ -3796,7 +3759,7 @@ mod lifecycle {
 
     #[test]
     fn corrupt_forwarding_state_blocks_apply_and_cleanup_without_mutation() {
-        let (_dir, proc, plan, backend) = none_backend(false);
+        let (_dir, proc, plan, backend) = forwarding_controller(false);
         let path = record_path(&plan);
         std::fs::write(&path, "invalid [").unwrap();
         assert_eq!(
@@ -3813,7 +3776,7 @@ mod lifecycle {
 
     #[test]
     fn another_slice_cannot_adopt_or_clear_the_forwarding_baseline() {
-        let (dir, proc, plan, owner) = none_backend(false);
+        let (dir, proc, plan, owner) = forwarding_controller(false);
         owner.apply().unwrap();
         let other = dir.path().join("other.toml");
         let section = lan_section(&other).replace(
@@ -3821,7 +3784,7 @@ mod lifecycle {
             record_path(&plan).to_str().unwrap(),
         );
         let other_plan = LanPlan::from_config(&config(&section)).unwrap().unwrap();
-        let outsider = NoneNatBackend::with_sysctl(
+        let outsider = Forwarding::with_sysctl(
             &other_plan,
             Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
         );
@@ -3850,7 +3813,7 @@ mod lifecycle {
         let plan = LanPlan::from_config(&config).unwrap().unwrap_or_else(plan);
         let dependencies = LanDependencies {
             runtime,
-            nat: Arc::new(NoneNatBackend::with_sysctl(
+            nat: Arc::new(Forwarding::with_sysctl(
                 &plan,
                 Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
             )),
@@ -4133,7 +4096,7 @@ mod lifecycle {
         let json = serde_json::to_value(&status).unwrap();
         assert_eq!(json["state"], "运行中");
         assert_eq!(json["schema_version"], 1);
-        assert_eq!(json["nat"]["backend"], "none");
+        assert!(json["nat"].get("backend").is_none());
         assert_eq!(json["plan"]["pool_capacity"], 11);
     }
 
@@ -4497,88 +4460,16 @@ mod lifecycle {
         Config::parse(&base_config("[lan]\nenabled = false\n")).unwrap();
     }
 }
-/// The `[lan]` section with `nat_backend` set as given.
-fn backend_section(backend: &str, masquerade: bool, lease_path: &Path) -> String {
-    format!(
-        r#"
-[lan]
-enabled = true
-interface = "eth1"
-address = "10.14.0.1/24"
-pool_start = "10.14.0.100"
-pool_end = "10.14.0.110"
-lease_path = "{}"
-forwarding_state_path = "{}"
-masquerade = {masquerade}
-nat_backend = "{backend}"
-"#,
-        lease_path.display(),
-        state_path(lease_path).display()
-    )
-}
-
 #[test]
-fn default_build_contains_none_and_ebpf() {
-    // The compiled set is a fact about this binary, not about configuration.
-    let kinds = loimi_core::lan::compiled_backends();
-    assert_eq!(kinds.first(), Some(&NatBackendKind::None));
-    assert_eq!(kinds, vec![NatBackendKind::None, NatBackendKind::Ebpf]);
-    assert_eq!(
-        loimi_core::lan::compiled_backend_names(),
-        vec!["none", "ebpf"]
-    );
-}
-
-#[test]
-fn the_default_backend_is_none_and_is_never_selected_by_accident() {
-    // No `nat_backend` in the section: the plan is `none`, not "whatever is
-    // compiled". A build with the escape hatch must not start using it just
-    // because it is present.
-    let plan = plan();
-    assert_eq!(plan.nat_backend(), NatBackendKind::None);
-    assert_eq!(plan.view().nat_backend, "none");
-    assert!(matches!(
-        backend_for(&plan).unwrap().kind(),
-        NatBackendKind::None
-    ));
-}
-
-#[test]
-fn unknown_backend_is_refused_and_ebpf_selects_ownct() {
-    let lease = unique_lease_path();
-    let error = Config::parse(&base_config(&backend_section("quic", true, &lease))).unwrap_err();
-    assert_eq!(error.kind(), Some("invalid_lan_config"), "{error}");
-    assert!(error.message().contains("ebpf"), "{error}");
-
-    let section = backend_section("ebpf", true, &lease);
-    let plan = LanPlan::from_config(&config(&section)).unwrap().unwrap();
-    assert!(backend_for(&plan).is_err());
-    let plan = LanPlan::from_config(&config(&format!("{section}wan_interface = [\"wan0\"]")))
-        .unwrap()
-        .unwrap();
-    assert_eq!(backend_for(&plan).unwrap().kind(), NatBackendKind::Ebpf);
-}
-
-#[test]
-fn nat_backend_is_rejected_next_to_a_disabled_section() {
-    // The disabled section accepts no field, and the new one is no exception: a
-    // stray `nat_backend` reads as configuration the operator expects to matter.
-    let error = Config::parse(&base_config(
-        "\n[lan]\nenabled = false\nnat_backend = \"none\"\n",
-    ))
-    .unwrap_err();
-    assert_eq!(error.stage(), "config_lan");
-    assert!(error.message().contains("nat_backend"), "{error}");
-}
-
-#[test]
-fn removed_backend_is_always_invalid() {
-    let lease = unique_lease_path();
-    for flag in [false, true] {
-        let error =
-            Config::parse(&base_config(&backend_section("netfilter", flag, &lease))).unwrap_err();
-        assert_eq!(error.kind(), Some("invalid_lan_config"), "{error}");
-        assert_eq!(error.stage(), "config_lan");
+fn legacy_nat_selection_requires_explicit_migration() {
+    for value in ["none", "ebpf", "unknown"] {
+        let section = format!(
+            "{}wan_interface = [\"wan0\"]\nnat_backend = {value:?}\n",
+            bare_section(&unique_lease_path())
+        );
+        let error = Config::parse(&base_config(&section)).unwrap_err();
+        assert_eq!(error.kind(), Some("invalid_lan_config"));
+        assert!(error.message().contains("masquerade = false"));
     }
 }
 
@@ -4630,17 +4521,12 @@ fn proc_dir(value: &str) -> tempfile::TempDir {
     directory
 }
 
-fn none_backend(
+fn forwarding_controller(
     masquerade: bool,
-) -> (
-    tempfile::TempDir,
-    tempfile::TempDir,
-    LanPlan,
-    NoneNatBackend,
-) {
+) -> (tempfile::TempDir, tempfile::TempDir, LanPlan, Forwarding) {
     let (dir, plan) = forwarding_fixture(masquerade);
     let proc = proc_dir("0");
-    let backend = NoneNatBackend::with_sysctl(
+    let backend = Forwarding::with_sysctl(
         &plan,
         Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
     );
@@ -4648,12 +4534,11 @@ fn none_backend(
 }
 
 #[test]
-fn nat_none_forwards_without_rewriting() {
-    let (_dir, proc, plan, backend) = none_backend(false);
+fn forwarding_only_forwards_without_rewriting() {
+    let (_dir, proc, plan, backend) = forwarding_controller(false);
     assert!(backend.availability().is_available());
     assert_eq!(backend.availability().why(), "available");
-    let before = backend.status();
-    assert_eq!(before.backend, "none");
+    assert!(!backend.status().owned);
 
     let running = backend.apply().unwrap();
     assert_eq!(running.state, "运行中");
@@ -4691,17 +4576,17 @@ fn nat_none_forwards_without_rewriting() {
 }
 
 #[test]
-fn nat_none_refuses_masquerade_by_name_and_owns_nothing_afterwards() {
-    let (_dir, proc, plan, backend) = none_backend(true);
+fn forwarding_only_refuses_masquerade_by_name_and_owns_nothing_afterwards() {
+    let (_dir, proc, plan, backend) = forwarding_controller(true);
     assert_eq!(
         backend.availability(),
         NatAvailability::Unavailable {
-            why: "nat_masquerade_requires_a_compiled_backend"
+            why: "forwarding_only_cannot_masquerade"
         }
     );
     assert_eq!(
         backend.availability().why(),
-        "nat_masquerade_requires_a_compiled_backend"
+        "forwarding_only_cannot_masquerade"
     );
     let error = backend.apply().unwrap_err();
     assert_eq!(error.kind(), Some("nat_unavailable"), "{error}");
@@ -4723,14 +4608,13 @@ fn nat_none_refuses_masquerade_by_name_and_owns_nothing_afterwards() {
     );
     // The build fact travels with the observation, so a reader can tell "this
     // binary has no NAT" from "this host cannot run the one it has".
-    assert_eq!(observed.available_backends.first(), Some(&"none"));
 }
 
 #[test]
-fn nat_none_never_writes_an_assumed_zero_on_a_slice_it_never_ran() {
+fn forwarding_only_never_writes_an_assumed_zero_on_a_slice_it_never_ran() {
     // A remove on a gateway that never applied anything must not disable
     // forwarding some other tool enabled.
-    let (_dir, proc, _plan, backend) = none_backend(false);
+    let (_dir, proc, _plan, backend) = forwarding_controller(false);
     std::fs::write(proc.path().join("net/ipv4/ip_forward"), "1\n").unwrap();
     let status = backend.remove().unwrap();
     // Another tool left forwarding on. This gateway never applied, so it reports
@@ -4753,11 +4637,11 @@ fn nat_none_never_writes_an_assumed_zero_on_a_slice_it_never_ran() {
 }
 
 #[test]
-fn nat_none_reports_an_unreadable_sysctl_as_recovery_not_stopped() {
+fn forwarding_only_reports_an_unreadable_sysctl_as_recovery_not_stopped() {
     let (_dir, plan) = forwarding_fixture(false);
     let proc = tempfile::tempdir().unwrap();
     // No `net/ipv4/ip_forward` under this root: the read fails.
-    let backend = NoneNatBackend::with_sysctl(
+    let backend = Forwarding::with_sysctl(
         &plan,
         Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
     );
@@ -4772,15 +4656,6 @@ fn nat_none_reports_an_unreadable_sysctl_as_recovery_not_stopped() {
         backend.apply().is_err(),
         "an unreadable pre-state cannot be recorded"
     );
-}
-
-#[test]
-fn the_plan_projection_carries_the_backend_name() {
-    let lease = unique_lease_path();
-    let plan = LanPlan::from_config(&config(&lan_section(&lease)))
-        .unwrap()
-        .unwrap();
-    assert_eq!(plan.view().nat_backend, "none");
 }
 
 // ---------------------------------------------------------------------------
@@ -5454,7 +5329,7 @@ fn a_status_never_writes_and_reports_the_effective_value_not_the_configuration()
 }
 
 #[test]
-fn the_default_backend_applies_source_validation_with_the_forwarding_it_owns() {
+fn forwarding_applies_source_validation_with_the_forwarding_it_owns() {
     // Integration, not a unit: the default profile's `apply` must enable
     // forwarding **and** tighten the reverse path, in that order, and its `remove`
     // must put both back. A backend that did only the first is the gap.
@@ -5464,7 +5339,7 @@ fn the_default_backend_applies_source_validation_with_the_forwarding_it_owns() {
     let config = config(&section);
     let plan = LanPlan::from_config(&config).unwrap().unwrap();
     let proc = rp_root("0", &[("eth0", "2"), ("eth1", "2")]);
-    let backend = NoneNatBackend::with_source_sysctl(
+    let backend = Forwarding::with_source_sysctl(
         &plan,
         Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
         Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
@@ -5519,7 +5394,7 @@ fn a_failed_source_validation_leaves_no_forwarding_this_gateway_enabled() {
         .unwrap();
     // `conf.all = 2` is the override: the apply fails after forwarding is on.
     let proc = rp_root("2", &[("eth0", "2"), ("eth1", "2")]);
-    let backend = NoneNatBackend::with_source_sysctl(
+    let backend = Forwarding::with_source_sysctl(
         &plan,
         Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
         Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
@@ -5556,7 +5431,7 @@ fn the_source_validation_debt_is_reported_apart_from_the_forwarding_debt() {
     let config = config(&section);
     let plan = LanPlan::from_config(&config).unwrap().unwrap();
     let proc = rp_root("0", &[("eth0", "2"), ("eth1", "2")]);
-    let backend = NoneNatBackend::with_source_sysctl(
+    let backend = Forwarding::with_source_sysctl(
         &plan,
         Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
         Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
@@ -5575,7 +5450,7 @@ fn the_source_validation_debt_is_reported_apart_from_the_forwarding_debt() {
         "and the reverse-path half is not"
     );
     // The service projects it under its own name.
-    let (_keepalive, _proc2, service) = none_service_with_source(&section, proc.path());
+    let (_keepalive, _proc2, service) = forwarding_service_with_source(&section, proc.path());
     let status = service.status().unwrap();
     assert_eq!(status.state, "需恢复", "{}", status.reason);
     assert!(
@@ -5594,9 +5469,9 @@ fn the_source_validation_debt_is_reported_apart_from_the_forwarding_debt() {
     assert_eq!(service.stop().unwrap().state, "已停用");
 }
 
-/// A `LanService` over the default backend with **both** sysctl seams pointed at
+/// A `LanService` over the forwarding controller with **both** sysctl seams pointed at
 /// one fixture `/proc`, so a service-level assertion never reaches the host.
-fn none_service_with_source(
+fn forwarding_service_with_source(
     section: &str,
     proc_root: &Path,
 ) -> (tempfile::TempDir, tempfile::TempDir, LanService) {
@@ -5606,7 +5481,7 @@ fn none_service_with_source(
         &config,
         loimi_core::lan::LanDependencies {
             runtime: FakeRuntime::new(false, false),
-            nat: Arc::new(NoneNatBackend::with_source_sysctl(
+            nat: Arc::new(Forwarding::with_source_sysctl(
                 &plan,
                 Arc::new(ProcSysctl::new(proc_root.join("net/ipv4"))),
                 Arc::new(ProcRpFilter::new(proc_root.join("net/ipv4"))),
@@ -6040,7 +5915,7 @@ fn an_unreadable_forwarding_sysctl_still_reports_the_reverse_path_verdict() {
     // unreadable, the reverse-path half is perfectly observable.
     let proc = rp_root("0", &[("eth0", "2"), ("eth1", "2")]);
     std::fs::remove_file(proc.path().join("net/ipv4/ip_forward")).unwrap();
-    let backend = NoneNatBackend::with_source_sysctl(
+    let backend = Forwarding::with_source_sysctl(
         &plan,
         Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
         Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
@@ -6278,7 +6153,7 @@ fn an_auto_resolved_to_strict_honours_the_override_refusal_like_an_explicit_one(
 
     // And the backend-level shape: forwarded traffic is not enabled when the
     // check cannot be.
-    let backend = NoneNatBackend::with_source_sysctl(
+    let backend = Forwarding::with_source_sysctl(
         &plan,
         Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
         Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
@@ -7041,7 +6916,7 @@ fn a_plan_that_cannot_read_its_namespace_refuses_and_never_falls_back_to_a_path(
 //
 // `source_validation_override` and `source_validation_unknown_interface` are facts
 // about the plan and the namespace, true before any file or sysctl is touched. They
-// used to be discovered inside `NoneNatBackend::apply` — *after* `ip_forward` was
+// used to be discovered inside `Forwarding::apply` — *after* `ip_forward` was
 // written and its record created — and the resulting error travelled through
 // `LanService::fail` into `需恢复`. The slice had never run and owed nothing, so the
 // word claimed a debt that did not exist. The three tests below pin the three
@@ -7148,7 +7023,7 @@ fn a_namespace_override_refusal_writes_no_sysctl_record_or_rp_filter() {
     let proc = rp_root("2", &[("eth0", "2"), ("eth1", "2")]);
     let sysctl = counting_proc(proc.path());
     let rp = CountingRp::new(ProcRpFilter::new(proc.path().join("net/ipv4")));
-    let backend = NoneNatBackend::with_source_sysctl(&plan, sysctl.clone(), rp.clone());
+    let backend = Forwarding::with_source_sysctl(&plan, sysctl.clone(), rp.clone());
 
     let error = backend.apply().unwrap_err();
     assert_eq!(
@@ -7206,7 +7081,7 @@ fn an_unknown_ingress_refusal_writes_no_sysctl_record_or_rp_filter() {
     let proc = rp_root("0", &[("eth0", "2"), ("eth1", "2")]);
     let sysctl = counting_proc(proc.path());
     let rp = CountingRp::new(ProcRpFilter::new(proc.path().join("net/ipv4")));
-    let backend = NoneNatBackend::with_source_sysctl(&plan, sysctl.clone(), rp.clone());
+    let backend = Forwarding::with_source_sysctl(&plan, sysctl.clone(), rp.clone());
 
     let error = backend.apply().unwrap_err();
     assert_eq!(
@@ -7237,7 +7112,7 @@ fn a_capability_refusal_stays_已停用_and_names_the_refusal_in_the_service() {
     let lease = dir.path().join("leases.toml");
     let section = validation_section(&lease, "rp_filter", &["eth0"]);
     let proc = rp_root("2", &[("eth0", "2"), ("eth1", "2")]);
-    let (_keep, _proc, service) = none_service_with_source(&section, proc.path());
+    let (_keep, _proc, service) = forwarding_service_with_source(&section, proc.path());
     let error = service.start().unwrap_err();
     assert_eq!(
         error.kind(),
@@ -7283,7 +7158,7 @@ fn an_unknown_ingress_refusal_stays_已停用_in_the_service() {
     let lease = dir.path().join("leases.toml");
     let section = validation_section(&lease, "rp_filter", &["eth9"]);
     let proc = rp_root("0", &[("eth0", "2"), ("eth1", "2")]);
-    let (_keep, _proc, service) = none_service_with_source(&section, proc.path());
+    let (_keep, _proc, service) = forwarding_service_with_source(&section, proc.path());
     let error = service.start().unwrap_err();
     assert_eq!(
         error.kind(),
@@ -8009,7 +7884,7 @@ fn a_legacy_baseline_refusal_names_the_old_file_its_value_and_the_recovery_steps
     // And the whole instruction is reachable through the status reason too, so an
     // operator who only reads `status` gets the same sheet — through the backend a
     // default build actually runs.
-    let observed = loimi_core::lan::NoneNatBackend::with_sysctl(&plan, sysctl.clone()).status();
+    let observed = loimi_core::lan::Forwarding::with_sysctl(&plan, sysctl.clone()).status();
     assert_eq!(observed.state, "需恢复", "{}", observed.reason);
     assert!(
         observed.reason.contains(&legacy.display().to_string()),
@@ -8053,7 +7928,7 @@ fn a_record_refusal_met_by_stop_keeps_its_kind_and_still_needs_recovery() {
             &config(&shared_record_section(&lease, &derived)),
             loimi_core::lan::LanDependencies {
                 runtime: FakeRuntime::new(false, false),
-                nat: Arc::new(NoneNatBackend::with_sysctl(
+                nat: Arc::new(Forwarding::with_sysctl(
                     &plan,
                     Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
                 )),

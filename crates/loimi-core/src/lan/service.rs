@@ -31,7 +31,7 @@ use crate::{
     Error,
     config::Config,
     lan::{
-        backend::{NatAvailability, NatBackend, NatStatus},
+        backend::{NatAvailability, NatController, NatStatus},
         dhcp::{DhcpCounters, DhcpService},
         dns_service::{DnsCounters, DnsHandler, DnsService, DnsTransport},
         leases::{LeaseBook, LeasePersistence, LeaseSummary, RestoreReport, TomlLeaseStore},
@@ -73,11 +73,11 @@ struct Inner {
 }
 
 /// Injected seams. Production wiring is [`LanDependencies::system`]:
-/// `SystemClock`, `SocketLanRuntime`, the plan's configured [`NatBackend`] and
+/// `SystemClock`, `SocketLanRuntime`, the plan's configured [`NatController`] and
 /// `TomlLeaseStore`.
 pub struct LanDependencies {
     pub runtime: Arc<dyn LanRuntime>,
-    pub nat: Arc<dyn NatBackend>,
+    pub nat: Arc<dyn NatController>,
     pub leases: Arc<dyn LeasePersistence>,
     pub clock: Arc<dyn LanClock>,
 }
@@ -87,7 +87,7 @@ impl LanDependencies {
     pub fn system(plan: &LanPlan) -> Result<Self, Error> {
         Ok(Self {
             runtime: Arc::new(crate::lan::runtime::SocketLanRuntime::new()),
-            nat: crate::lan::backend_for(plan)?,
+            nat: crate::lan::nat_controller(plan)?,
             leases: Arc::new(TomlLeaseStore::new(plan.lease_path())),
             clock: Arc::new(SystemClock),
         })
@@ -470,7 +470,7 @@ impl LanService {
     ///   `source_validation_unknown_interface`) — the namespace cannot honour the
     ///   policy, or the named ingress does not exist in it.
     ///
-    /// The second used to surface from `NatBackend::apply`, which meant `start`
+    /// The second used to surface from `NatController::apply`, which meant `start`
     /// created `ip_forward` and its record, unwound them, and then routed the error
     /// through [`Self::fail`] into `需恢复`. A slice that never ran has no debt, and
     /// `需恢复` claimed one. The preflight is read-only, so consulting it here costs
@@ -487,12 +487,7 @@ impl LanService {
     fn unavailable_gap(&self, why: &str) -> Error {
         Error::new(
             "lan_start",
-            format!(
-                "the configured NAT backend ({}) cannot act on this host or plan ({why}); \
-                 set lan.masquerade = false to forward without NAT, or build/configure a \
-                 backend that is available here",
-                self.dependencies.nat.kind().as_str()
-            ),
+            format!("LAN forwarding unavailable on this host or plan ({why})"),
         )
         .with_kind(crate::lan::NAT_UNAVAILABLE)
     }

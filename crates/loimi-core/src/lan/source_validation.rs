@@ -64,7 +64,7 @@
 //! A slice that does not own the record is refused with [`FOREIGN`] and **zero
 //! sysctl writes**; only the owner may write and restore. Callers must therefore
 //! apply source validation only after the namespace forwarding record has been
-//! granted to them — which is what [`crate::lan::backend::NoneNatBackend::apply`]
+//! granted to them — which is what [`crate::lan::backend::Forwarding::apply`]
 //! does, so "may this gateway turn forwarding on" and "may it tighten reverse-path
 //! filtering" are one decision, not two.
 //!

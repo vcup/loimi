@@ -2,9 +2,7 @@
 //!
 //! `/proc/sys/net/ipv4/ip_forward` is a
 //! kernel sysctl, and a gateway that forwards without rewriting any address still
-//! needs it. It is therefore owned by every NAT backend that starts a gateway —
-//! including `nat-none`, which rewrites nothing — instead of living inside one
-//! backend's implementation.
+//! needs it. Both ownct and forwarding-only gateways share this ownership record.
 //!
 //! # Why the record is netns-global, and not per lease file
 //!

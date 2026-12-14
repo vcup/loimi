@@ -10,7 +10,6 @@ use crate::{
     Error,
     config::Config,
     lan::{
-        backend::NatBackendKind,
         netns::{NetnsIdentity, NetnsProbe, ProcNetns},
         source_validation::{AUTO, SourceValidationPolicy, UNCONFIGURED},
     },
@@ -199,7 +198,6 @@ pub struct LanPlan {
     dns_timeout_ms: u64,
     masquerade: bool,
     pub(super) nat_wans: Vec<(String, Option<Ipv4Addr>)>,
-    nat_backend: NatBackendKind,
     /// The policy word **as configured** (`auto`, `rp_filter` or `off`). Kept apart
     /// from the resolved value because a reader must be able to tell "asked for
     /// auto, resolved to strict" from "asked for strict".
@@ -226,8 +224,6 @@ pub struct LanPlanView {
     pub dns_listen: String,
     pub dns_upstreams: Vec<String>,
     pub masquerade: bool,
-    /// Resolved backend, either `ebpf` or `none`.
-    pub nat_backend: &'static str,
     pub lease_path: String,
     /// Where this network namespace keeps the forwarding ownership record. Not a
     /// per-slice path: see [`crate::lan::forwarding`] for why the record is global
@@ -286,8 +282,6 @@ impl LanPlan {
                 nat_wans.push((link.wan.interface.clone(), Some(address)));
             }
         }
-        let use_ownct =
-            !nat_wans.is_empty() && lan.masquerade != Some(false) && lan.nat_backend.is_none();
         let address = lan
             .address
             .as_deref()
@@ -347,13 +341,8 @@ impl LanPlan {
             dns_listen,
             dns_upstreams,
             dns_timeout_ms: lan.dns_timeout_ms.unwrap_or(DEFAULT_DNS_TIMEOUT_MS),
-            masquerade: lan.masquerade.unwrap_or(use_ownct),
+            masquerade: lan.masquerade.unwrap_or(!nat_wans.is_empty()),
             nat_wans,
-            nat_backend: NatBackendKind::parse(
-                lan.nat_backend
-                    .as_deref()
-                    .unwrap_or(if use_ownct { "ebpf" } else { "none" }),
-            )?,
             configured_source_validation: SourceValidationPolicy::parse(
                 lan.source_validation.as_deref().unwrap_or(AUTO),
             )?,
@@ -421,14 +410,8 @@ impl LanPlan {
     pub(super) fn forwarding_only(&self) -> Self {
         Self {
             masquerade: false,
-            nat_backend: NatBackendKind::None,
             ..self.clone()
         }
-    }
-    /// The backend this plan asks for. Never a fallback: the value is exactly
-    /// what the operator configured (or the documented default).
-    pub fn nat_backend(&self) -> NatBackendKind {
-        self.nat_backend
     }
     /// The source-validation policy this plan will **attempt** (`auto` already
     /// resolved). This is the value every backend acts on.
@@ -518,7 +501,6 @@ impl LanPlan {
             dns_listen: self.dns_listen.to_string(),
             dns_upstreams: self.dns_upstreams.iter().map(ToString::to_string).collect(),
             masquerade: self.masquerade,
-            nat_backend: self.nat_backend.as_str(),
             lease_path: self.lease_path.display().to_string(),
             forwarding_state_path: self.forwarding_state_path.display().to_string(),
             source_validation: self.configured_source_validation.as_str(),

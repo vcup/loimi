@@ -107,12 +107,16 @@ fn check_config_is_offline_and_does_not_expose_token() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     let lan = lan_config_text(dir.path(), &address, true).replace(
         "masquerade = false",
-        "masquerade = true\nwan_interface = [\"wan0\"]\nnat_backend = \"ebpf\"",
+        "masquerade = true\nwan_interface = [\"wan0\"]",
     );
     std::fs::write(&path, &lan).unwrap();
     let valid = check();
     assert!(valid.status.success(), "{valid:?}");
-    std::fs::write(&path, lan.replace("ebpf", "netfilter")).unwrap();
+    std::fs::write(
+        &path,
+        lan.replace("masquerade = true", "nat_backend = \"none\""),
+    )
+    .unwrap();
     let removed = check();
     assert!(!removed.status.success());
     let error: Value = serde_json::from_slice(&removed.stderr).unwrap();
@@ -1693,10 +1697,6 @@ fn lan_precondition(value: &Value) -> LanPrecondition {
             );
             let nat = &value["nat"];
             assert_eq!(
-                nat["backend"], "none",
-                "the observation names the backend that produced it: {value}"
-            );
-            assert_eq!(
                 nat["owned"], false,
                 "a never-started slice owns nothing: {value}"
             );
@@ -1718,16 +1718,12 @@ fn lan_precondition(value: &Value) -> LanPrecondition {
                 "a default build's only never-started `需恢复` is an unreadable sysctl: {value}"
             );
             let nat = &value["nat"];
-            assert_eq!(
-                nat["backend"], "none",
-                "the observation names the backend that produced it: {value}"
-            );
             assert!(
                 nat["reason"]
                     .as_str()
                     .unwrap_or_default()
                     .starts_with("forwarding_unreadable:"),
-                "the default backend's observation names the sysctl read: {value}"
+                "the forwarding controller's observation names the sysctl read: {value}"
             );
             assert_eq!(
                 nat["state"], "需恢复",
@@ -2063,7 +2059,6 @@ fn lan_lifecycle_in_namespace() {
     assert_eq!(plan["dns_listen"], format!("{LAN_GATEWAY}:53"));
     assert_eq!(plan["dns_upstreams"], json!([format!("{LAN_UPSTREAM}:53")]));
     assert_eq!(plan["masquerade"], false);
-    assert_eq!(plan["nat_backend"], "none");
     assert!(!server.lease_path.exists());
 
     // A configured slice appears in `/api/v1/status` with a closed L1 word.
@@ -2085,7 +2080,6 @@ fn lan_lifecycle_in_namespace() {
     assert_eq!(before["nat"]["owned"], false);
     // The backend is a build fact reported on every NAT observation, so a reader
     // never has to infer it from an empty table name.
-    assert_eq!(before["nat"]["backend"], "none", "{before}");
 
     // Start: leases opened, NAT owned, then sockets bound.
     let (status, started) = http(
@@ -2101,7 +2095,6 @@ fn lan_lifecycle_in_namespace() {
     assert_eq!(started["nat"]["state"], "运行中");
     assert_eq!(started["nat"]["forwarding"], "1");
     assert_eq!(started["nat"]["owned"], false);
-    assert_eq!(started["nat"]["backend"], "none");
     assert_eq!(started["nat"]["reason"], "nat_forwarding_owned");
     assert!(started["captured_at"].is_string());
     assert_eq!(

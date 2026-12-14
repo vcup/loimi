@@ -1,13 +1,12 @@
 //! WAN tc NAT shares the forwarding and reverse-path ownership records.
 use super::{
-    Error, ForwardingObservation, LanPlan, NatAvailability, NatBackend, NatBackendKind, NatStatus,
-    NoneNatBackend,
+    Error, Forwarding, ForwardingObservation, LanPlan, NatAvailability, NatController, NatStatus,
 };
 use crate::ownct;
 use std::{io, net::Ipv4Addr, os::fd::AsRawFd};
 
 pub(super) struct Backend {
-    base: NoneNatBackend,
+    base: Forwarding,
     wans: Vec<(String, Option<Ipv4Addr>)>,
 }
 
@@ -52,7 +51,7 @@ impl Backend {
             return Err(failure("requires a distinct WAN and masquerade=true"));
         }
         Ok(Self {
-            base: NoneNatBackend::new(&plan.forwarding_only()),
+            base: Forwarding::new(&plan.forwarding_only()),
             wans,
         })
     }
@@ -64,10 +63,7 @@ impl Backend {
     }
 }
 
-impl NatBackend for Backend {
-    fn kind(&self) -> NatBackendKind {
-        NatBackendKind::Ebpf
-    }
+impl NatController for Backend {
     fn availability(&self) -> NatAvailability {
         NatAvailability::Available
     }
@@ -82,7 +78,6 @@ impl NatBackend for Backend {
     }
     fn status(&self) -> NatStatus {
         let mut status = self.base.status();
-        status.backend = self.kind().as_str();
         status.owned = false;
         let count = self.wans.iter().try_fold(0usize, |n, (wan, _)| {
             ownct::installed(wan).map(|ok| n + usize::from(ok))

@@ -14,15 +14,15 @@ use crate::api::{
     ApiFailure, REQUEST_TIMEOUT_MS, format_time, has_observation, missing_observation,
 };
 use crate::lan::{
-    LAN_CLI_START, LAN_CLI_STOP, LanLeases, LanStatus, NAT_CARD_TITLE, NAT_FOREIGN_BACKEND_NOTE,
+    LAN_CLI_START, LAN_CLI_STOP, LanLeases, LanStatus, NAT_CARD_TITLE,
     SOURCE_VALIDATION_FOREIGN_NOTE, START_AVAILABLE, STOP_AVAILABLE, UNKNOWN_EXIT_LABEL,
     UNKNOWN_NO_OPERATOR_ACTION, UNKNOWN_OUTCOME_LOCKED, UNKNOWN_RESTART_NOT_OFFERED,
-    UNKNOWN_SELF_HEAL_LIMIT, after_status_read, available_backends_text, band_alternative,
-    band_detail, band_headline, cli_alternative, control_label, control_reason, dhcp_rows,
-    dns_rows, forwarding_owner_text, lan_word, lease_state_label, nat_backend, nat_backend_note,
-    nested_reason_note, ordered_leases, plan_rows, policy, reason_note, record_refusal,
-    source_validation, source_validation_interfaces_text, source_validation_label,
-    source_validation_note, state_shape, unknown_outcome, with_unknown_lock,
+    UNKNOWN_SELF_HEAL_LIMIT, after_status_read, band_alternative, band_detail, band_headline,
+    cli_alternative, control_label, control_reason, dhcp_rows, dns_rows, forwarding_owner_text,
+    lan_word, lease_state_label, nested_reason_note, ordered_leases, plan_rows, policy,
+    reason_note, record_refusal, source_validation, source_validation_interfaces_text,
+    source_validation_label, source_validation_note, state_shape, unknown_outcome,
+    with_unknown_lock,
 };
 use crate::ui::{AppContext, Load, aria_flag, handle_failure};
 use leptos::*;
@@ -725,8 +725,7 @@ fn Plan(plan: crate::lan::LanPlanView) -> impl IntoView {
 ///
 /// Forwarding and its record are observable independently of address rewriting.
 #[component]
-fn Nat(nat: crate::lan::NatStatus, masquerade: Option<bool>) -> impl IntoView {
-    let branch = nat_backend(&nat, masquerade);
+fn Nat(nat: crate::lan::NatStatus) -> impl IntoView {
     let reason = nat.reason.clone();
     let note = reason_note(&reason);
     // The nested word, when the reason carries one this view can explain. Named
@@ -734,8 +733,6 @@ fn Nat(nat: crate::lan::NatStatus, masquerade: Option<bool>) -> impl IntoView {
     // a single variable would let one sighting replace the other.
     let nested = nested_reason_note(&reason);
     let nat_state = nat.state.clone();
-    let backend = nat.backend.clone();
-    let available = available_backends_text(&nat.available_backends);
     let forwarding = nat
         .forwarding
         .clone()
@@ -763,27 +760,16 @@ fn Nat(nat: crate::lan::NatStatus, masquerade: Option<bool>) -> impl IntoView {
     // as `source_validation_unreadable: …`), so without this paragraph one of B7's
     // four words would never be explained anywhere.
     let source_nested = nested_reason_note(&source_reason);
-    let branch_note = nat_backend_note(branch);
-    // A note for the branch's own verdict, or the explicit statement that this
-    // view has none: a foreign backend word is named, never glossed.
-    let backend_note = move || match branch {
-        crate::lan::NatBackend::Foreign => Some(NAT_FOREIGN_BACKEND_NOTE.to_string()),
-        _ => branch_note.map(str::to_string),
-    };
     view! {
         <section class="card" aria-labelledby="lan-nat-title">
             <h2 id="lan-nat-title">{NAT_CARD_TITLE}</h2>
             <p class="secondary">
-                "转发与地址改写是两件事：请结合后端、状态与原因确认地址改写是否生效。"
+                "ownct 在 tc 上处理地址改写。请结合状态、归属和原因判断运行情况，实际改写仍需流量验证。"
                 "所有权由回读决定，不由「我们刚创建过」决定——ip_forward 单独为 1 不证明本网关拥有任何东西。"
             </p>
             <dl class="evidence-list" id="lan-nat">
                 <div class="evidence-field"><dt>"state（L1 判断词）"</dt><dd><LanWord id=LAN_NAT_STATE_ID state=nat_state/></dd></div>
                 // The branch key, first: every row below it is read in this context.
-                <div class="evidence-field"><dt>"backend（本轮观测它的后端）"</dt>
-                    <dd class="mono" id="lan-nat-backend">{backend.clone()}</dd></div>
-                <div class="evidence-field"><dt>"available_backends（本构建包含的后端）"</dt>
-                    <dd class="mono" id="lan-nat-available-backends">{available}</dd></div>
                 <Row label="net.ipv4.ip_forward" value=forwarding/>
                 <div class="evidence-field"><dt>"forwarding_owner（记录指向的 owner）"</dt>
                     <dd class="mono" id="lan-nat-forwarding-owner">{owner.clone()}</dd></div>
@@ -837,7 +823,6 @@ fn Nat(nat: crate::lan::NatStatus, masquerade: Option<bool>) -> impl IntoView {
                     <p class="meta" id="lan-nat-source-unknown">"本视图不认识这个策略词：" {SOURCE_VALIDATION_FOREIGN_NOTE}</p>
                 }.into_view(),
             }}
-            {backend_note().map(|note| view! { <p class="meta" id="lan-nat-backend-note">"说明：" {note}</p> })}
             // The word the gateway nested *inside* the reason it published. Two of
             // the record's kinds never arrive at the top level: a record that names
             // no namespace is a codec failure, so the wire text is
@@ -1023,7 +1008,7 @@ pub(crate) fn LanView(app: AppContext, reload: Arc<dyn Fn()>) -> impl IntoView {
         <header class="page-header">
             <h1 id="lan-title">"LAN / 网关上网切片"</h1>
             <p class="secondary">
-                "网关提供 DHCPv4 接入与透明 DNS 转发。选择 eBPF 后端可启用地址转换，none 仅转发。"
+                "网关提供 DHCPv4 接入与透明 DNS 转发。启用 masquerade 时由 ownct 处理地址转换。"
                 "未实现：DHCPv6/RA、PXE、权威区、缓存、按客户端授权。状态词只用 R3 封闭词表，界面不把 L2 值投影成 L1。"
             </p>
         </header>
@@ -1079,16 +1064,13 @@ pub(crate) fn LanView(app: AppContext, reload: Arc<dyn Fn()>) -> impl IntoView {
                     <Lifecycle app value=value.clone() configured=configured/>
                     {value.plan.clone().map(|plan| view! { <Plan plan/> })}
                     {match value.nat.clone() {
-                        // The plan is a separate read, so `masquerade` may be absent:
-                        // the card then branches on the backend alone instead of
-                        // claiming the `none` backend refuses anything.
                         Some(nat) => view! {
-                            <Nat nat masquerade=value.plan.clone().map(|plan| plan.masquerade)/>
+                            <Nat nat/>
                         }.into_view(),
                         None => view! {
                             <section class="card" aria-labelledby="lan-nat-absent-title">
                                 <h2 id="lan-nat-absent-title">{NAT_CARD_TITLE}</h2>
-                                <p>"网关未提供 NAT 观测（未配置，或状态不可读）。此处不推断「没有规则」，也不推断后端能力：没有 backend 词就没有分支。"</p>
+                                <p>"网关未提供 NAT 观测（未配置，或状态不可读）。"</p>
                             </section>
                         }.into_view(),
                     }}

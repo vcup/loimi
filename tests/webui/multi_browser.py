@@ -264,7 +264,6 @@ peer="private-peer"
                 assert service.wait(timeout=10) == 0
                 config.write_text(common + '''
 masquerade=false
-nat_backend="none"
 [wan]
 interface="wan0"
 mode="static"

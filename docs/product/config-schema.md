@@ -22,11 +22,13 @@
 | `node/password` | 敏感字符串 | 0..1 |
 | `node/obfs-host` | 字符串 | 0..1 |
 | `node/interface` | 字符串 | 0..1 |
-| `node/resolver` | 套接字地址 | 0..1 |
+| `node/resolver` | IP:端口 | 0..1 |
 | `proxy/subscription` | 名称 + 子节点块 | 0..n |
 | `subscription/url` | 敏感字符串 | 1 |
+| `subscription/policy` | 字符串 | 0..1 |
+| `subscription/allow-direct` | `#true` / `#false` | 0..1 |
 | `subscription/interface` | 字符串 | 0..1 |
-| `subscription/resolver` | 套接字地址 | 0..1 |
+| `subscription/resolver` | IP:端口 | 0..1 |
 | `subscription/interval-secs` | U64 | 1 |
 | `proxy/group` | 名称 + 子节点块 | 0..n |
 | `group/strategy` | 字符串 | 1 |

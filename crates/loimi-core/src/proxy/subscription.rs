@@ -17,6 +17,10 @@ pub struct Subscription {
     pub resolver: Option<std::net::SocketAddr>,
     pub url: String,
     pub interval_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_direct: Option<bool>,
 }
 
 impl fmt::Debug for Subscription {
@@ -59,6 +63,14 @@ impl Subscription {
     pub fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() || self.name.contains(char::is_control) {
             return Err("invalid subscription name".into());
+        }
+        if let Some(mode) = &self.policy
+            && mode != "rules"
+            && !mode
+                .strip_prefix("group:")
+                .is_some_and(|name| !name.trim().is_empty())
+        {
+            return Err("invalid subscription policy".into());
         }
         if !(1..=31_536_000).contains(&self.interval_secs) {
             return Err("invalid subscription refresh interval".into());
@@ -203,6 +215,8 @@ mod tests {
     fn source(url: &str) -> Subscription {
         Subscription {
             name: "feed".into(),
+            policy: None,
+            allow_direct: None,
             interface: None,
             resolver: None,
             url: url.into(),

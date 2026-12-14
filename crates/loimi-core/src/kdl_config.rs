@@ -81,6 +81,15 @@ const FIELDS: &[Field] = &[
     Field::new("node", "resolver", "resolver", Socket, false, false),
     Field::new("proxy", "subscription", "subscriptions", Name, true, false),
     Field::new("subscription", "url", "url", Secret, false, true),
+    Field::new("subscription", "policy", "policy", Text, false, false),
+    Field::new(
+        "subscription",
+        "allow-direct",
+        "allow_direct",
+        Bool,
+        false,
+        false,
+    ),
     Field::new("subscription", "interface", "interface", Text, false, false),
     Field::new("subscription", "resolver", "resolver", Socket, false, false),
     Field::new(

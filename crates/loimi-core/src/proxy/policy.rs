@@ -247,12 +247,28 @@ impl Policy {
         destination: SocketAddr,
         domain: Option<&str>,
     ) -> Vec<Action> {
+        let action = self.selected(network, source, destination, domain);
+        self.expand(action, network, destination)
+    }
+    pub(super) fn selected(
+        &self,
+        network: Network,
+        source: SocketAddr,
+        destination: SocketAddr,
+        domain: Option<&str>,
+    ) -> &Action {
         let domain = domain.and_then(normalize);
-        let action = self
-            .rules
+        self.rules
             .iter()
             .find(|m| m.matches(network, source, destination, domain.as_deref()))
-            .map_or(&self.default, |m| &m.rule.action);
+            .map_or(&self.default, |m| &m.rule.action)
+    }
+    pub(super) fn expand(
+        &self,
+        action: &Action,
+        network: Network,
+        destination: SocketAddr,
+    ) -> Vec<Action> {
         let Action::Group(name) = action else {
             return vec![action.clone()];
         };

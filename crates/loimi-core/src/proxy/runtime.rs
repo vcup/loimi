@@ -20,12 +20,90 @@ const TCP_LIMIT: usize = 1024;
 const UDP_LIMIT: usize = 256;
 type Flow = (SocketAddr, SocketAddr);
 
+use super::{profile::Profile, remote_groups::RemoteGroups, remote_rules::RemoteRules};
+struct Imported {
+    groups: RemoteGroups,
+    rules: RemoteRules,
+    names: HashMap<String, String>,
+    group: Option<String>,
+    allow_direct: bool,
+}
+impl Imported {
+    fn compile(
+        feed: &Subscription,
+        profile: &Profile,
+        entries: &[Node],
+        members: &[String],
+    ) -> Result<Self, String> {
+        let groups = RemoteGroups::compile(profile, entries)?;
+        let keys = entries.iter().map(|n| n.name.clone()).collect::<Vec<_>>();
+        let group = feed
+            .policy
+            .as_deref()
+            .and_then(|s| s.strip_prefix("group:"))
+            .map(str::to_owned);
+        let rules = if let Some(g) = &group {
+            if !groups.names().contains(g) {
+                return Err("unknown imported group".into());
+            }
+            RemoteRules::default()
+        } else {
+            if profile.summary().rules == 0 {
+                return Err("missing subscription rules".into());
+            }
+            RemoteRules::compile(profile, &keys, &groups.names())?
+        };
+        Ok(Self {
+            groups,
+            rules,
+            names: keys.into_iter().zip(members.iter().cloned()).collect(),
+            group,
+            allow_direct: feed.allow_direct == Some(true),
+        })
+    }
+    fn route(
+        &self,
+        network: Network,
+        source: SocketAddr,
+        destination: SocketAddr,
+        domain: Option<&str>,
+    ) -> Vec<Action> {
+        let selected = if let Some(group) = &self.group {
+            self.groups.resolve(group)
+        } else {
+            match self.rules.route(network, source, destination, domain) {
+                Some(Action::Group(g)) => self.groups.resolve(g),
+                Some(a) => vec![a.clone()],
+                None => vec![Action::Reject],
+            }
+        };
+        selected
+            .into_iter()
+            .map(|a| match a {
+                Action::Node(n) => self
+                    .names
+                    .get(&n)
+                    .cloned()
+                    .map(Action::Node)
+                    .unwrap_or(Action::Reject),
+                Action::Direct if self.allow_direct => Action::Direct,
+                _ => Action::Reject,
+            })
+            .collect()
+    }
+}
 struct Routes {
+    imported: HashMap<String, Imported>,
     policy: Policy,
     nodes: HashMap<String, Node>,
 }
 impl Routes {
-    fn compile(cfg: &ProxyConfig, feeds: &[Vec<Node>]) -> Result<Self, String> {
+    fn compile(
+        cfg: &ProxyConfig,
+        feeds: &[Vec<Node>],
+        profiles: &[Arc<Profile>],
+    ) -> Result<Self, String> {
+        let mut imported = HashMap::new();
         let mut groups = cfg.groups.clone();
         let mut nodes = HashMap::new();
         for node in &cfg.nodes {
@@ -46,6 +124,12 @@ impl Routes {
                 nodes.insert(key.clone(), node.clone());
                 members.push(key);
             }
+            if feed.policy.is_some() && !entries.is_empty() {
+                imported.insert(
+                    feed.name.clone(),
+                    Imported::compile(feed, &profiles[index], entries, &members)?,
+                );
+            }
             groups.push(Group {
                 name: feed.name.clone(),
                 members,
@@ -54,9 +138,28 @@ impl Routes {
         }
         let names = nodes.keys().cloned().collect::<Vec<_>>();
         let policy = Policy::compile(&cfg.rules, &cfg.default, &groups, &names)?;
-        Ok(Self { policy, nodes })
+        Ok(Self {
+            policy,
+            nodes,
+            imported,
+        })
     }
 
+    fn route(
+        &self,
+        net: Network,
+        client: SocketAddr,
+        target: SocketAddr,
+        domain: Option<&str>,
+    ) -> Vec<Action> {
+        let action = self.policy.selected(net, client, target, domain);
+        if let Action::Group(g) = action
+            && let Some(remote) = self.imported.get(g)
+        {
+            return remote.route(net, client, target, domain);
+        }
+        self.policy.expand(action, net, target)
+    }
     async fn dial<T>(
         &self,
         net: Network,
@@ -64,7 +167,7 @@ impl Routes {
         domain: Option<&str>,
         connect: impl AsyncFn(Option<&Node>, SocketAddr, Duration) -> io::Result<T>,
     ) -> Option<(T, Option<Arc<policy::Health>>)> {
-        for action in self.policy.route(net, client, target, domain) {
+        for action in self.route(net, client, target, domain) {
             let name = match action {
                 Action::Direct => {
                     return connect(None, target, CONNECT).await.ok().map(|s| (s, None));
@@ -90,7 +193,9 @@ impl Routes {
 async fn tcp(routes: Arc<Routes>, mut inbound: TcpStream, flow: Flow) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut prefix = Vec::new();
-    let domain = if routes.policy.needs_domain() {
+    let domain = if routes.policy.needs_domain()
+        || routes.imported.values().any(|r| r.rules.needs_domain())
+    {
         prefix.reserve(16384);
         timeout(Duration::from_millis(750), async {
             while prefix.len() < 16384 {
@@ -262,33 +367,46 @@ async fn refresh(
 }
 
 struct Catalog {
+    profiles: Vec<Arc<Profile>>,
     feeds: Vec<Vec<Node>>,
     routes: Arc<Routes>,
 }
 impl Catalog {
     fn new(cfg: &ProxyConfig) -> Result<Self, String> {
         let feeds = vec![vec![]; cfg.subscriptions.len()];
-        let routes = Arc::new(Routes::compile(cfg, &feeds)?);
-        Ok(Self { feeds, routes })
+        let profiles = vec![Arc::new(Profile::default()); feeds.len()];
+        let routes = Arc::new(Routes::compile(cfg, &feeds, &profiles)?);
+        Ok(Self {
+            feeds,
+            routes,
+            profiles,
+        })
     }
     fn update(
         &mut self,
         cfg: &ProxyConfig,
         index: usize,
         result: Result<Vec<Node>, String>,
+        profile: &Profile,
     ) -> Result<(), String> {
         let entries = result?;
-        if self.feeds[index] == entries {
+        if self.feeds[index] == entries && *self.profiles[index] == *profile {
             return Ok(());
         }
         let mut feeds = self.feeds.clone();
         feeds[index] = entries;
-        let mut next = Routes::compile(cfg, &feeds)?;
+        let mut profiles = self.profiles.clone();
+        profiles[index] = Arc::new(profile.clone());
+        let mut next = Routes::compile(cfg, &feeds, &profiles)?;
         next.policy.inherit(&self.routes.policy, |name| {
             next.nodes.get(name) == self.routes.nodes.get(name)
         });
         let routes = Arc::new(next);
-        *self = Self { feeds, routes };
+        *self = Self {
+            feeds,
+            routes,
+            profiles,
+        };
         Ok(())
     }
 }
@@ -384,7 +502,9 @@ impl Runtime {
         });
         for (i, feed) in cfg.subscriptions.iter().enumerate() {
             if let Some(candidate) = feed.restore(&directory)
-                && catalog.update(cfg, i, Ok(candidate.nodes.clone())).is_ok()
+                && catalog
+                    .update(cfg, i, Ok(candidate.nodes.clone()), &candidate.profile)
+                    .is_ok()
             {
                 status.feeds.lock().unwrap()[i].apply(&candidate, true, "stale");
             }
@@ -433,7 +553,7 @@ impl Runtime {
                 Some(flow) = sessions.next() => { queues.remove(&flow); }
                 Some((index, result)) = feeds.next() => {
                     let feed=&self.cfg.subscriptions[index];
-                    let accepted=result.ok().filter(|c| self.catalog.update(&self.cfg,index,Ok(c.nodes.clone())).is_ok());
+                    let accepted=result.ok().filter(|c| self.catalog.update(&self.cfg,index,Ok(c.nodes.clone()),&c.profile).is_ok());
                     if let Some(candidate)=accepted {
                         let cached=feed.persist(&self.directory,&candidate.source).is_ok();
                         if !cached {tracing::warn!(index,"subscription cache write failed");}
@@ -489,6 +609,8 @@ mod tests {
         });
         cfg.subscriptions.push(Subscription {
             name: "feed".into(),
+            policy: None,
+            allow_direct: None,
             url: "https://example.org/".into(),
             interval_secs: 3600,
             interface: None,
@@ -500,7 +622,9 @@ mod tests {
         let old = catalog.routes.clone();
         assert_eq!(route(&catalog, Network::Tcp)[0], Action::Node(first.into()));
         old.policy.health(first, Network::Udp, addr).report(false);
-        catalog.update(&cfg, 0, Ok(vec![node("0")])).unwrap();
+        catalog
+            .update(&cfg, 0, Ok(vec![node("0")]), &Profile::default())
+            .unwrap();
         assert_eq!(catalog.routes.nodes.len(), 3);
         let second = Action::Node("second".into());
         assert_eq!(route(&catalog, Network::Tcp)[0], second);
@@ -566,10 +690,40 @@ mod tests {
         }
     }
     #[test]
+    fn remote_rules_change_without_node_churn() {
+        let mut cfg = config(Action::Group("feed".into()));
+        cfg.subscriptions.push(serde_json::from_value(json!({"name":"feed","url":"https://example.org/","interval_secs":60,"policy":"rules"})).unwrap());
+        let node: Node = serde_json::from_value(
+            json!({"name":"a","host":"127.0.0.1","port":1080,"protocol":"socks5"}),
+        )
+        .unwrap();
+        let mut catalog = Catalog::new(&cfg).unwrap();
+        let addr = "127.0.0.1:443".parse().unwrap();
+        let route = |c: &Catalog| c.routes.route(Network::Tcp, addr, addr, None);
+        let apply = |c: &mut Catalog, action: &str| {
+            let profile=Profile::parse(format!("proxy-groups: [{{name: edge, type: select, proxies: [a]}}]\nrules: ['MATCH,{action}']").as_bytes()).unwrap();
+            c.update(&cfg, 0, Ok(vec![node.clone()]), &profile)
+        };
+        apply(&mut catalog, "edge").unwrap();
+        assert_eq!(
+            route(&catalog),
+            vec![Action::Node("subscription-0-a".into())]
+        );
+        assert!(apply(&mut catalog, "unknown").is_err());
+        assert_eq!(
+            route(&catalog),
+            vec![Action::Node("subscription-0-a".into())]
+        );
+        apply(&mut catalog, "DIRECT").unwrap();
+        assert_eq!(route(&catalog), vec![Action::Reject]);
+    }
+    #[test]
     fn failed_refresh_preserves_last_routes() {
         let mut cfg = config(Action::Group("feed".into()));
         cfg.subscriptions.push(Subscription {
             name: "feed".into(),
+            policy: None,
+            allow_direct: None,
             url: "https://example.org/".into(),
             interval_secs: 3600,
             interface: None,
@@ -590,9 +744,15 @@ mod tests {
             interface: None,
             resolver: None,
         };
-        catalog.update(&cfg, 0, Ok(vec![node])).unwrap();
+        catalog
+            .update(&cfg, 0, Ok(vec![node]), &Profile::default())
+            .unwrap();
         let before = catalog.routes.clone();
-        assert!(catalog.update(&cfg, 0, Err("offline".into())).is_err());
+        assert!(
+            catalog
+                .update(&cfg, 0, Err("offline".into()), &Profile::default())
+                .is_err()
+        );
         assert!(Arc::ptr_eq(&before, &catalog.routes));
         assert!(matches!(route(&catalog).as_slice(), [Action::Node(_)]));
     }

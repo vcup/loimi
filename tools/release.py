@@ -1,5 +1,6 @@
 """Publish the version commit prepared by the maintainer."""
 import argparse
+import re
 import subprocess
 
 from version import ROOT, next_version, read_version
@@ -7,6 +8,23 @@ from version import ROOT, next_version, read_version
 
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+
+
+def check_probe_lifetime(commit):
+    def probes(ref):
+        return set(git("ls-tree", "-d", "--name-only", ref, "probes/").splitlines())
+
+    remaining = probes(commit)
+    if not remaining:
+        return
+    tags = git("tag", "--merged", commit + "^", "--sort=-version:refname").splitlines()
+    stable = [tag for tag in tags if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)]
+    if len(stable) < 3:
+        return
+    for tag in stable[:3]:
+        remaining.intersection_update(probes("refs/tags/" + tag))
+    if remaining:
+        raise SystemExit("Retire probes retained for three releases: " + ", ".join(sorted(remaining)))
 
 
 def candidate():
@@ -18,6 +36,8 @@ def candidate():
     allowed = {next_version(previous, part) for part in ("major", "minor", "patch", "dev")}
     if git("show", f"{commit}:VERSION") != version or version not in allowed:
         raise SystemExit("Create the version bump commit before publishing")
+    if "-dev." not in version:
+        check_probe_lifetime(commit)
     tag = f"v{version}"
     ref = f"refs/tags/{tag}"
     if not git("tag", "--list", tag) or git("cat-file", "-t", ref) != "tag":

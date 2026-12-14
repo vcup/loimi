@@ -134,6 +134,7 @@ product-vm-wan-test: loimi-single
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_dhcp_dns.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)" --lease-only
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dual_dhcp_dns.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)" --no-dns
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/active_wan.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)" --auto-ingress
+	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/active_wan.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)" --online-apply
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/weighted_health.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/prefer_clients.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/prefer_dhcp.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"

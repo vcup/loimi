@@ -88,6 +88,10 @@ for phase in control active; do
         if test -f /auto-ingress; then check_ingress active 1 1; fi
     fi
     ip netns exec client python3 /probe.py "$phase"
+    if test "$phase" = active && test -f /online_apply.py; then
+        python3 /online_apply.py
+        ip netns exec client python3 /probe.py "$phase"
+    fi
     kill -0 "$pid"
     echo VERIFIED "$phase" "$pid"
     kill "$pid"
@@ -116,6 +120,69 @@ state = json.load(response)
 assert sorted(state["active_uplink_ids"]) == ["link0", "link1"]
 assert state["offline"] is False
 print("ONLINE", *state["active_uplink_ids"])
+"""
+
+ONLINE_APPLY = r"""
+import copy
+import http.client
+import json
+import time
+from pathlib import Path
+
+
+def request(path, method="GET", body=None, status=200):
+    conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=2)
+    try:
+        conn.request(method, "/api/v1/wan/" + path, body, {
+            "Authorization": "Bearer @TOKEN@",
+            "Content-Type": "application/json",
+        })
+        reply = conn.getresponse()
+        data = json.load(reply)
+        assert reply.status == status, (reply.status, data)
+        return data
+    finally:
+        conn.close()
+
+
+def apply(previous, candidate, expected_status):
+    operation = request("apply", "POST", json.dumps({
+        "expected_uplinks": previous, "uplinks": candidate,
+    }), status=202)
+    assert operation["status"] == "applying", operation
+    deadline = time.monotonic() + 55
+    while time.monotonic() < deadline:
+        try:
+            state = request("apply")
+        except (OSError, http.client.HTTPException):
+            time.sleep(0.1)
+            continue
+        assert operation["operation_id"] == state["operation_id"], state
+        if state["status"] != "applying":
+            assert state["status"] == expected_status, state
+            return
+        time.sleep(0.1)
+    raise AssertionError((operation, "WAN apply did not finish"))
+
+
+original = request("config")["uplinks"]
+good = copy.deepcopy(original)
+good[1]["weight"] = 3
+apply(original, good, "applied")
+saved = Path("/tmp/network.toml.wan-settings.json")
+before = saved.read_bytes()
+assert json.loads(before)["uplinks"] == good
+assert sorted(request("status")["active_uplink_ids"]) == ["link0", "link1"]
+print("ONLINE_APPLY_DUAL_READY", flush=True)
+
+bad = copy.deepcopy(good)
+# The router has live carrier and a responsive gateway, but no server on this TCP port.
+bad[1]["probe"] = {"tcp": "192.0.3.1:19001", "failures": 10}
+apply(good, bad, "rolled_back")
+assert saved.read_bytes() == before
+assert request("config")["uplinks"] == good
+assert sorted(request("status")["active_uplink_ids"]) == ["link0", "link1"]
+print("ONLINE_APPLY_BAD_PROBE_ROLLED_BACK", flush=True)
 """
 
 PROBE = r"""
@@ -179,6 +246,8 @@ def main():
 
     parser.add_argument("--auto-ingress", action="store_true",
                         help="omit lan.wan_interface and verify strict validation on both weighted WANs")
+    parser.add_argument("--online-apply", action="store_true",
+                        help="also require all weighted links ready before saving online settings")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
         work = Path(tmp)
@@ -204,6 +273,8 @@ def main():
             shutil.copy2(HARNESS / "roles" / name, root / name)
         (root / "peer.py").write_text(PEER)
         (root / "status.py").write_text(STATUS.replace("@TOKEN@", TOKEN))
+        if args.online_apply:
+            (root / "online_apply.py").write_text(ONLINE_APPLY.replace("@TOKEN@", TOKEN))
 
         prefix, rest = CONFIG.split("[wan]")
         wan, lan = rest.split("[lan]")
@@ -229,14 +300,19 @@ def main():
             "-nodefaults", "-display", "none", "-monitor", "none", "-serial", "stdio",
             "-nic", "none", "-no-reboot", "-kernel", str(args.kernel), "-initrd", str(image),
             "-append", "console=ttyS0 panic=1",
-        ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=60, check=True, text=True)
+        ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            timeout=120 if args.online_apply else 60, check=True, text=True)
         lines = result.stdout.splitlines()
 
         for line in lines:
-            if line.startswith(("RP_FILTER ", "ONLINE ", "ECMP ", "VERIFIED ", "ROUNDTRIP ", "NO_NAT_", "CLEAN_ACTIVE")):
+            if line.startswith(("RP_FILTER ", "ONLINE ", "ONLINE_APPLY_", "ECMP ", "VERIFIED ",
+                                "ROUNDTRIP ", "NO_NAT_", "CLEAN_ACTIVE")):
                 print(line)
 
-        if not {"NO_RETURN_ROUTE", "NO_NAT_TIMEOUT", "CLEAN_ACTIVE", "LOIMI_VM_RESULT=0"}.issubset(lines):
+        expected = {"NO_RETURN_ROUTE", "NO_NAT_TIMEOUT", "CLEAN_ACTIVE", "LOIMI_VM_RESULT=0"}
+        if args.online_apply:
+            expected.update(("ONLINE_APPLY_DUAL_READY", "ONLINE_APPLY_BAD_PROBE_ROLLED_BACK"))
+        if not expected.issubset(lines):
             raise SystemExit("\n".join(lines[-35:]))
 
 

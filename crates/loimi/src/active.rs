@@ -469,6 +469,7 @@ async fn serve_snapshot(
         Some(published.flags.clone()),
     )
     .map_err(|error| Error::new("api_router", error.message))?;
+    super::wan_apply::weighted_snapshot(config);
     let (halt, halted) = oneshot::channel::<()>();
     let runtime = generation(config, leased, lan, published, dns, policy, async {
         let _ = halted.await;
@@ -483,12 +484,18 @@ async fn serve_snapshot(
 
     let result = tokio::select! {
         result = &mut runtime => {
+            super::wan_apply::waiting();
             let _ = drain.send(());
             return combine(serving.await, result);
         }
         result = &mut serving => result,
-        _ = shutdown => { let _ = drain.send(()); serving.await }
+        _ = shutdown => {
+            super::wan_apply::waiting();
+            let _ = drain.send(());
+            serving.await
+        }
     };
+    super::wan_apply::waiting();
     drop(halt);
     combine(result, runtime.await)
 }

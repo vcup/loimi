@@ -8,6 +8,7 @@ use loimi_core::{Config, Error};
 use serde::Serialize;
 use std::{
     future::Future,
+    os::fd::AsRawFd,
     sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
@@ -117,9 +118,46 @@ enum Readiness {
     Ready,
     Weighted(Arc<RwLock<Vec<LinkState>>>),
 }
+
+impl Readiness {
+    fn routes_ready(&self, candidate: bool) -> bool {
+        match self {
+            Self::Ready => true,
+            Self::Waiting => false,
+            Self::Weighted(flags) => flags.read().is_ok_and(|r| {
+                if candidate {
+                    !r.is_empty() && r.iter().all(|link| link.selected)
+                } else {
+                    r.iter().any(|link| link.selected)
+                }
+            }),
+        }
+    }
+}
+
+#[test]
+fn partial_weighted_routes_restore_service_but_do_not_establish_a_candidate() {
+    let flags = Arc::new(RwLock::new(vec![
+        LinkState {
+            selected: true,
+            reason: "active",
+        },
+        LinkState {
+            selected: false,
+            reason: "awaiting_lease",
+        },
+    ]));
+    let status = Readiness::Weighted(flags.clone());
+    assert!(status.routes_ready(false));
+    assert!(!status.routes_ready(true));
+    flags.write().unwrap()[1].selected = true;
+    assert!(status.routes_ready(true));
+}
 struct Context {
     control: Arc<Control>,
     readiness: Mutex<Readiness>,
+    candidate: bool,
+    weighted_links: Mutex<Option<Vec<loimi_core::uplinks::Uplink>>>,
 }
 
 // Attach the transaction context to routers rebuilt by a generation supervisor.
@@ -143,6 +181,85 @@ pub(super) fn weighted(flags: Arc<RwLock<Vec<LinkState>>>) {
     readiness(Readiness::Weighted(flags));
 }
 
+pub(super) fn weighted_snapshot(config: &Config) {
+    let _ = CONTEXT.try_with(|c| {
+        if c.candidate {
+            *c.weighted_links.lock().unwrap() = Some(config.uplinks.clone());
+        }
+    });
+}
+
+async fn generation_ready() -> bool {
+    let (flags, links) = match CONTEXT.with(|c| {
+        let state = c.readiness.lock().unwrap();
+        if !state.routes_ready(c.candidate) {
+            return Err(false);
+        }
+        match &*state {
+            Readiness::Weighted(flags) if c.candidate => {
+                let links = c.weighted_links.lock().unwrap().clone().ok_or(false)?;
+                Ok((flags.clone(), links))
+            }
+            _ => Err(true),
+        }
+    }) {
+        Ok(candidate) => candidate,
+        Err(ready) => return ready,
+    };
+    if !flags.read().is_ok_and(|state| state.len() == links.len()) {
+        return false;
+    }
+    let mut checks = tokio::task::JoinSet::new();
+    for link in links {
+        checks.spawn(check_weighted_link(link));
+    }
+    while let Some(result) = checks.join_next().await {
+        if !matches!(result, Ok(true)) {
+            return false;
+        }
+    }
+    // The access driver may have replaced or torn down this projection while
+    // probes were in flight. Do not combine evidence from different snapshots.
+    CONTEXT.with(|c| {
+        let state = c.readiness.lock().unwrap();
+        matches!(&*state, Readiness::Weighted(current) if Arc::ptr_eq(current, &flags))
+            && state.routes_ready(c.candidate)
+    })
+}
+
+async fn check_weighted_link(link: loimi_core::uplinks::Uplink) -> bool {
+    let carrier = || {
+        std::fs::read_to_string(format!("/sys/class/net/{}/carrier", link.wan.interface))
+            .is_ok_and(|value| value.trim() == "1")
+    };
+    if !carrier() {
+        return false;
+    }
+    let gateway_ready = match link.wan.mode {
+        loimi_core::config::WanMode::Static => {
+            let Ok(plan) = link.wan.plan() else {
+                return false;
+            };
+            tokio::task::spawn_blocking(move || {
+                trigger_neighbor(&plan).is_ok() && neighbor_reachable(&plan).unwrap_or(false)
+            })
+            .await
+            .unwrap_or(false)
+        }
+        // A routed, projected PPP session has no Ethernet next hop.
+        loimi_core::config::WanMode::Pppoe => link.wan.ppp_address.is_some(),
+        loimi_core::config::WanMode::Dhcp => false,
+    };
+    gateway_ready
+        && match link.probe {
+            Some(probe) => uplinks::check_tcp(&link.wan.interface, probe.tcp)
+                .await
+                .is_ok(),
+            None => true,
+        }
+        && carrier()
+}
+
 struct Generation {
     stop: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<Result<(), Error>>,
@@ -154,6 +271,7 @@ impl Generation {
         listener: &std::net::TcpListener,
         config: Config,
         control: &Arc<Control>,
+        candidate: bool,
     ) -> Result<Self, Error> {
         let listener = TcpListener::from_std(listener.try_clone()?)?;
         let (stop, stopped) = oneshot::channel();
@@ -161,6 +279,8 @@ impl Generation {
         let context = Context {
             control: control.clone(),
             readiness: Mutex::new(Readiness::Waiting),
+            candidate,
+            weighted_links: Mutex::new(None),
         };
         let task = tokio::spawn(CONTEXT.scope(context, async move {
             let run = async {
@@ -175,18 +295,16 @@ impl Generation {
             };
             let report = async {
                 loop {
-                    let ready = CONTEXT.with(|c| match &*c.readiness.lock().unwrap() {
-                        Readiness::Ready => true,
-                        Readiness::Waiting => false,
-                        Readiness::Weighted(flags) => flags
-                            .read()
-                            .is_ok_and(|r| r.iter().any(|link| link.selected)),
-                    });
-                    if ready {
+                    if generation_ready().await {
                         let _ = publish.send(());
                         break;
                     }
-                    time::sleep(Duration::from_millis(25)).await;
+                    time::sleep(if candidate {
+                        Duration::from_millis(200)
+                    } else {
+                        Duration::from_millis(25)
+                    })
+                    .await;
                 }
             };
             tokio::pin!(run);
@@ -211,6 +329,45 @@ impl Generation {
             Err(_) => Err("WAN readiness deadline exceeded"),
         }
     }
+}
+
+fn trigger_neighbor(plan: &loimi_core::wan::WanPlan) -> std::io::Result<()> {
+    let socket = std::net::UdpSocket::bind((plan.address, 0))?;
+    let name = std::ffi::CString::new(plan.interface.as_str())?;
+    // SAFETY: the valid socket and NUL-terminated name live through setsockopt.
+    if unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_BINDTODEVICE,
+            name.as_ptr().cast(),
+            name.as_bytes_with_nul().len() as _,
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    socket.send_to(&[], (plan.gateway, 9)).map(|_| ())
+}
+
+fn neighbor_reachable(plan: &loimi_core::wan::WanPlan) -> std::io::Result<bool> {
+    let output = std::process::Command::new("ip")
+        .args([
+            "-j",
+            "-4",
+            "neigh",
+            "show",
+            "to",
+            &plan.gateway.to_string(),
+            "dev",
+            &plan.interface,
+            "nud",
+            "reachable",
+        ])
+        .output()?;
+    Ok(output.status.success()
+        && serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout)
+            .is_ok_and(|v| v.iter().any(|r| r["lladdr"].is_string())))
 }
 
 fn result(join: Result<Result<(), Error>, tokio::task::JoinError>) -> Result<(), Error> {
@@ -240,31 +397,9 @@ fn check_candidate_link(config: &Config) -> Result<(), &'static str> {
         // Trigger neighbor resolution without requiring an ICMP echo responder.
         // Only a confirmed neighbor on this interface is evidence of a live next hop.
         let plan = wan.plan().map_err(|_| "invalid static WAN plan")?;
-        let socket =
-            std::net::UdpSocket::bind((plan.address, 0)).map_err(|_| "cannot bind WAN address")?;
-        socket
-            .send_to(&[], (plan.gateway, 9))
-            .map_err(|_| "cannot reach WAN gateway")?;
+        trigger_neighbor(&plan).map_err(|_| "cannot reach WAN gateway")?;
         for _ in 0..30 {
-            let output = std::process::Command::new("ip")
-                .args([
-                    "-j",
-                    "-4",
-                    "neigh",
-                    "show",
-                    "to",
-                    &plan.gateway.to_string(),
-                    "dev",
-                    &plan.interface,
-                    "nud",
-                    "reachable",
-                ])
-                .output()
-                .map_err(|_| "cannot read gateway neighbor")?;
-            if output.status.success()
-                && serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout)
-                    .is_ok_and(|v| v.iter().any(|r| r["lladdr"].is_string()))
-            {
+            if neighbor_reachable(&plan).map_err(|_| "cannot read gateway neighbor")? {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -282,7 +417,7 @@ pub(super) async fn supervise(
     let socket = listener.into_std()?;
     let control = Arc::new(Control::new(effective.clone()));
     let mut current = effective;
-    let mut generation = Generation::spawn(&socket, current.clone(), &control)?;
+    let mut generation = Generation::spawn(&socket, current.clone(), &control, false)?;
     tokio::pin!(shutdown);
     loop {
         tokio::select! {
@@ -308,62 +443,64 @@ pub(super) async fn supervise(
             break;
         }
         let candidate = pending.candidate.clone();
-        let (error, disk_restored) = match Generation::spawn(&socket, candidate.clone(), &control) {
-            Err(error) => {
-                tracing::warn!(stage = error.stage(), "cannot start candidate WAN");
-                drop(pending);
-                ("could not start candidate WAN", true)
-            }
-            Ok(next) => {
-                generation = next;
-                let ready = tokio::select! {
-                    biased;
-                    _ = &mut shutdown => return generation.stop().await,
-                    ready = generation.establish() => ready,
-                };
-                let (error, disk_restored) = match ready {
-                    Ok(()) => match tokio::task::spawn_blocking(move || {
-                        check_candidate_link(&pending.candidate).map_err(|error| (error, true))?;
-                        pending.commit().map_err(|restored| {
-                            ("could not save active WAN configuration", restored)
+        let (error, disk_restored) =
+            match Generation::spawn(&socket, candidate.clone(), &control, true) {
+                Err(error) => {
+                    tracing::warn!(stage = error.stage(), "cannot start candidate WAN");
+                    drop(pending);
+                    ("could not start candidate WAN", true)
+                }
+                Ok(next) => {
+                    generation = next;
+                    let ready = tokio::select! {
+                        biased;
+                        _ = &mut shutdown => return generation.stop().await,
+                        ready = generation.establish() => ready,
+                    };
+                    let (error, disk_restored) = match ready {
+                        Ok(()) => match tokio::task::spawn_blocking(move || {
+                            check_candidate_link(&pending.candidate)
+                                .map_err(|error| (error, true))?;
+                            pending.commit().map_err(|restored| {
+                                ("could not save active WAN configuration", restored)
+                            })
                         })
-                    })
-                    .await
-                    {
-                        Ok(Ok(())) => {
-                            current = candidate;
-                            control.finish("applied", None);
-                            continue;
+                        .await
+                        {
+                            Ok(Ok(())) => {
+                                current = candidate;
+                                control.finish("applied", None);
+                                continue;
+                            }
+                            Ok(Err(failed)) => failed,
+                            Err(_) => ("WAN storage outcome is unknown", false),
+                        },
+                        Err(error) => {
+                            drop(pending);
+                            (error, true)
                         }
-                        Ok(Err(failed)) => failed,
-                        Err(_) => ("WAN storage outcome is unknown", false),
-                    },
-                    Err(error) => {
-                        drop(pending);
-                        (error, true)
-                    }
-                };
-                if let Err(cleanup) = generation.stop().await {
-                    tracing::warn!(
-                        stage = cleanup.stage(),
-                        "candidate WAN stopped with an error"
-                    );
-                    if cleanup.stage() == "wan_cleanup"
-                        || cleanup.message().contains("rollback failed")
-                    {
-                        control.finish(
+                    };
+                    if let Err(cleanup) = generation.stop().await {
+                        tracing::warn!(
+                            stage = cleanup.stage(),
+                            "candidate WAN stopped with an error"
+                        );
+                        if cleanup.stage() == "wan_cleanup"
+                            || cleanup.message().contains("rollback failed")
+                        {
+                            control.finish(
                             "rollback_failed",
                             Some(
                                 "candidate WAN cleanup failed; inspect the gateway before retrying",
                             ),
                         );
-                        break;
+                            break;
+                        }
                     }
+                    (error, disk_restored)
                 }
-                (error, disk_restored)
-            }
-        };
-        match Generation::spawn(&socket, current.clone(), &control) {
+            };
+        match Generation::spawn(&socket, current.clone(), &control, false) {
             Ok(previous) => generation = previous,
             Err(_) => {
                 control.finish("rollback_failed", Some("could not restart previous WAN"));
@@ -398,6 +535,8 @@ pub(super) async fn supervise(
             Context {
                 control,
                 readiness: Mutex::new(Readiness::Waiting),
+                candidate: false,
+                weighted_links: Mutex::new(None),
             },
             async {
                 serve_waiting(

@@ -241,7 +241,8 @@ async fn udp(
                 if let Some(h)=health.take(){h.report(true)}
                 if capture.reply(flow.1,flow.0,&buffer[..n]).await.is_err(){break}
             }
-            _=&mut first, if health.is_some()=>{
+            // Ordinary UDP may be unidirectional. Silence is only evidence for DNS.
+            _=&mut first, if health.is_some() && flow.1.port() == 53=>{
                 if let Some(h)=health.take(){h.report(false)}
                 break;
             }

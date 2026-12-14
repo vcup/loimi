@@ -149,7 +149,21 @@ pub struct Datagrams {
     target: Address,
 }
 pub(super) async fn udp(n: &Node, target: SocketAddr) -> io::Result<Datagrams> {
-    let socket = ProxySocket::connect(Context::new_shared(ServerType::Local), &config(n)?).await?;
+    let mut cfg = config(n)?;
+    if let Some(d) = n.interface.as_deref() {
+        let ip = super::egress::resolve(&n.host, n.port, Some(d), n.resolver)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        cfg.set_addr(ServerAddr::SocketAddr(ip));
+    }
+    let opts = shadowsocks::net::ConnectOpts {
+        bind_interface: n.interface.clone(),
+        ..Default::default()
+    };
+    let socket =
+        ProxySocket::connect_with_opts(Context::new_shared(ServerType::Local), &cfg, &opts).await?;
     Ok(Datagrams {
         socket,
         target: target.into(),
@@ -192,6 +206,8 @@ mod tests {
             username: None,
             password: Some("synthetic".into()),
             obfs_host: None,
+            interface: None,
+            resolver: None,
         }
     }
     #[tokio::test]

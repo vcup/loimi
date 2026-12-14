@@ -1,5 +1,6 @@
 pub mod capture;
 pub mod config;
+mod egress;
 mod feeds;
 pub mod policy;
 pub mod runtime;

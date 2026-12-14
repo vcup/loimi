@@ -1,0 +1,203 @@
+use hickory_net::proto::{
+    op::{Message, MessageType, Query, ResponseCode},
+    rr::{Name, RData, RecordType},
+};
+use std::{io, net::SocketAddr, time::Duration};
+use tokio::net::{TcpSocket, TcpStream, UdpSocket};
+pub(super) fn validate(
+    device: Option<&str>,
+    resolver: Option<SocketAddr>,
+    domain: bool,
+) -> io::Result<()> {
+    if device.is_some_and(|d| {
+        d.is_empty()
+            || d.len() >= libc::IFNAMSIZ
+            || d.bytes()
+                .any(|b| b.is_ascii_whitespace() || matches!(b, 0 | b'/' | b':'))
+    }) || resolver.is_some_and(|a| a.port() == 0 || a.ip().is_unspecified() || device.is_none())
+        || device.is_some() && domain && resolver.is_none()
+    {
+        return Err(io::Error::other(
+            "invalid proxy interface or missing resolver",
+        ));
+    }
+    Ok(())
+}
+pub(super) async fn tcp(addr: SocketAddr, device: &str) -> io::Result<TcpStream> {
+    let socket = if addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    socket2::SockRef::from(&socket).bind_device(Some(device.as_bytes()))?;
+    socket.connect(addr).await
+}
+pub(super) async fn udp(addr: SocketAddr, device: Option<&str>) -> io::Result<UdpSocket> {
+    let socket = UdpSocket::bind(if addr.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    })
+    .await?;
+    if let Some(d) = device {
+        socket2::SockRef::from(&socket).bind_device(Some(d.as_bytes()))?;
+    }
+    socket.connect(addr).await?;
+    Ok(socket)
+}
+pub(super) async fn resolve(
+    host: &str,
+    port: u16,
+    device: Option<&str>,
+    resolver: Option<SocketAddr>,
+) -> io::Result<Vec<SocketAddr>> {
+    if let Ok(ip) = host.parse() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let Some(d) = device else {
+        return Ok(tokio::net::lookup_host((host, port)).await?.collect());
+    };
+    let ns = resolver.ok_or(io::ErrorKind::InvalidInput)?;
+    let query = |kind| tokio::time::timeout(Duration::from_secs(2), lookup(host, kind, d, ns));
+    let (a, aaaa) = tokio::join!(query(RecordType::A), query(RecordType::AAAA));
+    let ips: Vec<_> = [a, aaaa]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flatten()
+        .map(|ip| SocketAddr::new(ip, port))
+        .collect();
+    if ips.is_empty() {
+        Err(io::Error::other("bound DNS resolution failed"))
+    } else {
+        Ok(ips)
+    }
+}
+async fn lookup(
+    host: &str,
+    kind: RecordType,
+    device: &str,
+    ns: SocketAddr,
+) -> io::Result<Vec<std::net::IpAddr>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut name = Name::from_ascii(host).map_err(io::Error::other)?;
+    name.set_fqdn(true);
+    let mut query = Message::query();
+    query.metadata.recursion_desired = true;
+    query.queries.push(Query::query(name.clone(), kind));
+    let wire = query.to_vec().map_err(io::Error::other)?;
+    let socket = udp(ns, Some(device)).await?;
+    socket.send(&wire).await?;
+    let mut buf = vec![0; 65535];
+    let n = socket.recv(&mut buf).await?;
+    let parse = |bytes: &[u8]| -> io::Result<Message> {
+        let answer = Message::from_vec(bytes).map_err(io::Error::other)?;
+        let meta = &answer.metadata;
+        if meta.id != query.metadata.id
+            || meta.message_type != MessageType::Response
+            || meta.response_code != ResponseCode::NoError
+            || answer.queries != query.queries
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(answer)
+    };
+    let mut msg = parse(&buf[..n])?;
+    if msg.metadata.truncation {
+        let mut stream = tcp(ns, device).await?;
+        stream.write_u16(wire.len() as u16).await?;
+        stream.write_all(&wire).await?;
+        let n = stream.read_u16().await? as usize;
+        stream.read_exact(&mut buf[..n]).await?;
+        msg = parse(&buf[..n])?;
+        if msg.metadata.truncation {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    for _ in 0..16 {
+        let Some(alias) = msg.answers.iter().find_map(|r| match &r.data {
+            RData::CNAME(alias) if r.name == name => Some(alias.0.clone()),
+            _ => None,
+        }) else {
+            break;
+        };
+        name = alias;
+    }
+    Ok(msg
+        .answers
+        .iter()
+        .filter(|r| r.name == name && r.data.record_type() == kind)
+        .filter_map(|r| r.data.ip_addr())
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    #[tokio::test]
+    async fn missing_interface_never_uses_loopback() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert!(tcp(addr, "loimi-no-526").await.is_err());
+        assert!(udp(addr, Some("loimi-no-526")).await.is_err());
+        assert!(resolve("localhost", 80, Some("lo"), None).await.is_err());
+        assert!(validate(Some(""), None, false).is_err());
+        assert!(validate(None, Some(addr), false).is_err());
+    }
+    #[tokio::test]
+    async fn truncated_dns_retries_bound_tcp_and_checks_reply() {
+        use hickory_net::proto::rr::{Record, rdata::A};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ns = listener.local_addr().unwrap();
+        let dns = UdpSocket::bind(ns).await.unwrap();
+        let server = async {
+            for bad in [false, true] {
+                let mut buf = [0; 512];
+                let (n, peer) = dns.recv_from(&mut buf).await.unwrap();
+                let mut msg = Message::from_vec(&buf[..n]).unwrap();
+                msg.metadata.message_type = MessageType::Response;
+                msg.metadata.truncation = !bad;
+                if bad {
+                    msg.metadata.id ^= 1;
+                }
+                dns.send_to(&msg.to_vec().unwrap(), peer).await.unwrap();
+                if bad {
+                    continue;
+                }
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let len = stream.read_u16().await.unwrap() as usize;
+                let mut query = vec![0; len];
+                stream.read_exact(&mut query).await.unwrap();
+                assert_eq!(query, &buf[..n]);
+                msg.metadata.truncation = false;
+                for (host, last) in [("other.test.", 1), ("node.test.", 2)] {
+                    msg.answers.push(Record::from_rdata(
+                        Name::from_ascii(host).unwrap(),
+                        60,
+                        RData::A(A::new(192, 0, 2, last)),
+                    ));
+                }
+                let reply = msg.to_vec().unwrap();
+                stream.write_u16(reply.len() as u16).await.unwrap();
+                stream.write_all(&reply).await.unwrap();
+            }
+        };
+        let client = async {
+            let query = || lookup("node.test", RecordType::A, "lo", ns);
+            assert_eq!(
+                query().await.unwrap(),
+                vec!["192.0.2.2".parse::<std::net::IpAddr>().unwrap()]
+            );
+            assert!(query().await.is_err());
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(server, client)
+        })
+        .await
+        .unwrap();
+    }
+}

@@ -22,6 +22,10 @@ pub enum Protocol {
 #[serde(deny_unknown_fields)]
 pub struct Node {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolver: Option<std::net::SocketAddr>,
     pub protocol: Protocol,
     pub host: String,
     pub port: u16,
@@ -43,6 +47,11 @@ impl Node {
         self.protocol != Protocol::Http
     }
     pub fn validate(&self) -> io::Result<()> {
+        super::egress::validate(
+            self.interface.as_deref(),
+            self.resolver,
+            self.host.parse::<IpAddr>().is_err(),
+        )?;
         let valid = |s: &str| (1..=255).contains(&s.len());
         let auth = if self.protocol == Protocol::Shadowsocks {
             self.username.is_none()
@@ -81,6 +90,16 @@ impl Node {
     }
     async fn open(&self) -> io::Result<TcpStream> {
         self.validate()?;
+        if let Some(d) = &self.interface {
+            let mut error = invalid();
+            for ip in super::egress::resolve(&self.host, self.port, Some(d), self.resolver).await? {
+                match super::egress::tcp(ip, d).await {
+                    Ok(s) => return Ok(s),
+                    Err(err) => error = err,
+                }
+            }
+            return Err(error);
+        }
         TcpStream::connect((self.host.as_str(), self.port)).await
     }
 }
@@ -212,8 +231,9 @@ async fn socks(s: &mut TcpStream, n: &Node, cmd: u8, target: SocketAddr) -> io::
                 return s.peer_addr();
             }
             let host = std::str::from_utf8(&domain).map_err(|_| invalid())?;
-            return tokio::net::lookup_host((host, port))
+            return super::egress::resolve(host, port, n.interface.as_deref(), n.resolver)
                 .await?
+                .into_iter()
                 .next()
                 .ok_or_else(invalid);
         }
@@ -267,13 +287,7 @@ pub async fn connect_udp(
         } else {
             (target, None)
         };
-        let socket = UdpSocket::bind(if remote.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        })
-        .await?;
-        socket.connect(remote).await?;
+        let socket = super::egress::udp(remote, node.and_then(|n| n.interface.as_deref())).await?;
         Ok(UdpSession::Plain {
             socket,
             control,
@@ -338,6 +352,8 @@ mod tests {
                 username: Some("u".into()),
                 password: Some("p".into()),
                 obfs_host: None,
+                interface: None,
+                resolver: None,
             },
             server,
         )

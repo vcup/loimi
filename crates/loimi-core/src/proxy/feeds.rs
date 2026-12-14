@@ -80,6 +80,8 @@ fn node(
         protocol: Protocol::Shadowsocks,
         password: Some(password),
         username: None,
+        interface: None,
+        resolver: None,
         obfs_host,
     })
 }

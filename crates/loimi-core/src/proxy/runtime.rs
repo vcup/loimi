@@ -423,6 +423,8 @@ mod tests {
             username: None,
             password: None,
             obfs_host: None,
+            interface: None,
+            resolver: None,
         };
         let first = "subscription-0-0";
         cfg.nodes = vec![node(first), node("second")];
@@ -435,6 +437,8 @@ mod tests {
             name: "feed".into(),
             url: "https://example.org/".into(),
             interval_secs: 3600,
+            interface: None,
+            resolver: None,
         });
         let mut catalog = Catalog::new(&cfg).unwrap();
         let addr = "127.0.0.1:8080".parse().unwrap();
@@ -465,6 +469,8 @@ mod tests {
                 username: None,
                 password: None,
                 obfs_host: None,
+                interface: None,
+                resolver: None,
             });
         }
         cfg.groups.push(Group {
@@ -512,6 +518,8 @@ mod tests {
             name: "feed".into(),
             url: "https://example.org/".into(),
             interval_secs: 3600,
+            interface: None,
+            resolver: None,
         });
         let mut catalog = Catalog::new(&cfg).unwrap();
         let addr = "127.0.0.1:8080".parse().unwrap();
@@ -525,6 +533,8 @@ mod tests {
             username: None,
             password: None,
             obfs_host: None,
+            interface: None,
+            resolver: None,
         };
         catalog.update(&cfg, 0, Ok(vec![node])).unwrap();
         let before = catalog.routes.clone();

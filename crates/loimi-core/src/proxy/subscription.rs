@@ -11,6 +11,10 @@ const MAX_NODES: usize = 1024;
 #[serde(deny_unknown_fields)]
 pub struct Subscription {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolver: Option<std::net::SocketAddr>,
     pub url: String,
     pub interval_secs: u64,
 }
@@ -43,14 +47,35 @@ impl Subscription {
         {
             return Err("expected HTTP(S) subscription URL without credentials or fragment".into());
         }
-        Ok(())
+        super::egress::validate(
+            self.interface.as_deref(),
+            self.resolver,
+            url.domain().is_some(),
+        )
+        .map_err(|_| "invalid subscription interface or resolver".into())
     }
 
     /// Return a complete replacement. On any error the caller keeps the previous group.
     pub async fn fetch(&self) -> Result<Vec<Node>, String> {
         self.validate()?;
         // Never forward a secret URL through environment proxies or redirects.
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder();
+        if let Some(d) = &self.interface {
+            builder = builder.interface(d);
+            let url = reqwest::Url::parse(&self.url).map_err(|_| "invalid subscription URL")?;
+            if let Some(domain) = url.domain() {
+                let ips = super::egress::resolve(
+                    domain,
+                    url.port_or_known_default().unwrap(),
+                    Some(d),
+                    self.resolver,
+                )
+                .await
+                .map_err(|_| "subscription DNS failed")?;
+                builder = builder.resolve_to_addrs(domain, &ips);
+            }
+        }
+        let client = builder
             .user_agent(concat!("Loimi/", env!("CARGO_PKG_VERSION")))
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -85,7 +110,14 @@ impl Subscription {
             }
             body.extend_from_slice(&chunk);
         }
-        parse_nodes(&body)
+        let mut nodes = parse_nodes(&body)?;
+        for node in &mut nodes {
+            node.interface.clone_from(&self.interface);
+            node.resolver = self.resolver;
+            node.validate()
+                .map_err(|_| "invalid bound subscription node")?;
+        }
+        Ok(nodes)
     }
 }
 
@@ -124,6 +156,8 @@ mod tests {
     fn source(url: &str) -> Subscription {
         Subscription {
             name: "feed".into(),
+            interface: None,
+            resolver: None,
             url: url.into(),
             interval_secs: 60,
         }
@@ -160,7 +194,9 @@ mod tests {
 
     async fn fetch(response: String) -> Result<Vec<Node>, String> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let sub = source(&format!("http://{}/secret", listener.local_addr().unwrap()));
+        let mut sub = source(&format!("http://{}/secret", listener.local_addr().unwrap()));
+        sub.interface = Some("lo".into());
+        sub.resolver = Some("127.0.0.1:53".parse().unwrap());
         let server = async {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
@@ -184,12 +220,18 @@ mod tests {
 
     #[tokio::test]
     async fn http_fetch_and_limits() {
+        let remote = NODE.replace(
+            "1080",
+            r#"1080,"interface":"untrusted","resolver":"192.0.2.1:53""#,
+        );
         let nodes = fetch(format!(
-            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n[{NODE}]"
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n[{remote}]"
         ))
         .await
         .unwrap();
         assert_eq!(nodes[0].name, "n");
+        assert_eq!(nodes[0].interface.as_deref(), Some("lo"));
+        assert_eq!(nodes[0].resolver, Some("127.0.0.1:53".parse().unwrap()));
         for response in [
             "HTTP/1.1 302 Found\r\nLocation: /secret\r\n\r\n".into(),
             "HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n".into(),

@@ -99,9 +99,9 @@ management { listen "127.0.0.1:8000"; token "01234567890123456789012345678901"; 
 dns { upstream "192.0.2.1:53"; }
 lan { enabled #true; interface "lan0"; address "192.168.1.1/24"; pool-start "192.168.1.5"; pool-end "192.168.1.50"; lease-path "/tmp/test.leases"; }
 proxy {
-    node "n" { protocol "socks5"; host "::1"; port 1080; username "test"; password "secret-pw"; }
+    node "n" { protocol "socks5"; host "::1"; port 1080; interface "wan0"; username "test"; password "secret-pw"; }
     group "static" { strategy "round-robin"; member "n"; }
-    subscription "feed" { url "https://example.com/list?key=secret-url"; interval-secs 600; }
+    subscription "feed" { url "https://example.com/list?key=secret-url"; interval-secs 600; interface "wan1"; resolver "192.0.2.53:53"; }
     rule { network "tcp"; port "80-443"; domain-suffix "example.com"; action "group:static"; }
     rule { network "udp"; port "53"; action "node:n"; }
     default "group:feed"
@@ -111,6 +111,12 @@ proxy {
     fn proxy_round_trip() {
         let config = Config::parse(INPUT).unwrap();
         let proxy = config.proxy.as_ref().unwrap();
+        assert_eq!(proxy.nodes[0].interface.as_deref(), Some("wan0"));
+        assert_eq!(proxy.subscriptions[0].interface.as_deref(), Some("wan1"));
+        assert_eq!(
+            proxy.subscriptions[0].resolver,
+            Some("192.0.2.53:53".parse().unwrap())
+        );
         assert_eq!(proxy.rules[0].port, Some((80, 443)));
         assert_eq!(proxy.rules[1].port, Some((53, 53)));
         assert!(!format!("{proxy:?}").contains("secret-"));
@@ -126,6 +132,8 @@ proxy {
             ("https:", "file:"),
             ("port 1080", "port 0"),
             ("600", "0"),
+            ("wan0", "bad/name"),
+            (r#"resolver "192.0.2.53:53";"#, ""),
             ("member ", "strategy "),
         ] {
             let error = Config::parse(&INPUT.replace(old, new)).unwrap_err();

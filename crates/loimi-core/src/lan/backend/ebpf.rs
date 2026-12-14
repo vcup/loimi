@@ -44,9 +44,7 @@ impl Backend {
         let mut wans = plan.nat_wans.clone();
         if wans.is_empty() {
             let [wan] = plan.wan_interfaces() else {
-                return Err(failure(
-                    "configure [wan].interface or one lan.wan_interface",
-                ));
+                return Err(failure("configure wan.interface or one lan.wan-interface"));
             };
             wans.push((wan.clone(), None));
         }

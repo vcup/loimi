@@ -80,7 +80,7 @@ impl AddressPool {
     ) -> Result<Self, Error> {
         if start > end {
             return Err(lan_error(
-                "lan.pool_start must not be greater than lan.pool_end",
+                "lan.pool-start must not be greater than lan.pool-end",
             ));
         }
         let (expected_network, expected_broadcast) = subnet(network, prefixlen);
@@ -299,8 +299,8 @@ impl LanPlan {
             .map_err(|_| lan_error("lan.address prefix length is invalid"))?;
         let (network, broadcast) = subnet(gateway, prefixlen);
         let pool = AddressPool::new(
-            parse_required(lan.pool_start.as_deref(), "lan.pool_start")?,
-            parse_required(lan.pool_end.as_deref(), "lan.pool_end")?,
+            parse_required(lan.pool_start.as_deref(), "lan.pool-start")?,
+            parse_required(lan.pool_end.as_deref(), "lan.pool-end")?,
             network,
             broadcast,
             prefixlen,
@@ -310,7 +310,7 @@ impl LanPlan {
             .unwrap_or_else(|| SocketAddr::from((gateway, DNS_PORT)));
         if dns_listen.port() == 0 || dns_listen.ip() != std::net::IpAddr::V4(gateway) {
             return Err(lan_error(
-                "lan.dns_listen must name the LAN gateway address and a non-zero port",
+                "lan.dns-listen must name the LAN gateway address and a non-zero port",
             ));
         }
         let dns_upstreams = if lan.dns_upstreams.is_empty() {
@@ -446,7 +446,7 @@ impl LanPlan {
     ///   directory's [`crate::lan::netns::SOURCE_VALIDATION_PREFIX`] name for this
     ///   namespace's inode. Both records are per namespace, so both names carry the
     ///   namespace.
-    /// * **configured** — `lan.forwarding_state_path` is the operator's choice, and
+    /// * **configured** — `lan.forwarding-state-path` is the operator's choice, and
     ///   the reverse-path record sits beside it as `source-validation.toml`. That
     ///   name carries no inode because the operator named the path; the record's own
     ///   `netns_id` field is what makes two namespaces on one such path a refusal
@@ -476,7 +476,7 @@ impl LanPlan {
     pub fn source_validation_gap_reason(&self) -> Option<String> {
         self.source_validation_unconfigured().then(|| {
             format!(
-                "{UNCONFIGURED}: lan.source_validation resolves to \"{}\" but lan.wan_interface \
+                "{UNCONFIGURED}: lan.source-validation resolves to \"{}\" but lan.wan-interface \
                  names no interface this gateway can make strict (LAN ingress {:?} and loopback \
                  are never written), so the reverse-path check (P0-A) is not in place",
                 self.source_validation.as_str(),

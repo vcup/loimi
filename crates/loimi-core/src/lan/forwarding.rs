@@ -25,7 +25,7 @@
 //!
 //! So the ownership truth is **one record per network namespace**
 //! ([`crate::lan::netns::RECORD_DIRECTORY`] + the namespace inode, configurable as
-//! `lan.forwarding_state_path`), and the record carries the identity of the slice
+//! `lan.forwarding-state-path`), and the record carries the identity of the slice
 //! that owns it (see
 //! [`crate::lan::identity`]). Consequences:
 //!
@@ -89,7 +89,7 @@
 //! `forwarding_foreign`. The two refusals are kept apart by name because the
 //! operator's next step differs: one means "another gateway in *this* namespace",
 //! the other means "this record belongs to another namespace entirely", and the
-//! second is what an explicit `lan.forwarding_state_path` on a durable filesystem
+//! second is what an explicit `lan.forwarding-state-path` on a durable filesystem
 //! produces after the namespace it named is gone.
 //!
 //! A record *without* the namespace fields is refused too
@@ -1048,7 +1048,7 @@ impl ForwardingOwnership {
     /// different: a sibling slice in this namespace is stopped, whereas a record
     /// naming another namespace incarnation means this slice is pointed at a file
     /// that can never describe its own resource — the shared-`/run`, explicit
-    /// `lan.forwarding_state_path`, post-reboot, or (B8) reused-inode case.
+    /// `lan.forwarding-state-path`, post-reboot, or (B8) reused-inode case.
     ///
     /// The message names all three dimensions of the recorded identity and all three
     /// of this gateway's, because "another namespace" is unactionable on its own: the

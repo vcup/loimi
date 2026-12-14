@@ -146,7 +146,7 @@ pub const LOOPBACK: &str = "lo";
 /// gateway which traffic it doubts, and defaulting that posture to "validate
 /// nothing" is the gap the standard audit calls `P0-A`. `Auto` resolves to
 /// [`Self::RpFilter`] exactly when at least one usable ingress is named, and to
-/// [`Self::Off`] when none is — so a bare `[lan]` section (no `wan_interface`)
+/// [`Self::Off`] when none is — so a bare `lan` section (no `wan_interface`)
 /// still starts, unchanged, while naming an uplink opts into the check.
 ///
 /// `Off` stays available and explicit: it is the honest word for an operator who
@@ -164,7 +164,7 @@ pub enum SourceValidationPolicy {
 }
 
 impl SourceValidationPolicy {
-    /// The stable wire word: what `[lan].source_validation` accepts.
+    /// The stable wire word: what `lan.source-validation` accepts.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => AUTO,
@@ -182,7 +182,7 @@ impl SourceValidationPolicy {
             other => Err(Error::new(
                 "config_lan",
                 format!(
-                    "lan.source_validation {other:?} is not a policy this build knows; expected \
+                    "lan.source-validation {other:?} is not a policy this build knows; expected \
                      \"auto\" (validate whenever an ingress is named), \"rp_filter\" (strict \
                      reverse-path filtering) or \"off\""
                 ),
@@ -1188,9 +1188,9 @@ impl SourceValidation {
         Error::new(
             "lan_source_validation",
             format!(
-                "lan.wan_interface names {interface:?}, which has no rp_filter in this network \
+                "lan.wan-interface names {interface:?}, which has no rp_filter in this network \
                  namespace ({} exists); name an interface this namespace has, or drop it from \
-                 lan.wan_interface",
+                 lan.wan-interface",
                 self.sysctl
                     .interfaces()
                     .map(|names| if names.is_empty() {
@@ -1213,7 +1213,7 @@ impl SourceValidation {
                  cannot take effect: this gateway would report protection it does not have. \
                  Loimi does not write conf.all (it is shared with interfaces this slice does not \
                  own); lower it to 0 or 1 — a value <= 1 lets strict take effect — or set \
-                 lan.source_validation = \"off\" to state that you accept the reverse-path gap"
+                 lan.source-validation \"off\" to state that you accept the reverse-path gap"
             ),
         )
         .with_kind(OVERRIDE)
@@ -1292,10 +1292,10 @@ impl SourceValidation {
             return Err(Error::new(
                 "lan_source_validation",
                 format!(
-                    "{UNCONFIGURED}: lan.source_validation = {:?} but lan.wan_interface names no \
+                    "{UNCONFIGURED}: lan.source-validation {:?} but lan.wan-interface names no \
                      interface this gateway can make strict (the LAN ingress {:?} and loopback are \
                      never written); name the uplink untrusted traffic arrives on, or set \
-                     lan.source_validation = \"off\" to state that you accept the reverse-path gap",
+                     lan.source-validation \"off\" to state that you accept the reverse-path gap",
                     self.policy.as_str(),
                     self.lan_interface.as_deref().unwrap_or("-")
                 ),
@@ -1581,7 +1581,7 @@ impl SourceValidation {
                 policy,
                 interfaces,
                 reason: String::from(
-                    "source_validation_off: lan.source_validation = \"off\" states that this \
+                    "source_validation_off: lan.source-validation \"off\" states that this \
                      gateway does not verify source addresses; the reverse-path gap of the \
                      public-standard audit (P0-A) applies",
                 ),
@@ -1593,7 +1593,7 @@ impl SourceValidation {
                 policy,
                 interfaces,
                 reason: format!(
-                    "{UNCONFIGURED}: no lan.wan_interface names the ingress this gateway's \
+                    "{UNCONFIGURED}: no lan.wan-interface names the ingress this gateway's \
                      untrusted traffic arrives on, so no interface can be made strict (apply \
                      refuses this plan) and the reverse-path gap (P0-A) stands"
                 ),

@@ -59,7 +59,7 @@ fn state_path(lease_path: &Path) -> std::path::PathBuf {
     std::path::PathBuf::from(name)
 }
 
-/// The namespace record's path for a plan: `lan.forwarding_state_path`.
+/// The namespace record's path for a plan: `lan.forwarding-state-path`.
 fn record_path(plan: &LanPlan) -> std::path::PathBuf {
     plan.forwarding_state_path().to_path_buf()
 }
@@ -97,7 +97,7 @@ forwarding-state-path "{}"
     )
 }
 
-/// A fresh `[lan]` section per call, with its own lease file.
+/// A fresh `lan` section per call, with its own lease file.
 ///
 /// `LanService::start` takes a cross-process `flock` on `<lease_path>.lock`, and
 /// cargo runs the tests of one binary in parallel threads. A fixed lease path
@@ -205,7 +205,7 @@ fn an_enabled_slice_requires_an_absolute_lease_path() {
         ));
         assert_eq!(error.stage(), "config_lan", "{spelling}");
         assert!(
-            error.message().contains("lan.lease_path must be absolute"),
+            error.message().contains("lan.lease-path must be absolute"),
             "the refusal must name the field and the rule: {error}"
         );
         // The plan is the other entry point, so it must refuse the same config
@@ -336,7 +336,7 @@ fn lan_plan_derives_subnet_gateway_dns_listen_and_pool() {
     assert!(!plan.pool().leaseable(Ipv4Addr::new(10, 14, 0, 0)));
     assert!(!plan.pool().leaseable(Ipv4Addr::new(10, 14, 0, 255)));
     assert!(!plan.pool().leaseable(Ipv4Addr::new(10, 14, 0, 99)));
-    // [lan].dns_upstreams falls back to [dns].upstreams.
+    // lan.dns-upstream falls back to dns.upstream.
     assert_eq!(plan.dns_upstreams(), &["192.0.2.53:53".parse().unwrap()]);
 }
 
@@ -2165,7 +2165,7 @@ fn the_forwarder_reports_its_listen_address_not_its_upstream() {
     assert_eq!(
         forwarder.listen(),
         expected,
-        "lan.dns_listen is where clients query; it is a plan field, not a list entry"
+        "lan.dns-listen is where clients query; it is a plan field, not a list entry"
     );
     assert_ne!(
         forwarder.listen(),
@@ -3376,9 +3376,9 @@ impl LanClock for FixedClock {
 
 // --------------------------- forwarding lifecycle
 
-/// A `[lan]` slice with forwarding only, wired through `LanService`.
+/// A `lan` slice with forwarding only, wired through `LanService`.
 ///
-/// `section` is the `[lan]` body verbatim, so a caller can leave `masquerade` out
+/// `section` is the `lan` body verbatim, so a caller can leave `masquerade` out
 /// entirely and exercise the shipped default rather than a spelled-out one.
 fn forwarding_service_with(section: &str) -> (tempfile::TempDir, tempfile::TempDir, LanService) {
     let config = config(section);
@@ -3494,7 +3494,7 @@ fn a_masquerade_plan_on_forwarding_only_is_refused_before_it_opens_the_book() {
 //
 // ---------------------------------------------------------------------------
 
-/// The minimal `[lan]` section: every required field, no optional one. This is the
+/// The minimal `lan` section: every required field, no optional one. This is the
 /// configuration the documentation presents as the shipped default.
 fn bare_section(lease_path: &Path) -> String {
     format!(
@@ -4474,7 +4474,7 @@ fn legacy_nat_selection_requires_explicit_migration() {
     }
 }
 
-/// A temp `ip_forward` plus the `[lan]` section that owns its baseline.
+/// A temp `ip_forward` plus the `lan` section that owns its baseline.
 fn forwarding_fixture(masquerade: bool) -> (tempfile::TempDir, LanPlan) {
     let dir = tempfile::tempdir().unwrap();
     let lease = dir.path().join("leases.toml");
@@ -4695,7 +4695,7 @@ fn rp_root(all: &str, interfaces: &[(&str, &str)]) -> tempfile::TempDir {
     directory
 }
 
-/// The `[lan]` section for a source-validation fixture: its own lease file, its
+/// The `lan` section for a source-validation fixture: its own lease file, its
 /// own namespace record, and an explicitly named uplink.
 fn validation_section(lease_path: &Path, policy: &str, wan: &[&str]) -> String {
     let mut interfaces = String::new();
@@ -4995,7 +4995,7 @@ fn an_off_policy_may_not_also_name_an_ingress_and_an_enabled_policy_must_be_know
         Config::parse(&base_config(&validation_section(&lease, "off", &["eth0"]))).unwrap_err();
     assert_eq!(error.stage(), "config_lan", "{error}");
     assert!(
-        error.message().contains("lan.source_validation") && error.message().contains("off"),
+        error.message().contains("lan.source-validation") && error.message().contains("off"),
         "the refusal names both halves: {}",
         error.message()
     );
@@ -6400,7 +6400,7 @@ fn next_incarnation_of(
     .unwrap()
 }
 
-/// A plan in `namespace`, with the given `[lan]` body appended verbatim.
+/// A plan in `namespace`, with the given `lan` body appended verbatim.
 ///
 /// `from_config_in` is the seam: it is the same constructor production uses with the
 /// real `/proc`, so every assertion below runs through the code path an operator's
@@ -6418,7 +6418,7 @@ fn plan_in_namespace(
     LanPlan::from_config_in(&config(lan), &Fixed(namespace.clone()))
 }
 
-/// The `[lan]` body for a namespace fixture: its own lease file, no record override.
+/// The `lan` body for a namespace fixture: its own lease file, no record override.
 fn namespace_section(lease_path: &Path) -> String {
     format!(
         r#"
@@ -7362,7 +7362,7 @@ fn two_incarnations_of_one_inode_are_two_identities_and_two_default_records() {
 #[test]
 fn a_stale_record_at_the_shared_path_is_refused_rather_than_adopted() {
     // The explicit-path shape of the same defect, and the one an operator reaches by
-    // pinning `lan.forwarding_state_path` to a durable file. Two incarnations of one
+    // pinning `lan.forwarding-state-path` to a durable file. Two incarnations of one
     // inode point at **one** record; the dead one recorded `0`, the live one's
     // operator had `ip_forward = 1`. Before B8 the pair matched and `enable` returned
     // a grant whose baseline was `0` — a value the live namespace never observed —
@@ -7785,7 +7785,7 @@ fn a_pre_b7_shared_record_is_refused_before_this_build_claims_the_namespace() {
 #[test]
 fn a_superseded_neighbour_is_only_looked_for_beside_a_derived_name() {
     // The gate that keeps the check from refusing an operator's own layout. A
-    // configured `lan.forwarding_state_path` has neighbours that are nobody's
+    // configured `lan.forwarding-state-path` has neighbours that are nobody's
     // predecessors, and treating `<dir>/forwarding.toml` as a pre-B7 file there would
     // refuse a start over an unrelated file the operator named.
     let dir = tempfile::tempdir().unwrap();

@@ -12,7 +12,7 @@
 //! # Relayed frames (`giaddr`)
 //!
 //! This slice serves one subnet and does not implement the BOOTP relay role:
-//! `[lan]` names one interface and one pool, and RFC 2131 §4.3.1 derives the
+//! `lan` names one interface and one pool, and RFC 2131 §4.3.1 derives the
 //! address to offer from "the subnet from which the message was received (if
 //! 'giaddr' is 0) or on the address of the relay agent that forwarded the message
 //! ('giaddr' when not 0)". A single-pool slice has no defensible answer for the

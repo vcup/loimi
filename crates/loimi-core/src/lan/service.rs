@@ -712,7 +712,7 @@ impl LanService {
     /// lose its resource (an operator deleted it, or its own failed readback rolled
     /// it back) — so reading only `nat.owned` would report `已停用` while
     /// `net.ipv4.ip_forward` is still on and the namespace's forwarding record
-    /// (`lan.forwarding_state_path`) still names this slice and the value that
+    /// (`lan.forwarding-state-path`) still names this slice and the value that
     /// belongs back. `forwarding_restore_pending()` also
     /// answers `true` for a baseline file that cannot be read or whose content is
     /// not `0`/`1`: "cannot read the record" is not "there is no record", and a

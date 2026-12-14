@@ -192,7 +192,7 @@ impl SupersededForm {
 /// `<prefix><inode>-<cookie>.toml` for **this** incarnation, i.e. a path this build
 /// derived rather than one an operator configured. Only a derived path can say which
 /// earlier names used to sit where it now sits — a configured
-/// `lan.forwarding_state_path` has neighbours that are nobody's predecessors, and
+/// `lan.forwarding-state-path` has neighbours that are nobody's predecessors, and
 /// guessing that `<dir>/forwarding.toml` is a pre-B7 file would refuse a start over
 /// an unrelated file the operator named.
 ///

@@ -224,7 +224,7 @@ impl Forwarding {
 
     /// Test wiring: a sysctl seam, so `ip_forward` can be a temp file.
     ///
-    /// The namespace record comes from the plan (`lan.forwarding_state_path`), so a
+    /// The namespace record comes from the plan (`lan.forwarding-state-path`), so a
     /// test that overrides only the sysctl still shares one record per fixture plan
     /// — exactly the topology production has, where the record is namespace-global
     /// and the sysctl is too.
@@ -316,7 +316,7 @@ impl Forwarding {
     fn masquerade_refusal(&self) -> Error {
         Error::new(
             "lan_start",
-            "forwarding alone cannot masquerade: configure a WAN for ownct or set lan.masquerade = false",
+            "forwarding alone cannot masquerade: configure a WAN for ownct or set lan.masquerade #false",
         )
         .with_kind(NAT_UNAVAILABLE)
     }
@@ -456,7 +456,7 @@ impl NatController for Forwarding {
             // namespace. It cannot describe this namespace's `ip_forward`, so this
             // slice owns no forwarding here and owes no restore; but the *reason*
             // must say that, because the operator's next step is to fix
-            // `lan.forwarding_state_path` (or delete a stale file), and the four
+            // `lan.forwarding-state-path` (or delete a stale file), and the four
             // words below would report a clean stopped slice over a record that
             // points somewhere else entirely.
             ForwardingObservation::ForeignNamespace(state) => (

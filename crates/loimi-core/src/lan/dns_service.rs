@@ -215,7 +215,7 @@ impl AtomicCounters {
 impl DnsService {
     /// Builds the forwarder from the plan's listen/upstream/timeout fields. The
     /// `config` argument is accepted so the caller cannot accidentally forward
-    /// to the management resolver's upstreams when `[lan].dns_upstreams` differ.
+    /// to the management resolver's upstreams when `lan.dns-upstream` differ.
     pub fn new(config: &Config, plan: &LanPlan) -> Result<Self, Error> {
         config
             .validate()
@@ -244,7 +244,7 @@ impl DnsService {
         })
     }
 
-    /// The address this forwarder is configured to listen on (`lan.dns_listen`).
+    /// The address this forwarder is configured to listen on (`lan.dns-listen`).
     ///
     /// It is the *listening* address, not the resolver it forwards to. Those are
     /// two different addresses and the plan is the only place that knows the

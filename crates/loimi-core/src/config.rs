@@ -514,7 +514,7 @@ impl WanConfig {
 }
 
 impl LanConfig {
-    /// Validates the `[lan]` section. Every failure is named at the config
+    /// Validates the `lan` section. Every failure is named at the config
     /// stage so `lan::LanPlan::from_config` never has to guess intent.
     pub fn validate(&self) -> Result<(), Error> {
         let names = [
@@ -641,7 +641,7 @@ impl LanConfig {
             return Err(Error::new(
                 "config_lan",
                 format!(
-                    "lan.lease_path must be absolute when lan.enabled = true: \
+                    "lan.lease-path must be absolute when lan.enabled #true: \
                      a relative path names a different lease file per working \
                      directory while the lease lock and the table owner identity \
                      are keyed by the spelling itself: {}",
@@ -675,7 +675,7 @@ impl LanConfig {
                 return Err(Error::new(
                     "config_lan",
                     format!(
-                        "lan.forwarding_state_path must be absolute when configured: \
+                        "lan.forwarding-state-path must be absolute when configured: \
                          it names the one record this network namespace decides \
                          forwarding ownership by, not a path relative to a \
                          process's working directory: {}",
@@ -849,7 +849,7 @@ impl LanConfig {
         Ok(())
     }
 
-    /// Validates `[lan].source_validation` and `[lan].wan_interface`.
+    /// Validates `lan.source-validation` and `lan.wan-interface`.
     ///
     /// Four refusals, all at the configuration stage:
     ///
@@ -885,7 +885,7 @@ impl LanConfig {
         if interfaces.is_empty() {
             return Err(Error::new(
                 "config_lan",
-                "lan.wan_interface is empty: either name the ingress untrusted traffic arrives on, \
+                "lan.wan-interface is empty: either name the ingress untrusted traffic arrives on, \
                  or omit the field entirely — an empty list under \"auto\" would resolve to no \
                  source validation while looking configured",
             )
@@ -895,9 +895,9 @@ impl LanConfig {
             return Err(Error::new(
                 "config_lan",
                 format!(
-                    "lan.wan_interface is set while lan.source_validation = {:?}: naming the \
+                    "lan.wan-interface is set while lan.source-validation {:?}: naming the \
                      ingress implies the reverse-path check, and \"off\" says it is not done. \
-                     Set lan.source_validation = \"rp_filter\" or remove the interface list",
+                     Set lan.source-validation \"rp_filter\" or remove the interface list",
                     policy.as_str()
                 ),
             )
@@ -909,7 +909,7 @@ impl LanConfig {
                 return Err(Error::new(
                     "config_lan",
                     format!(
-                        "lan.wan_interface contains {interface:?}, which is not an interface name: \
+                        "lan.wan-interface contains {interface:?}, which is not an interface name: \
                          an empty or whitespace-bearing entry would address no sysctl (or another \
                          one) while looking configured"
                     ),
@@ -919,7 +919,7 @@ impl LanConfig {
             if interface == crate::lan::source_validation::LOOPBACK {
                 return Err(Error::new(
                     "config_lan",
-                    "lan.wan_interface must not name \"lo\": forwarded traffic never arrives \
+                    "lan.wan-interface must not name \"lo\": forwarded traffic never arrives \
                      through the loopback, so a strict setting there protects nothing and would \
                      only look configured",
                 )
@@ -929,7 +929,7 @@ impl LanConfig {
                 return Err(Error::new(
                     "config_lan",
                     format!(
-                        "lan.wan_interface names {interface:?}, which is also lan.interface: the \
+                        "lan.wan-interface names {interface:?}, which is also lan.interface: the \
                          LAN ingress is never made strict because a routed LAN client reaches this \
                          gateway through a reverse path that leaves elsewhere, and strict \
                          filtering drops it. Name the untrusted uplink instead"

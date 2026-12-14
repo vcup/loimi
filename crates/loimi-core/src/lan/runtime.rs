@@ -197,6 +197,21 @@ struct Running {
     threads: Vec<JoinHandle<()>>,
 }
 
+fn bind_dhcp(address: SocketAddr, interface: Option<&str>) -> std::io::Result<UdpSocket> {
+    use socket2::{Domain, Socket, Type};
+
+    let socket = Socket::new(Domain::for_address(address), Type::DGRAM, None)?;
+    if let Some(name) = interface {
+        if name.is_empty() || name.contains('\0') || name.len() >= libc::IFNAMSIZ {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        // Linux checks device overlap at bind time. Keep same-device binds exclusive.
+        socket.bind_device(Some(name.as_bytes()))?;
+    }
+    socket.bind(&address.into())?;
+    Ok(socket.into())
+}
+
 /// Production runtime: one blocking thread per socket, all stopped together.
 #[derive(Default)]
 pub struct SocketLanRuntime {
@@ -218,30 +233,8 @@ impl LanRuntime for SocketLanRuntime {
             return Err(Error::new("lan_bind", "LAN runtime is already started")
                 .with_kind("already_started"));
         }
-        let dhcp = UdpSocket::bind(handlers.dhcp_bind)
+        let dhcp = bind_dhcp(handlers.dhcp_bind, handlers.dhcp.interface())
             .map_err(|error| bind_error("dhcp", handlers.dhcp_bind, error))?;
-        if let Some(interface) = handlers.dhcp.interface() {
-            use std::os::fd::AsRawFd;
-            let name = std::ffi::CString::new(interface)
-                .map_err(|_| Error::new("lan_bind", "invalid DHCP interface"))?;
-            // SAFETY: both socket and NUL-terminated interface name live through setsockopt.
-            let ret = unsafe {
-                libc::setsockopt(
-                    dhcp.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_BINDTODEVICE,
-                    name.as_ptr().cast(),
-                    name.as_bytes_with_nul().len() as _,
-                )
-            };
-            if ret != 0 {
-                return Err(bind_error(
-                    "dhcp",
-                    handlers.dhcp_bind,
-                    std::io::Error::last_os_error(),
-                ));
-            }
-        }
         dhcp.set_read_timeout(Some(POLL))
             .map_err(|error| bind_error("dhcp", handlers.dhcp_bind, error))?;
         // Replies to a client without an address are broadcast frames.
@@ -631,6 +624,27 @@ fn next_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dhcp_port_is_exclusive_per_device() {
+        let first = bind_dhcp(SocketAddr::from(([0; 4], 0)), Some("lo")).unwrap();
+        let address = first.local_addr().unwrap();
+        for interface in [Some("lo"), None] {
+            assert_eq!(
+                bind_dhcp(address, interface).unwrap_err().kind(),
+                std::io::ErrorKind::AddrInUse
+            );
+        }
+        // A loopback-only namespace cannot exercise the cross-device case.
+        if let Some(other) = std::fs::read_dir("/sys/class/net")
+            .unwrap()
+            .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
+            .find(|name| name != "lo")
+        {
+            let second = bind_dhcp(address, Some(&other)).unwrap();
+            assert_eq!(second.local_addr().unwrap(), address);
+        }
+    }
 
     /// One BOOTP/DHCP reply frame carrying the fields `reply_target` reads.
     fn frame(ciaddr: [u8; 4], yiaddr: [u8; 4], broadcast: bool) -> Vec<u8> {

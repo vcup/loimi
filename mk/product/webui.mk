@@ -41,6 +41,7 @@ webui-test:
 webui-fmt:
 	$(WEBUI_RUSTFLAGS) $(WEBUI_CARGO) fmt --all -- --check
 	$(WEBUI_CARGO) fmt --manifest-path bpf/ownct/Cargo.toml -- --check
+	$(WEBUI_CARGO) fmt --manifest-path bpf/proxy/Cargo.toml -- --check
 
 # Two targets, because they compile different code: the workspace host build never
 # reaches `ui`/`write_ui` (they are wasm-only), and the wasm build never reaches the

@@ -3,12 +3,12 @@ members = ["crates/loimi-core", "crates/loimi", "webui"]
 resolver = "3"
 
 [workspace.package]
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.98"
 
 [workspace.dependencies]
-loimi-core = { path = "crates/loimi-core", version = "=0.5.1" }
+loimi-core = { path = "crates/loimi-core", version = "=0.6.0" }
 axum = "=0.8.9"
 clap = { version = "=4.6.9", features = ["derive"] }
 libc = "=0.2.191"

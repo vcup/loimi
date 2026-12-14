@@ -2,7 +2,61 @@
 
 由 git-cliff 按 Git 标签生成。早期手写发布记录见[历史存档](docs/product/changelog-archive.md)。
 
+## [0.6.0]
+
+### 修复
+
+- **proxy** · retain pool cursors and node health across subscription refresh
+- **proxy** · track local addresses and reclaim policy routes after daemon exit
+- **webui** · contain interface search at narrow viewport widths
+
+### 变更
+
+- **harness** · share isolated WAN guest setup across traffic scenarios
+- **verify** · include proxy KVM and classifier formatting in product gates
+
+### 文档
+
+- **proxy** · define v0.6.0 gateway acceptance criteria
+- **config** · list proxy settings in generated schema
+- **proxy** · explain egress rules, subscriptions and failure behavior
+- **proxy** · record KVM evidence and deployment constraints
+
+### 新增
+
+- **proxy** · configure subscription-backed egress groups and route TCP and UDP through SOCKS5 or CONNECT
+- **proxy** · intercept dual-stack LAN flows with TCX and supervise transparent relays
+- **management** · expose authenticated proxy status via HTTP and CLI
+- **webui** · display proxy sessions and subscription freshness
+
+### 测试
+
+- **proxy** · verify dual-stack relay, outage and cleanup in KVM
+- **proxy** · cover crash recovery, local addresses and stale subscriptions
+- **webui** · check proxy diagnostics across viewport sizes
 ## [0.5.1]
+
+### 修复
+
+- **make** · expose changelog targets in shell completion and help
+- **release** · verify remote refs before retrying an atomic push
+
+### 文档
+
+- **release** · explain changelog generation and archive historical notes
+- **changelog** · regenerate release history from Git tags
+- **release** · explain version selection, approvals and recovery
+
+### 新增
+
+- **release** · generate and verify changelogs with git-cliff
+- **release** · show local version status and prepare reviews on major, minor, patch and dev
+
+### 测试
+
+- **release** · verify changelog reproducibility across signed releases
+- **make** · cover changelog completion in Make and Zsh
+## [0.5.0]
 
 ### 修复
 
@@ -10,8 +64,6 @@
 - **config** · name KDL nodes in gateway diagnostics
 - **cli** · describe WAN and LAN configuration as KDL nodes
 - **webui** · display KDL field names and explain disabled LAN state
-- **make** · expose changelog targets in shell completion and help
-- **release** · verify remote refs before retrying an atomic push
 
 ### 变更
 
@@ -23,16 +75,11 @@
 - document schema 1 and native KDL deployment
 - align gateway acceptance and fixture notes with KDL
 - **agents** · defer compatibility planning until after v2.0.0
-- **release** · explain changelog generation and archive historical notes
-- **changelog** · regenerate release history from Git tags
-- **release** · explain version selection, approvals and recovery
 
 ### 新增
 
 - **config** · parse and emit schema 1 documents with KDL v2
 - **cli** · bootstrap loimi.kdl and use it by default
-- **release** · generate and verify changelogs with git-cliff
-- **release** · show local version status and prepare reviews on major, minor, patch and dev
 
 ### 测试
 
@@ -42,8 +89,6 @@
 - **webui** · launch browser fixtures with KDL configurations
 - **docs** · check published configuration examples and schema paths
 - **webui** · assert KDL labels in LAN guidance
-- **release** · verify changelog reproducibility across signed releases
-- **make** · cover changelog completion in Make and Zsh
 ## [0.4.3]
 
 ### 修复

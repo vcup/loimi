@@ -5,18 +5,34 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
 };
 
-const PATH: &str = "loimi.toml";
+const PATH: &str = "loimi.kdl";
 
 fn template(token: &str) -> String {
     format!(
-        r#"version = 1
-[management]
-listen = "127.0.0.1:8787"
-token = "{token}"
-[dns]
-upstreams = ["127.0.0.1:53"]
+        r#"schema 1
+
+management {{
+    listen "127.0.0.1:8787"
+    token "{token}"
+}}
+
+dns {{
+    upstream "127.0.0.1:53"
+}}
 "#
     )
+}
+
+#[test]
+fn bootstrap_matches_default_cli_and_kdl_schema() {
+    use clap::Parser;
+    let cli = loimi::cli::Cli::parse_from(["loimi", "check-config"]);
+    assert_eq!(cli.config.config, std::path::Path::new(PATH));
+    let token = "ab".repeat(32);
+    let config = Config::parse(&template(&token)).unwrap();
+    assert!(config.management.token == token);
+    assert!(config.management.listen.ip().is_loopback());
+    assert!(!config.lan.enabled);
 }
 
 fn local_config() -> io::Result<String> {
@@ -63,7 +79,7 @@ pub async fn serve() -> Result<(), Error> {
     let refused = || {
         Error::new(
             "bootstrap",
-            "existing loimi.toml is not a local bootstrap configuration; review it and run loimi serve explicitly",
+            "existing loimi.kdl is not a local bootstrap configuration; review it and run loimi serve explicitly",
         )
     };
     let config = Config::parse(&text).map_err(|_| refused())?;

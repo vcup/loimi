@@ -12,8 +12,8 @@ pub struct Cli {
 
 #[derive(Debug, Args)]
 pub struct ConfigArgs {
-    /// Path to the Loimi TOML configuration.
-    #[arg(long, global = true, default_value = "loimi.toml")]
+    /// Path to the Loimi KDL configuration.
+    #[arg(long, global = true, default_value = "loimi.kdl")]
     pub config: PathBuf,
 }
 

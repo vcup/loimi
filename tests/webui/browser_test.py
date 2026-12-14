@@ -835,6 +835,11 @@ class Handler(BaseHTTPRequestHandler):
                                  "captured_at": CAPTURED, "source_revision": REVISION,
                                  "error": "valid Bearer token required"})
                 return
+            if path == "/api/v1/proxy/status":
+                self.reply(200, {"schema_version": 1, "running": True, "nodes": 3,
+                                 "tcp_sessions": 4, "udp_sessions": 5,
+                                 "subscriptions": [{"name": "来源", "nodes": 2, "state": "stale"}]})
+                return
             if path == "/api/v1/lan/status":
                 if Api.lan_record_refusal is not None and not Api.lan_record_refusal_verbs_only:
                     # Synthetic future GET 409; not a current gateway response.
@@ -3790,6 +3795,10 @@ def main():
                 wait.until(EC.presence_of_element_located((By.ID, "attention-title")))
             check(f"{sweep} viewport is exactly {width}px", driver.execute_script("return innerWidth") == width)
             check(f"{sweep} overview renders at {width}px", "组件状态摘要" in driver.page_source)
+            proxy = (By.CSS_SELECTOR, "section[aria-labelledby='proxy-title']")
+            wait.until(EC.text_to_be_present_in_element(proxy, "来源 · 2 个节点 · 数据已过期"))
+            check(f"proxy snapshot renders at {width}px",
+                  "运行中 · 3 个节点 · TCP 会话 4 · UDP 会话 5" in driver.find_element(*proxy).text)
             check(f"no {sweep} page-level horizontal overflow at {width}px", not overflow())
 
             driver.find_element(By.LINK_TEXT, "接口与链路").click()

@@ -90,7 +90,15 @@ impl Subscription {
 }
 
 fn parse_nodes(body: &[u8]) -> Result<Vec<Node>, String> {
-    let nodes: Vec<Node> = serde_json::from_slice(body).map_err(|_| "invalid subscription JSON")?;
+    let body = body
+        .strip_prefix(&[0xef, 0xbb, 0xbf])
+        .unwrap_or(body)
+        .trim_ascii();
+    let nodes: Vec<Node> = if body.starts_with(b"[") {
+        serde_json::from_slice(body).map_err(|_| "invalid subscription JSON")?
+    } else {
+        super::feeds::parse(body)?
+    };
     if !(1..=MAX_NODES).contains(&nodes.len()) {
         return Err("invalid subscription node count".into());
     }

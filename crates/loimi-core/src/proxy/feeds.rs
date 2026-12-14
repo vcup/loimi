@@ -1,0 +1,240 @@
+//! Import external subscriptions without exposing payloads in diagnostics.
+use super::transport::{Node, Protocol};
+use base64::{Engine, engine::general_purpose::*};
+use reqwest::Url;
+use serde::Deserialize;
+use std::collections::HashMap;
+
+fn decode(s: &str) -> Option<String> {
+    [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD]
+        .iter()
+        .find_map(|e| e.decode(s).ok())
+        .and_then(|v| String::from_utf8(v).ok())
+}
+pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
+    let raw = std::str::from_utf8(bytes)
+        .map_err(|_| "invalid feed encoding")?
+        .trim_start_matches('\u{feff}')
+        .trim();
+    let decoded = if !raw.contains(':') {
+        decode(&raw.split_ascii_whitespace().collect::<String>())
+    } else {
+        None
+    };
+    let text = decoded.as_deref().unwrap_or(raw).trim();
+    let result: Option<Vec<Node>> = if ["ss://", "STATUS=", "shadowsocks="]
+        .iter()
+        .any(|s| text.starts_with(s))
+    {
+        let mut lines = text
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .peekable();
+        lines.next_if(|s| s.starts_with("STATUS="));
+        lines
+            .take(1025)
+            .map(|line| {
+                if line.starts_with("ss://") {
+                    sip(line)
+                } else {
+                    quantumult(line)
+                }
+            })
+            .collect()
+    } else {
+        serde_yaml_ng::from_str::<Clash>(text)
+            .ok()
+            .and_then(|c| c.proxies.into_iter().map(Proxy::into_node).collect())
+    };
+    result
+        .filter(|v| (1..=1024).contains(&v.len()))
+        .ok_or_else(|| "invalid or unsupported subscription format".into())
+}
+fn node(
+    name: String,
+    host: String,
+    port: u16,
+    method: &str,
+    password: String,
+    obfs_host: Option<String>,
+) -> Option<Node> {
+    if method != "aes-128-gcm" {
+        return None;
+    }
+    Some(Node {
+        name,
+        host,
+        port,
+        protocol: Protocol::Shadowsocks,
+        password: Some(password),
+        username: None,
+        obfs_host,
+    })
+}
+#[derive(Deserialize)]
+struct Clash {
+    proxies: Vec<Proxy>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct Proxy {
+    name: String,
+    server: String,
+    port: u16,
+    cipher: String,
+    password: String,
+    r#type: String,
+    plugin: Option<String>,
+    plugin_opts: Option<Options>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Options {
+    mode: String,
+    host: String,
+}
+impl Proxy {
+    fn into_node(self) -> Option<Node> {
+        if self.r#type != "ss" {
+            return None;
+        }
+        let host = match (self.plugin.as_deref(), self.plugin_opts) {
+            (None, None) => None,
+            (Some("obfs"), Some(opts)) if opts.mode == "http" => Some(opts.host),
+            _ => return None,
+        };
+        node(
+            self.name,
+            self.server,
+            self.port,
+            &self.cipher,
+            self.password,
+            host,
+        )
+    }
+}
+fn fields<'a>(items: impl Iterator<Item = &'a str>) -> Option<HashMap<&'a str, &'a str>> {
+    let mut values = HashMap::new();
+    for item in items {
+        let (k, v) = item.trim().split_once('=')?;
+        if values.insert(k.trim(), v.trim()).is_some() {
+            return None;
+        }
+    }
+    Some(values)
+}
+fn obfs(values: &mut HashMap<&str, &str>) -> Option<Option<String>> {
+    match (values.remove("obfs"), values.remove("obfs-host")) {
+        (None, None) => Some(None),
+        (Some("http"), Some(h)) => Some(Some(h.into())),
+        _ => None,
+    }
+}
+fn quantumult(line: &str) -> Option<Node> {
+    let mut f = fields(line.split(','))?;
+    let (host, port) = f.remove("shadowsocks")?.rsplit_once(':')?;
+    let n = node(
+        f.remove("tag")?.into(),
+        host.trim_matches(['[', ']']).into(),
+        port.parse().ok()?,
+        f.remove("method")?,
+        f.remove("password")?.into(),
+        obfs(&mut f)?,
+    )?;
+    f.keys()
+        .all(|k| matches!(*k, "fast-open" | "udp-relay"))
+        .then_some(n)
+}
+fn percent(s: &str) -> Option<String> {
+    percent_encoding::percent_decode_str(s)
+        .decode_utf8()
+        .ok()
+        .map(|v| v.into_owned())
+}
+fn sip(line: &str) -> Option<Node> {
+    let url = Url::parse(line).ok()?;
+    if url.password().is_some() || !matches!(url.path(), "" | "/") {
+        return None;
+    }
+    let auth = decode(&percent(url.username())?)?;
+    let (method, password) = auth.split_once(':')?;
+    let mut obfs_host = None;
+    for (k, v) in url.query_pairs() {
+        if k != "plugin" || obfs_host.is_some() {
+            return None;
+        }
+        let mut args = v.split(';');
+        if !matches!(args.next()?, "simple-obfs" | "obfs-local") {
+            return None;
+        }
+        let mut opts = fields(args)?;
+        obfs_host = Some(obfs(&mut opts)??);
+        if !opts.is_empty() {
+            return None;
+        }
+    }
+    let label = percent(url.fragment().unwrap_or_default())?;
+    let name = if label.trim().is_empty() {
+        format!("{}:{}", url.host_str()?, url.port()?)
+    } else {
+        label
+    };
+    node(
+        name,
+        url.host_str()?.trim_matches(['[', ']']).into(),
+        url.port()?,
+        method,
+        password.into(),
+        obfs_host,
+    )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn formats() {
+        let auth = URL_SAFE_NO_PAD.encode("aes-128-gcm:example");
+        let uri = format!(
+            "ss://{auth}@example.org:443/?plugin=simple-obfs%3Bobfs%3Dhttp%3Bobfs-host%3Dmask.example#test%201"
+        );
+        let status = format!("STATUS=ok\n{uri}");
+        let quantum = "shadowsocks=example.org:443,method=aes-128-gcm,password=example,obfs=http,obfs-host=mask.example,fast-open=false,udp-relay=true,tag=test 1";
+        let yaml = "proxies:\n  - {name: test 1, type: ss, server: example.org, port: 443, cipher: aes-128-gcm, password: example, plugin: obfs, plugin-opts: {mode: http, host: mask.example}}";
+        let expected = parse(yaml.as_bytes()).unwrap();
+        assert_eq!(expected[0].name, "test 1");
+        assert_eq!(expected[0].host, "example.org");
+        assert_eq!(expected[0].obfs_host.as_deref(), Some("mask.example"));
+        for bad in [
+            yaml.replace("mode: http", "mode: http, unknown: true"),
+            uri.replace("#test", "%3Bunknown%3Dtrue#test"),
+            quantum.replace("tag=", "unknown=true,tag="),
+        ] {
+            assert!(parse(bad.as_bytes()).is_err());
+        }
+        for s in [&uri, &status, quantum, yaml] {
+            for feed in [s.to_string(), STANDARD.encode(s)] {
+                assert_eq!(parse(feed.as_bytes()).unwrap(), expected)
+            }
+        }
+    }
+    #[test]
+    fn unnamed_sip_uses_authority_without_credentials() {
+        let auth = URL_SAFE_NO_PAD.encode("aes-128-gcm:example");
+        for suffix in ["", "#", "#%20"] {
+            let uri = format!("ss://{auth}@[2001:db8::1]:443{suffix}");
+            assert_eq!(parse(uri.as_bytes()).unwrap()[0].name, "[2001:db8::1]:443");
+        }
+    }
+    #[test]
+    fn reject_invalid() {
+        for input in [
+            "STATUS=ok",
+            "ss://broken",
+            "proxies: []",
+            "shadowsocks=invalid,password=hidden",
+        ] {
+            assert!(!parse(input.as_bytes()).unwrap_err().contains("hidden"));
+        }
+    }
+}

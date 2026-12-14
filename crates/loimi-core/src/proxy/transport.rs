@@ -16,6 +16,7 @@ use tokio::{
 pub enum Protocol {
     Socks5,
     Http,
+    Shadowsocks,
 }
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +27,8 @@ pub struct Node {
     pub port: u16,
     pub username: Option<String>,
     pub password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obfs_host: Option<String>,
 }
 impl fmt::Debug for Node {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -37,14 +40,27 @@ impl fmt::Debug for Node {
 }
 impl Node {
     pub fn supports_udp(&self) -> bool {
-        self.protocol == Protocol::Socks5
+        self.protocol != Protocol::Http
     }
     pub fn validate(&self) -> io::Result<()> {
         let valid = |s: &str| (1..=255).contains(&s.len());
-        let auth = match (&self.username, &self.password) {
-            (None, None) => true,
-            (Some(u), Some(p)) => valid(u) && valid(p) && (self.supports_udp() || !u.contains(':')),
-            _ => false,
+        let auth = if self.protocol == Protocol::Shadowsocks {
+            self.username.is_none()
+                && self.password.as_deref().is_some_and(|p| !p.is_empty())
+                && self.obfs_host.as_deref().is_none_or(|h| {
+                    valid(h)
+                        && h.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+                })
+        } else {
+            self.obfs_host.is_none()
+                && match (&self.username, &self.password) {
+                    (None, None) => true,
+                    (Some(u), Some(p)) => {
+                        valid(u) && valid(p) && (self.supports_udp() || !u.contains(':'))
+                    }
+                    _ => false,
+                }
         };
         if self.name.trim().is_empty()
             || self.port == 0
@@ -76,23 +92,31 @@ fn denied() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "proxy request rejected")
 }
 
+pub trait Tunnel: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Tunnel for T {}
+impl fmt::Debug for dyn Tunnel {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("Tunnel")
+    }
+}
 pub async fn connect_tcp(
     node: Option<&Node>,
     target: SocketAddr,
     limit: Duration,
-) -> io::Result<TcpStream> {
+) -> io::Result<Box<dyn Tunnel>> {
     timeout(limit, async {
         let Some(n) = node else {
-            return TcpStream::connect(target).await;
+            return Ok(Box::new(TcpStream::connect(target).await?) as Box<dyn Tunnel>);
         };
         let mut s = n.open().await?;
         match n.protocol {
+            Protocol::Shadowsocks => return super::ss::tcp(n, s, target).await,
             Protocol::Http => http(&mut s, n, target).await?,
             Protocol::Socks5 => {
                 socks(&mut s, n, 1, target).await?;
             }
         }
-        Ok(s)
+        Ok(Box::new(s) as Box<dyn Tunnel>)
     })
     .await?
 }
@@ -198,11 +222,13 @@ async fn socks(s: &mut TcpStream, n: &Node, cmd: u8, target: SocketAddr) -> io::
     Ok(SocketAddr::new(ip, s.read_u16().await?))
 }
 
-#[derive(Debug)]
-pub struct UdpSession {
-    socket: UdpSocket,
-    control: Option<TcpStream>,
-    header: Vec<u8>,
+pub enum UdpSession {
+    Shadowsocks(Box<super::ss::Datagrams>),
+    Plain {
+        socket: UdpSocket,
+        control: Option<TcpStream>,
+        header: Vec<u8>,
+    },
 }
 pub async fn connect_udp(
     node: Option<&Node>,
@@ -212,6 +238,12 @@ pub async fn connect_udp(
     timeout(limit, async {
         let mut header = Vec::new();
         let (remote, control) = if let Some(n) = node {
+            if n.protocol == Protocol::Shadowsocks {
+                n.validate()?;
+                return Ok(UdpSession::Shadowsocks(Box::new(
+                    super::ss::udp(n, target).await?,
+                )));
+            }
             if !n.supports_udp() {
                 return Err(io::ErrorKind::Unsupported.into());
             }
@@ -242,7 +274,7 @@ pub async fn connect_udp(
         })
         .await?;
         socket.connect(remote).await?;
-        Ok(UdpSession {
+        Ok(UdpSession::Plain {
             socket,
             control,
             header,
@@ -252,23 +284,39 @@ pub async fn connect_udp(
 }
 impl UdpSession {
     pub async fn send(&self, data: &[u8]) -> io::Result<usize> {
-        if self.control.is_none() {
-            return self.socket.send(data).await;
+        let (socket, control, header) = match self {
+            Self::Shadowsocks(s) => return s.send(data).await,
+            Self::Plain {
+                socket,
+                control,
+                header,
+            } => (socket, control, header),
+        };
+        if control.is_none() {
+            return socket.send(data).await;
         }
-        let mut pkt = self.header.clone();
+        let mut pkt = header.clone();
         pkt.extend(data);
-        self.socket.send(&pkt).await?;
+        socket.send(&pkt).await?;
         Ok(data.len())
     }
     pub async fn recv(&self, data: &mut [u8]) -> io::Result<usize> {
-        let Some(control) = &self.control else {
-            return self.socket.recv(data).await;
+        let (socket, control, header) = match self {
+            Self::Shadowsocks(s) => return s.recv(data).await,
+            Self::Plain {
+                socket,
+                control,
+                header,
+            } => (socket, control, header),
         };
-        let mut packet = vec![0; (self.header.len() + data.len()).min(65536)];
+        let Some(control) = control else {
+            return socket.recv(data).await;
+        };
+        let mut packet = vec![0; (header.len() + data.len()).min(65536)];
         loop {
             tokio::select! {
             closed=control.readable()=>{closed?;match control.try_read(&mut [0]){Err(e) if e.kind()==io::ErrorKind::WouldBlock=>continue,Err(e)=>return Err(e),Ok(_)=>return Err(io::ErrorKind::ConnectionAborted.into())}},
-            n=self.socket.recv(&mut packet)=>{if let Some(payload)=packet[..n?].strip_prefix(self.header.as_slice()){data[..payload.len()].copy_from_slice(payload);return Ok(payload.len())}}
+            n=socket.recv(&mut packet)=>{if let Some(payload)=packet[..n?].strip_prefix(header.as_slice()){data[..payload.len()].copy_from_slice(payload);return Ok(payload.len())}}
             }
         }
     }
@@ -289,11 +337,12 @@ mod tests {
                 port: server.local_addr().unwrap().port(),
                 username: Some("u".into()),
                 password: Some("p".into()),
+                obfs_host: None,
             },
             server,
         )
     }
-    async fn expect(s: &mut TcpStream, bytes: &[u8]) {
+    async fn expect(s: &mut (impl tokio::io::AsyncRead + Unpin), bytes: &[u8]) {
         let mut got = vec![0; bytes.len()];
         s.read_exact(&mut got).await.unwrap();
         assert_eq!(got, bytes)
@@ -317,6 +366,7 @@ mod tests {
                         expect(&mut s, &[5, 1, 0, 1, 127, 0, 0, 1, 1, 187]).await;
                         s.write_all(&[5, 0, 0, 3, 1, 120, 0, 0, 42]).await.unwrap()
                     }
+                    Protocol::Shadowsocks => unreachable!(),
                     Protocol::Http => {
                         let (mut s, _) = server.accept().await.unwrap();
                         expect(&mut s,b"CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\nProxy-Authorization: Basic dTpw\r\n\r\n").await;

@@ -76,6 +76,7 @@ const FIELDS: &[Field] = &[
     Field::new("node", "port", "port", U16, false, true),
     Field::new("node", "username", "username", Secret, false, false),
     Field::new("node", "password", "password", Secret, false, false),
+    Field::new("node", "obfs-host", "obfs_host", Text, false, false),
     Field::new("proxy", "subscription", "subscriptions", Name, true, false),
     Field::new("subscription", "url", "url", Secret, false, true),
     Field::new(

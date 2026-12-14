@@ -332,6 +332,7 @@ mod tests {
             port: 8000,
             username: None,
             password: None,
+            obfs_host: None,
         };
         let first = "subscription-0-0";
         cfg.nodes = vec![node(first), node("second")];
@@ -381,6 +382,7 @@ mod tests {
             port: 8000,
             username: None,
             password: None,
+            obfs_host: None,
         };
         catalog.update(&cfg, 0, Ok(vec![node])).unwrap();
         let before = catalog.routes.clone();

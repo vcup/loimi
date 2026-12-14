@@ -4,6 +4,8 @@ use serde::Deserialize;
 struct Snapshot {
     schema_version: u32,
     running: bool,
+    paused: bool,
+    generation: u64,
     nodes: u64,
     tcp_sessions: u64,
     udp_sessions: u64,
@@ -126,14 +128,16 @@ impl Subscription {
 }
 impl Snapshot {
     fn summary(&self) -> String {
-        let state = if self.running {
+        let state = if self.paused {
+            "已暂停"
+        } else if self.running {
             "运行中"
         } else {
             "未运行"
         };
         format!(
-            "{state} · {} 个节点 · TCP 会话 {} · UDP 会话 {}",
-            self.nodes, self.tcp_sessions, self.udp_sessions
+            "{state} · {} 个节点 · TCP 会话 {} · UDP 会话 {} · 配置代次 {}",
+            self.nodes, self.tcp_sessions, self.udp_sessions, self.generation
         )
     }
 }
@@ -171,7 +175,7 @@ mod controls {
     #[derive(Clone, Copy)]
     pub(super) struct Actions {
         app: crate::ui::AppContext,
-        busy: RwSignal<bool>,
+        pub(super) busy: RwSignal<bool>,
         groups: RwSignal<Option<Vec<Group>>>,
         notice: RwSignal<&'static str>,
     }
@@ -183,6 +187,51 @@ mod controls {
                 groups: create_rw_signal(None),
                 notice: create_rw_signal(""),
             }
+        }
+        pub(super) fn manage(
+            self,
+            action: &'static str,
+            result: RwSignal<Option<Result<Snapshot, crate::api::ApiFailure>>>,
+        ) {
+            if self.busy.get_untracked() {
+                return;
+            }
+            let Some(token) = self.app.token.get_untracked() else {
+                return;
+            };
+            self.busy.set(true);
+            self.notice.set("正在处理…");
+            spawn_local(async move {
+                let request = Request::post(&format!("/api/v1/proxy/{action}"))
+                    .header("Authorization", &format!("Bearer {token}"))
+                    .json(&json!({}))
+                    .unwrap();
+                let reply = crate::api::json::<Snapshot>(request).await;
+                if self.busy.try_set(false).is_some()
+                    || self.app.token.get_untracked() != Some(token)
+                {
+                    return;
+                }
+                match reply {
+                    Ok(data) => {
+                        self.groups.set(None);
+                        result.set(Some(Ok(data)));
+                        self.notice.set(match action {
+                            "reload" => "代理配置已重载。",
+                            "pause" => "代理已暂停。",
+                            _ => "代理已恢复。",
+                        });
+                    }
+                    Err(err) => {
+                        self.notice.set(if action == "reload" {
+                            "重载失败，请检查代理配置并刷新状态。"
+                        } else {
+                            "操作失败，请刷新代理状态后重试。"
+                        });
+                        crate::ui::handle_failure(self.app, err);
+                    }
+                }
+            });
         }
         fn submit(self, path: &'static str, body: Option<serde_json::Value>) {
             if self.busy.get_untracked() {
@@ -306,12 +355,16 @@ pub fn ProxyStatus(app: crate::ui::AppContext) -> impl IntoView {
     view! {
     <section class="card" aria-labelledby="proxy-title">
     <h2 id="proxy-title">"透明代理"</h2>
-    <button type="button" on:click=move |_|refresh.update(|n| *n+=1)>"刷新代理状态"</button>
+    <button type="button" disabled=move||actions.busy.get() on:click=move |_|refresh.update(|n| *n+=1)>"刷新代理状态"</button>
     <div role="status">{move || match result.get(){
     None=>"正在读取代理状态…".into_view(),
     Some(Err(_))=>"无法读取代理状态，请刷新重试。".into_view(),
     Some(Ok(data))=>view!{
     <p>{data.summary()}</p>
+    <div class="toolbar">
+    <button id="proxy-reload" type="button" disabled=move||actions.busy.get()||!data.running on:click=move |_|actions.manage("reload",result)>"重载代理配置"</button>
+    <button id="proxy-toggle" type="button" disabled=move||actions.busy.get()||!data.running on:click=move |_|actions.manage(if data.paused{"resume"}else{"pause"},result)>{if data.paused{"恢复代理"}else{"暂停代理"}}</button>
+    </div>
     <h3>"订阅"</h3>
     {if data.subscriptions.is_empty(){"暂无订阅".into_view()}else{view!{<ul>{data.subscriptions.iter().map(|s|view!{<li style="overflow-wrap:anywhere"><strong>{s.summary()}</strong>{actions.refresh(s.name.clone())}{s.details(timestamp).into_iter().map(|row|view!{<div>{row}</div>}).collect_view()}</li>}).collect_view()}</ul>}.into_view()}}
     }.into_view(),
@@ -335,11 +388,11 @@ fn subscription_details_are_selective() {
 }
 #[test]
 fn proxy_snapshot_contract() {
-    let mut snapshot:Snapshot=serde_json::from_str(r#"{"schema_version":1,"running":true,"nodes":3,"tcp_sessions":4,"udp_sessions":5,"subscriptions":[{"name":"来源","nodes":2,"state":"stale"}]}"#).unwrap();
+    let mut snapshot:Snapshot=serde_json::from_str(r#"{"schema_version":1,"running":true,"generation":1,"paused":false,"nodes":3,"tcp_sessions":4,"udp_sessions":5,"subscriptions":[{"name":"来源","nodes":2,"state":"stale"}]}"#).unwrap();
     assert!(crate::api::require_schema(&snapshot).is_ok());
     assert_eq!(
         snapshot.summary(),
-        "运行中 · 3 个节点 · TCP 会话 4 · UDP 会话 5"
+        "运行中 · 3 个节点 · TCP 会话 4 · UDP 会话 5 · 配置代次 1"
     );
     assert_eq!(
         snapshot.subscriptions[0].summary(),

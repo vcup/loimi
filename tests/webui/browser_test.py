@@ -650,6 +650,20 @@ def storage_write_breaker(key: str) -> bytes:
 
 class Api:
     proxy_reads = 0
+    paused = False
+    generation = 1
+    reject_reload = True
+
+    @staticmethod
+    def proxy_status():
+        return {"schema_version": 1, "running": True, "paused": Api.paused, "generation": Api.generation, "nodes": 3,
+                                 "tcp_sessions": 4, "udp_sessions": 5,
+                                 "subscriptions": [{"name": "来源", "nodes": 2, "state": "stale",
+                                     "cached": True, "fetched_at": 1704067200,
+                                     "account": {"used_bytes": 1024, "remaining_bytes": 0,
+                                                 "total_bytes": 1024, "expired": True, "expires_at": 1704153600},
+                                     "profile": {"rules": 5, "proxy_groups": 3, "rule_providers": 1,
+                                                 "dns": True, "secret": "DO_NOT_DISPLAY"}}]}
     selected = None
     updates = 0
     @classmethod
@@ -849,14 +863,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, Api.groups())
                 return
             if path == "/api/v1/proxy/status":
-                self.reply(200, {"schema_version": 1, "running": True, "nodes": 3,
-                                 "tcp_sessions": 4, "udp_sessions": 5,
-                                 "subscriptions": [{"name": "来源", "nodes": 2, "state": "stale",
-                                     "cached": True, "fetched_at": 1704067200,
-                                     "account": {"used_bytes": 1024, "remaining_bytes": 0,
-                                                 "total_bytes": 1024, "expired": True, "expires_at": 1704153600},
-                                     "profile": {"rules": 5, "proxy_groups": 3, "rule_providers": 1,
-                                                 "dns": True, "secret": "DO_NOT_DISPLAY"}}]})
+                self.reply(200, Api.proxy_status())
                 return
             if path == "/api/v1/lan/status":
                 if Api.lan_record_refusal is not None and not Api.lan_record_refusal_verbs_only:
@@ -1001,6 +1008,18 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(length)
         path = urlparse(self.path).path
+        if path in ("/api/v1/proxy/pause", "/api/v1/proxy/resume", "/api/v1/proxy/reload"):
+            assert json.loads(raw) == {} and self.headers.get("Authorization", "").startswith("Bearer ")
+            if path.endswith("reload"):
+                if Api.reject_reload:
+                    Api.reject_reload = False
+                    self.reply(409, {"schema_version": 1, "error": "rejected"})
+                    return
+                Api.generation += 1
+            else:
+                Api.paused = path.endswith("pause")
+            self.reply(200, Api.proxy_status())
+            return
         if path == "/api/v1/proxy/groups/select":
             body = json.loads(raw)
             assert body["subscription"] == "来源" and body["group"] == "线路"
@@ -3835,6 +3854,16 @@ def main():
                   and "DO_NOT_DISPLAY" not in details)
             if width == 320:
                 from selenium.webdriver.support.ui import Select
+                for message in ["已暂停 · 3 个节点", "运行中 · 3 个节点"]:
+                    driver.find_element(By.ID, "proxy-toggle").click()
+                    wait.until(EC.text_to_be_present_in_element(proxy, message))
+                    check("proxy toggle " + message, not overflow())
+                driver.find_element(By.ID, "proxy-reload").click()
+                wait.until(EC.text_to_be_present_in_element(proxy, "重载失败"))
+                check("failed reload retains generation", "配置代次 1" in driver.find_element(*proxy).text)
+                driver.find_element(By.ID, "proxy-reload").click()
+                wait.until(EC.text_to_be_present_in_element(proxy, "配置代次 2"))
+                check("reload advances generation", Api.generation == 2)
                 driver.find_element(By.ID, "proxy-choices").click()
                 pick = (By.CSS_SELECTOR, "section[aria-labelledby=proxy-title] select")
                 Select(wait.until(EC.visibility_of_element_located(pick))).select_by_value("备用")

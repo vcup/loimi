@@ -54,6 +54,8 @@ pub enum Command {
     CheckConfig,
     /// Compare local IPv4 link, address and default route against the wan node.
     WanStatus,
+    /// Read live proxy sessions and subscription status from the management API.
+    ProxyStatus,
     /// Read the management API status over HTTP.
     Status,
     /// Read or save one interface's desired configuration.

@@ -322,6 +322,9 @@ fn execute_command(
 ) -> Result<Value, Error> {
     match command {
         Command::Status => client::status(address, token),
+        Command::ProxyStatus => {
+            client::request(address, token, "GET", "/api/v1/proxy/status", None)
+        }
         Command::InterfaceConfig { id, action } => {
             let encoded_id = percent_encode_path_component(&id);
             let path = format!("/api/v1/network/interfaces/{encoded_id}/config");
@@ -584,6 +587,12 @@ mod tests {
         }
         // `lan` without an action is a usage error, not a defaulted verb.
         assert!(Cli::try_parse_from(["loimi", "lan"]).is_err());
+    }
+
+    #[test]
+    fn proxy_status_reads_the_daemon() {
+        let cli = Cli::try_parse_from(["loimi", "proxy-status", "--config", "loimi.kdl"]).unwrap();
+        assert!(matches!(cli.command, Command::ProxyStatus));
     }
 
     #[test]

@@ -419,6 +419,7 @@ fn management_router(
     };
     let api = Router::new()
         .route("/api/v1/status", get(status))
+        .route("/api/v1/proxy/status", get(proxy_status))
         .route("/api/v1/wan/status", get(crate::wan_api::status))
         .route(
             "/api/v1/wan/apply",
@@ -563,6 +564,12 @@ async fn request_tracing(request: axum::extract::Request, next: Next) -> Respons
     let response = next.run(request).await;
     tracing::info!(method = %method, path = %path, status = response.status().as_u16(), "management request");
     response
+}
+
+async fn proxy_status() -> Json<Value> {
+    let mut snapshot = loimi_core::proxy::runtime::snapshot();
+    snapshot["schema_version"] = json!(1);
+    Json(snapshot)
 }
 
 async fn status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
@@ -1538,6 +1545,51 @@ async fn serve_access(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn proxy_status_requires_auth_and_reports_disabled_runtime() {
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::parse(
+            r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
+"#,
+        )
+        .unwrap();
+        config.network.state_path = dir.path().join("ledger");
+        let router = build_router(&config).unwrap();
+        let request = || axum::http::Request::get("/api/v1/proxy/status");
+        let empty = axum::body::Body::empty;
+        let unauthorized = router
+            .clone()
+            .oneshot(request().body(empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        let authorized = request()
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", config.management.token),
+            )
+            .body(empty())
+            .unwrap();
+        let response = router.oneshot(authorized).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({
+                "schema_version": 1, "running": false, "nodes": 0,
+                "tcp_sessions": 0, "udp_sessions": 0, "subscriptions": []
+            })
+        );
+    }
 
     #[test]
     fn ppp_supervision_includes_external_links_only_when_starting_lan() {

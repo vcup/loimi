@@ -2,7 +2,7 @@
 
 当前网关只使用内置 eBPF NAT 与 ownct。ownct 使用 Rust `aya-ebpf`，由 Aya 在 WAN 的 ingress 和 egress 仅通过 TCX 挂载。要求 Linux 6.6+，挂载失败时不得回退。`lan.masquerade` 控制是否转换地址。下文 v0.3.0 的多后端设计仅描述历史版本。
 
-网关应尽力与其他 TCX 程序、dnsmasq 和 systemd-networkd 共存。用户决定各方向的程序顺序和网络资源分工。按[部署指南](docs/product/gateway-quickstart.md#与其他网络服务共存)验证独立运行、冲突报告和停用清理。
+网关应尽力与其他 TCX 程序、dnsmasq 和 systemd-networkd 共存。用户按接口和方向查看 TCX 实例，拖动 Loimi 调整执行位置，并决定网络资源分工。按[部署指南](docs/product/gateway-quickstart.md#与其他网络服务共存)验证独立运行、冲突报告和停用清理。
 
 状态：路线提案，**R1 设计收束与 R2 技术探针并行推进，R2 尚未完成；v0.3.0 已交付首个 LAN 服务与控制切片（DHCPv4 / 透明 DNS 转发 / IPv4 forwarding，默认无 NAT；出网不在本版主张内），但未完成 R3**。按[已确认要求](./docs/requirements.md)，设计确认后进入技术探针与正式实施；首批探针与生产切片用于提前解除关键技术不确定性，不代表 R1 收束或完整产品已经完成。阶段状态以证据更新，不以文档篇幅、任务数量或预计日期推算进度。v0.3.0 的准确范围见[发布记录](./docs/product/v0.3.0-release-record.md)。
 

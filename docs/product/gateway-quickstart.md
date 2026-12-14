@@ -53,7 +53,7 @@ DESTDIR="$stage" sh packaging/install.sh target/release/loimi
 
 由用户按接口和资源分工，无需全局停用其他服务。先在目标网络命名空间用 `ss -luntp`、`networkctl status`、`ip route show table all` 和 `bpftool net show` 记录现状，启动、重启和停用后分别核对。
 
-**TCX 顺序。** 在 `[lan]` 中设置 `tcx_order = "last"`（默认）将 ownct 追加到已有程序之后，或设为 `"first"` 插到前面。此设置同时作用于 WAN ingress 和 egress，后续挂载仍可改变相对位置。需要观察原始报文的程序放在 ownct 前，需要观察转换结果的放在其后。ownct 返回 `TCX_NEXT` 继续执行。前序程序若直接返回 `TCX_PASS`、丢弃或重定向，ownct 可能收不到包。后序程序再改写地址或端口也可能破坏回程。请通过挂载工具安排相对位置，每次重挂后复核实际顺序、双向计数及连通性。Loimi 只应移除自身链接。见[挂载逻辑](../../crates/loimi-core/src/ownct.rs)和[程序返回值](../../bpf/ownct/src/main.rs)。
+**TCX 顺序。** 在 `[lan]` 中设置 `tcx_order = "last"`（默认）将 ownct 追加到已有程序之后，或设为 `"first"` 插到前面。此设置同时作用于 WAN ingress 和 egress，后续挂载仍可改变相对位置。需要观察原始报文的程序放在 ownct 前，需要观察转换结果的放在其后。ownct 返回 `TCX_NEXT` 继续执行。前序程序若直接返回 `TCX_PASS`、丢弃或重定向，ownct 可能收不到包。后序程序再改写地址或端口也可能破坏回程。在 WAN 页面按接口和方向查看实际挂载的程序。名称可能重复，可用程序 ID 和链接 ID 区分实例。拖动 Loimi 到两个实例之间或列表两端，其他程序保持原有顺序。若其他程序同时更改了链，请刷新后重新选择。拖动调整当前挂载，重新挂载后请复核实际顺序、双向计数及连通性。Loimi 只应移除自身链接。见[挂载逻辑](../../crates/loimi-core/src/ownct.rs)和[程序返回值](../../bpf/ownct/src/main.rs)。
 
 **dnsmasq。** Loimi 的 [LAN 服务](../../crates/loimi-core/src/lan/runtime.rs)同时启动 DHCPv4（UDP 67）和 DNS（`dns_listen` 的 UDP 与 TCP）。同一广播域只安排一个 DHCPv4 发租者。若 dnsmasq 只提供本机 DNS，可在其配置中使用以下设置，移除其他监听范围和 DHCP 地址池，让 Loimi 监听 LAN 网关地址的 53 端口。
 

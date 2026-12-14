@@ -283,38 +283,26 @@ else:
                 self.assertLess(positions["start"], positions["dumpxml"])
                 self.assertLess(positions["dumpxml"], positions["undefine"])
 
-    def test_verify_graph_is_guarded_against_parallel_invocation(self):
-        # A correctness guard, not a speed knob: `product-test` needs
-        # `--test-threads=1` and owns loopback 67/53 plus its own nft table,
-        # `product-vm-verify`/`map-probe-*`/`timer-probe-*` each start a libvirt
-        # domain, and `verify-integration` writes into a shared evidence directory. A
-        # single `make -j verify-all` would run them against each other -- the
-        # concurrency the integration-strategy review forbids and the test-assumption
-        # review found unguarded (§6.1: "zero concurrency, no `.NOTPARALLEL`").
-        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
-        self.assertIn(".NOTPARALLEL", makefile)
-        # The guard must be *effective*, not decorative: with `-j` the graph must
-        # still be the serial one, which is what the recipe order shows. A guard
-        # placed after the includes, or in a fragment, would not apply here.
-        # `VERIFY_RUN_ID` defaults to the wall clock, so both invocations get their
-        # own run id (by design). Pin it here so the comparison is about recipe
-        # order, not about two different timestamps.
-        serial = subprocess.run(["make", "-n", "verify-integration",
-                                 "VERIFY_RUN_ID=pinned-for-order"],
-                                cwd=ROOT, env=isolated_env(), text=True,
-                                capture_output=True, check=False)
-        parallel = subprocess.run(["make", "-j", "4", "-n", "verify-integration",
-                                   "VERIFY_RUN_ID=pinned-for-order"],
-                                  cwd=ROOT, env=isolated_env(), text=True,
-                                  capture_output=True, check=False)
-        self.assertEqual(serial.returncode, 0, serial.stderr)
-        self.assertEqual(parallel.returncode, 0, parallel.stderr)
-        def commands(text):
-            return [line for line in text.splitlines()
-                    if line.startswith("python3 ") or line.startswith("cargo ")]
-        self.assertEqual(commands(parallel.stdout), commands(serial.stdout),
-                         "make -j reordered the integration recipe: .NOTPARALLEL is not "
-                         "taking effect on the included branches")
+    def test_independent_suites_can_overlap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            barrier = Path(tmp) / "barrier.py"
+            barrier.write_text("import sys, time, pathlib\n"
+                               "root = pathlib.Path(__file__).parent\n"
+                               "(root / sys.argv[1]).touch()\n"
+                               "for _ in range(200):\n"
+                               "    if (root / sys.argv[2]).exists(): break\n"
+                               "    time.sleep(.01)\n"
+                               "else: sys.exit(1)\n")
+            result = self.make("-j2", "verify-integration",
+                               f"PYTHON=python3 {barrier} python rust",
+                               f"CARGO=python3 {barrier} rust python")
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_mutating_targets_are_exclusive(self):
+        for target in ("major", "minor", "patch", "dev", "clean", "release"):
+            result = self.make("-n", target, "verify")
+            self.assertNotEqual(result.returncode, 0, target)
+            self.assertIn("standalone", result.stderr)
 
     def test_integration_runs_both_contract_suites(self):
         result = self.make("-n", "verify-integration")

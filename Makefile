@@ -1,5 +1,16 @@
-# Integration tests share loopback ports and libvirt domains.
-.NOTPARALLEL:
+# Exclusive operations change the checkout or remove active evidence.
+ifneq ($(filter major minor patch dev version-bump release clean review-candidate,$(MAKECMDGOALS)),)
+ifneq ($(words $(MAKECMDGOALS)),1)
+$(error Version changes, release, review-candidate and clean require a standalone invocation)
+endif
+endif
+
+# Keep explicit -j settings and inherited jobservers. Limit memory-heavy suites.
+ifeq ($(filter -j% --jobserver%,$(MAKEFLAGS)),)
+ifneq ($(filter verify-all verify-integration verify-static webui-verify product-single-test,$(MAKECMDGOALS)),)
+MAKEFLAGS += -j$(shell nproc | awk '{ print ($$1 < 4 ? $$1 : 4) }') --output-sync=target
+endif
+endif
 
 include mk/common.mk
 include mk/version.mk

@@ -445,6 +445,10 @@ fn management_router(
         .route("/api/v1/lan/status", get(lan_status))
         .route("/api/v1/lan/config", get(lan_config))
         .route("/api/v1/lan/tcx-order", get(tcx::get).put(tcx::put))
+        .route(
+            "/api/v1/lan/tcx-chains",
+            get(tcx::chains).put(tcx::move_group),
+        )
         .route("/api/v1/lan/leases", get(lan_leases))
         .route("/api/v1/lan/start", post(lan_start))
         .route("/api/v1/lan/stop", post(lan_stop))

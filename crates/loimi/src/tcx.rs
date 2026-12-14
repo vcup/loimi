@@ -80,6 +80,80 @@ pub(super) async fn put(
     run(state, Some(body.map_err(json_rejection)?.0)).await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MoveGroup {
+    interface: String,
+    direction: String,
+    revision: String,
+    position: usize,
+}
+
+fn chain_error(error: std::io::Error) -> ApiError {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::InvalidInput => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "tcx_chains",
+            "invalid TCX chain or position",
+        ),
+        ErrorKind::WouldBlock => ApiError::new(
+            StatusCode::CONFLICT,
+            "tcx_chains",
+            "TCX chain changed; reload before moving",
+        ),
+        _ => ApiError::internal("tcx_chains", "cannot access live TCX chains"),
+    }
+}
+
+async fn live(update: Option<MoveGroup>) -> Reply {
+    tokio::task::spawn_blocking(move || {
+        if let Some(group) = update {
+            loimi_core::ownct::move_tcx(
+                &group.interface,
+                &group.direction,
+                &group.revision,
+                group.position,
+            )
+            .map_err(chain_error)?;
+        }
+        let chains = loimi_core::ownct::tcx_chains().map_err(|err| {
+            if err.kind() == std::io::ErrorKind::WouldBlock {
+                return chain_error(err);
+            }
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "tcx_chains",
+                "cannot read kernel TCX chains",
+            )
+        })?;
+        Ok(Json(json!({"schema_version":1,"chains":chains})))
+    })
+    .await
+    .map_err(|_| ApiError::internal("tcx_chains", "TCX worker failed"))?
+}
+
+pub(super) async fn chains() -> Reply {
+    live(None).await
+}
+
+pub(super) async fn move_group(body: Result<Json<MoveGroup>, JsonRejection>) -> Reply {
+    live(Some(body.map_err(json_rejection)?.0)).await
+}
+
+#[test]
+fn tcx_chain_errors() {
+    use std::io::ErrorKind;
+    assert_eq!(
+        chain_error(ErrorKind::WouldBlock.into()).status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        chain_error(ErrorKind::InvalidInput.into()).status,
+        StatusCode::BAD_REQUEST
+    );
+}
+
 #[tokio::test]
 async fn tcx_order_is_persistent_and_compares_before_writing() {
     let dir = tempfile::tempdir().unwrap();
@@ -97,10 +171,10 @@ upstreams=["192.0.2.1:53"]
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
     let router = super::build_router(&config).unwrap();
-    let request = |method: &str, auth: bool, body: Value| {
+    let send = |uri: &str, method: &str, auth: bool, body: Value| {
         let mut req = Request::builder()
             .method(method)
-            .uri("/api/v1/lan/tcx-order")
+            .uri(uri)
             .header("content-type", "application/json");
         if auth {
             req = req.header(
@@ -112,6 +186,26 @@ upstreams=["192.0.2.1:53"]
             .clone()
             .oneshot(req.body(Body::from(body.to_string())).unwrap())
     };
+    let chains = "/api/v1/lan/tcx-chains";
+    for method in ["GET", "PUT"] {
+        assert_eq!(
+            send(chains, method, false, Value::Null)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    for body in [
+        json!({"interface":"wan0","direction":"ingress","position":0}),
+        json!({"interface":"wan0","direction":"egress","revision":"1","position":0,"link_id":1}),
+    ] {
+        assert_eq!(
+            send(chains, "PUT", true, body).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let request = |method: &str, auth, body| send("/api/v1/lan/tcx-order", method, auth, body);
     let update = json!({"expected":"last","tcx_order":"first"});
     for method in ["GET", "PUT"] {
         assert_eq!(

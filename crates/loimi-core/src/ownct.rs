@@ -5,7 +5,7 @@ use aya::{
     Ebpf,
     maps::Array,
     programs::{
-        LinkOrder, SchedClassifier, TcAttach,
+        SchedClassifier,
         TcAttachType::{Egress, Ingress},
     },
 };
@@ -14,7 +14,10 @@ use std::{
     io,
     net::Ipv4Addr,
 };
+mod chains;
+pub use chains::{TcxChain, move_tcx, tcx_chains};
 struct Pair {
+    links: [chains::Attachment; 2],
     _object: Ebpf,
     ids: [u32; 2],
 }
@@ -174,8 +177,9 @@ fn attach_pair(wan: &str, mut config: [u32; 4], v6: bool, order: TcxOrder) -> io
     } else {
         ["ownct_in", "ownct_out"]
     };
+    let mut links = vec![];
     let mut ids = [0; 2];
-    for (i, attach_type) in [Ingress, Egress].into_iter().enumerate() {
+    for i in 0..2 {
         let program: &mut SchedClassifier = object
             .program_mut(names[i])
             .ok_or_else(|| io::Error::other("missing ownct program"))?
@@ -183,20 +187,10 @@ fn attach_pair(wan: &str, mut config: [u32; 4], v6: bool, order: TcxOrder) -> io
             .map_err(io::Error::other)?;
         program.load().map_err(io::Error::other)?;
         ids[i] = program.info().map_err(io::Error::other)?.id();
-        program
-            .attach(
-                index,
-                TcAttach::Tcx {
-                    attach_type,
-                    order: match order {
-                        TcxOrder::First => LinkOrder::first(),
-                        TcxOrder::Last => LinkOrder::last(),
-                    },
-                },
-            )
-            .map_err(io::Error::other)?;
+        links.push(chains::Attachment::new(program, index, i, order)?);
     }
     let pair = Pair {
+        links: links.try_into().ok().unwrap(),
         _object: object,
         ids,
     };

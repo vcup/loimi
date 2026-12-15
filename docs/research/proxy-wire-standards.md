@@ -1,0 +1,52 @@
+# 代理协议线格式核验
+
+核验基线 `7b8a462`。以正式 RFC、协议作者的说明和版本化参考实现为依据。客户端实现只对实际支持的组合给出结论。通过某一组回环测试不能证明协议全部符合。
+
+## HTTP CONNECT
+
+[RFC 9110 §9.3.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.6) 规定任意 2xx 的响应头结束后立即切换到隧道。[RFC 9112 §9.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.2) 说明同一请求可以在最终响应前收到多次信息响应。
+
+[握手实现](../../crates/loimi-core/src/proxy/transport.rs)使用目标主机和端口构造 CONNECT，按字节读取到头部边界。基线把第一组 1xx 当拒绝。`c0ba0d8` 修正后，103、100、204 或 299 串联时保留后续隧道字节，407 与非请求的 101 不建立隧道。多组响应头合用 16 KiB 限额。新增两项 Rust 测试，其中 204 用例已先在基线复现失败。该测试使用内存双工流，不代表实际外部代理覆盖。
+
+## SOCKS5
+
+- [RFC 1928 §3](https://www.rfc-editor.org/rfc/rfc1928.html#section-3) 明确要求支持 GSSAPI。当前客户端只提供方法 00 或 02，未实现 GSSAPI，不宣称完整符合。
+- [RFC 1929 §2](https://www.rfc-editor.org/rfc/rfc1929.html#section-2) 的用户名和密码各为 1–255 字节。节点检查按 UTF-8 字节长度约束，子协商使用 01 版本，仅接受 01 00 成功响应。
+- [RFC 1928 §§4–7](https://www.rfc-editor.org/rfc/rfc1928.html#section-7) 规定 UDP ASSOCIATE、关联生命周期与可选分片。Loimi 在发起关联时尚不知道本地 UDP 地址，使用全零地址和端口，持有控制 TCP 连接，拒绝非零 FRAG。数据报按原始 IP 目标和端口完全匹配，未提供域名型 UDP 目标。
+
+## QUIC Initial
+
+[RFC 9001 附录 A.2](https://www.rfc-editor.org/rfc/rfc9001.html#section-a.2) 和 [RFC 9369 附录 A.2](https://www.rfc-editor.org/rfc/rfc9369.html#section-a.2) 均提供完整的受保护客户端 Initial。直接取原文的十六进制报文，每份 1200 字节，不用产品加密函数生成期望输入。
+
+[解析测试](../../crates/loimi-core/src/proxy/quic.rs)分别从 [v1](../../crates/loimi-core/src/proxy/vectors/rfc9001-a2.hex) 和 [v2](../../crates/loimi-core/src/proxy/vectors/rfc9369-a2.hex) 提取 `example.com`。各自翻转末字节后不再返回域名。该结果只证明这两份 Initial 的解保护、解密和 ClientHello 提取路径，不涵盖 QUIC 全状态机、重传或 ECH。
+
+## WebSocket
+
+[RFC 6455 §§5.1–5.5](https://www.rfc-editor.org/rfc/rfc6455.html#section-5.1) 规定客户端掩码、分片与控制帧。新增[原始帧测试](../../crates/loimi-core/src/proxy/websocket.rs)在升级后绕过服务端帧编解码器。检查客户端二进制数据和 Pong 均带掩码，解除掩码后分别为 `abc` 和 `xyz`。服务端在 `he` 与 `llo` 之间插入 Ping，收到相同载荷的 Pong 后才继续发送。客户端正确交付 `hello`。未验证掩码随机源统计性质。
+
+## Hysteria 2
+
+[作者协议 UDP](https://github.com/apernet/hysteria/blob/master/PROTOCOL.md#udp) 规定未分片包的 Fragment Count 必须是 1，此时 “the values of Packet ID and Fragment ID are irrelevant”。基线先判断分片编号越界，且用单包的包编号删除重组状态。两项测试先复现失败，再修改[重组逻辑](../../crates/loimi-core/src/proxy/hy_udp.rs)，现在忽略单包两个编号，仍拒绝分片总数零。12 项常规测试和官方 Go 服务端 TCP/UDP 回环通过。异常编号与碰撞用例来自人工构造，并非官方服务端产生。
+
+[认证](../../crates/loimi-core/src/proxy/hy_auth.rs)只接受 HTTP 状态 233，符合作者的认证条件。
+
+## gRPC 与多路会话
+
+- [gRPC HTTP/2 规范](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md) 要求即使成功也发送终止状态。Loimi 的[单流实现](../../crates/loimi-core/src/proxy/grpc.rs)检查 HTTP 200、gRPC 类型和 `grpc-status: 0`，拒绝缺失及错误状态。限定无压缩 protobuf 隧道，不提供通用 RPC 客户端的错误详情合成。
+- [TUIC v5](https://github.com/tuic-protocol/tuic/blob/master/SPEC.md) 要求 TOKEN 使用 TLS 导出器，UUID 为标签，原始密码为上下文。[认证实现](../../crates/loimi-core/src/proxy/tuic.rs)对应参数一致，结果 32 字节。
+- [AnyTLS v2](https://github.com/anytls/anytls-go/blob/main/docs/protocol.md) 的首包认证、七字节帧头和 Settings 见[帧编码](../../crates/loimi-core/src/proxy/any_frame.rs)。[会话](../../crates/loimi-core/src/proxy/any_session.rs)收到空 SYNACK 确认流，带错误正文时移除对应流。收到 Alert 结束会话，不直接打印服务器提供的正文，属于明确的日志差异。
+
+## Shadowsocks、Trojan、VMess
+
+- [Shadowsocks AEAD](https://shadowsocks.org/doc/aead.html) 指定载荷长度为两字节大端，最大 `0x3fff`。Loimi 通过 shadowsocks 库执行分块，不能仅由上层封装判定该上限完整符合。
+- [SIP022 §3.1](https://shadowsocks.org/doc/sip022.html) 要求无初始载荷时必须有非零随机填充。[首包封装](../../crates/loimi-core/src/proxy/ss.rs)在内存中构建并检查长度，填充范围 1–900，至多尝试八次，合并写出。回环使用同一库，尚不足以证明与其他实现的全部组合互通。
+- [Trojan 官方协议](https://trojan-gfw.github.io/trojan/protocol) 定义 TLS 后的 56 字节 SHA224 十六进制认证串、CRLF、请求和 CRLF。[TCP](../../crates/loimi-core/src/proxy/vless.rs)使用 01，[UDP](../../crates/loimi-core/src/proxy/remote_datagram.rs)使用 03，数据包按地址、网络字节序端口、长度、CRLF 和载荷编码。核验范围为 IP 型目标。
+- [V2Fly VMess](https://www.v2fly.org/en_US/developer/protocols/vmess.html) 限定全局填充依赖长度掩码和 AEAD。[分块实现](../../crates/loimi-core/src/proxy/vm_body.rs)先取填充长度模 64，再取长度掩码。独立参考服务端覆盖 AES-GCM 和 ChaCha20-Poly1305 的未掩码、掩码与填充模式。
+
+## WebSocket 顾问复核
+
+[RFC 6455 §4.1](https://www.rfc-editor.org/rfc/rfc6455.html#section-4.1) 要求 `Connection` 包含 Upgrade 令牌。基线依赖按整值比较，拒绝 `keep-alive, Upgrade`。新增测试先复现失败，改为复用库的请求生成、响应解析和摘要计算，按令牌验证。错误令牌、重复 Accept、未协商扩展和子协议均有拒绝测试。
+
+[§5.5.1](https://www.rfc-editor.org/rfc/rfc6455.html#section-5.5.1) 要求未主动关闭的一端回复 Close。只读隧道先前在关闭帧写出前报告 EOF，原始对端读到 UnexpectedEof。现等待冲刷后再报告 EOF，验证返回带掩码的 1000 关闭码。
+
+[Xray HTTPUpgrade](https://xtls.github.io/en/config/transports/httpupgrade.html) 使用 HTTP/1.1 升级后的裸流，不适用 WebSocket 后续帧规则。gRPC 的 Trailers-Only 错误立即结束隧道是预期行为，不视为成功。未执行 h2spec 或第三方 Xray 传输矩阵。

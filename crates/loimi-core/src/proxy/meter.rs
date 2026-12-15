@@ -23,6 +23,7 @@ pub(super) struct Meter {
 #[derive(Clone, Copy, serde::Serialize)]
 struct TcpEnd {
     upload_bytes: u64,
+    flushed_upload_bytes: u64,
     download_bytes: u64,
     reason: &'static str,
 }
@@ -36,6 +37,7 @@ impl Meter {
             meter: self.clone(),
             end: TcpEnd {
                 upload_bytes: 0,
+                flushed_upload_bytes: 0,
                 download_bytes: 0,
                 reason: "cancelled",
             },
@@ -108,10 +110,14 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Metered<T> {
         Poll::Ready(Ok(n))
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
+        ready!(Pin::new(&mut self.inner).poll_flush(cx))?;
+        self.end.flushed_upload_bytes = self.end.upload_bytes;
+        Poll::Ready(Ok(()))
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
+        ready!(Pin::new(&mut self.inner).poll_shutdown(cx))?;
+        self.end.flushed_upload_bytes = self.end.upload_bytes;
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -120,6 +126,19 @@ mod tests {
     use super::super::transport::Tunnel;
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
+    #[tokio::test]
+    async fn cancelled_write_preserves_last_flush() {
+        let meter = Arc::new(Meter::default());
+        let (stream, _peer) = duplex(32);
+        let mut s = meter.wrap(stream);
+        s.write_all(b"done").await.unwrap();
+        s.flush().await.unwrap();
+        s.write_all(b"buffered").await.unwrap();
+        drop(s);
+        let end = meter.last_tcp().unwrap();
+        assert_eq!(end["upload_bytes"], 12);
+        assert_eq!(end["flushed_upload_bytes"], 4);
+    }
     #[tokio::test]
     async fn segmented_half_close() {
         let meter = Arc::new(Meter::default());
@@ -146,7 +165,9 @@ mod tests {
         drop(stream);
         assert_eq!(
             meter.last_tcp(),
-            Some(json!({"upload_bytes":10,"download_bytes":8,"reason":"broken_pipe"}))
+            Some(
+                json!({"upload_bytes":10,"flushed_upload_bytes":10,"download_bytes":8,"reason":"broken_pipe"})
+            )
         );
         assert_eq!(
             meter.snapshot(),
@@ -169,7 +190,9 @@ mod tests {
         drop(stream);
         assert_eq!(
             meter.last_tcp(),
-            Some(json!({"upload_bytes":0,"download_bytes":2,"reason":"cancelled"}))
+            Some(
+                json!({"upload_bytes":0,"flushed_upload_bytes":0,"download_bytes":2,"reason":"cancelled"})
+            )
         );
         meter.udp_upload(0);
         meter.udp_upload(7);

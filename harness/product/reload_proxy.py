@@ -135,7 +135,7 @@ with client() as held:
     api("status")
     import time
     deadline = time.monotonic() + 4
-    while last_tcp != dict(upload_bytes=9, download_bytes=17, reason="completed"):
+    while last_tcp != dict(upload_bytes=9, flushed_upload_bytes=9, download_bytes=17, reason="completed"):
         assert time.monotonic() < deadline, last_tcp
         time.sleep(.05)
         api("status")

@@ -39,6 +39,12 @@ subscription "remote" {
 
 节点组按目标 IPv4、IPv6 分别记录 TCP、UDP 53 和其他 UDP 的健康与轮询位置。TCP 发出数据后 20 秒没有首个响应会降低后续选路优先级，原连接继续等待，迟到响应可以恢复健康。已经发送的业务数据不会自动重放。UDP 53 会话在首包等待 20 秒后降级并关闭。普通 UDP 允许单向传输。
 
+## DNS 分类和传输计量
+
+授权 `import-dns` 后，`nameserver-policy` 可以使用本地 `geosite` 数据。缺少所需标签或命中策略却没有本地允许的上游时，查询返回 SERVFAIL。完整数据未命中时继续匹配。显式本地转发规则优先。
+
+`last_tcp_end.upload_bytes` 记录出口隧道接受的明文字节数。`flushed_upload_bytes` 记录最近一次成功刷新或写端关闭时的累计值，两者均不能证明远端应用已收到数据。UDP 首次应答计时从完整发包成功开始。
+
 ## QUIC 代理和 Shadowsocks 2022
 
 `protocol "tuic"` 使用 v5，`username` 填 UUID，`password` 填密码。UDP 使用 native 模式。`protocol "hysteria2"` 使用 `password`，HTTP/3 认证要求状态码 233，UDP 还需要服务端明确启用。两者使用 TLS 1.3、`h3` 和证书主机名校验，每次拨号独占 QUIC 连接，暂不支持代理链和端口跳跃。已验证本地模拟端的 QUIC 回环。

@@ -113,22 +113,25 @@ impl Assembly {
         if packet.len() < 9 || !packet.starts_with(&PREFIX) {
             return None;
         }
-        let id = u16::from_be_bytes([packet[4], packet[5]]);
-
-        let index = usize::from(packet[6]);
         let total = usize::from(packet[7]);
         let body = payload(&packet[8..], addr)?;
         let size = body.len();
-        if index >= total || size > MAX_BYTES {
+        if size > MAX_BYTES {
             return None;
         }
         self.0.retain(|_, p| now.duration_since(p.started) < TTL);
+        // Hysteria 2 UDP: Packet ID and Fragment ID are irrelevant for
+        // an unfragmented packet, even if an assembly uses the same ID.
         if total == 1 {
-            self.0.remove(&id);
             let n = out.len().min(size);
             out[..n].copy_from_slice(&body[..n]);
             return Some(n);
         }
+        let index = usize::from(packet[6]);
+        if index >= total {
+            return None;
+        }
+        let id = u16::from_be_bytes([packet[4], packet[5]]);
         if self.0.len() >= MAX_PENDING && !self.0.contains_key(&id) {
             return None;
         }
@@ -168,6 +171,31 @@ impl Assembly {
 mod tests {
     use super::*;
     const A: &[u8] = b"192.0.2.1:53";
+    #[test]
+    fn single_datagrams_ignore_both_ids() {
+        let mut a = Assembly::default();
+        let mut out = [0; 3];
+        let now = Instant::now();
+        let mut single = packets(A, b"xyz", 7, 64).unwrap().next().unwrap();
+        single[6] = 255;
+        assert_eq!(a.push(&single, A, &mut out, now), Some(3));
+        assert_eq!(&out, b"xyz");
+        single[7] = 0;
+        assert_eq!(a.push(&single, A, &mut out, now), None);
+    }
+    #[test]
+    fn single_datagram_does_not_discard_pending_fragments() {
+        let mut a = Assembly::default();
+        let mut out = [0; 3];
+        let now = Instant::now();
+        let frames: Vec<_> = packets(A, b"abc", 7, 23).unwrap().collect();
+        let single = packets(A, b"xyz", 7, 64).unwrap().next().unwrap();
+        assert_eq!(a.push(&frames[0], A, &mut out, now), None);
+        assert_eq!(a.push(&single, A, &mut out, now), Some(3));
+        assert_eq!(&out, b"xyz");
+        assert_eq!(a.push(&frames[1], A, &mut out, now), Some(3));
+        assert_eq!(&out, b"abc");
+    }
     #[test]
     fn wire_source_and_reordering() {
         let frames: Vec<_> = packets(A, b"abc", 0x1234, 23).unwrap().collect();

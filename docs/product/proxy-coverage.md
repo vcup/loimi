@@ -35,7 +35,7 @@
 |---|---|---|
 |EG-01|P1|六类状态分离。`borrow-dns-health` 显式开启后可借用同族主动 DNS 样本，`borrowed_dns_routes` 记录次数。待补逐关联来源查询和客机验证|
 |EG-02|P0|[显式节点回环](../../crates/loimi-core/src/proxy/runtime.rs)验证冷却期仍尝试 SOCKS5 握手，禁止端点后返回 `endpoint_denied` 且监听端零连接。手选组另需验证|
-|EG-03|P1|多节点全部不可用时拒绝并计数，需核验跨协议和恢复窗口|
+|EG-03|P1|[双节点客机](../../harness/product/pool_recovery.py)验证两节点全部失败后，TCP 和 UDP 在 30 秒冷却期内拒绝并累计四次 `no_alive`，无额外拨号，期满恢复回显|
 |EG-04|P0|[四代客机](../../harness/product/stale_refresh.py)在第二至四代保持主订阅 URL 和正文不变，依次仅授权节点源、仅授权规则源、全部撤权。两源仅在各自获授权时请求一次|
 |EG-05|P1|[亲和状态机](../../crates/loimi-core/src/proxy/affinity.rs)验证签发方隔离与并发首绑。[客机](../../harness/product/strict_affinity.py)验证本地组固定期限、重载、节点删除及旧通道保留。跨进程绑定和远端组不在当前范围|
 |EG-06|P0|[轮换客机](../../harness/product/credential_proxy.py)验证原生 JSON 刷新为带内外 UTF-8 标记、分行且无填充的 URL 安全 Base64 后，HTTP CONNECT 和 SOCKS5 同节点换密码时新连接逐字节使用新凭据、旧连接继续双向收发。其他协议仍待验证|

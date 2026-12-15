@@ -166,7 +166,7 @@ loimi proxy-subscription-delete extra --expected-revision "$rev" --config loimi.
 
 ## 订阅和诊断
 
-代理状态的 `recent_decisions` 按完成时间倒序保留当前路由最近 16 次拨号决策。每条给出序号、TCP 或 UDP、最终动作、结果、原因码和尝试次数。`decisions_evicted` 记录已淘汰条数。路由替换后重新计数。记录不含地址、域名、节点名和原始错误。连接成功只表示拨号完成。
+代理状态的 `recent_decisions` 按完成时间倒序保留当前路由最近 16 次拨号决策。每条给出序号、TCP 或 UDP、最终动作、结果、原因码和尝试次数。`domain_source` 区分协议探测、Fake IP、唯一 DNS 记录、共享地址歧义和无记录。`decisions_evicted` 记录已淘汰条数。路由替换后重新计数。记录不含地址、域名、节点名和原始错误。连接成功只表示拨号完成。
 
 每次刷新整体替换同名组。推荐使用 HTTPS。Loimi 根据响应内容识别原生 JSON 数组、SIP008 v1 的 `servers`、Clash 系列 YAML 的 `proxies`、SIP002 节点列表和 Quantumult X 节点行，支持一层 Base64 包装（含原生 JSON 数组）、标准或 URL 安全字母表、有无填充及换行。外层与解码后的 UTF-8 起始标记均可识别。支持 Shadowrocket 的首行 `STATUS=`。默认使用节点池。配置快照保留附带信息，订阅不能写回 KDL。
 

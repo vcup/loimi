@@ -118,6 +118,7 @@ struct Decision {
     action: &'static str,
     result: &'static str,
     reason: Option<&'static str>,
+    domain_source: &'static str,
     sequence: u64,
     attempts: usize,
 }
@@ -249,15 +250,6 @@ impl Routes {
         target: SocketAddr,
         domain: Option<&str>,
     ) -> Vec<Action> {
-        let projected = if domain.is_none() {
-            super::projection::domains(client.ip(), target.ip())
-        } else {
-            Vec::new()
-        };
-        let domain = match projected.as_slice() {
-            [only] => Some(only.as_str()),
-            _ => domain,
-        };
         let action = self.policy.selected(net, client, target, domain);
         if let Action::Group(g) = action
             && let Some(remote) = self.imported.get(g)
@@ -344,6 +336,7 @@ impl Routes {
                 action: "proxy",
                 result: "failed",
                 reason: Some("interrupted"),
+                domain_source: "none",
                 sequence: 0,
                 attempts: 0,
             },
@@ -390,6 +383,22 @@ impl Routes {
             .as_ref()
             .map(|(_, _, name, _)| name.as_str())
             .or(domain);
+        let projected = if domain.is_none() {
+            super::projection::domains(client.ip(), target.ip())
+        } else {
+            Vec::new()
+        };
+        let domain = match projected.as_slice() {
+            [only] => Some(only.as_str()),
+            _ => domain,
+        };
+        decision.domain_source = match (mapping.is_some(), projected.len(), domain) {
+            (true, _, _) => "fake_ip",
+            (_, 1, _) => "dns",
+            (_, 0, Some(_)) => "sniff",
+            (_, 0, None) => "none",
+            _ => "ambiguous",
+        };
         let dial = async |node: Option<&Node>| {
             let Some((pool, fake, _, plan)) = &mapping else {
                 return Ok(connect(node, target, CONNECT).await);
@@ -1958,11 +1967,11 @@ mod tests {
         assert_eq!(view["recent_decisions"][15]["sequence"], 3);
         assert_eq!(
             json!(log[0]),
-            json!({"sequence":18,"reason":null,"network":"udp","action":"direct","result":"connected","attempts":1})
+            json!({"sequence":18,"domain_source":"none","reason":null,"network":"udp","action":"direct","result":"connected","attempts":1})
         );
         assert_eq!(
             json!(log[1]),
-            json!({"sequence":17,"reason":"direct_failed","network":"tcp","action":"direct","result":"failed","attempts":1})
+            json!({"sequence":17,"domain_source":"sniff","reason":"direct_failed","network":"tcp","action":"direct","result":"failed","attempts":1})
         );
         assert!(
             next.dial_current(Network::Udp, flow, None, async |_, _, _| Ok(()))
@@ -1972,7 +1981,7 @@ mod tests {
         let current = status.decisions.lock().unwrap().clone();
         assert_eq!(
             json!(*current.lock().unwrap()),
-            json!([{"sequence":1,"reason":"policy_denied","network":"udp","action":"reject","result":"rejected","attempts":0}])
+            json!([{"sequence":1,"domain_source":"none","reason":"policy_denied","network":"udp","action":"reject","result":"rejected","attempts":0}])
         );
     }
     #[tokio::test(start_paused = true)]

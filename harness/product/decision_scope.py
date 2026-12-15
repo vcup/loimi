@@ -102,7 +102,7 @@ if not initial:
                                 ("tcp", "proxy", "failed")]
 assert len(rows) == len(expected), len(rows)
 for sequence, (row, decision) in enumerate(zip(reversed(rows), expected), evicted + 1):
-    fields = {"sequence", "network", "action", "result", "attempts", "reason"}
+    fields = {"sequence", "network", "action", "result", "attempts", "reason", "domain_source"}
     assert set(row) == fields, "unexpected decision fields"
     assert row["reason"] == {"rejected": "policy_denied", "failed": "transport_failed"}.get(decision[2])
     assert row["attempts"] == int(decision[1] != "reject")

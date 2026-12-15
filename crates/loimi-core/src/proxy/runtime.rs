@@ -1561,6 +1561,39 @@ mod tests {
             }
         }
     }
+    #[tokio::test]
+    async fn denied_client_cannot_change_independent_probe_sample() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = config(Action::Reject);
+        let dns = "127.0.0.1:53".parse().unwrap();
+        cfg.probe_dns.push(dns);
+        cfg.nodes.push(serde_json::from_value(json!({"name":"edge","protocol":"socks5","host":"127.0.0.1","port":server.local_addr().unwrap().port()})).unwrap());
+        let routes = Catalog::new(&cfg).unwrap().routes;
+        let status = Arc::new(Status::default());
+        timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                probe_round(routes.clone(), vec![], cfg.probe_dns, status.clone()),
+                super::super::active::tests::dns_peer(&server, false, false)
+            )
+        })
+        .await
+        .unwrap();
+        let sample = routes.policy.latency("edge", Network::Udp, dns).unwrap();
+        let flow = ("192.0.2.1:3456".parse().unwrap(), dns);
+        let result = routes
+            .dial_current::<()>(Network::Udp, flow, None, async |_, _, _| {
+                panic!("denied client dialed")
+            })
+            .await;
+        assert!(matches!(result, Err("policy_denied")));
+        assert_eq!(routes.policy.observations("edge", Network::Udp, dns), 1);
+        assert_eq!(
+            routes.policy.latency("edge", Network::Udp, dns),
+            Some(sample)
+        );
+        assert_eq!(status.probe_success.load(Ordering::Relaxed), 1);
+        assert_eq!(status.probe_failure.load(Ordering::Relaxed), 0);
+    }
     #[test]
     fn denied_routes_do_not_dial_or_record_failure() {
         let mut cfg = config(Action::Reject);

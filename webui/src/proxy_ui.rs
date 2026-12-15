@@ -156,7 +156,14 @@ impl Traffic {
     }
 }
 #[derive(Clone, Deserialize)]
+struct RefreshOutcome {
+    parsed_nodes: Option<u64>,
+    rejected_nodes: Option<u64>,
+    published: bool,
+}
+#[derive(Clone, Deserialize)]
 struct Subscription {
+    last_refresh: Option<RefreshOutcome>,
     account_blocked: Option<bool>,
     interval_secs: Option<u64>,
     name: String,
@@ -237,6 +244,14 @@ impl Subscription {
         }
         if let Some(attempts) = self.refresh_attempts {
             rows.push(format!("本次配置已尝试刷新 {attempts} 次"));
+        }
+        if let Some(refresh) = &self.last_refresh
+            && !refresh.published
+            && let (Some(parsed), Some(rejected)) = (refresh.parsed_nodes, refresh.rejected_nodes)
+        {
+            rows.push(format!(
+                "上次刷新未发布，解析通过 {parsed} 个节点，拒绝 {rejected} 个"
+            ));
         }
         if let Some(current) = self.content_revision.filter(|v| *v > 0) {
             rows.push(match self.persisted_revision {
@@ -771,6 +786,15 @@ fn selection_errors_are_safe_and_only_conflicts_reread() {
     assert!(!selection_failure(Some(500), Some("revision_conflict")).0);
 }
 
+#[test]
+fn rejected_batch_preserves_active_count() {
+    let feed: Subscription = serde_json::from_str(r#"{"name":"test","nodes":3,"state":"stale","last_refresh":{"parsed_nodes":1,"rejected_nodes":1,"published":false}}"#).unwrap();
+    assert!(feed.summary().contains("3 个节点"));
+    assert_eq!(
+        feed.details(|_| String::new()),
+        ["上次刷新未发布，解析通过 1 个节点，拒绝 1 个"]
+    );
+}
 #[test]
 fn subscription_revision_details() {
     let feed: Subscription = serde_json::from_str(r#"{"name":"test","nodes":2,"state":"ready","cached":false,"refresh_attempts":4,"content_revision":2,"persisted_revision":1}"#).unwrap();

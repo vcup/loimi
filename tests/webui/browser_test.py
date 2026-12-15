@@ -675,6 +675,7 @@ class Api:
                                  "subscriptions": [{"name": "来源", "nodes": 2, "state": "stale",
                                      "cached": True, "fetched_at": 1704067200,
                                      "account_blocked": True, "interval_secs": 60,
+                                     "last_refresh": {"parsed_nodes": 1, "rejected_nodes": 1, "published": False},
                                      "dns_authorized": True, "node_dns_authorized": False,
                                      "dns_declared": {"hosts": 6, "policies": 4, "nameservers": 3,
                                                       "bootstrap": 2, "proxy": 1, "unsupported": 5,
@@ -3911,6 +3912,7 @@ def main():
             check(f"proxy traffic and admission render at {width}px",
                   all(text in details for text in ("代理流量 · 上传 0 B · 下载 2.00 KiB",
                       "UDP 上行 7 包 · 下行 5 包", "账户受限，已停用此订阅节点", "刷新间隔 60 秒",
+                      "上次刷新未发布，解析通过 1 个节点，拒绝 1 个",
                       "本次配置已尝试刷新 4 次", "运行版本 2，已保存版本 1", "已生效，缓存写入失败")))
             check(f"proxy diagnostics at {width}px", not overflow() and all(text in details for text in (
                 "主动探测 · 成功 23 次 · 失败 2 次", "无可用节点 4 次", "DNS 健康超时 6 次",

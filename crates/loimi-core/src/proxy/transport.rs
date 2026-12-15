@@ -73,7 +73,11 @@ impl Node {
         self.hops.is_empty()
             && matches!(
                 self.protocol,
-                Protocol::Socks5 | Protocol::Shadowsocks | Protocol::Vless | Protocol::Trojan
+                Protocol::Socks5
+                    | Protocol::Shadowsocks
+                    | Protocol::Vless
+                    | Protocol::Trojan
+                    | Protocol::Anytls
             )
             && self.udp != Some(false)
     }
@@ -110,7 +114,6 @@ impl Node {
             self.username.is_none()
                 && self.obfs_host.is_none()
                 && self.password.as_ref().is_some_and(|s| !s.is_empty())
-                && self.udp != Some(true)
         } else if matches!(self.protocol, Protocol::Trojan | Protocol::Vless) {
             super::vless::validate(self)
         } else if matches!(self.protocol, Protocol::Socks4 | Protocol::Socks4a) {
@@ -265,7 +268,7 @@ pub(super) fn clear_sessions() {
     POOL.lock().unwrap().clear();
 }
 // Keep sessions separate across credentials, exits and local endpoint policy.
-async fn multiplex(n: &Node, target: SocketAddr) -> io::Result<Box<dyn Tunnel>> {
+async fn multiplex(n: &Node, target: SocketAddr, udp: bool) -> io::Result<Box<dyn Tunnel>> {
     use super::any_session::Session;
     n.validate()?;
     let addresses = n.endpoints(&n.host, n.port).await?;
@@ -311,7 +314,7 @@ async fn multiplex(n: &Node, target: SocketAddr) -> io::Result<Box<dyn Tunnel>> 
     }
     let session = guard.as_ref().unwrap().session.clone();
     drop(guard);
-    session.open(target).await
+    session.start(target, udp).await
 }
 pub async fn connect_tcp(
     node: Option<&Node>,
@@ -323,7 +326,7 @@ pub async fn connect_tcp(
     };
     if n.hops.is_empty() {
         if n.protocol == Protocol::Anytls {
-            return timeout(limit, multiplex(n, target)).await?;
+            return timeout(limit, multiplex(n, target, false)).await?;
         }
         return timeout(limit, async {
             handshake(n, Box::new(n.open().await?), target).await
@@ -526,6 +529,7 @@ async fn socks(
 }
 
 pub enum UdpSession {
+    Any(Box<super::any_udp::Datagrams>),
     Remote(Box<super::remote_datagram::Datagrams>),
     Shadowsocks(Box<super::ss::Datagrams>),
     Plain {
@@ -544,6 +548,12 @@ pub async fn connect_udp(
         let (remote, control) = if let Some(n) = node {
             if !n.supports_udp() {
                 return Err(io::ErrorKind::Unsupported.into());
+            }
+            if n.protocol == Protocol::Anytls {
+                let stream = multiplex(n, target, true).await?;
+                return Ok(UdpSession::Any(Box::new(super::any_udp::new(
+                    stream, target,
+                ))));
             }
             if n.protocol == Protocol::Shadowsocks {
                 n.validate()?;
@@ -595,6 +605,7 @@ pub async fn connect_udp(
 impl UdpSession {
     pub async fn send(&self, data: &[u8]) -> io::Result<usize> {
         let (socket, control, header) = match self {
+            Self::Any(s) => return s.send(data).await,
             Self::Remote(s) => return s.send(data).await,
             Self::Shadowsocks(s) => return s.send(data).await,
             Self::Plain {
@@ -613,6 +624,7 @@ impl UdpSession {
     }
     pub async fn recv(&self, data: &mut [u8]) -> io::Result<usize> {
         let (socket, control, header) = match self {
+            Self::Any(s) => return s.recv(data).await,
             Self::Remote(s) => return s.recv(data).await,
             Self::Shadowsocks(s) => return s.recv(data).await,
             Self::Plain {

@@ -256,8 +256,7 @@ impl Proxy {
                 "socks5" => Protocol::Socks5,
                 "trojan" => Protocol::Trojan,
                 "anytls"
-                    if self.udp != Some(true)
-                        && self.username.is_none()
+                    if self.username.is_none()
                         && self.password.as_ref().is_some_and(|p| !p.is_empty()) =>
                 {
                     Protocol::Anytls
@@ -443,7 +442,11 @@ fn uri(line: &str) -> Option<Node> {
         skip_cert_verify: None,
         plugin: None,
         plugin_opts: None,
-        udp: None,
+        udp: if url.scheme() == "anytls" {
+            args.remove("udp").map(|s| s.parse()).transpose().ok()?
+        } else {
+            None
+        },
         tfo: None,
     };
     if !args.is_empty() {
@@ -659,7 +662,7 @@ vless://c4ea0111-336e-4441-8cf0-314a45ac7b91@h.test:443?type=tcp&security=tls&en
         }
     }
     #[test]
-    fn anytls_import_requires_authenticated_tls_over_tcp() {
+    fn anytls_import_requires_authenticated_tls() {
         let yaml = "proxies: [{name: edge, type: anytls, server: h.test, port: 443, password: demo@pw, sni: s.test}]";
         let link = "anytls://demo%40pw@h.test:443?security=tls&sni=s.test#edge";
         let nodes = parse(yaml.as_bytes()).unwrap();
@@ -667,12 +670,21 @@ vless://c4ea0111-336e-4441-8cf0-314a45ac7b91@h.test:443?type=tcp&security=tls&en
         let n = &nodes[0];
         assert_eq!(n.protocol, Protocol::Anytls);
         assert_eq!(n.password.as_deref(), Some("demo@pw"));
-        assert!(!n.supports_udp());
+        assert_eq!(n.udp, None);
         n.validate().unwrap();
+        for enabled in [false, true] {
+            let y = yaml.replace("sni: s.test", &format!("sni: s.test, udp: {enabled}"));
+            let u = link.replace("#edge", &format!("&udp={enabled}#edge"));
+            let parsed = parse(y.as_bytes()).unwrap();
+            assert_eq!(parsed, parse(u.as_bytes()).unwrap());
+            assert_eq!(parsed[0].udp, Some(enabled));
+            assert_eq!(parsed[0].supports_udp(), enabled);
+            parsed[0].validate().unwrap();
+        }
         assert!(parse(b"anytls://demo@h.test:443").is_ok());
         for option in [
             "tls: false",
-            "udp: true",
+            "udp: invalid",
             "network: ws",
             "skip-cert-verify: true",
             "client-fingerprint: chrome",
@@ -683,6 +695,7 @@ vless://c4ea0111-336e-4441-8cf0-314a45ac7b91@h.test:443?type=tcp&security=tls&en
         }
         for link in [
             "anytls://h.test:443",
+            "anytls://demo@h.test:443?udp=invalid",
             "anytls://user:pw@h.test:443",
             "anytls://demo@h.test:443?security=none",
             "anytls://demo@h.test:443?insecure=1",

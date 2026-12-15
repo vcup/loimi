@@ -40,8 +40,11 @@ pub(super) fn open(id: u32, target: SocketAddr) -> Vec<u8> {
         }
     }
     addr.extend(target.port().to_be_bytes());
+    open_request(id, &addr)
+}
+pub(super) fn open_request(id: u32, addr: &[u8]) -> Vec<u8> {
     let mut out = frame(1, id, &[]).expect("empty SYN");
-    out.extend(frame(2, id, &addr).expect("SOCKS address fits a single frame"));
+    out.extend(frame(2, id, addr).expect("SOCKS address fits a single frame"));
     out
 }
 

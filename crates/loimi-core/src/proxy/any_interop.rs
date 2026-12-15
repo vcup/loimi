@@ -4,7 +4,7 @@
 //! path of that binary and run cargo test -p loimi-core --lib any_interop -- --ignored.
 use super::{
     tls,
-    transport::{Node, connect_tcp},
+    transport::{Node, connect_tcp, connect_udp},
 };
 use std::{
     process::{Child, Command},
@@ -12,7 +12,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UdpSocket},
     time::{sleep, timeout},
 };
 struct Server(Child);
@@ -24,7 +24,7 @@ impl Drop for Server {
 }
 #[tokio::test]
 #[ignore = "requires the official Go server with test certificate inputs"]
-async fn two_streams_one_tls_session() {
+async fn tcp_and_udp_share_one_tls_session() {
     let bin = std::path::PathBuf::from(std::env::var_os("LOIMI_ANYTLS_SERVER").unwrap());
     let dir = tempfile::tempdir_in(bin.parent().unwrap()).unwrap();
     let cert = rcgen::generate_simple_self_signed(vec!["proxy.invalid".into()]).unwrap();
@@ -96,6 +96,35 @@ async fn two_streams_one_tls_session() {
             stream.read_exact(&mut data).await.unwrap();
             assert_eq!(&data, b"world");
             stream.shutdown().await.unwrap();
+        }
+        // Keep both UDP streams live and reply in reverse destination order.
+        let mut flows = Vec::new();
+        for (ip, tag) in [("127.0.0.1:0", 4u8), ("[::1]:0", 6u8)] {
+            let target = UdpSocket::bind(ip).await.unwrap();
+            let dest = target.local_addr().unwrap();
+            let session = connect_udp(Some(&node), dest, Duration::from_secs(4))
+                .await
+                .unwrap();
+            flows.push((target, session, tag));
+        }
+        for payload in [&b"one"[..], b"another\x00packet"] {
+            for (_, session, tag) in &flows {
+                let request = [&[*tag][..], payload].concat();
+                assert_eq!(session.send(&request).await.unwrap(), request.len());
+            }
+            let mut buf = [0u8; 128];
+            for (target, _, tag) in flows.iter().rev() {
+                let (n, peer) = target.recv_from(&mut buf).await.unwrap();
+                assert!(peer.ip().is_loopback());
+                assert_eq!(peer.is_ipv4(), *tag == 4);
+                assert_eq!(&buf[..n], [&[*tag][..], payload].concat());
+                buf[0] |= 0x80;
+                target.send_to(&buf[..n], peer).await.unwrap();
+            }
+            for (_, session, tag) in &flows {
+                let n = session.recv(&mut buf).await.unwrap();
+                assert_eq!(&buf[..n], [&[*tag | 0x80][..], payload].concat());
+            }
         }
     });
     timeout(Duration::from_secs(10), async {

@@ -30,7 +30,7 @@ pub(super) struct Session {
 }
 
 enum Command {
-    Open(SocketAddr, Stream, Entry, oneshot::Sender<Stream>),
+    Open(SocketAddr, bool, Stream, Entry, oneshot::Sender<Stream>),
     Write(u32, Vec<u8>, oneshot::Sender<()>),
     Finish(u32, OwnedSemaphorePermit, Option<oneshot::Sender<()>>),
 }
@@ -95,6 +95,9 @@ impl Session {
         self.commands.is_closed()
     }
     pub(super) async fn open(&self, target: SocketAddr) -> io::Result<Box<dyn Tunnel>> {
+        self.start(target, false).await
+    }
+    pub(super) async fn start(&self, target: SocketAddr, udp: bool) -> io::Result<Box<dyn Tunnel>> {
         let slot = self
             .slots
             .clone()
@@ -117,7 +120,7 @@ impl Session {
         };
         let (reply, opened) = oneshot::channel();
         self.commands
-            .try_send(Command::Open(target, stream, entry, reply))
+            .try_send(Command::Open(target, udp, stream, entry, reply))
             .map_err(|_| ErrorKind::BrokenPipe)?;
         let stream = timeout(WRITE, opened)
             .await?
@@ -178,7 +181,7 @@ async fn run(
         match event {
             None => break,
             Some(Event::Local(command)) => match command {
-                Command::Open(target, mut stream, mut entry, reply) => {
+                Command::Open(target, udp, mut stream, mut entry, reply) => {
                     if reply.is_closed() {
                         continue;
                     }
@@ -188,7 +191,11 @@ async fn run(
                     } else {
                         Vec::new()
                     };
-                    bytes.extend(wire::open(last, target));
+                    bytes.extend(if udp {
+                        wire::open_request(last, &super::any_udp::destination(target))
+                    } else {
+                        wire::open(last, target)
+                    });
                     send(&mut w, &scheme, &mut packet, &bytes).await?;
                     if last == 1 || !v2 {
                         entry.confirm(Ok(()));

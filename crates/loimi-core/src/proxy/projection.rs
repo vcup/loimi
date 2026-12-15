@@ -21,6 +21,7 @@ type Key = (IpAddr, String, bool);
 struct Table {
     entries: HashMap<Key, Entry>,
     overflow: Vec<Option<Instant>>,
+    retired: HashMap<u64, u64>,
     floor: u64,
     view: u64,
 }
@@ -91,17 +92,29 @@ impl Ticket<'_> {
             .to_ascii_lowercase();
         let mut owner = q.name().clone();
         let mut ceiling = u32::MAX;
-        for _ in 0..16 {
-            let Some((target, ttl)) = msg.answers.iter().find_map(|rr| match &rr.data {
-                RData::CNAME(c) if rr.name == owner && rr.dns_class == DNSClass::IN => {
-                    Some((c.0.clone(), rr.ttl))
+        for depth in 0..=16 {
+            let mut next = None;
+            let mut address = false;
+            for rr in &msg.answers {
+                if rr.name != owner || rr.dns_class != DNSClass::IN {
+                    continue;
                 }
-                _ => None,
-            }) else {
-                break;
-            };
-            owner = target;
-            ceiling = ceiling.min(ttl);
+                if let RData::CNAME(c) = &rr.data {
+                    if next.is_some_and(|target| target != &c.0) {
+                        return;
+                    }
+                    next = Some(&c.0);
+                    ceiling = ceiling.min(rr.ttl);
+                } else if rr.data.ip_addr().is_some() {
+                    address = true;
+                }
+            }
+            let Some(target) = next else { break };
+            // A CNAME cannot coexist with addresses; cycles also hit the depth bound.
+            if depth == 16 || address {
+                return;
+            }
+            owner = target.clone();
         }
         let now = Instant::now();
         let mut ips = Vec::new();
@@ -143,6 +156,15 @@ impl Ticket<'_> {
         }
     }
 }
+// Retain per-key sequence numbers without retaining domain names. Only overflow
+// of this second bounded table requires a conservative global watermark.
+fn retire(retired: &mut HashMap<u64, u64>, floor: &mut u64, id: u64, seq: u64) {
+    if retired.len() >= LIMIT && !retired.contains_key(&id) {
+        *floor = (*floor).max(seq);
+    } else {
+        retired.insert(id, seq);
+    }
+}
 impl Table {
     // Collisions suppress a hint conservatively. Never infer uniqueness from incomplete data.
     fn slot(&self, client: IpAddr, target: IpAddr) -> usize {
@@ -157,7 +179,22 @@ impl Table {
         }
     }
     fn replace(&mut self, key: Key, mut update: Entry, now: Instant) {
-        if update.seq <= self.entries.get(&key).map_or(self.floor, |old| old.seq) {
+        use std::hash::BuildHasher;
+        let hasher = self.entries.hasher().clone();
+        let id = hasher.hash_one(&key);
+        if update.seq
+            <= self.entries.get(&key).map_or_else(
+                || self.retired.get(&id).copied().unwrap_or_default(),
+                |old| old.seq,
+            )
+        {
+            return;
+        }
+        if update.seq <= self.floor
+            && !self.entries.contains_key(&key)
+            && !self.retired.contains_key(&id)
+        {
+            self.suppress(key.0, &update);
             return;
         }
         if update.ips.len() > MAX_RRSET {
@@ -167,24 +204,31 @@ impl Table {
         }
         if self.entries.len() >= LIMIT && !self.entries.contains_key(&key) {
             // Keep the sequence watermark even when reclaiming withdrawal tombstones.
-            self.entries.retain(|_, entry| {
+            self.entries.retain(|old, entry| {
                 if entry.ips.iter().any(|(_, until)| *until > now) {
                     true
                 } else {
-                    self.floor = self.floor.max(entry.seq);
+                    retire(
+                        &mut self.retired,
+                        &mut self.floor,
+                        hasher.hash_one(old),
+                        entry.seq,
+                    );
                     false
                 }
             });
             if self.entries.len() >= LIMIT {
                 self.suppress(key.0, &update);
-                self.floor = self.floor.max(update.seq);
+                retire(&mut self.retired, &mut self.floor, id, update.seq);
                 tracing::warn!("DNS projection table full");
                 return;
             }
-            if update.seq <= self.floor {
+            if update.seq <= self.floor && !self.retired.contains_key(&id) {
+                self.suppress(key.0, &update);
                 return;
             }
         }
+        self.retired.remove(&id);
         self.entries.insert(key, update);
     }
     fn domains(&self, client: IpAddr, target: IpAddr, now: Instant) -> Vec<String> {
@@ -217,6 +261,8 @@ pub(super) fn invalidate() {
         table.view = table.view.wrapping_add(1);
         table.entries.clear();
         table.overflow.clear();
+        table.retired.clear();
+        table.floor = 0;
     }
 }
 pub fn domains(client: IpAddr, target: IpAddr) -> Vec<String> {
@@ -238,6 +284,35 @@ mod tests {
         b.extend(ttl.to_be_bytes());
         b.extend([0, 4, 192, 0, 2, 1]);
         b
+    }
+    #[test]
+    fn cname_projection_requires_one_unambiguous_chain() {
+        let client = "192.0.2.2".parse().unwrap();
+        let target = "192.0.2.1".parse().unwrap();
+        let check = |aliases: &[(u8, u8, u8)], end: u8, delay: u64| {
+            let p = Producer::default();
+            let mut b = reply(b'a', 60);
+            b.truncate(19);
+            b[7] = aliases.len() as u8 + 1;
+            for &(from, to, ttl) in aliases {
+                b.extend([1, from, 0, 0, 5, 0, 1, 0, 0, 0, ttl, 0, 3, 1, to, 0]);
+            }
+            b.extend([1, end, 0]);
+            b.extend(&reply(end, 60)[21..]);
+            p.begin(Some(client)).record(&b);
+            p.table.lock().unwrap().domains(
+                client,
+                target,
+                Instant::now() + Duration::from_secs(delay),
+            )
+        };
+        let ab = (b'a', b'b', 30);
+        let ac = (b'a', b'c', 20);
+        assert_eq!(check(&[ab], b'b', 1), ["a"]);
+        assert!(check(&[ab, ac], b'b', 1).is_empty());
+        assert!(check(&[ac, ab], b'b', 1).is_empty());
+        assert!(check(&[ab, (b'b', b'a', 20)], b'a', 1).is_empty());
+        assert!(check(&[ab, (b'a', b'b', 2)], b'b', 3).is_empty());
     }
     #[test]
     fn failed_candidate_preserves_current_projection() {
@@ -352,6 +427,49 @@ mod tests {
         }
     }
     #[test]
+    fn unrelated_reclamation_does_not_discard_delayed_client() {
+        let mut table = Table::default();
+        let now = Instant::now();
+        let a = "192.0.2.1".parse().unwrap();
+        let b = "192.0.2.2".parse().unwrap();
+        for i in 0..LIMIT {
+            table.replace(
+                (b, i.to_string(), false),
+                Entry {
+                    seq: 10 + i as u64,
+                    ips: vec![],
+                },
+                now,
+            );
+        }
+        let delayed = || Entry {
+            seq: 5,
+            ips: vec![(b, now + Duration::from_secs(30))],
+        };
+        table.replace((a, "allowed".into(), false), delayed(), now);
+        table.replace((b, "0".into(), false), delayed(), now);
+        assert_eq!(table.domains(a, b, now), ["allowed"]);
+        assert!(table.domains(b, b, now).is_empty());
+    }
+    #[test]
+    fn saturated_retirement_cannot_create_a_unique_hint() {
+        let mut table = Table::default();
+        let now = Instant::now();
+        let ip = "192.0.2.1".parse().unwrap();
+        let entry = |seq| Entry {
+            seq,
+            ips: vec![(ip, now + Duration::from_secs(30))],
+        };
+        table.replace((ip, "known".into(), false), entry(1), now);
+        for id in 0..=LIMIT as u64 {
+            retire(&mut table.retired, &mut table.floor, id, id + 10);
+        }
+        assert_eq!(table.retired.len(), LIMIT);
+        assert_eq!(table.domains(ip, ip, now), ["known"]);
+        table.replace((ip, "uncertain".into(), false), entry(2), now);
+        assert!(table.domains(ip, ip, now).is_empty());
+    }
+    #[test]
     fn bounded_and_expired_watermark() {
         let mut table = Table::default();
         let now = Instant::now();
@@ -376,7 +494,11 @@ mod tests {
         );
         assert!(table.entries[&key(1)].ips.is_empty());
         table.replace(key(0), entry(5001), now + Duration::from_secs(2));
-        table.replace(key(1), entry(4999), now);
+        table.replace(key(1), entry(4997), now);
         assert_eq!(table.entries.len(), 1);
+        // 4999 follows this key’s withdrawal (4998), irrespective of key 0.
+        table.replace(key(1), entry(4999), now);
+        assert_eq!(table.entries[&key(1)].seq, 4999);
+        assert!(table.retired.len() <= LIMIT);
     }
 }

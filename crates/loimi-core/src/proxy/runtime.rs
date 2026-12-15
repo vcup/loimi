@@ -1883,6 +1883,57 @@ mod tests {
         apply(&mut catalog, "DIRECT").unwrap();
         assert_eq!(route(&catalog), vec![Action::Reject]);
     }
+    #[tokio::test]
+    async fn selected_member_cannot_bypass_endpoint_denial() {
+        let allowed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let blocked = TcpListener::bind("127.0.0.2:0").await.unwrap();
+        let mut cfg = config(Action::Group("feed".into()));
+        cfg.deny_endpoint.push("127.0.0.2/32".into());
+        cfg.subscriptions.push(serde_json::from_value(json!({"name":"feed","url":"https://example.invalid/","interval_secs":60,"policy":"group:edge"})).unwrap());
+        let nodes = [("allowed", &allowed), ("blocked", &blocked)]
+            .into_iter()
+            .map(|(name, s)| {
+                let addr = s.local_addr().unwrap();
+                serde_json::from_value(
+                    json!({"name":name,"host":addr.ip(),"port":addr.port(),"protocol":"socks5"}),
+                )
+                .unwrap()
+            })
+            .collect();
+        let profile = Profile::parse(
+            b"proxy-groups: [{name: edge, type: select, proxies: [allowed, blocked]}]",
+        )
+        .unwrap();
+        let mut catalog = Catalog::new(&cfg).unwrap();
+        catalog.update(&cfg, 0, Ok(nodes), &profile).unwrap();
+        let routes = catalog.routes;
+        routes.imported["feed"]
+            .groups
+            .select("edge", "blocked")
+            .unwrap();
+        let flow = (
+            "192.0.2.1:2050".parse().unwrap(),
+            "198.51.100.1:443".parse().unwrap(),
+        );
+        let name = "subscription-0-blocked";
+        routes
+            .policy
+            .health(name, Network::Tcp, flow.1)
+            .report(false);
+        assert_eq!(
+            routes.route(Network::Tcp, flow.0, flow.1, None),
+            [Action::Node(name.into())]
+        );
+        let attempt = routes.dial_current(Network::Tcp, flow, None, transport::connect_tcp);
+        assert!(matches!(attempt.await, Err("endpoint_denied")));
+        assert!(
+            timeout(Duration::from_millis(100), async {
+                tokio::select! { _=allowed.accept()=>{}, _=blocked.accept()=>{} }
+            })
+            .await
+            .is_err()
+        );
+    }
     #[test]
     fn failed_refresh_preserves_last_routes() {
         let mut cfg = config(Action::Group("feed".into()));

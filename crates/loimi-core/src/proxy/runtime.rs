@@ -1888,29 +1888,34 @@ mod tests {
         let allowed = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let blocked = TcpListener::bind("127.0.0.2:0").await.unwrap();
         let mut cfg = config(Action::Group("feed".into()));
-        cfg.deny_endpoint.push("127.0.0.2/32".into());
         cfg.subscriptions.push(serde_json::from_value(json!({"name":"feed","url":"https://example.invalid/","interval_secs":60,"policy":"group:edge"})).unwrap());
-        let nodes = [("allowed", &allowed), ("blocked", &blocked)]
-            .into_iter()
-            .map(|(name, s)| {
-                let addr = s.local_addr().unwrap();
-                serde_json::from_value(
-                    json!({"name":name,"host":addr.ip(),"port":addr.port(),"protocol":"socks5"}),
-                )
-                .unwrap()
-            })
-            .collect();
-        let profile = Profile::parse(
-            b"proxy-groups: [{name: edge, type: select, proxies: [allowed, blocked]}]",
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("network.toml");
+        let body = format!(
+            "proxies:\n  - {{name: allowed, type: socks5, server: 127.0.0.1, port: {}}}\n  - {{name: blocked, type: socks5, server: 127.0.0.2, port: {}}}\nproxy-groups: [{{name: edge, type: select, proxies: [allowed, blocked]}}]",
+            allowed.local_addr().unwrap().port(),
+            blocked.local_addr().unwrap().port()
+        );
+        let bytes = serde_json::to_vec(&json!({"fetched_at":1,"body":body,"metadata":{}})).unwrap();
+        cfg.subscriptions[0]
+            .persist(&state.with_added_extension("subscriptions"), &bytes)
+            .unwrap();
+        let (tx, _rx) = mpsc::channel(1);
+        let (_, status) = Runtime::prepare(&cfg, &state, tx.clone(), 1, false, None).unwrap();
+        select(
+            &status,
+            Selection {
+                name: "feed".into(),
+                group: "edge".into(),
+                member: Some("blocked".into()),
+                expected: Some(status.revision.load(Ordering::Relaxed)),
+            },
         )
         .unwrap();
-        let mut catalog = Catalog::new(&cfg).unwrap();
-        catalog.update(&cfg, 0, Ok(nodes), &profile).unwrap();
+        drop(status);
+        cfg.deny_endpoint.push("127.0.0.2/32".into());
+        let (catalog, _) = Runtime::prepare(&cfg, &state, tx, 2, false, None).unwrap();
         let routes = catalog.routes;
-        routes.imported["feed"]
-            .groups
-            .select("edge", "blocked")
-            .unwrap();
         let flow = (
             "192.0.2.1:2050".parse().unwrap(),
             "198.51.100.1:443".parse().unwrap(),

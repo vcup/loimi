@@ -27,6 +27,14 @@ fn protocol_log_allowed(meta: &tracing::Metadata<'_>) -> bool {
                     | "reqwest"
                     | "hyper"
                     | "hyper_util"
+                    | "quinn"
+                    | "quinn_proto"
+                    | "quinn_udp"
+                    | "rustls"
+                    | "tokio_rustls"
+                    | "hyper_rustls"
+                    | "hickory_net"
+                    | "hickory_proto"
             )
         )
 }
@@ -564,6 +572,10 @@ mod tests {
                     !tracing::enabled!(target:"hyper_util::client::legacy::pool",tracing::Level::TRACE)
                 );
                 assert!(!tracing::enabled!(target:"reqwest::connect",tracing::Level::DEBUG));
+                assert!(
+                    !tracing::enabled!(target:"quinn_proto::token_memory_cache",tracing::Level::TRACE)
+                );
+                assert!(!tracing::enabled!(target:"hickory_net::xfer",tracing::Level::DEBUG));
                 assert!(tracing::enabled!(target:"loimi_core::proxy",tracing::Level::TRACE));
                 assert!(tracing::enabled!(target:"shadowsocks_extra",tracing::Level::DEBUG));
             });

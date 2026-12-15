@@ -843,6 +843,7 @@ impl FeedStatus {
 }
 #[derive(Default)]
 struct Status {
+    tcx_order: crate::config::TcxOrder,
     geo: super::geo::Geo,
     last_chain_failure: ChainFailure,
     revision: AtomicUsize,
@@ -988,7 +989,11 @@ pub fn snapshot() -> Value {
         .lock()
         .unwrap()
         .map(|(hop, stage)| json!({"hop":hop,"stage":stage}));
-    json!({"last_dial_failure":status.meter.last_dial_failure(),"last_tcp_end":status.meter.last_tcp(),"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
+    let mut view = json!({"last_dial_failure":status.meter.last_dial_failure(),"last_tcp_end":status.meter.last_tcp(),"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds});
+    if running {
+        view["tcx_order"] = json!(status.tcx_order);
+    }
+    view
 }
 async fn probe_round(
     routes: Arc<Routes>,
@@ -1096,7 +1101,7 @@ impl Runtime {
     pub fn start(lan: &str, cfg: &ProxyConfig, state: &std::path::Path) -> io::Result<Self> {
         let (tx, commands) = mpsc::channel(8);
         let (catalog, status) = Self::prepare(cfg, state, tx, 1, false, None)?;
-        let capture = Capture::start(lan)?;
+        let capture = Capture::start(lan, cfg.tcx_order)?;
         let mut view = DNS_VIEW.write().unwrap();
         *CURRENT.lock().unwrap() = Arc::downgrade(&status);
         *view += 1;
@@ -1137,6 +1142,7 @@ impl Runtime {
         let seed = std::collections::hash_map::RandomState::new().hash_one(generation)
             & ((1u64 << 52) - 1);
         let status = Arc::new(Status {
+            tcx_order: cfg.tcx_order,
             geo: catalog.geo.clone(),
             revision: AtomicUsize::new(seed as usize),
             control: Some(control),
@@ -1184,6 +1190,9 @@ impl Runtime {
             return Err("gateway restart required".into());
         }
         let cfg = config.proxy.ok_or("proxy block required")?;
+        if cfg.tcx_order != old.tcx_order {
+            return Err("gateway restart required".into());
+        }
         let (catalog, mut status) = Self::prepare(
             &cfg,
             &state,
@@ -1365,6 +1374,7 @@ mod tests {
     }
     fn config(default: Action) -> ProxyConfig {
         ProxyConfig {
+            tcx_order: Default::default(),
             chains: vec![],
             deny_target: vec![],
             deny_endpoint: vec![],

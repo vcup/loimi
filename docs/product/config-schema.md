@@ -75,6 +75,7 @@
 | `rule/domain` | 字符串 | 0..1 |
 | `rule/domain-suffix` | 字符串 | 0..1 |
 | `rule/action` | 字符串 | 1 |
+| `proxy/tcx-order` | `first` / `last` | 0..1 |
 | `proxy/default` | 字符串 | 1 |
 | `management/listen` | IP:端口 | 1 |
 | `management/token` | 敏感字符串 | 1 |

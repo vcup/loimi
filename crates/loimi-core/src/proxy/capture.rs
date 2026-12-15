@@ -23,7 +23,7 @@ pub struct Capture {
     udp: [UdpSocket; 2],
 }
 impl Capture {
-    pub fn start(lan: &str) -> io::Result<Self> {
+    pub fn start(lan: &str, order: crate::config::TcxOrder) -> io::Result<Self> {
         let v4 = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, 0));
         let tcp = [listener(v4)?, listener(v6)?];
@@ -62,7 +62,10 @@ impl Capture {
                 std::ffi::CString::new(lan)?.as_c_str(),
                 TcAttach::Tcx {
                     attach_type: TcAttachType::Ingress,
-                    order: LinkOrder::default(),
+                    order: match order {
+                        crate::config::TcxOrder::First => LinkOrder::first(),
+                        crate::config::TcxOrder::Last => LinkOrder::default(),
+                    },
                 },
             )
             .map_err(io::Error::other)?;

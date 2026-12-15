@@ -7,7 +7,7 @@
 |编号|优先级|已有实现或证据入口|待实现或验证|
 |---|---|---|---|
 |D-CAP-01|P0|LAN 双栈 TCP/UDP → capture、VM|补 host/WAN、自发流量防回环、分片与 VLAN 场景，逐跳核对原目的与回包源|
-|D-HOOK-01|P0|LAN TCX → capture、VM|核查挂载顺序、第三方冲突、设备重建和整组进程被杀后的归属恢复。classic/cgroup 适用性待裁定|
+|D-HOOK-01|P0|LAN TCX → capture、VM|[首末挂载客机](../../harness/product/proxy_tcx.py)验证两个外部链接在 SIGTERM/SIGKILL 后保留。补执行计数、第三方冲突、设备重建和整组进程被杀后的归属恢复。classic/cgroup 适用性待裁定|
 |D-NS-01|P1|客机借 netns 隔离测试|产品 netns、Netkit/veth 创建、重入、失效及清理尚无等价证据|
 |L-TPROXY-01|P0|本机透明套接字与监听态校验 → BPF、VM|容器与 route-mode 交接、跨 WAN MTU 变化、回退元组碰撞需单测和抓包|
 |D-PATH-01|P0|直连、代理、拒绝、指定接口 → runtime、VM|补内核直通与用户态差分、fullcone、UDP 五元组重用和跨代迟到包归属|

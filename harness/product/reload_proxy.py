@@ -118,6 +118,12 @@ with client() as held:
         echo(fresh, b"after resume")
     print("PAUSE_RESUME_OK", flush=True)
     before = api("status")
+    changed = original.replace('default "node:edge"', 'tcx-order "first"; default "node:edge"')
+    assert changed != original
+    config.write_text(changed)
+    api("reload", 409)
+    assert api("status") == before
+    echo(held, b"tcx order unchanged")
     config.write_text(original.replace('default "node:edge"', 'default "node:missing"'))
     api("reload", 409)
     assert api("status") == before

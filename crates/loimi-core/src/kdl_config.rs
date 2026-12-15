@@ -236,6 +236,7 @@ const FIELDS: &[Field] = &[
     Field::new("rule", "domain", "domain", Text, false, false),
     Field::new("rule", "domain-suffix", "domain_suffix", Text, false, false),
     Field::new("rule", "action", "action", Text, false, true),
+    Field::new("proxy", "tcx-order", "tcx_order", Order, false, false),
     Field::new("proxy", "default", "default", Text, false, true),
     Field::new("management", "listen", "listen", Socket, false, true),
     Field::new("management", "token", "token", Secret, false, true),

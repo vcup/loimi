@@ -46,6 +46,7 @@ def expect(nodes, cached):
         feed, = status["subscriptions"]
         if feed["state"] == "ready" and feed["nodes"] == nodes and feed["cached"] is cached:
             assert status["running"] and status["nodes"] == nodes
+            assert feed["last_refresh"] == dict(candidate_nodes=nodes, published=True, persisted=cached)
             assert feed["content_revision"] == nodes
             assert feed["persisted_revision"] == (nodes if cached else 1)
             return

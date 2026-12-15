@@ -130,6 +130,9 @@ if sys.argv[1] == "status":
         conn.close()
         if (feed["state"] == ("stale" if phase in (1, 2) else "ready")
                 and feed["refresh_attempts"] == 1 + phase):
+            published = phase in (0, 3)
+            assert feed["last_refresh"] == dict(candidate_nodes=1 if published else None,
+                                                published=published, persisted=True if published else None)
             assert feed["content_revision"] == (2 if phase == 3 else 1)
             print("PAIR_REVISION", phase, feed["refresh_attempts"], feed["content_revision"], flush=True)
             assert feed["name"] == "remote" and feed["cached"] and feed["nodes"] == 1

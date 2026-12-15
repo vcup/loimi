@@ -789,7 +789,14 @@ pub(crate) fn dns_profiles() -> DnsProfiles {
         .collect();
     (feeds, status.geo.clone())
 }
+#[derive(serde::Serialize)]
+struct RefreshOutcome {
+    candidate_nodes: Option<usize>,
+    published: bool,
+    persisted: Option<bool>,
+}
 struct FeedStatus {
+    last_refresh: Option<RefreshOutcome>,
     refresh_attempts: u64,
     content_revision: u64,
     persisted_revision: Option<u64>,
@@ -817,6 +824,7 @@ struct FeedStatus {
 impl FeedStatus {
     fn pending(feed: &Subscription) -> Self {
         Self {
+            last_refresh: None,
             refresh_attempts: 0,
             content_revision: 0,
             persisted_revision: None,
@@ -849,11 +857,16 @@ impl FeedStatus {
             self.interval
         };
         let now = now();
-        json!({"name":self.name,"refresh_attempts":self.refresh_attempts,"content_revision":self.content_revision,"persisted_revision":self.persisted_revision,"interval_secs":interval,"account_blocked":self.enforce_account&&self.metadata.blocked(now),"last_error":self.last_error,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now),"profile":self.profile,"dns_authorized":self.dns_authorized,"node_dns_authorized":self.node_dns_authorized,"dns_declared":self.dns_declared})
+        json!({"name":self.name,"refresh_attempts":self.refresh_attempts,"last_refresh":self.last_refresh,"content_revision":self.content_revision,"persisted_revision":self.persisted_revision,"interval_secs":interval,"account_blocked":self.enforce_account&&self.metadata.blocked(now),"last_error":self.last_error,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now),"profile":self.profile,"dns_authorized":self.dns_authorized,"node_dns_authorized":self.node_dns_authorized,"dns_declared":self.dns_declared})
     }
     fn apply(&mut self, candidate: &Candidate, cached: bool, state: &'static str) {
         if !cached {
             self.refresh_attempts += 1;
+            self.last_refresh = Some(RefreshOutcome {
+                candidate_nodes: Some(candidate.nodes.len()),
+                published: true,
+                persisted: None,
+            });
         }
         if self.content_id != Some(candidate.content_id) {
             self.content_revision += 1;
@@ -1429,12 +1442,14 @@ impl Runtime {
                     let mut entries=self.status.feeds.lock().unwrap();
                     let entry:&mut FeedStatus=&mut entries[index];
                     entry.cached=cached;
+                    if let Some(refresh)=&mut entry.last_refresh {refresh.persisted=Some(cached); }
                     if cached { entry.persisted_revision=Some(entry.content_revision); }
                     entry.state="ready";
                     if !cached {tracing::warn!(index,"subscription cache write failed");}
                 }
                 Some((index, result, previous)) = feeds.next(), if ready && reloads.is_empty() && writes.is_empty() && selections.is_empty() => {
                     let feed=&self.cfg.subscriptions[index];
+                    let candidate_nodes=result.as_ref().ok().map(|c|c.nodes.len());
                     let failure=result.as_ref().err().map(|e|super::subscription::failure_kind(e)).unwrap_or("policy");
                     let mut view=DNS_VIEW.write().unwrap();
                     let previous_routes = self.catalog.routes.clone();
@@ -1472,6 +1487,7 @@ impl Runtime {
                         failures[index]=(failures[index]+1).min(8);
                         let mut entries=self.status.feeds.lock().unwrap();
                         entries[index].refresh_attempts+=1;
+                        entries[index].last_refresh=Some(RefreshOutcome{candidate_nodes,published:false,persisted:None});
                         entries[index].last_error=Some(failure);
                         entries[index].state=if entries[index].count==0{"failed"}else{"stale"};
                         tracing::warn!(index,"proxy subscription refresh failed; retaining previous routes");
@@ -1511,6 +1527,12 @@ mod tests {
             assert_eq!(view["content_revision"], rev);
             assert_eq!(view["persisted_revision"], 1);
             assert_eq!(view["refresh_attempts"], time - 1);
+            if time == 1 {
+                assert!(view["last_refresh"].is_null());
+            } else {
+                assert_eq!(view["last_refresh"]["published"], true);
+                assert_eq!(view["last_refresh"]["candidate_nodes"], 1);
+            }
             assert!(!view.to_string().contains(rule));
         }
     }

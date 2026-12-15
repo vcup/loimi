@@ -1,4 +1,4 @@
-//! VMess ChunkStream with clear length and one AEAD tag per chunk.
+//! VMess ChunkStream with optional length masking and one AEAD tag per chunk.
 use super::{transport::Tunnel, vm_header};
 use aes_gcm::{Aes128Gcm, KeyInit, aead::Aead};
 use futures::{
@@ -28,14 +28,26 @@ enum Method {
     Aes(Box<Aes128Gcm>),
     ChaCha(ChaCha20Poly1305),
 }
+use sha3::{
+    Shake128,
+    digest::{ExtendableOutput, XofReader},
+};
 struct Cipher {
+    mask: Option<Box<<Shake128 as ExtendableOutput>::Reader>>,
+    padding: bool,
     method: Method,
     iv: [u8; 16],
     counter: Option<u16>,
 }
 impl Cipher {
-    fn new(key: [u8; 16], iv: [u8; 16], chacha: bool) -> Self {
+    fn new(key: [u8; 16], iv: [u8; 16], chacha: bool, masking: bool, padding: bool) -> Self {
         Self {
+            mask: masking.then(|| {
+                let mut x = Shake128::default();
+                sha3::digest::Update::update(&mut x, &iv);
+                Box::new(x.finalize_xof())
+            }),
+            padding,
             method: if chacha {
                 // VMess expands each direction independently as MD5(K) || MD5(MD5(K)).
                 let first = Md5::digest(key);
@@ -49,6 +61,26 @@ impl Cipher {
             iv,
             counter: Some(0),
         }
+    }
+    fn limit(&self) -> usize {
+        if self.padding { MAX - 64 } else { MAX }
+    }
+    fn framing(&mut self) -> (usize, u16) {
+        let Some(reader) = &mut self.mask else {
+            return (0, 0);
+        };
+        let mut next = || {
+            let mut bytes = [0; 2];
+            reader.read(&mut bytes);
+            u16::from_be_bytes(bytes)
+        };
+        // Padding and length share one directional SHAKE stream, in that order.
+        let padding = if self.padding {
+            usize::from(next() % 64)
+        } else {
+            0
+        };
+        (padding, next())
     }
     fn nonce(&mut self) -> io::Result<[u8; 12]> {
         let n = self
@@ -67,19 +99,30 @@ impl Cipher {
             Method::ChaCha(a) => a.encrypt(&nonce.into(), data),
         }
         .map_err(|_| ErrorKind::InvalidInput)?;
-        let mut frame = Vec::with_capacity(2 + body.len());
-        frame.extend((body.len() as u16).to_be_bytes());
+        let (padding, mask) = self.framing();
+        let len = body.len() + padding;
+        let mut frame = Vec::with_capacity(2 + len);
+        frame.extend((len as u16 ^ mask).to_be_bytes());
         frame.extend(body);
+        if padding > 0 {
+            frame.resize(2 + len, 0);
+            std::io::Read::read_exact(
+                &mut std::fs::File::open("/dev/urandom")?,
+                &mut frame[2 + len - padding..],
+            )?;
+        }
         Ok(frame)
     }
     async fn read(&mut self, r: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
         let nonce = self.nonce()?;
-        let size = r.read_u16().await? as usize;
-        if size < TAG {
+        let (padding, mask) = self.framing();
+        let size = usize::from(r.read_u16().await? ^ mask);
+        if size < TAG + padding {
             return Err(ErrorKind::InvalidData.into());
         }
         let mut body = vec![0; size];
         r.read_exact(&mut body).await?;
+        body.truncate(size - padding);
         match &self.method {
             Method::Aes(a) => a.decrypt(&nonce.into(), body.as_slice()),
             Method::ChaCha(a) => a.decrypt(&nonce.into(), body.as_slice()),
@@ -94,13 +137,15 @@ async fn start(
     target: SocketAddr,
     udp: bool,
     chacha: bool,
+    masking: bool,
+    padding: bool,
 ) -> io::Result<(Chunks, Writer)> {
-    let (request, keys) = vm_header::request(uuid, target, udp, chacha)?;
+    let (request, keys) = vm_header::request(uuid, target, udp, chacha, masking, padding)?;
     stream.write_all(&request).await?;
     stream.flush().await?;
     let (reader, writer) = tokio::io::split(stream);
-    let tx = Cipher::new(keys.tx_key, keys.tx_iv, chacha);
-    let rx = Cipher::new(keys.rx_key, keys.rx_iv, chacha);
+    let tx = Cipher::new(keys.tx_key, keys.tx_iv, chacha, masking, padding);
+    let rx = Cipher::new(keys.rx_key, keys.rx_iv, chacha, masking, padding);
     // Keep the in-progress header or chunk read alive across cancelled reads.
     // Waiting for the response here would deadlock client-first protocols.
     let chunks = stream::try_unfold(
@@ -160,8 +205,10 @@ pub(super) async fn connect(
     uuid: [u8; 16],
     target: SocketAddr,
     chacha: bool,
+    masking: bool,
+    padding: bool,
 ) -> io::Result<Stream> {
-    let (chunks, writer) = start(stream, uuid, target, false, chacha).await?;
+    let (chunks, writer) = start(stream, uuid, target, false, chacha, masking, padding).await?;
     Ok(Box::new(Tcp {
         chunks,
         writer,
@@ -202,7 +249,7 @@ impl AsyncWrite for Tcp {
             return Poll::Ready(Err(ErrorKind::BrokenPipe.into()));
         }
         ready!(w.drain(cx))?;
-        let n = data.len().min(MAX);
+        let n = data.len().min(w.tx.limit());
         if n != 0 {
             w.pending = w.tx.seal(&data[..n])?;
             if let Poll::Ready(result) = w.drain(cx) {
@@ -236,8 +283,10 @@ pub(super) async fn udp(
     uuid: [u8; 16],
     target: SocketAddr,
     chacha: bool,
+    masking: bool,
+    padding: bool,
 ) -> io::Result<Datagrams> {
-    let (reader, writer) = start(stream, uuid, target, true, chacha).await?;
+    let (reader, writer) = start(stream, uuid, target, true, chacha, masking, padding).await?;
     Ok(Datagrams {
         reader: Mutex::new(reader),
         writer: Mutex::new(writer),
@@ -249,6 +298,9 @@ impl Datagrams {
             return Err(ErrorKind::InvalidInput.into());
         }
         let mut w = self.writer.lock().await;
+        if data.len() > w.tx.limit() {
+            return Err(ErrorKind::InvalidInput.into());
+        }
         std::future::poll_fn(|cx| w.drain(cx)).await?;
         w.pending = w.tx.seal(data)?;
         std::future::poll_fn(|cx| w.drain(cx)).await?;
@@ -273,9 +325,36 @@ impl Datagrams {
 mod tests {
     use super::*;
     use tokio::io::duplex;
+    #[tokio::test]
+    async fn masked_frames() {
+        let bytes = std::array::from_fn(|i| i as u8);
+        for chacha in [false, true] {
+            for padding in [false, true] {
+                let mut tx = Cipher::new(bytes, bytes, chacha, true, padding);
+                let mut rx = Cipher::new(bytes, bytes, chacha, true, padding);
+                let a = tx.seal(b"abc").unwrap();
+                let b = tx.seal(&[]).unwrap();
+                // SHAKE128(00..0f) starts 9848 1946 de85 c670.
+                let (first, last) = if padding {
+                    (27u16 ^ 0x1946, 21u16 ^ 0xc670)
+                } else {
+                    (19u16 ^ 0x9848, 16u16 ^ 0x1946)
+                };
+                assert_eq!(&a[..2], &first.to_be_bytes());
+                assert_eq!(&b[..2], &last.to_be_bytes());
+                let wire = [a, b].concat();
+                let mut r = wire.as_slice();
+                assert_eq!(rx.read(&mut r).await.unwrap(), b"abc");
+                assert!(rx.read(&mut r).await.unwrap().is_empty());
+                assert!(r.is_empty());
+            }
+        }
+        let mut rx = Cipher::new(bytes, bytes, false, true, true);
+        assert!(rx.read(&mut &0x1946u16.to_be_bytes()[..]).await.is_err());
+    }
     fn cipher() -> Cipher {
         let bytes = std::array::from_fn(|i| i as u8);
-        Cipher::new(bytes, bytes, false)
+        Cipher::new(bytes, bytes, false, false, false)
     }
     #[tokio::test]
     async fn datagrams_survive_cancelled_partial_send() {
@@ -309,8 +388,8 @@ mod tests {
     #[tokio::test]
     async fn chacha_vector_and_authenticated_eof() {
         let bytes = std::array::from_fn(|i| i as u8);
-        let mut tx = Cipher::new(bytes, bytes, true);
-        let mut rx = Cipher::new(bytes, bytes, true);
+        let mut tx = Cipher::new(bytes, bytes, true, false, false);
+        let mut rx = Cipher::new(bytes, bytes, true, false, false);
         let frame = tx.seal(b"abc").unwrap();
         assert_eq!(
             frame,
@@ -351,6 +430,8 @@ mod tests {
             Box::new(local),
             [42; 16],
             "192.0.2.1:80".parse().unwrap(),
+            false,
+            false,
             false,
         )
         .await

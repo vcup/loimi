@@ -350,6 +350,8 @@ mod tests {
             http_upgrade: None,
             grpc_service: None,
             alpn: vec![],
+            vmess_masking: None,
+            vmess_padding: None,
             account: None,
             hops: vec![],
             denied: Default::default(),

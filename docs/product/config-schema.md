@@ -32,6 +32,8 @@
 | `chain/hop` | 字符串 | 1..n |
 | `proxy/node` | 名称 + 子节点块 | 0..n |
 | `node/protocol` | 字符串 | 1 |
+| `node/vmess-masking` | `#true` / `#false` | 0..1 |
+| `node/vmess-padding` | `#true` / `#false` | 0..1 |
 | `node/alpn` | 字符串 | 0..n |
 | `node/sni` | 字符串 | 0..1 |
 | `node/cipher` | 字符串 | 0..1 |

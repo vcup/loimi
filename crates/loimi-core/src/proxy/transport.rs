@@ -68,6 +68,10 @@ pub struct Node {
     pub grpc_service: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alpn: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmess_masking: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmess_padding: Option<bool>,
 }
 impl fmt::Debug for Node {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -151,6 +155,12 @@ impl Node {
                 | Protocol::Hysteria2
         ) || matches!(self.protocol, Protocol::Vless | Protocol::Vmess)
             && self.tls == Some(true);
+        if (self.protocol != Protocol::Vmess
+            && (self.vmess_masking.is_some() || self.vmess_padding.is_some()))
+            || (self.vmess_padding == Some(true) && self.vmess_masking != Some(true))
+        {
+            return Err(invalid());
+        }
         if !self.alpn.is_empty() {
             let required = if self.grpc_service.is_some() {
                 Some("h2")
@@ -565,6 +575,8 @@ async fn handshake(
                 n.vm_id()?,
                 target,
                 n.cipher.as_deref() == Some("chacha20-poly1305"),
+                n.vmess_masking == Some(true),
+                n.vmess_padding == Some(true),
             )
             .await;
         }
@@ -750,6 +762,8 @@ pub async fn connect_udp(
                         n.vm_id()?,
                         target,
                         n.cipher.as_deref() == Some("chacha20-poly1305"),
+                        n.vmess_masking == Some(true),
+                        n.vmess_padding == Some(true),
                     )
                     .await?,
                 )));
@@ -859,6 +873,8 @@ mod tests {
                 http_upgrade: None,
                 grpc_service: None,
                 alpn: vec![],
+                vmess_masking: None,
+                vmess_padding: None,
                 account: None,
                 hops: vec![],
                 denied: Default::default(),
@@ -878,6 +894,23 @@ mod tests {
             },
             server,
         )
+    }
+    #[tokio::test]
+    async fn vmess_padding_requires_masking() {
+        let (mut n, _) = proxy(Protocol::Trojan).await;
+        n.username = None;
+        n.validate().unwrap();
+        n.vmess_padding = Some(true);
+        n.vmess_masking = Some(true);
+        assert!(n.validate().is_err());
+        n.protocol = Protocol::Vmess;
+        n.password = Some("c4ea0111-336e-4441-8cf0-314a45ac7b91".into());
+        n.cipher = Some("aes-128-gcm".into());
+        n.validate().unwrap();
+        for flag in [None, Some(false)] {
+            n.vmess_masking = flag;
+            assert!(n.validate().is_err());
+        }
     }
     #[tokio::test]
     async fn alpn_respects_transport() {

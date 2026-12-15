@@ -47,14 +47,20 @@ pub(super) fn request(
     target: SocketAddr,
     udp: bool,
     chacha: bool,
+    masking: bool,
+    padding: bool,
 ) -> io::Result<(Vec<u8>, Keys)> {
+    if padding && !masking {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let options = 1 | (u8::from(masking) << 2) | (u8::from(padding) << 3);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_secs();
     let mut seed = [0; 45];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
-    encode(uuid, target, udp, chacha, now, seed)
+    encode(uuid, target, udp, chacha, options, now, seed)
 }
 
 fn encode(
@@ -62,6 +68,7 @@ fn encode(
     target: SocketAddr,
     udp: bool,
     chacha: bool,
+    options: u8,
     now: u64,
     seed: [u8; 45],
 ) -> io::Result<(Vec<u8>, Keys)> {
@@ -93,7 +100,7 @@ fn encode(
     // ChunkStream, no padding, AES-128-GCM, reserved, command.
     header.extend([
         marker,
-        1,
+        options,
         if chacha { 4 } else { 3 },
         0,
         if udp { 2 } else { 1 },
@@ -192,6 +199,7 @@ mod tests {
             .unwrap(),
             udp,
             false,
+            1,
             1700000000,
             seed,
         )

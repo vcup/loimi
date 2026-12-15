@@ -133,6 +133,8 @@ fn node(
         interface: None,
         resolver: None,
         alpn: Vec::new(),
+        vmess_masking: None,
+        vmess_padding: None,
         grpc_service: None,
         http_upgrade: None,
         ws_host: None,
@@ -227,6 +229,8 @@ struct Proxy {
     cipher: Option<String>,
     #[serde(alias = "alterId")]
     alter_id: Option<Number>,
+    #[serde(default, deserialize_with = "provided")]
+    global_padding: Option<bool>,
     version: Option<Number>,
     #[serde(default, deserialize_with = "provided")]
     alpn: Option<Vec<String>>,
@@ -360,6 +364,9 @@ impl Proxy {
             return None;
         }
         let vmess = self.r#type == "vmess";
+        if !vmess && self.global_padding.is_some() {
+            return None;
+        }
         if self
             .alter_id
             .is_some_and(|id| !vmess || id.value() != Some(0))
@@ -452,6 +459,8 @@ impl Proxy {
                 interface: None,
                 resolver: None,
                 alpn: self.alpn.unwrap_or_default(),
+                vmess_masking: self.global_padding,
+                vmess_padding: self.global_padding,
                 grpc_service,
                 http_upgrade: upgrade.then_some(true),
                 ws_host: opts.headers.host,
@@ -630,6 +639,7 @@ fn vmess(encoded: &str) -> Option<Node> {
         r#type: "vmess".into(),
         cipher: v.scy,
         alter_id: None,
+        global_padding: None,
         version: None,
         alpn: v.alpn.map(alpn_list),
         udp_relay_mode: None,
@@ -737,6 +747,7 @@ fn uri(line: &str) -> Option<Node> {
         password,
         uuid,
         alter_id: None,
+        global_padding: None,
         tls,
         sni: args.remove("sni"),
         ws_opts: (args
@@ -1137,6 +1148,29 @@ vless://c4ea0111-336e-4441-8cf0-314a45ac7b91@h.test:443?type=tcp&security=tls&en
         ] {
             assert!(!parse(input.as_bytes()).unwrap_err().contains("hidden"));
         }
+    }
+    #[test]
+    fn vmess_global_padding_enables_masking() {
+        let yaml = "proxies: [{name: edge, type: vmess, server: h.test, port: 443, uuid: c4ea0111-336e-4441-8cf0-314a45ac7b91}]";
+        for (suffix, expected) in [
+            ("", None),
+            (", global-padding: false", Some(false)),
+            (", global-padding: true", Some(true)),
+        ] {
+            let nodes = parse(yaml.replace("}]", &format!("{suffix}}}]")).as_bytes()).unwrap();
+            assert_eq!(nodes[0].vmess_padding, expected);
+            assert_eq!(nodes[0].vmess_masking, expected);
+        }
+        for bad in ["null", "invalid"] {
+            assert!(
+                parse(
+                    yaml.replace("}]", &format!(", global-padding: {bad}}}]"))
+                        .as_bytes()
+                )
+                .is_err()
+            );
+        }
+        assert!(parse(b"proxies: [{name: edge, type: trojan, server: h.test, port: 443, password: demo, global-padding: true}]").is_err());
     }
     #[test]
     fn vmess_aead_links_and_clash_agree() {

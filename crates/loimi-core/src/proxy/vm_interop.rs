@@ -18,19 +18,50 @@ impl Drop for Server {
         let _ = self.0.wait();
     }
 }
+#[derive(Clone, Copy)]
+enum Chunks {
+    Default,
+    Masked,
+    Padded,
+}
+
 #[tokio::test]
 #[ignore = "requires the official v2fly server"]
 async fn aes_128_gcm_loopback() {
-    vmess_aead_loopback("aes-128-gcm").await;
+    vmess_aead_loopback("aes-128-gcm", Chunks::Default).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the official v2fly server"]
+async fn aes_128_gcm_masked_loopback() {
+    vmess_aead_loopback("aes-128-gcm", Chunks::Masked).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the official v2fly server"]
+async fn aes_128_gcm_padded_loopback() {
+    vmess_aead_loopback("aes-128-gcm", Chunks::Padded).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the official v2fly server"]
 async fn chacha20_poly1305_loopback() {
-    vmess_aead_loopback("chacha20-poly1305").await;
+    vmess_aead_loopback("chacha20-poly1305", Chunks::Default).await;
 }
 
-async fn vmess_aead_loopback(cipher: &str) {
+#[tokio::test]
+#[ignore = "requires the official v2fly server"]
+async fn chacha20_poly1305_masked_loopback() {
+    vmess_aead_loopback("chacha20-poly1305", Chunks::Masked).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the official v2fly server"]
+async fn chacha20_poly1305_padded_loopback() {
+    vmess_aead_loopback("chacha20-poly1305", Chunks::Padded).await;
+}
+
+async fn vmess_aead_loopback(cipher: &str, chunks: Chunks) {
     let bin = std::env::var_os("LOIMI_VMESS_SERVER").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("server.json");
@@ -49,11 +80,15 @@ async fn vmess_aead_loopback(cipher: &str) {
             .spawn()
             .unwrap(),
     );
-    let node: Node = serde_json::from_value(serde_json::json!({
+    let mut settings = serde_json::json!({
         "name": "official", "protocol": "vmess", "host": "127.0.0.1",
         "port": addr.port(), "password": id, "cipher": cipher
-    }))
-    .unwrap();
+    });
+    if !matches!(chunks, Chunks::Default) {
+        settings["vmess_masking"] = true.into();
+        settings["vmess_padding"] = matches!(chunks, Chunks::Padded).into();
+    }
+    let node: Node = serde_json::from_value(settings).unwrap();
     let limit = Duration::from_secs(5);
     timeout(Duration::from_secs(15), async {
         loop {

@@ -81,7 +81,7 @@ VLESS、VMess 和 Trojan 节点可设置 `http-upgrade #true`，通过 `ws-host`
 
 本地节点使用 `protocol "vmess"`、`cipher "aes-128-gcm"` 或 `cipher "chacha20-poly1305"`，以及 UUID 格式的 `password`。节点支持 TCP、UDP、TLS 和 WebSocket。Clash 和 Base64 JSON 链接要求 `alterId` 为零或省略。缺省加密方式和 `auto` 选用 AES-128-GCM。请保持网关时钟准确。
 
-基础 ChunkStream 每方向最多 65536 块，达到计数上限后关闭，避免重复使用加密随机数。单个出站 UDP 数据报支持 1 至 2030 字节。响应头仅接受无附加命令的基础格式。
+基础 ChunkStream 每方向最多 65536 块，达到计数上限后关闭，避免重复使用加密随机数。`vmess-masking #true` 启用长度遮罩，`vmess-padding #true` 要求同时启用遮罩。Clash 的 `global-padding: true` 同时开启两者。单个出站 UDP 数据报支持 1 至 2030 字节，启用填充后上限为 1966 字节。两种加密算法在基础、仅遮罩和遮罩加填充模式下均已通过 V2Fly 双栈回环。响应头仅接受无附加命令的基础格式。
 
 ## AnyTLS TCP 和 UDP
 

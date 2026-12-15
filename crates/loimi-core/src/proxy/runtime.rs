@@ -363,13 +363,20 @@ async fn relay(
     let failed = |_: &io::Error| health.report(false);
     let sent = tokio::sync::Notify::new();
     let upload = async {
-        if !prefix.is_empty() {
-            sent.notify_one();
-        }
-        upstream_write
-            .write_all(&prefix)
-            .await
-            .inspect_err(failed)?;
+        let mut first_write = true;
+        let mut forward = async |mut bytes: &[u8]| -> io::Result<()> {
+            if first_write && !bytes.is_empty() {
+                let n = upstream_write.write(bytes).await?;
+                if n == 0 {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                first_write = false;
+                sent.notify_one();
+                bytes = &bytes[n..];
+            }
+            upstream_write.write_all(bytes).await
+        };
+        forward(&prefix).await.inspect_err(failed)?;
         drop(prefix);
         let mut buf = vec![0; 8192];
         loop {
@@ -377,11 +384,7 @@ async fn relay(
             if n == 0 {
                 return upstream_write.shutdown().await.inspect_err(failed);
             }
-            sent.notify_one();
-            upstream_write
-                .write_all(&buf[..n])
-                .await
-                .inspect_err(failed)?;
+            forward(&buf[..n]).await.inspect_err(failed)?;
         }
     };
     let download = async {
@@ -1284,6 +1287,27 @@ mod tests {
         let addr = "192.0.2.1:443".parse().unwrap();
         let preferred = || routes.policy.route(Network::Tcp, addr, addr, None)[0].clone();
         let health = routes.policy.health("first", Network::Tcp, addr);
+        {
+            let (mut client, mut inbound) = tokio::io::duplex(32);
+            let (mut outbound, mut server) = tokio::io::duplex(1);
+            outbound.write_all(b"X").await.unwrap();
+            let transfer = relay(&mut inbound, &mut outbound, b"ab".to_vec(), &health);
+            let peer = async {
+                client.shutdown().await.unwrap();
+                sleep(FIRST_REPLY + Duration::from_secs(1)).await;
+                assert_eq!(preferred(), Action::Node("first".into()));
+                assert_eq!(server.read_u8().await.unwrap(), b'X');
+                sleep(FIRST_REPLY + Duration::from_secs(1)).await;
+                assert_eq!(preferred(), Action::Node("second".into()));
+                let mut data = Vec::new();
+                server.read_to_end(&mut data).await.unwrap();
+                assert_eq!(data, b"ab");
+                server.write_all(b"Y").await.unwrap();
+                server.shutdown().await.unwrap();
+            };
+            let (result, _) = tokio::join!(transfer, peer);
+            result.unwrap();
+        }
         for outcome in ["eof", "reply", "timeout"] {
             let (mut client, mut inbound) = tokio::io::duplex(32);
             let (mut outbound, mut server) = tokio::io::duplex(32);

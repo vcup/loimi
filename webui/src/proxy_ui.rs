@@ -233,7 +233,14 @@ impl Subscription {
             rows.push(format!("刷新间隔 {interval} 秒"));
         }
         if self.cached == Some(true) {
-            rows.push("正在使用缓存".into());
+            rows.push(
+                if self.state == "ready" {
+                    "已保存到缓存"
+                } else {
+                    "正在使用缓存"
+                }
+                .into(),
+            );
         }
         if let Some(t) = self.fetched_at {
             rows.push(format!("上次获取 {}", time(t)));
@@ -329,6 +336,20 @@ impl Snapshot {
             "{state} · {} 个节点 · TCP 会话 {} · UDP 会话 {} · 配置代次 {}",
             self.nodes, self.tcp_sessions, self.udp_sessions, self.generation
         )
+    }
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn selection_failure(status: Option<u16>, kind: Option<&str>) -> (bool, &'static str) {
+    match kind {
+        Some("revision_conflict") if status == Some(409) => {
+            (true, "节点组版本已变化，已刷新，请重新选择。")
+        }
+        Some("proxy_busy") => (false, "代理正忙，请稍后重试。"),
+        Some("proxy_offline") => (false, "代理未运行，请启动后重试。"),
+        Some("proxy_storage") => (false, "无法保存节点选择，请检查存储后重试。"),
+        Some("proxy_rejected") => (false, "节点选择被拒绝，请检查节点组配置。"),
+        _ => (false, "节点选择失败，请重新读取状态后重试。"),
     }
 }
 
@@ -560,6 +581,14 @@ mod controls {
             });
         }
         fn submit(self, path: &'static str, body: Option<serde_json::Value>) {
+            self.request(path, body, None);
+        }
+        fn request(
+            self,
+            path: &'static str,
+            body: Option<serde_json::Value>,
+            refreshed: Option<&'static str>,
+        ) {
             if self.busy.get_untracked() {
                 return;
             }
@@ -589,11 +618,17 @@ mod controls {
                 }
                 match response {
                     Err(err) => {
-                        if err.status == Some(409) && path.ends_with("/select") {
-                            self.submit("/api/v1/proxy/groups", None);
-                            return;
+                        if path.ends_with("/select") {
+                            let kind = err.envelope.as_ref().and_then(|e| e.kind.as_deref());
+                            let (reread, message) = selection_failure(err.status, kind);
+                            if reread {
+                                self.request("/api/v1/proxy/groups", None, Some(message));
+                                return;
+                            }
+                            self.notice.set(message);
+                        } else {
+                            self.notice.set("操作失败，请重新读取状态后重试。");
                         }
-                        self.notice.set("操作失败，请重新读取状态后重试。");
                         crate::ui::handle_failure(self.app, err);
                     }
                     Ok(reply) => {
@@ -601,7 +636,9 @@ mod controls {
                             self.notice.set("订阅更新已排队，请稍后刷新代理状态。");
                             self.groups.set(None);
                         } else {
-                            self.notice.set(if reply.groups.is_empty() {
+                            self.notice.set(if let Some(message) = refreshed {
+                                message
+                            } else if reply.groups.is_empty() {
                                 "暂无可选节点组"
                             } else {
                                 ""
@@ -706,6 +743,23 @@ pub fn ProxyStatus(app: crate::ui::AppContext) -> impl IntoView {
 }
 
 #[test]
+fn selection_errors_are_safe_and_only_conflicts_reread() {
+    assert!(selection_failure(Some(409), Some("revision_conflict")).0);
+    for kind in [
+        Some("proxy_busy"),
+        Some("proxy_offline"),
+        Some("proxy_storage"),
+        Some("proxy_rejected"),
+        Some("private"),
+        None,
+    ] {
+        let (reload, message) = selection_failure(Some(409), kind);
+        assert!(!reload && !message.is_empty() && !message.contains("private"));
+    }
+    assert!(!selection_failure(Some(500), Some("revision_conflict")).0);
+}
+
+#[test]
 fn subscription_persistence_state() {
     let mut feed: Subscription =
         serde_json::from_str(r#"{"name":"test","nodes":1,"state":"persisting","cached":false}"#)
@@ -722,7 +776,7 @@ fn subscription_details_are_selective() {
     assert_eq!(
         s.details(|v| v.to_string()),
         [
-            "正在使用缓存",
+            "已保存到缓存",
             "上次获取 10",
             "剩余 0 B",
             "账户到期 2030-01-01",

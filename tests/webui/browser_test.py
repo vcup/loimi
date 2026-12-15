@@ -1074,9 +1074,10 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw)
             assert body["subscription"] == "来源" and body["group"] == "线路"
             assert body["expected_revision"] == 401
-            if getattr(Api, "conflict_once", False):
-                Api.conflict_once = False
-                self.reply(409, {"schema_version": 1, "error": "group revision changed"})
+            if kind := getattr(Api, "selection_error", None):
+                Api.selection_error = None
+                self.reply(409, {"schema_version": 1, "stage": "proxy", "kind": kind,
+                                 "error": "DO_NOT_DISPLAY"})
                 return
             Api.selected = body["member"]
             self.reply(200, Api.groups())
@@ -3940,9 +3941,16 @@ def main():
                 check("proxy group expansion at 320px", not overflow() and
                       "组展开 · 显式 2 · 追加 3 · 重复 1 · 成员 4 · 默认节点" in expansion.text)
                 reads = Api.proxy_reads
-                Api.conflict_once = True
+                Api.selection_error = "proxy_busy"
+                driver.find_element(By.CLASS_NAME, "proxy-apply").click()
+                wait.until(EC.text_to_be_present_in_element(proxy, "代理正忙，请稍后重试。"))
+                check("busy selection preserves choice without reread", Api.proxy_reads == reads
+                      and Select(driver.find_element(*pick)).first_selected_option.text == "备用"
+                      and "DO_NOT_DISPLAY" not in driver.find_element(*proxy).text)
+                Api.selection_error = "revision_conflict"
                 driver.find_element(By.CLASS_NAME, "proxy-apply").click()
                 wait.until(lambda d: Api.proxy_reads > reads and Select(d.find_element(*pick)).first_selected_option.text == "默认")
+                wait.until(EC.text_to_be_present_in_element(proxy, "节点组版本已变化，已刷新，请重新选择。"))
                 check("revision conflict rereads without retry", Api.selected is None)
                 Select(driver.find_element(*pick)).select_by_value("备用")
                 driver.find_element(By.CLASS_NAME, "proxy-apply").click()

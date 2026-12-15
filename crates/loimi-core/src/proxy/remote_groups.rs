@@ -12,12 +12,15 @@ enum Kind {
     Fallback,
     UrlTest,
     Balance,
+    Consistent,
 }
 struct Group {
     kind: Kind,
     disable_udp: bool,
     members: Vec<String>,
     cursor: AtomicUsize,
+    tolerance: Duration,
+    stable: std::sync::Mutex<[Option<String>; 6]>,
 }
 pub struct RemoteGroups {
     nodes: HashSet<String>,
@@ -67,7 +70,14 @@ impl RemoteGroups {
             let kind = match row.get("type").and_then(Value::as_str) {
                 Some("select") => Kind::Select,
                 Some("fallback") => Kind::Fallback,
-                Some("load-balance") => Kind::Balance,
+                Some("load-balance") => match row.get("strategy") {
+                    None => Kind::Balance,
+                    Some(v) => match v.as_str() {
+                        Some("round-robin") => Kind::Balance,
+                        Some("consistent-hashing") => Kind::Consistent,
+                        _ => return Err(bad()),
+                    },
+                },
                 Some("url-test") => Kind::UrlTest,
                 _ => return Err(bad()),
             };
@@ -156,6 +166,15 @@ impl RemoteGroups {
             out.groups.insert(
                 name.to_owned(),
                 Group {
+                    tolerance: match row.get("tolerance") {
+                        Some(v) if kind == Kind::UrlTest => Duration::from_millis(
+                            v.as_u64()
+                                .filter(|&n| n <= u16::MAX as u64)
+                                .ok_or_else(bad)?,
+                        ),
+                        _ => Duration::ZERO,
+                    },
+                    stable: Default::default(),
                     kind,
                     disable_udp: match row.get("disable-udp") {
                         None => false,
@@ -250,22 +269,36 @@ impl RemoteGroups {
         name: &str,
         latency: impl Fn(&str) -> Option<Duration>,
     ) -> Vec<Action> {
-        self.resolve_for(name, super::policy::Network::Tcp, latency)
+        self.resolve_for(
+            name,
+            super::policy::Network::Tcp,
+            (([0; 4], 0).into(), ([0; 4], 0).into()),
+            latency,
+        )
     }
     pub(super) fn resolve_for(
         &self,
         name: &str,
         network: super::policy::Network,
+        flow: (std::net::SocketAddr, std::net::SocketAddr),
         latency: impl Fn(&str) -> Option<Duration>,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
-        self.visit(name, network, &latency, &mut HashSet::new(), &mut actions);
+        self.visit(
+            name,
+            network,
+            flow,
+            &latency,
+            &mut HashSet::new(),
+            &mut actions,
+        );
         actions
     }
     fn visit<'a>(
         &'a self,
         name: &'a str,
         network: super::policy::Network,
+        flow: (std::net::SocketAddr, std::net::SocketAddr),
         latency: &impl Fn(&str) -> Option<Duration>,
         seen: &mut HashSet<&'a str>,
         actions: &mut Vec<Action>,
@@ -291,20 +324,23 @@ impl RemoteGroups {
             self.visit(
                 &g.members[g.cursor.load(Ordering::Relaxed)],
                 network,
+                flow,
                 latency,
                 seen,
                 actions,
             );
             return;
         }
-        let offset = if g.kind == Kind::Balance {
+        let offset = if g.kind == Kind::Consistent {
+            super::stable::preferred(name, flow.0.ip(), flow.1.ip(), &g.members).unwrap_or_default()
+        } else if g.kind == Kind::Balance {
             g.cursor.fetch_add(1, Ordering::Relaxed) % g.members.len()
         } else {
             0
         };
         let start = actions.len();
         for child in g.members[offset..].iter().chain(&g.members[..offset]) {
-            self.visit(child, network, latency, seen, actions);
+            self.visit(child, network, flow, latency, seen, actions);
             if matches!(actions.last(), Some(Action::Reject | Action::Direct)) {
                 break;
             }
@@ -315,10 +351,33 @@ impl RemoteGroups {
                     actions.last(),
                     Some(Action::Reject | Action::Direct)
                 ));
-            actions[start..end].sort_by_cached_key(|a| match a {
-                Action::Node(n) => latency(n).unwrap_or(Duration::MAX),
-                _ => Duration::MAX,
-            });
+            let mut ranked: Vec<_> = actions
+                .drain(start..end)
+                .map(|a| {
+                    let delay = match &a {
+                        Action::Node(n) => latency(n),
+                        _ => None,
+                    };
+                    (a, delay)
+                })
+                .collect();
+            ranked.sort_by_key(|(_, delay)| delay.unwrap_or(Duration::MAX));
+            if !g.tolerance.is_zero()
+                && let Some((_, Some(best))) = ranked.first()
+            {
+                let bound = best.saturating_add(g.tolerance);
+                let mut stable = g.stable.lock().unwrap();
+                let last = &mut stable[super::policy::lane(network, flow.1)];
+                if let Some(i) = ranked.iter().position(|(a, d)| {
+                    matches!(a, Action::Node(n) if Some(n)==last.as_ref())
+                        && d.is_some_and(|v| v <= bound)
+                }) {
+                    ranked[..=i].rotate_right(1);
+                } else if let Action::Node(n) = &ranked[0].0 {
+                    *last = Some(n.clone());
+                }
+            }
+            actions.splice(start..start, ranked.into_iter().map(|(a, _)| a));
         }
     }
 }
@@ -330,6 +389,42 @@ mod tests {
         RemoteGroups::build(&profile, ["a", "b"].into_iter())
     }
     #[test]
+    fn tolerance() {
+        use super::super::policy::Network::{Tcp, Udp};
+        let g =
+            compile("- {name: x, type: url-test, tolerance: 10, proxies: [a,b,DIRECT]}").unwrap();
+        let src = ([127, 0, 0, 1], 1234).into();
+        let choose = |net, addr, a: u64, b: u64| {
+            g.resolve_for("x", net, (src, addr), |n| {
+                Some(Duration::from_millis(if n == "a" { a } else { b }))
+            })
+        };
+        let a = Action::Node("a".into());
+        let b = Action::Node("b".into());
+        for (net, port) in [(Tcp, 80), (Udp, 80), (Udp, 53)] {
+            for dst in [([127, 0, 0, 1], port).into(), ([0u16; 8], port).into()] {
+                assert_eq!(choose(net, dst, 11, 10)[0], b);
+                assert_eq!(
+                    choose(net, dst, 10, 20),
+                    [b.clone(), a.clone(), Action::Direct]
+                );
+                assert_eq!(choose(net, dst, 10, 21)[0], a);
+            }
+        }
+        assert_eq!(
+            g.resolve_with("x", |n| (n == "b").then_some(Duration::ZERO))[0],
+            b
+        );
+        for v in ["-1", "65536", "true", "1.5"] {
+            assert!(
+                compile(&format!(
+                    "- {{name: x, type: url-test, tolerance: {v}, proxies: [a]}}"
+                ))
+                .is_err()
+            );
+        }
+    }
+    #[test]
     fn nested_udp_limit() {
         use super::super::policy::Network::Udp;
         let g=compile("- {name: inner, type: select, disable-udp: true, proxies: [a,DIRECT]}\n- {name: outer, type: fallback, proxies: [inner,b]}").unwrap();
@@ -337,9 +432,25 @@ mod tests {
             g.resolve("outer"),
             vec![Action::Node("a".into()), Action::Node("b".into())]
         );
-        assert_eq!(g.resolve_for("outer", Udp, |_| None), vec![Action::Reject]);
+        assert_eq!(
+            g.resolve_for(
+                "outer",
+                Udp,
+                (([0; 4], 0).into(), ([0; 4], 0).into()),
+                |_| None
+            ),
+            vec![Action::Reject]
+        );
         g.select("inner", "DIRECT").unwrap();
-        assert_eq!(g.resolve_for("outer", Udp, |_| None), vec![Action::Reject]);
+        assert_eq!(
+            g.resolve_for(
+                "outer",
+                Udp,
+                (([0; 4], 0).into(), ([0; 4], 0).into()),
+                |_| None
+            ),
+            vec![Action::Reject]
+        );
         assert_eq!(g.resolve("outer"), vec![Action::Direct]);
         assert!(compile("- {name: x, type: select, disable-udp: 1, proxies: [a]}").is_err());
     }

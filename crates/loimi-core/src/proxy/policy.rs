@@ -142,7 +142,7 @@ struct Pool {
     cursor: Arc<[AtomicUsize; 6]>,
 }
 // Keep independent passive observations for each target family and traffic class.
-fn lane(net: Network, dst: SocketAddr) -> usize {
+pub(super) fn lane(net: Network, dst: SocketAddr) -> usize {
     usize::from(dst.is_ipv6()) * 3
         + match net {
             Network::Tcp => 0,

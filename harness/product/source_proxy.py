@@ -21,6 +21,7 @@ loimi serve --config /wan.kdl --start-lan &
 pid=$!
 ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
 ip netns exec client python3 /probe.py online
+ip netns exec client python3 /probe.py online
 kill -TERM "$pid"
 wait "$pid"
 python3 /tcx.py lan0 ingress 0
@@ -43,16 +44,21 @@ profile = b'''proxy-providers:
   pool: {type: http, interval: 3600, url: http://192.0.2.1:8088/nodes}
   other: {type: http, interval: 3600, url: http://192.0.2.1:8088/nodes-denied}
 proxy-groups:
-  - {name: edge, type: select, use: [pool]}
+  - {name: edge, type: select, proxies: [stable]}
+  - {name: stable, type: load-balance, strategy: consistent-hashing, use: [pool]}
 '''
-nodes = b"proxies:\n  - {name: relay, type: http, server: 192.0.2.1, port: 3128}\n"
+nodes = b"proxies:\n  - {name: relay, type: http, server: 192.0.2.1, port: 3128}\n  - {name: backup, type: http, server: 192.0.2.1, port: 3129}\n"
 http = socket.create_server(("192.0.2.1", 8088))
-relay = socket.create_server(("192.0.2.1", 3128))
+relays = [socket.create_server(("192.0.2.1", port)) for port in (3128, 3129)]
+chosen = None
 open("/tmp/listening", "w").close()
-online = False
-for path in (b"/main", b"/nodes", None, b"/main", None):
-    readable = select.select([http, relay], [], [], 12)[0]
-    assert readable == [http if path else relay], path
+online = restored = False
+for path in (b"/main", b"/nodes", None, None, b"/main", None):
+    readable = select.select([http, *relays], [], [], 12)[0]
+    if not path and chosen is None:
+        assert len(readable) == 1 and readable[0] in relays
+        chosen = readable[0]
+    assert readable == [http if path else chosen], path
     conn, addr = readable[0].accept()
     with conn, conn.makefile("rb") as request:
         assert addr[0] == "192.0.2.2"
@@ -63,6 +69,7 @@ for path in (b"/main", b"/nodes", None, b"/main", None):
             assert start[:2] == [b"GET", path], start
             if path == b"/main" and online:
                 conn.sendall(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
+                restored = True
                 open("/tmp/offline", "w").close()
                 continue
             body = profile if path == b"/main" else nodes
@@ -74,15 +81,15 @@ for path in (b"/main", b"/nodes", None, b"/main", None):
             assert start[:2] == [b"CONNECT", b"10.13.0.200:9101"], start
             conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
             assert request.read(1) == b"?"
-            conn.sendall(b"restored" if online else b"online")
+            conn.sendall(b"restored" if restored else b"online")
             online = True
 http.close()
 import os, time
 end = time.monotonic() + 10
 while not os.path.exists("/tmp/checked-revoke"):
     assert time.monotonic() < end
-    assert not select.select([relay], [], [], .1)[0]
-assert not select.select([relay], [], [], .5)[0]
+    assert not select.select(relays, [], [], .1)[0]
+assert not select.select(relays, [], [], .5)[0]
 print("SOURCE_AUTHORIZED_ONLY", flush=True)
 """
 

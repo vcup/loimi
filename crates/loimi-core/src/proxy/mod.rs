@@ -24,6 +24,7 @@ pub mod runtime;
 mod sniff;
 mod socks4;
 mod ss;
+mod stable;
 pub mod subscription;
 mod tls;
 pub mod transport;

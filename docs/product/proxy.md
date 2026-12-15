@@ -66,6 +66,7 @@ subscription "remote" {
 本地规则用 `group:remote` 选择上例的订阅后，可在该订阅块中启用以下选项。
 
 - 订阅规则支持 `AND`、`OR`、`NOT` 与 `DOMAIN-REGEX`。例如 `AND,((DST-PORT,443),(DOMAIN-REGEX,^edge[0-9]{1,3}[.]test$)),edge`。逻辑组合中缺失域名、进程或规则数据时，取反仍为未知。其他条件无法确定结果时拒绝连接。每条表达式最多 128 个条件节点，嵌套深度上限为 8。
+- `load-balance` 默认轮询。`strategy: consistent-hashing` 根据组名、客户端 IP、目标 IP 和成员名选择首选出口，健康检查和连接失败仍可触发切换。`url-test` 的 `tolerance` 接受 0–65535 毫秒。已有选择与最快样本的差距在设定容差内时保留选择。仅使用本地已有探测和连接样本。
 - `disable-udp: true` 限制已授权的订阅组。UDP 选到该组时拒绝连接，嵌套组和手选成员同样受限。TCP 继续使用组内策略。
 - `policy "group:香港"` 只使用该订阅内指定的组。`policy "rules"` 按订阅规则顺序选路。两者任选其一。缺少所选组或规则时拒绝本次更新。
 - `allow-direct #true` 允许上述策略返回直连。默认拒绝远端直连。无匹配规则时拒绝。LAN 客户端没有进程信息，跳过进程名规则。遇到依赖尚未加载的地理数据或规则集时拒绝。

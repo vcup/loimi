@@ -76,13 +76,21 @@ impl Imported {
                 .and_then(|key| policy.latency(key, network, destination))
         };
         let (selected, direct) = if let Some(group) = &self.group {
-            (self.groups.resolve_for(group, network, latency), true)
+            (
+                self.groups
+                    .resolve_for(group, network, (source, destination), latency),
+                true,
+            )
         } else {
             match self
                 .rules
                 .route_with_direct(network, source, destination, domain)
             {
-                Some((Action::Group(g), ok)) => (self.groups.resolve_for(g, network, latency), ok),
+                Some((Action::Group(g), ok)) => (
+                    self.groups
+                        .resolve_for(g, network, (source, destination), latency),
+                    ok,
+                ),
                 Some((a, ok)) => (vec![a.clone()], ok),
                 None => (vec![Action::Reject], false),
             }

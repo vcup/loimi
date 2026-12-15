@@ -320,9 +320,9 @@ impl Routes {
             let std::net::IpAddr::V4(fake) = target.ip() else {
                 return Err("invalid_mapping");
             };
-            let (name, real) = pool.lookup(client.ip(), fake).ok_or("invalid_mapping")?;
+            let (name, real, until) = pool.lease(client.ip(), fake).ok_or("invalid_mapping")?;
             target.set_ip(real.into());
-            Some(name)
+            Some((pool, fake, name, until))
         } else {
             None
         };
@@ -330,11 +330,40 @@ impl Routes {
             return Err("target_denied");
         }
         let mut reason = "no_eligible_node";
-        for action in self.route(net, client, target, mapping.as_deref().or(domain)) {
+        let domain = mapping
+            .as_ref()
+            .map(|(_, _, name, _)| name.as_str())
+            .or(domain);
+        let current = || {
+            if let Some((pool, fake, name, until)) = &mapping {
+                let (active, real, expires) =
+                    pool.lease(client.ip(), *fake).ok_or("invalid_mapping")?;
+                if &active != name || target.ip() != real || tokio::time::Instant::now() >= *until {
+                    return Err("invalid_mapping");
+                }
+                Ok(Some(expires.min(*until)))
+            } else {
+                Ok(None)
+            }
+        };
+        let dial = async |node: Option<&Node>| {
+            let Some(until) = current()? else {
+                return Ok(connect(node, target, CONNECT).await);
+            };
+            let result = tokio::time::timeout_at(until, connect(node, target, CONNECT))
+                .await
+                .map_err(|_| "invalid_mapping")?;
+            if tokio::time::Instant::now() >= until {
+                return Err("invalid_mapping");
+            }
+            current()?;
+            Ok(result)
+        };
+        for action in self.route(net, client, target, domain) {
             let name = match action {
                 Action::Direct => {
-                    return connect(None, target, CONNECT)
-                        .await
+                    return dial(None)
+                        .await?
                         .map(|s| (s, None))
                         .map_err(|_| "direct_failed");
                 }
@@ -354,7 +383,7 @@ impl Routes {
                 continue;
             }
             let health = self.policy.health(&name, net, target);
-            let work = connect(Some(node), target, CONNECT);
+            let work = dial(Some(node));
             let result = if let Some(account) = &node.account {
                 let Some(result) = account.while_valid(work).await else {
                     reason = "account_blocked";
@@ -363,7 +392,7 @@ impl Routes {
                 result
             } else {
                 work.await
-            };
+            }?;
             if let Err(error) = &result
                 && let Some(failure) = transport::chain_failure(error)
             {
@@ -1673,6 +1702,90 @@ mod tests {
         );
         assert_eq!(status.probe_success.load(Ordering::Relaxed), 1);
         assert_eq!(status.probe_failure.load(Ordering::Relaxed), 0);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn renewed_mapping_only_extends_new_plans() {
+        let mut cfg = config(Action::Direct);
+        cfg.fake_ip_range = Some("198.18.0.0/24".into());
+        let routes = Catalog::new(&cfg).unwrap().routes;
+        let client: SocketAddr = "192.0.2.1:1234".parse().unwrap();
+        let allocate = |ttl| {
+            routes
+                .pool
+                .as_ref()
+                .unwrap()
+                .allocate(client.ip(), "edge.test", "192.0.2.2".parse().unwrap(), ttl)
+                .unwrap()
+        };
+        let fake = allocate(1);
+        let flow = (client, SocketAddr::new(fake.into(), 443));
+        let result = routes
+            .dial_current(Network::Tcp, flow, None, async |_, _, _| {
+                assert_eq!(allocate(10), fake);
+                sleep(Duration::from_secs(2)).await;
+                Ok(())
+            })
+            .await;
+        assert!(matches!(result, Err("invalid_mapping")));
+        assert!(
+            routes
+                .dial_current(Network::Tcp, flow, None, async |_, _, _| Ok(()))
+                .await
+                .is_ok()
+        );
+    }
+    #[tokio::test(start_paused = true)]
+    async fn fake_lease_bounds_pending_fallback() {
+        for net in [Network::Tcp, Network::Udp] {
+            for ttl in [1, 5] {
+                let mut cfg = config(Action::Group("pool".into()));
+                cfg.fake_ip_range = Some("198.18.0.0/24".into());
+                for name in ["a", "b"] {
+                    cfg.nodes.push(
+                        serde_json::from_value(
+                            json!({"name":name,"protocol":"socks5","host":"127.0.0.1","port":1080}),
+                        )
+                        .unwrap(),
+                    );
+                }
+                cfg.groups.push(Group {
+                    name: "pool".into(),
+                    members: vec!["a".into(), "b".into()],
+                    strategy: Strategy::Fallback,
+                });
+                let routes = Catalog::new(&cfg).unwrap().routes;
+                let client: SocketAddr = "192.0.2.1:1234".parse().unwrap();
+                let fake = routes
+                    .pool
+                    .as_ref()
+                    .unwrap()
+                    .allocate(client.ip(), "edge.test", "192.0.2.2".parse().unwrap(), ttl)
+                    .unwrap();
+                let calls = AtomicUsize::new(0);
+                let result = routes
+                    .dial_current(
+                        net,
+                        (client, SocketAddr::new(fake.into(), 443)),
+                        None,
+                        async |_, _, _| {
+                            if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                                sleep(Duration::from_secs(2)).await;
+                                Err(io::Error::other("failed"))
+                            } else {
+                                Ok(())
+                            }
+                        },
+                    )
+                    .await;
+                if ttl == 1 {
+                    assert_eq!(calls.load(Ordering::Relaxed), 1);
+                    assert!(matches!(result, Err("invalid_mapping")));
+                } else {
+                    assert!(result.is_ok());
+                    assert_eq!(calls.load(Ordering::Relaxed), 2);
+                }
+            }
+        }
     }
     #[tokio::test]
     async fn stalled_proxy_never_falls_back_to_direct() {

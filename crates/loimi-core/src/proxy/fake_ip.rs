@@ -298,14 +298,22 @@ impl Pool {
         };
         Some((self.base + 1 + i as u32).into())
     }
+    #[cfg(test)]
     pub fn lookup(&self, client: IpAddr, fake: Ipv4Addr) -> Option<(String, Ipv4Addr)> {
+        self.lease(client, fake).map(|(name, ip, _)| (name, ip))
+    }
+    pub(super) fn lease(
+        &self,
+        client: IpAddr,
+        fake: Ipv4Addr,
+    ) -> Option<(String, Ipv4Addr, Instant)> {
         let i = u32::from(fake).checked_sub(self.base + 1)?;
         let leases = self.leases.lock().unwrap();
         let (key, until) = leases.entries.get(&(i as usize))?;
         // Recheck the current policy only when opening a new flow. Existing
         // relays already own their destination and retain no lease dependency.
         (key.client == client && Instant::now() < *until && !self.excluded(&key.domain))
-            .then(|| (key.domain.to_string(), key.real))
+            .then(|| (key.domain.to_string(), key.real, *until))
     }
 }
 

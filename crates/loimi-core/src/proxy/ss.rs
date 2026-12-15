@@ -50,6 +50,12 @@ pub(super) async fn tcp(
     target: SocketAddr,
 ) -> io::Result<Box<dyn Tunnel>> {
     let cfg = config(n)?;
+    if cfg.method().is_aead_2022() {
+        if n.obfs_host.is_some() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        return greeting_2022(socket, &cfg, target).await;
+    }
     let transport: Box<dyn Tunnel> = if let Some(host) = &n.obfs_host {
         use base64::{Engine, engine::general_purpose::STANDARD};
         let mut nonce = [0u8; 16];
@@ -85,6 +91,48 @@ pub(super) async fn tcp(
     // Some applications wait for a server greeting before sending data.
     let _ = proxy.write(&[]).await?;
     Ok(Box::new(proxy))
+}
+// shadowsocks 1.25 samples 0..=900 even for an empty first payload.
+// SIP022 requires positive padding then. Stage the encrypted request before
+// committing any bytes, retaining the cipher state of the accepted request.
+fn greeting_lengths(cfg: &ServerConfig, target: SocketAddr) -> std::ops::Range<usize> {
+    let method = cfg.method();
+    // Salt, identity headers, type/timestamp/length, address, padding length and two tags.
+    let base = method.salt_len()
+        + 16 * cfg.identity_keys().len()
+        + 11
+        + Address::SocketAddress(target).serialized_len()
+        + 2
+        + 2 * method.tag_len();
+    base + 1..base + 901
+}
+
+async fn greeting_2022(
+    mut socket: Box<dyn Tunnel>,
+    cfg: &ServerConfig,
+    target: SocketAddr,
+) -> io::Result<Box<dyn Tunnel>> {
+    use tokio::io::BufWriter;
+    let lengths = greeting_lengths(cfg, target);
+    let context = Context::new_shared(ServerType::Local);
+    for _ in 0..8 {
+        let sink: Box<dyn Tunnel> = Box::new(tokio::io::empty());
+        let stage = BufWriter::with_capacity(lengths.end, sink);
+        let mut proxy = ProxyClientStream::from_stream(context.clone(), stage, cfg, target);
+        let _ = proxy.write(&[]).await?;
+        let request = proxy.get_ref().buffer();
+        if !lengths.contains(&request.len()) {
+            continue;
+        }
+        socket.write_all(request).await?;
+        socket.flush().await?;
+        // Subsequent writes must reach the tunnel immediately.
+        *proxy.get_mut() = BufWriter::with_capacity(0, socket);
+        return Ok(Box::new(proxy));
+    }
+    Err(io::Error::other(
+        "unable to generate padded SS2022 greeting",
+    ))
 }
 struct Upgrade {
     inner: BufReader<Box<dyn Tunnel>>,
@@ -290,6 +338,64 @@ mod tests {
             interface: None,
             resolver: None,
         }
+    }
+    #[test]
+    fn ss2022_padding_boundaries() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mut n = node(443);
+        n.cipher = Some("2022-blake3-aes-128-gcm".into());
+        let key = STANDARD.encode([1; 16]);
+        n.password = Some(format!("{key}:{key}"));
+        let lengths = greeting_lengths(&config(&n).unwrap(), "127.0.0.1:80".parse().unwrap());
+        let base = 16 + 16 + 11 + 7 + 2 + 32;
+        assert!(!lengths.contains(&base));
+        assert!(lengths.contains(&(base + 1)));
+        assert!(lengths.contains(&(base + 900)));
+        assert!(!lengths.contains(&(base + 901)));
+    }
+    #[tokio::test]
+    async fn ss2022_server_first() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        timeout(LIMIT, async {
+            for (cipher, len) in [
+                ("2022-blake3-aes-128-gcm", 16),
+                ("2022-blake3-aes-256-gcm", 32),
+                ("2022-blake3-chacha20-poly1305", 32),
+            ] {
+                let mut n = node(443);
+                n.cipher = Some(cipher.into());
+                n.password = Some(STANDARD.encode(vec![42; len]));
+                let cfg = config(&n).unwrap();
+                for target in ["127.0.0.1:80", "[::1]:80"] {
+                    let target: SocketAddr = target.parse().unwrap();
+                    assert_eq!(
+                        greeting_lengths(&cfg, target).start - 1,
+                        len + 11 + if target.is_ipv4() { 7 } else { 19 } + 2 + 32
+                    );
+                    let (socket, peer) = tokio::io::duplex(2048);
+                    let mut client = tcp(&n, Box::new(socket), target).await.unwrap();
+                    let mut remote = ProxyServerStream::from_stream(
+                        Context::new_shared(ServerType::Server),
+                        peer,
+                        cfg.method(),
+                        cfg.key(),
+                    );
+                    assert_eq!(
+                        remote.handshake().await.unwrap(),
+                        Address::SocketAddress(target)
+                    );
+                    remote.write_all(b"hello").await.unwrap();
+                    let mut data = [0; 5];
+                    client.read_exact(&mut data).await.unwrap();
+                    assert_eq!(&data, b"hello");
+                    client.write_all(b"reply").await.unwrap();
+                    remote.read_exact(&mut data).await.unwrap();
+                    assert_eq!(&data, b"reply");
+                }
+            }
+        })
+        .await
+        .unwrap();
     }
     #[tokio::test]
     async fn tcp_greeting_and_upgrade() {

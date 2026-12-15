@@ -207,14 +207,7 @@ impl Providers {
                 result.0.insert(name, resource.clone());
                 continue;
             }
-            let mut response = sub
-                .http_client(&url)
-                .await
-                .map_err(|_| INVALID)?
-                .get(url)
-                .send()
-                .await
-                .map_err(|_| INVALID)?;
+            let mut response = sub.http_get(&url).await.map_err(|_| INVALID)?;
             if response.status() != reqwest::StatusCode::OK
                 || response.content_length().is_some_and(|n| n > LIMIT as u64)
             {

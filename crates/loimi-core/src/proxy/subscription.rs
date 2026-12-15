@@ -126,51 +126,89 @@ impl Subscription {
     pub async fn fetch(&self) -> Result<Vec<Node>, String> {
         Ok(self.download().await?.nodes)
     }
-    pub(super) async fn http_client(&self, url: &reqwest::Url) -> Result<reqwest::Client, String> {
-        let mut builder = reqwest::Client::builder()
-            .user_agent(concat!("Loimi/", env!("CARGO_PKG_VERSION")))
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(15));
-        if let Some(device) = &self.interface {
-            let port = url
-                .port_or_known_default()
-                .ok_or("invalid subscription URL")?;
-            let addresses = if let Some(domain) = url.domain() {
-                super::egress::resolve(domain, port, Some(device), self.resolver)
-                    .await
-                    .map_err(|_| "subscription DNS failed")?
-            } else {
-                url.socket_addrs(|| None)
-                    .map_err(|_| "invalid subscription URL")?
-            };
-            let source = addresses
-                .iter()
-                .find_map(|a| super::egress::source_for(device, *a).ok())
-                .ok_or("subscription request failed")?;
-            builder = builder.interface(device).local_address(source);
-            if let Some(domain) = url.domain() {
-                let compatible = addresses
-                    .into_iter()
-                    .filter(|a| a.is_ipv4() == source.is_ipv4())
-                    .collect::<Vec<_>>();
-                builder = builder.resolve_to_addrs(domain, &compatible);
+    pub(super) async fn http_get(&self, url: &reqwest::Url) -> Result<reqwest::Response, String> {
+        const FAILED: &str = "subscription request failed";
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let client = || {
+            reqwest::Client::builder()
+                .user_agent(concat!("Loimi/", env!("CARGO_PKG_VERSION")))
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+        };
+        let Some(device) = &self.interface else {
+            return client()
+                .timeout(Duration::from_secs(15))
+                .build()
+                .map_err(|_| FAILED)?
+                .get(url.clone())
+                .send()
+                .await
+                .map_err(|_| FAILED.into());
+        };
+        let port = url
+            .port_or_known_default()
+            .ok_or("invalid subscription URL")?;
+        let addresses = if let Some(host) = url.domain() {
+            super::egress::resolve(host, port, Some(device), self.resolver)
+                .await
+                .map_err(|_| "subscription DNS failed")?
+        } else {
+            url.socket_addrs(|| None)
+                .map_err(|_| "invalid subscription URL")?
+        };
+        let mut seen = HashSet::new();
+        let mut families = [
+            std::collections::VecDeque::new(),
+            std::collections::VecDeque::new(),
+        ];
+        for addr in addresses {
+            if seen.insert(addr) {
+                families[usize::from(addr.is_ipv6())].push_back(addr);
             }
         }
-        builder
-            .build()
-            .map_err(|_| "cannot initialize subscription client".into())
+        // Each destination can require a different source, even within a family.
+        // Keep the URL intact for Host and TLS verification.
+        let mut family = 0;
+        while let Some(addr) = families[family]
+            .pop_front()
+            .or_else(|| families[1 - family].pop_front())
+        {
+            family = usize::from(addr.is_ipv4());
+            let Ok(source) = super::egress::source_for(device, addr) else {
+                continue;
+            };
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let attempts = (families[0].len() + families[1].len() + 1).min(4);
+            let mut builder = client()
+                .interface(device)
+                .local_address(source)
+                .timeout(remaining)
+                .connect_timeout(remaining / attempts as u32);
+            if let Some(domain) = url.domain() {
+                builder = builder.resolve(domain, addr);
+            }
+            match builder
+                .build()
+                .map_err(|_| FAILED)?
+                .get(url.clone())
+                .send()
+                .await
+            {
+                Ok(response) => return Ok(response),
+                Err(e) if e.is_connect() => continue,
+                Err(_) => return Err(FAILED.into()),
+            }
+        }
+        Err(FAILED.into())
     }
     pub(super) async fn download(&self) -> Result<Candidate, String> {
         self.validate()?;
-        // Never forward a secret URL through environment proxies or redirects.
         let url = reqwest::Url::parse(&self.url).map_err(|_| "invalid subscription URL")?;
-        let client = self.http_client(&url).await?;
-        let mut response = client
-            .get(&self.url)
-            .send()
-            .await
-            .map_err(|_| "subscription request failed")?;
+        let mut response = self.http_get(&url).await?;
         if response.status() != reqwest::StatusCode::OK {
             return Err(format!(
                 "subscription HTTP status {}",
@@ -353,6 +391,83 @@ mod tests {
             url: url.into(),
             interval_secs: 60,
         }
+    }
+
+    #[tokio::test]
+    async fn bound_download_falls_back_only_before_http() {
+        use hickory_net::proto::{
+            op::{Message, MessageType},
+            rr::{
+                RData, Record, RecordType,
+                rdata::{A, AAAA},
+            },
+        };
+        use tokio::net::UdpSocket;
+        let dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let backup = TcpListener::bind("[::1]:0").await.unwrap();
+        let port = backup.local_addr().unwrap().port();
+        let mut sub = source(&format!("http://feed.test:{port}/private"));
+        sub.interface = Some("lo".into());
+        sub.resolver = Some(dns.local_addr().unwrap());
+        let url = reqwest::Url::parse(&sub.url).unwrap();
+        let resolve = || async {
+            for _ in 0..2 {
+                let mut buf = [0; 512];
+                let (n, peer) = dns.recv_from(&mut buf).await.unwrap();
+                let mut reply = Message::from_vec(&buf[..n]).unwrap();
+                reply.metadata.message_type = MessageType::Response;
+                let q = &reply.queries[0];
+                let data = match q.query_type() {
+                    RecordType::A => RData::A(A::new(127, 0, 0, 1)),
+                    RecordType::AAAA => RData::AAAA(AAAA(std::net::Ipv6Addr::LOCALHOST)),
+                    _ => unreachable!(),
+                };
+                reply
+                    .answers
+                    .push(Record::from_rdata(q.name().clone(), 60, data));
+                dns.send_to(&reply.to_vec().unwrap(), peer).await.unwrap();
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let ipv4 = tokio::net::TcpSocket::new_v4().unwrap();
+            ipv4.bind(([127, 0, 0, 1], port).into()).unwrap();
+            let mut ipv4 = Some(ipv4);
+            let mut primary = None;
+            for phase in 0..3 {
+                let server = async {
+                    let listener = primary.as_ref().unwrap_or(&backup);
+                    let (mut stream, peer) = listener.accept().await.unwrap();
+                    assert_eq!(peer.ip(), listener.local_addr().unwrap().ip());
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        request.push(stream.read_u8().await.unwrap());
+                    }
+                    assert!(
+                        String::from_utf8(request)
+                            .unwrap()
+                            .to_ascii_lowercase()
+                            .contains(&format!("\r\nhost: feed.test:{port}\r\n"))
+                    );
+                    if phase != 2 {
+                        stream
+                            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                            .await
+                            .unwrap();
+                    }
+                };
+                let (_, _, result) = tokio::join!(resolve(), server, sub.http_get(&url));
+                if phase == 2 {
+                    assert!(result.is_err())
+                } else {
+                    assert_eq!(result.unwrap().status(), 403)
+                }
+                if phase == 0 {
+                    primary = Some(ipv4.take().unwrap().listen(8).unwrap());
+                }
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[test]

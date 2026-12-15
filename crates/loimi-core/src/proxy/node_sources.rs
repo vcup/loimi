@@ -140,14 +140,7 @@ impl NodeSources {
                 return Err(INVALID.into());
             }
             let address = reqwest::Url::parse(&url).map_err(|_| INVALID)?;
-            let mut response = sub
-                .http_client(&address)
-                .await
-                .map_err(|_| INVALID)?
-                .get(address)
-                .send()
-                .await
-                .map_err(|_| INVALID)?;
+            let mut response = sub.http_get(&address).await.map_err(|_| INVALID)?;
             if response.status() != reqwest::StatusCode::OK
                 || response.content_length().is_some_and(|n| n > limit as u64)
             {

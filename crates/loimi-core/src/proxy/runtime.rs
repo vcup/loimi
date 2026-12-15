@@ -946,6 +946,7 @@ struct Status {
     directory: std::path::PathBuf,
     no_alive: Arc<AtomicUsize>,
     borrowed_dns_routes: Arc<AtomicUsize>,
+    endpoint_caches: Mutex<Vec<super::transport::EndpointCache>>,
     gateway_ready: Arc<tokio::sync::Notify>,
     probe_success: AtomicUsize,
     probe_failure: AtomicUsize,
@@ -1018,6 +1019,12 @@ impl Status {
     }
 
     fn publish(&self, routes: &Routes) {
+        *self.endpoint_caches.lock().unwrap() = routes
+            .nodes
+            .values()
+            .filter(|n| n.hops.is_empty() && n.resolver.is_some())
+            .map(|n| n.endpoint_cache.clone())
+            .collect();
         let mut feeds = self.feeds.lock().unwrap();
         self.revision.fetch_add(1, Ordering::Relaxed);
         for f in feeds.iter_mut() {
@@ -1154,6 +1161,15 @@ pub fn snapshot() -> Value {
         .map(|(hop, stage)| json!({"hop":hop,"stage":stage}));
     let mut view = json!({"last_dial_failure":status.meter.last_dial_failure(),"last_tcp_end":status.meter.last_tcp(),"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds});
     if running {
+        let mut totals = [0usize; 4];
+        for cache in status.endpoint_caches.lock().unwrap().iter() {
+            for (total, count) in totals.iter_mut().zip(cache.counts()) {
+                *total = total.saturating_add(count);
+            }
+        }
+        let [hits, misses, expired, invalidated] = totals;
+        view["endpoint_cache"] =
+            json!({"hits":hits,"misses":misses,"expired":expired,"invalidated":invalidated});
         view["tcx_order"] = json!(status.tcx_order);
     }
     view

@@ -4,6 +4,15 @@ use hickory_net::proto::{
     rr::{DNSClass, Name, RData},
 };
 
+// RFC 2181 section 8: treat a received TTL with the top bit set as zero.
+pub(super) fn ttl(seconds: u32) -> u32 {
+    if seconds > i32::MAX as u32 {
+        0
+    } else {
+        seconds
+    }
+}
+
 pub(crate) fn terminal(msg: &Message, mut owner: Name) -> Option<(Name, u32)> {
     let mut ceiling = u32::MAX;
     for depth in 0..=16 {
@@ -18,7 +27,7 @@ pub(crate) fn terminal(msg: &Message, mut owner: Name) -> Option<(Name, u32)> {
                     return None;
                 }
                 next = Some(&c.0);
-                ceiling = ceiling.min(rr.ttl);
+                ceiling = ceiling.min(ttl(rr.ttl));
             } else if rr.data.ip_addr().is_some() {
                 address = true;
             }

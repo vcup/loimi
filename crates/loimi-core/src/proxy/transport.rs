@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fmt, io,
     net::{IpAddr, SocketAddr},
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
     time::Duration,
 };
 use tokio::{
@@ -29,7 +30,49 @@ pub enum Protocol {
 }
 // One slot per dialer. Runtime state never participates in node identity.
 #[derive(Clone, Default)]
-pub(super) struct EndpointCache(std::sync::Arc<tokio::sync::Mutex<Option<Answer>>>);
+pub(super) struct EndpointCache(std::sync::Arc<CacheState>);
+
+#[derive(Default)]
+struct CacheState {
+    slot: tokio::sync::Mutex<Option<Answer>>,
+    hits: AtomicUsize,
+    misses: AtomicUsize,
+    expired: AtomicUsize,
+    invalidated: AtomicUsize,
+}
+
+impl EndpointCache {
+    pub(super) fn counts(&self) -> [usize; 4] {
+        let state = &self.0;
+        [
+            state.hits.load(Relaxed),
+            state.misses.load(Relaxed),
+            state.expired.load(Relaxed),
+            state.invalidated.load(Relaxed),
+        ]
+    }
+
+    fn lookup<'a>(
+        &self,
+        slot: &'a mut Option<Answer>,
+        node: &Node,
+        now: tokio::time::Instant,
+    ) -> Option<&'a Answer> {
+        if slot.as_ref().is_some_and(|a| now >= a.expires) {
+            *slot = None;
+            self.0.expired.fetch_add(1, Relaxed);
+        }
+        let answer = slot.as_ref().filter(|a| a.matches(node, now));
+        let counter = if answer.is_some() {
+            &self.0.hits
+        } else {
+            &self.0.misses
+        };
+        counter.fetch_add(1, Relaxed);
+        answer
+    }
+}
+
 impl PartialEq for EndpointCache {
     fn eq(&self, _: &Self) -> bool {
         true
@@ -373,12 +416,13 @@ impl Node {
     }
     pub(super) fn invalidate(&self, token: Option<std::sync::Arc<()>>) {
         if let Some(token) = token
-            && let Ok(mut slot) = self.endpoint_cache.0.try_lock()
+            && let Ok(mut slot) = self.endpoint_cache.0.slot.try_lock()
             && slot
                 .as_ref()
                 .is_some_and(|a| std::sync::Arc::ptr_eq(&a.token, &token))
         {
             *slot = None;
+            self.endpoint_cache.0.invalidated.fetch_add(1, Relaxed);
         }
     }
     pub(super) async fn dial_addresses(
@@ -394,9 +438,9 @@ impl Node {
             return Ok((self.uncached_endpoints(host, port).await?, None));
         }
         // Serialize refreshes only among clones of this dialer.
-        let mut slot = self.endpoint_cache.0.lock().await;
+        let mut slot = self.endpoint_cache.0.slot.lock().await;
         let now = tokio::time::Instant::now();
-        if let Some(answer) = slot.as_ref().filter(|a| a.matches(self, now)) {
+        if let Some(answer) = self.endpoint_cache.lookup(&mut slot, self, now) {
             return Ok((
                 self.filter_candidates(answer.addresses.clone())?,
                 Some(answer.token.clone()),
@@ -1172,7 +1216,7 @@ mod tests {
         let serialized = serde_json::to_string(&node).unwrap();
         let now = tokio::time::Instant::now();
         let addr = SocketAddr::new("192.0.2.1".parse().unwrap(), node.port);
-        let answer = Answer {
+        let answer = || Answer {
             token: Default::default(),
             host: node.host.clone(),
             port: node.port,
@@ -1182,9 +1226,22 @@ mod tests {
             addresses: vec![addr],
             expires: now + Duration::from_secs(30),
         };
-        assert!(!answer.matches(&node, answer.expires));
+        let expires = answer().expires;
+        let mut slot = Some(answer());
+        assert!(
+            node.endpoint_cache
+                .lookup(&mut slot, &node, expires)
+                .is_none()
+        );
+        assert!(
+            node.endpoint_cache
+                .lookup(&mut slot, &node, expires)
+                .is_none()
+        );
+        assert_eq!(clone.endpoint_cache.counts(), [0, 2, 1, 0]);
+        let answer = answer();
         let current = answer.token.clone();
-        *node.endpoint_cache.0.lock().await = Some(answer);
+        *node.endpoint_cache.0.slot.lock().await = Some(answer);
         clone.invalidate(Some(Default::default()));
         assert_eq!(
             clone.endpoints(&clone.host, clone.port).await.unwrap(),
@@ -1192,7 +1249,7 @@ mod tests {
         );
         let fresh: Node = serde_json::from_str(&serialized).unwrap();
         assert_eq!(fresh, node);
-        assert!(fresh.endpoint_cache.0.lock().await.is_none());
+        assert!(fresh.endpoint_cache.0.slot.lock().await.is_none());
         assert_eq!(serialized, serde_json::to_string(&node).unwrap());
         node.denied = vec![super::super::policy::Prefix::parse("192.0.2.0/24").unwrap()].into();
         assert_eq!(
@@ -1202,8 +1259,11 @@ mod tests {
                 .kind(),
             io::ErrorKind::PermissionDenied
         );
+        assert_eq!(fresh.endpoint_cache.counts(), [0; 4]);
+        assert_eq!(node.endpoint_cache.counts(), [2, 2, 1, 0]);
         clone.invalidate(Some(current));
-        assert!(node.endpoint_cache.0.lock().await.is_none());
+        assert_eq!(node.endpoint_cache.counts(), [2, 2, 1, 1]);
+        assert!(node.endpoint_cache.0.slot.lock().await.is_none());
     }
     #[tokio::test]
     async fn ipv6_upgrade_authority() {

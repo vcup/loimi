@@ -277,7 +277,7 @@ async fn lookup(host: &str, kind: RecordType, device: &str, ns: SocketAddr) -> i
         .filter(|r| r.dns_class == DNSClass::IN && r.name == name && r.data.record_type() == kind)
         .filter_map(|r| {
             let ip = r.data.ip_addr()?;
-            ttl = ttl.min(r.ttl);
+            ttl = ttl.min(super::dns_alias::ttl(r.ttl));
             Some(ip)
         })
         .collect();
@@ -314,7 +314,13 @@ mod tests {
         use tokio::time::Instant;
         let dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let ns = Some(dns.local_addr().unwrap());
-        for (alias, v6, min) in [(8, 10, 8), (30, 5, 5), (30, 0, 0)] {
+        for (alias, v6, min) in [
+            (8, 10, 8),
+            (30, 5, 5),
+            (30, 0, 0),
+            (u32::MAX, 10, 0),
+            (30, 1 << 31, 0),
+        ] {
             let reply = async {
                 let mut buf = [0; 512];
                 let mut received = None;

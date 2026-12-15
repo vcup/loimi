@@ -104,7 +104,19 @@ assert not select.select(watch, [], [], .3)[0]
 print("ALPHA_CHANGED_BETA_STABLE", flush=True)
 """
 
-PROBE = node.PROBE.split('wait("downloaded", 10)')[0] + r"""
+STATUS = node.PROBE.split('wait("downloaded", 10)')[0] + r"""
+""" + wan.MANAGEMENT.split("mime, html =")[0] + r"""
+if sys.argv[1] == "status":
+    _, body = get("/api/v1/proxy/status", 200, True)
+    cache = json.loads(body)["endpoint_cache"]
+    assert isinstance(cache, dict), cache
+    for key, count in {"hits": 2, "misses": 3, "expired": 1 - failed, "invalidated": failed}.items():
+        assert type(cache.get(key)) is int and cache[key] == count, (key, cache)
+    print("ENDPOINT_CACHE_OK", flush=True)
+    sys.exit(0)
+"""
+
+PROBE = "failed = 0\n" + STATUS + r"""
 wait("downloaded", 10)
 time.sleep(.5)
 for port, expected in [(9101, 0), (9102, 1), (9102, 1), (9101, 2), (9102, 1)]:
@@ -116,9 +128,11 @@ for port, expected in [(9101, 0), (9102, 1), (9102, 1), (9101, 2), (9102, 1)]:
 print("RESOLVED_CONNECT", flush=True)
 """
 
+COUNT_INIT = INIT.replace('wait "$observer"', 'wait "$observer"\npython3 /probe.py status')
+
 if __name__ == "__main__":
-    lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
-    expected = {"ALPHA_CHANGED_BETA_STABLE", "RESOLVED_CONNECT", "RESOLVER_CLEAN", "LOIMI_VM_RESULT=0"}
+    lines = wan.run_vm(CONFIG, COUNT_INIT, PEER, PROBE)
+    expected = {"ENDPOINT_CACHE_OK", "ALPHA_CHANGED_BETA_STABLE", "RESOLVED_CONNECT", "RESOLVER_CLEAN", "LOIMI_VM_RESULT=0"}
     if expected.difference(lines) or [x for x in lines if x.startswith("BETA_")] != ["BETA_QUERY", "BETA_REUSED", "BETA_REUSED"]:
         raise SystemExit("\n".join(lines[-35:]))
     print("\n".join(line for line in lines if line in expected or line.startswith("BETA_")))

@@ -43,12 +43,27 @@ impl Budget {
         *left -= 1;
         let (kind, value) = text.trim().split_once(',').ok_or("missing operand")?;
         let (kind, value) = (kind.trim(), value.trim());
-        if kind == "DOMAIN-REGEX" {
+        if matches!(kind, "DOMAIN-REGEX" | "DOMAIN-WILDCARD") {
             self.regexes += 1;
             if self.regexes > 128 || value.is_empty() || value.len() > 1024 {
                 return Err("domain regex limit");
             }
-            return regex::RegexBuilder::new(value)
+            // Match the whole normalized domain. Both wildcards may span dots.
+            let glob;
+            let pattern = if kind == "DOMAIN-WILDCARD" {
+                if !value
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-._*?".contains(&c))
+                {
+                    return Err("invalid domain wildcard");
+                }
+                let escaped = regex::escape(&value.to_ascii_lowercase());
+                glob = format!(r"\A{}\z", escaped.replace(r"\*", ".*").replace(r"\?", "."));
+                &glob
+            } else {
+                value
+            };
+            return regex::RegexBuilder::new(pattern)
                 .size_limit(256 * 1024)
                 .dfa_size_limit(128 * 1024)
                 .build()
@@ -559,6 +574,48 @@ mod tests {
             rules.route_with_direct(Network::Tcp, a, a, None),
             Some((&Action::Reject, false))
         );
+    }
+    #[test]
+    fn wildcard_matches_whole_normalized_domain() {
+        let rules =
+            compile("rules: ['DOMAIN-WILDCARD,Api?*.EXAMPLE.org,node','MATCH,DIRECT']").unwrap();
+        assert!(rules.needs_domain());
+        let addr = "192.0.2.1:443".parse().unwrap();
+        let route = |domain| rules.route(Network::Tcp, addr, addr, domain);
+        for name in ["api1.example.org", "API2.a.Example.org."] {
+            assert_eq!(route(Some(name)), Some(&Action::Node("node".into())));
+        }
+        for name in [
+            "api.example.org",
+            "xapi1.example.org",
+            "api1.example.org.net",
+            "api1.examplexorg",
+        ] {
+            assert_eq!(route(Some(name)), Some(&Action::Direct));
+        }
+        assert_eq!(route(None), Some(&Action::Reject));
+        let rules = with_provider(
+            &["NOT,((RULE-SET,local)),DIRECT", "MATCH,REJECT"],
+            "DOMAIN-WILDCARD,*.example.org",
+        )
+        .unwrap();
+        assert_eq!(
+            rules.route_with_direct(Network::Tcp, addr, addr, None),
+            Some((&Action::Reject, false))
+        );
+    }
+    #[test]
+    fn wildcard_shares_regex_limits() {
+        let mut rules = vec!["DOMAIN-REGEX,foo,DIRECT"; 127];
+        rules.push("DOMAIN-WILDCARD,*.example.org,DIRECT");
+        assert!(with_provider(&rules, "DOMAIN,example.org").is_ok());
+        rules.push("DOMAIN-WILDCARD,*,DIRECT");
+        assert!(with_provider(&rules, "DOMAIN,example.org").is_err());
+        let refs = vec!["RULE-SET,local,DIRECT"; 129];
+        assert!(with_provider(&refs, "DOMAIN-WILDCARD,*.example.org").is_err());
+        for pattern in ["", "example.org,invalid", &"a".repeat(1025)] {
+            assert!(compile(&format!("rules: ['DOMAIN-WILDCARD,{pattern},DIRECT']")).is_err());
+        }
     }
     #[test]
     fn nested_rules() {

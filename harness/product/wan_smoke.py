@@ -235,7 +235,7 @@ def check_guest_runtime(root):
             raise RuntimeError(f"unexpected external gateway asset: {path}")
 
 
-def run_vm(config, init, peer, probe):
+def run_vm(config, init, peer, probe, *, timeout=60):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/loimi")
     parser.add_argument("--kernel", type=Path, default=Path(f"/usr/lib/modules/{os.uname().release}/vmlinuz"))
@@ -275,7 +275,7 @@ def run_vm(config, init, peer, probe):
             "-nodefaults", "-display", "none", "-monitor", "none", "-serial", "stdio",
             "-nic", "none", "-no-reboot", "-kernel", str(args.kernel), "-initrd", str(image),
             "-append", "console=ttyS0 panic=1",
-        ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=60, check=True, text=True)
+        ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=timeout, check=True, text=True)
         return result.stdout.splitlines()
 
 

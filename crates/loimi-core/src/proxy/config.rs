@@ -200,6 +200,20 @@ proxy {
 }
 "#;
     #[test]
+    fn vmess_requires_uuid_and_aead() {
+        let text = INPUT
+            .replace("socks5", "vmess")
+            .replace(r#"username "test""#, r#"cipher "aes-128-gcm""#)
+            .replace("secret-pw", "00112233-4455-6677-8899-aabbccddeeff");
+        assert!(crate::Config::parse_kdl(&text).is_ok());
+        for invalid in [
+            text.replace("00112233", "bad"),
+            text.replace("aes-128-gcm", "none"),
+        ] {
+            assert!(crate::Config::parse_kdl(&invalid).is_err());
+        }
+    }
+    #[test]
     fn udp_chain_reports_failed_hop() {
         let input = INPUT
             .replace(

@@ -40,4 +40,6 @@ pub mod subscription;
 mod tls;
 pub mod transport;
 mod vless;
+mod vm_body;
+mod vm_header;
 mod websocket;

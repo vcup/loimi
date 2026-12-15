@@ -24,6 +24,7 @@ pub(super) fn node_list(text: &str) -> bool {
         "trojan://",
         "anytls://",
         "vless://",
+        "vmess://",
     ]
     .iter()
     .any(|prefix| text.starts_with(prefix))
@@ -71,6 +72,8 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
             .map(|line| {
                 if line.starts_with("ss://") {
                     sip(line)
+                } else if let Some(encoded) = line.strip_prefix("vmess://") {
+                    vmess(encoded)
                 } else if line.starts_with("shadowsocks=") {
                     quantumult(line)
                 } else {
@@ -87,15 +90,18 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
                     servers,
                 } => servers.into_iter().map(Server::into_node).collect(),
                 ObjectFeed::Sip008 { .. } => None,
-                ObjectFeed::Clash(c) => c.proxies.into_iter().map(Proxy::into_node).collect(),
+                ObjectFeed::Clash(c) => c.into_nodes(),
             })
     } else {
         serde_yaml_ng::from_str::<Clash>(text)
             .ok()
-            .and_then(|c| c.proxies.into_iter().map(Proxy::into_node).collect())
+            .and_then(Clash::into_nodes)
     };
     let nodes = result.ok_or("invalid or unsupported subscription format")?;
     super::subscription::validate_count(nodes.len())?;
+    for node in nodes.iter().filter(|node| node.protocol == Protocol::Vmess) {
+        node.validate().map_err(|_| "invalid VMess node")?;
+    }
     Ok(nodes)
 }
 fn node(
@@ -188,6 +194,21 @@ fn plugin_host(plugin: &str, opts: &str) -> Option<String> {
 #[derive(Deserialize)]
 struct Clash {
     proxies: Vec<Proxy>,
+    #[serde(rename = "global-client-fingerprint")]
+    fingerprint: Option<String>,
+}
+impl Clash {
+    fn into_nodes(self) -> Option<Vec<Node>> {
+        if self.fingerprint.is_some_and(|v| !v.is_empty())
+            && self
+                .proxies
+                .iter()
+                .any(|p| p.r#type == "vmess" && p.tls == Some(true))
+        {
+            return None;
+        }
+        self.proxies.into_iter().map(Proxy::into_node).collect()
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -196,6 +217,8 @@ struct Proxy {
     server: String,
     port: u16,
     cipher: Option<String>,
+    #[serde(alias = "alterId")]
+    alter_id: Option<Number>,
     username: Option<String>,
     password: Option<String>,
     tls: Option<bool>,
@@ -233,8 +256,12 @@ struct WsHeaders {
 impl Proxy {
     fn into_node(self) -> Option<Node> {
         let ws = self.network.as_deref() == Some("ws");
-        if self.skip_cert_verify == Some(true)
-            || (ws && !matches!(self.r#type.as_str(), "vless" | "trojan"))
+        let vmess = self.r#type == "vmess";
+        if self
+            .alter_id
+            .is_some_and(|id| !vmess || id.value() != Some(0))
+            || self.skip_cert_verify == Some(true)
+            || (ws && !matches!(self.r#type.as_str(), "vless" | "trojan" | "vmess"))
             || (!ws && self.ws_opts.is_some())
             || self
                 .network
@@ -244,7 +271,10 @@ impl Proxy {
             return None;
         }
         if self.r#type != "ss" {
-            if self.plugin.is_some() || self.plugin_opts.is_some() || self.cipher.is_some() {
+            if self.plugin.is_some()
+                || self.plugin_opts.is_some()
+                || (!vmess && self.cipher.is_some())
+            {
                 return None;
             }
             let protocol = match self.r#type.as_str() {
@@ -261,6 +291,16 @@ impl Proxy {
                 {
                     Protocol::Anytls
                 }
+                "vmess"
+                    if self.username.is_none()
+                        && matches!(
+                            self.cipher.as_deref(),
+                            None | Some("auto" | "aes-128-gcm")
+                        )
+                        && self.uuid.as_deref().and_then(super::vless::uuid).is_some() =>
+                {
+                    Protocol::Vmess
+                }
                 "vless" => Protocol::Vless,
                 _ => return None,
             };
@@ -270,7 +310,7 @@ impl Proxy {
                 {
                     true
                 }
-                Protocol::Vless => self.tls.unwrap_or(false),
+                Protocol::Vmess | Protocol::Vless => self.tls.unwrap_or(false),
                 Protocol::Http | Protocol::Socks4 | Protocol::Socks4a | Protocol::Socks5
                     if self.tls != Some(true) =>
                 {
@@ -282,8 +322,8 @@ impl Proxy {
                 return None;
             }
             let password = match (protocol, self.uuid, self.password) {
-                (Protocol::Vless, Some(id), None) => Some(id),
-                (Protocol::Vless, _, _) => return None,
+                (Protocol::Vmess | Protocol::Vless, Some(id), None) => Some(id),
+                (Protocol::Vmess | Protocol::Vless, _, _) => return None,
                 (_, None, p) => p,
                 _ => return None,
             };
@@ -305,8 +345,8 @@ impl Proxy {
                 udp: self.udp,
                 tfo: self.tfo,
                 obfs_host: None,
-                cipher: None,
-                tls: (protocol == Protocol::Vless).then_some(encrypted),
+                cipher: vmess.then(|| "aes-128-gcm".into()),
+                tls: (vmess || protocol == Protocol::Vless).then_some(encrypted),
                 sni: self.sni,
             });
         }
@@ -373,6 +413,99 @@ fn percent(s: &str) -> Option<String> {
         .ok()
         .map(|v| v.into_owned())
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VmessLink {
+    add: String,
+    port: Number,
+    id: String,
+    v: Option<Number>,
+    aid: Option<Number>,
+    ps: Option<String>,
+    scy: Option<String>,
+    net: Option<String>,
+    r#type: Option<String>,
+    tls: Option<String>,
+    sni: Option<String>,
+    host: Option<String>,
+    path: Option<String>,
+    fp: Option<String>,
+    alpn: Option<String>,
+    udp: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Number {
+    Integer(u16),
+    Text(String),
+}
+impl Number {
+    fn value(self) -> Option<u16> {
+        match self {
+            Self::Integer(v) => Some(v),
+            Self::Text(v) => v.parse().ok(),
+        }
+    }
+}
+fn vmess(encoded: &str) -> Option<Node> {
+    let v: VmessLink = serde_json::from_str(&decode(encoded)?).ok()?;
+    if v.v.is_some_and(|n| n.value() != Some(2))
+        || v.aid.is_some_and(|n| n.value() != Some(0))
+        || !matches!(v.r#type.as_deref(), None | Some("" | "none"))
+        || [v.fp, v.alpn].into_iter().flatten().any(|s| !s.is_empty())
+    {
+        return None;
+    }
+    let port = v.port.value()?;
+    let tls = match v.tls.as_deref() {
+        None | Some("" | "none") => false,
+        Some("tls") => true,
+        _ => return None,
+    };
+    let host = v.host.filter(|s| !s.is_empty());
+    let path = v.path.filter(|s| !s.is_empty());
+    let ws_opts = if v.net.as_deref() == Some("ws") {
+        Some(WsOptions {
+            headers: WsHeaders { host },
+            path,
+        })
+    } else if host.is_some() || path.is_some() {
+        return None;
+    } else {
+        None
+    };
+    Proxy {
+        name: v
+            .ps
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("{}:{port}", v.add)),
+        server: if let Some(rest) = v.add.strip_prefix('[') {
+            rest.strip_suffix(']')?
+                .parse::<std::net::Ipv6Addr>()
+                .ok()?
+                .to_string()
+        } else {
+            v.add
+        },
+        port,
+        uuid: Some(v.id),
+        username: None,
+        password: None,
+        tls: Some(tls),
+        sni: v.sni.filter(|s| !s.is_empty()),
+        network: v.net,
+        ws_opts,
+        skip_cert_verify: None,
+        udp: v.udp,
+        tfo: None,
+        r#type: "vmess".into(),
+        cipher: v.scy,
+        alter_id: None,
+        plugin: None,
+        plugin_opts: None,
+    }
+    .into_node()
+}
 fn uri(line: &str) -> Option<Node> {
     let url = Url::parse(line).ok()?;
     if !matches!(url.path(), "" | "/") {
@@ -428,6 +561,7 @@ fn uri(line: &str) -> Option<Node> {
         username,
         password,
         uuid,
+        alter_id: None,
         tls,
         sni: args.remove("sni"),
         ws_opts: (args.get("type").is_some_and(|s| s == "ws")).then(|| WsOptions {
@@ -659,6 +793,64 @@ vless://c4ea0111-336e-4441-8cf0-314a45ac7b91@h.test:443?type=tcp&security=tls&en
             "shadowsocks=invalid,password=hidden",
         ] {
             assert!(!parse(input.as_bytes()).unwrap_err().contains("hidden"));
+        }
+    }
+    #[test]
+    fn vmess_aead_links_and_clash_agree() {
+        use serde_json::json;
+        let id = "c4ea0111-336e-4441-8cf0-314a45ac7b91";
+        let yaml = format!(
+            "proxies: [{{name: edge, type: vmess, server: h.test, port: 443, uuid: {id}, alterId: 0, cipher: aes-128-gcm, tls: true, servername: s.test, udp: true, network: ws, ws-opts: {{path: /route, headers: {{Host: front.test}}}}}}]"
+        );
+        let payload = json!({"v":"2","ps":"edge","add":"h.test","port":"443","id":id,"aid":"0","scy":"auto","net":"ws","type":"none","host":"front.test","path":"/route","tls":"tls","sni":"s.test","udp":true});
+        let link = |p: &serde_json::Value| format!("vmess://{}", STANDARD.encode(p.to_string()));
+        let nodes = parse(yaml.as_bytes()).unwrap();
+        assert_eq!(nodes, parse(link(&payload).as_bytes()).unwrap());
+        assert!(parse(format!("global-client-fingerprint: chrome\n{yaml}").as_bytes()).is_err());
+        assert!(parse(yaml.replace("network: ws", "network: grpc").as_bytes()).is_err());
+        assert!(parse(yaml.replace("/route", "malformed").as_bytes()).is_err());
+        let node = &nodes[0];
+        assert_eq!(node.protocol, Protocol::Vmess);
+        let mut ipv6 = payload.clone();
+        ipv6["add"] = json!("[2001:db8::1]");
+        assert_eq!(
+            parse(link(&ipv6).as_bytes()).unwrap()[0].host,
+            "2001:db8::1"
+        );
+        assert_eq!(node.password.as_deref(), Some(id));
+        assert_eq!(node.cipher.as_deref(), Some("aes-128-gcm"));
+        assert!(node.supports_udp());
+        node.validate().unwrap();
+        for bad in [
+            "alterId: 1",
+            "alterId: 0, skip-cert-verify: true",
+            "alterId: 0, username: demo",
+            "client-fingerprint: chrome",
+            "fingerprint: abc",
+            "alpn: [h2]",
+            "reality-opts: {}",
+            "grpc-opts: {}",
+        ] {
+            assert!(parse(yaml.replace("alterId: 0", bad).as_bytes()).is_err());
+        }
+        for (key, val) in [
+            ("aid", json!(1)),
+            ("scy", json!("none")),
+            ("add", json!("[h.test")),
+            ("net", json!("grpc")),
+            ("net", json!("tcp")),
+            ("alpn", json!("h2")),
+            ("sni", json!("bad host")),
+            ("path", json!("bad-path")),
+            ("fingerprint", json!("sha256")),
+            ("tls", json!("reality")),
+            ("fp", json!("chrome")),
+            ("allowInsecure", json!(true)),
+            ("id", json!("invalid")),
+        ] {
+            let mut bad = payload.clone();
+            bad[key] = val;
+            assert!(parse(link(&bad).as_bytes()).is_err());
         }
     }
     #[test]

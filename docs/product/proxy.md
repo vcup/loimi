@@ -39,6 +39,12 @@ subscription "remote" {
 
 节点组按目标 IPv4、IPv6 分别记录 TCP、UDP 53 和其他 UDP 的健康与轮询位置。TCP 发出数据后 20 秒没有首个响应会降低后续选路优先级，原连接继续等待，迟到响应可以恢复健康。已经发送的业务数据不会自动重放。UDP 53 会话在首包等待 20 秒后降级并关闭。普通 UDP 允许单向传输。
 
+## VMess AEAD
+
+本地节点使用 `protocol "vmess"`、`cipher "aes-128-gcm"` 和 UUID 格式的 `password`。节点支持 TCP、UDP、TLS 和 WebSocket。Clash 和 Base64 JSON 链接要求 `alterId` 为零或省略。缺省加密方式和 `auto` 选用 AES-128-GCM。请保持网关时钟准确。
+
+基础 ChunkStream 每方向最多 65536 块，达到计数上限后关闭，避免重复使用加密随机数。单个出站 UDP 数据报支持 1 至 2030 字节。响应头仅接受无附加命令的基础格式。
+
 ## AnyTLS TCP 和 UDP
 
 `protocol "anytls"` 使用 `password`，默认校验服务器证书与主机名，可指定 `sni`。支持 Clash 和 URI 导入。独立节点最多保留 64 个会话池条目，每条会话最多并发 64 条流，空闲 60 秒回收。成功重载后新请求重新建连。代理链内单独建连。

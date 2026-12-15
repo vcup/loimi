@@ -1816,8 +1816,11 @@ dependencies = [
 name = "loimi-core"
 version = "0.6.1"
 dependencies = [
+ "aes",
+ "aes-gcm",
  "aya",
  "base64 0.22.1",
+ "crc32fast",
  "futures",
  "hickory-net",
  "kdl",

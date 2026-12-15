@@ -18,6 +18,7 @@ pub enum Protocol {
     Socks4a,
     Https,
     Vless,
+    Vmess,
     Trojan,
     Anytls,
     Socks5,
@@ -69,6 +70,12 @@ impl fmt::Debug for Node {
     }
 }
 impl Node {
+    fn vm_id(&self) -> io::Result<[u8; 16]> {
+        self.password
+            .as_deref()
+            .and_then(super::vless::uuid)
+            .ok_or_else(invalid)
+    }
     pub fn supports_udp(&self) -> bool {
         self.hops.is_empty()
             && matches!(
@@ -77,6 +84,7 @@ impl Node {
                     | Protocol::Shadowsocks
                     | Protocol::Vless
                     | Protocol::Trojan
+                    | Protocol::Vmess
                     | Protocol::Anytls
             )
             && self.udp != Some(false)
@@ -89,7 +97,10 @@ impl Node {
         )?;
         let valid = |s: &str| (1..=255).contains(&s.len());
         if self.ws_path.is_some() || self.ws_host.is_some() {
-            if !matches!(self.protocol, Protocol::Vless | Protocol::Trojan) {
+            if !matches!(
+                self.protocol,
+                Protocol::Vless | Protocol::Trojan | Protocol::Vmess
+            ) {
                 return Err(invalid());
             }
             super::websocket::validate(
@@ -100,17 +111,24 @@ impl Node {
         let encrypted = matches!(
             self.protocol,
             Protocol::Https | Protocol::Trojan | Protocol::Anytls
-        ) || self.protocol == Protocol::Vless && self.tls == Some(true);
+        ) || matches!(self.protocol, Protocol::Vless | Protocol::Vmess)
+            && self.tls == Some(true);
         if self.tls.is_some_and(|v| v != encrypted)
             || self.sni.as_ref().is_some_and(|s| {
                 !encrypted
                     || tokio_rustls::rustls::pki_types::ServerName::try_from(s.as_str()).is_err()
             })
-            || self.cipher.is_some() && self.protocol != Protocol::Shadowsocks
+            || self.cipher.is_some()
+                && !matches!(self.protocol, Protocol::Shadowsocks | Protocol::Vmess)
         {
             return Err(invalid());
         }
-        let auth = if self.protocol == Protocol::Anytls {
+        let auth = if self.protocol == Protocol::Vmess {
+            self.username.is_none()
+                && self.obfs_host.is_none()
+                && self.cipher.as_deref() == Some("aes-128-gcm")
+                && self.vm_id().is_ok()
+        } else if self.protocol == Protocol::Anytls {
             self.username.is_none()
                 && self.obfs_host.is_none()
                 && self.password.as_ref().is_some_and(|s| !s.is_empty())
@@ -404,6 +422,7 @@ async fn handshake(
         Protocol::Socks5 => {
             socks(&mut tunnel, n, 1, target).await?;
         }
+        Protocol::Vmess => return super::vm_body::connect(tunnel, n.vm_id()?, target).await,
         Protocol::Anytls => {
             let tls = super::tls::wrap(tunnel, n).await?;
             return super::any_session::Session::new(
@@ -529,6 +548,7 @@ async fn socks(
 }
 
 pub enum UdpSession {
+    Vmess(Box<super::vm_body::Datagrams>),
     Any(Box<super::any_udp::Datagrams>),
     Remote(Box<super::remote_datagram::Datagrams>),
     Shadowsocks(Box<super::ss::Datagrams>),
@@ -562,6 +582,12 @@ pub async fn connect_udp(
                 )));
             }
             let mut s = n.open().await?;
+            if n.protocol == Protocol::Vmess {
+                let stream = wrap_stream(n, Box::new(s)).await?;
+                return Ok(UdpSession::Vmess(Box::new(
+                    super::vm_body::udp(stream, n.vm_id()?, target).await?,
+                )));
+            }
             if matches!(n.protocol, Protocol::Vless | Protocol::Trojan) {
                 let stream = wrap_stream(n, Box::new(s)).await?;
                 return Ok(UdpSession::Remote(Box::new(
@@ -605,6 +631,7 @@ pub async fn connect_udp(
 impl UdpSession {
     pub async fn send(&self, data: &[u8]) -> io::Result<usize> {
         let (socket, control, header) = match self {
+            Self::Vmess(s) => return s.send(data).await,
             Self::Any(s) => return s.send(data).await,
             Self::Remote(s) => return s.send(data).await,
             Self::Shadowsocks(s) => return s.send(data).await,
@@ -624,6 +651,7 @@ impl UdpSession {
     }
     pub async fn recv(&self, data: &mut [u8]) -> io::Result<usize> {
         let (socket, control, header) = match self {
+            Self::Vmess(s) => return s.recv(data).await,
             Self::Any(s) => return s.recv(data).await,
             Self::Remote(s) => return s.recv(data).await,
             Self::Shadowsocks(s) => return s.recv(data).await,
@@ -753,6 +781,7 @@ mod tests {
                     | Protocol::Socks4
                     | Protocol::Socks4a
                     | Protocol::Https
+                    | Protocol::Vmess
                     | Protocol::Anytls
                     | Protocol::Trojan
                     | Protocol::Vless => unreachable!(),

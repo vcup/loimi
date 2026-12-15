@@ -1,0 +1,352 @@
+//! VMess ChunkStream with clear length and one AES-GCM tag per chunk.
+use super::{transport::Tunnel, vm_header};
+use aes_gcm::{Aes128Gcm, KeyInit, aead::Aead};
+use futures::{
+    StreamExt,
+    stream::{self, BoxStream},
+};
+use std::{
+    io::{self, ErrorKind},
+    net::SocketAddr,
+    pin::Pin,
+    task::{Context, Poll, ready},
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, WriteHalf},
+    sync::Mutex,
+};
+
+type Stream = Box<dyn Tunnel>;
+type Chunks = BoxStream<'static, io::Result<Vec<u8>>>;
+const TAG: usize = 16;
+const MAX: usize = 2048 - 2 - TAG;
+
+struct Cipher {
+    aes: Aes128Gcm,
+    iv: [u8; 16],
+    counter: Option<u16>,
+}
+impl Cipher {
+    fn new(key: [u8; 16], iv: [u8; 16]) -> Self {
+        Self {
+            aes: Aes128Gcm::new(&key.into()),
+            iv,
+            counter: Some(0),
+        }
+    }
+    fn nonce(&mut self) -> io::Result<[u8; 12]> {
+        let n = self
+            .counter
+            .ok_or_else(|| io::Error::other("VMess chunk counter exhausted"))?;
+        self.counter = n.checked_add(1);
+        let mut bytes = [0; 12];
+        bytes.copy_from_slice(&self.iv[..12]);
+        bytes[..2].copy_from_slice(&n.to_be_bytes());
+        Ok(bytes)
+    }
+    fn seal(&mut self, data: &[u8]) -> io::Result<Vec<u8>> {
+        let nonce = self.nonce()?;
+        let body = self
+            .aes
+            .encrypt(&nonce.into(), data)
+            .map_err(|_| ErrorKind::InvalidInput)?;
+        let mut frame = Vec::with_capacity(2 + body.len());
+        frame.extend((body.len() as u16).to_be_bytes());
+        frame.extend(body);
+        Ok(frame)
+    }
+    async fn read(&mut self, r: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
+        let nonce = self.nonce()?;
+        let size = r.read_u16().await? as usize;
+        if size < TAG {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let mut body = vec![0; size];
+        r.read_exact(&mut body).await?;
+        self.aes
+            .decrypt(&nonce.into(), body.as_slice())
+            .map_err(|_| ErrorKind::InvalidData.into())
+    }
+}
+
+async fn start(
+    mut stream: Stream,
+    uuid: [u8; 16],
+    target: SocketAddr,
+    udp: bool,
+) -> io::Result<(Chunks, Writer)> {
+    let (request, keys) = vm_header::request(uuid, target, udp)?;
+    stream.write_all(&request).await?;
+    stream.flush().await?;
+    let (reader, writer) = tokio::io::split(stream);
+    let tx = Cipher::new(keys.tx_key, keys.tx_iv);
+    let rx = Cipher::new(keys.rx_key, keys.rx_iv);
+    // Keep the in-progress header or chunk read alive across cancelled reads.
+    // Waiting for the response here would deadlock client-first protocols.
+    let chunks = stream::try_unfold(
+        (reader, rx, Some(keys)),
+        |(mut r, mut rx, keys)| async move {
+            if let Some(keys) = keys {
+                vm_header::response(&mut r, &keys).await?;
+            }
+            let data = rx.read(&mut r).await?;
+            Ok((!data.is_empty()).then_some((data, (r, rx, None))))
+        },
+    )
+    .fuse()
+    .boxed();
+    Ok((
+        chunks,
+        Writer {
+            stream: writer,
+            tx,
+            pending: Vec::new(),
+            offset: 0,
+            ended: false,
+        },
+    ))
+}
+
+struct Writer {
+    stream: WriteHalf<Stream>,
+    tx: Cipher,
+    pending: Vec<u8>,
+    offset: usize,
+    ended: bool,
+}
+impl Writer {
+    fn drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        while self.offset < self.pending.len() {
+            let n =
+                ready!(Pin::new(&mut self.stream).poll_write(cx, &self.pending[self.offset..]))?;
+            if n == 0 {
+                return Poll::Ready(Err(ErrorKind::WriteZero.into()));
+            }
+            self.offset += n;
+        }
+        self.pending.clear();
+        self.offset = 0;
+        Poll::Ready(Ok(()))
+    }
+}
+
+struct Tcp {
+    chunks: Chunks,
+    buffer: io::Cursor<Vec<u8>>,
+    writer: Writer,
+}
+pub(super) async fn connect(
+    stream: Stream,
+    uuid: [u8; 16],
+    target: SocketAddr,
+) -> io::Result<Stream> {
+    let (chunks, writer) = start(stream, uuid, target, false).await?;
+    Ok(Box::new(Tcp {
+        chunks,
+        writer,
+        buffer: io::Cursor::default(),
+    }))
+}
+impl AsyncRead for Tcp {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        if !self.writer.pending.is_empty()
+            && let Poll::Ready(result) = self.writer.drain(cx)
+        {
+            result?;
+        }
+        if self.buffer.position() as usize == self.buffer.get_ref().len() {
+            let Some(data) = ready!(self.chunks.poll_next_unpin(cx)) else {
+                return Poll::Ready(Ok(()));
+            };
+            self.buffer = io::Cursor::new(data?);
+        }
+        Pin::new(&mut self.buffer).poll_read(cx, buf)
+    }
+}
+impl AsyncWrite for Tcp {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let w = &mut self.writer;
+        if w.ended {
+            return Poll::Ready(Err(ErrorKind::BrokenPipe.into()));
+        }
+        ready!(w.drain(cx))?;
+        let n = data.len().min(MAX);
+        if n != 0 {
+            w.pending = w.tx.seal(&data[..n])?;
+            if let Poll::Ready(result) = w.drain(cx) {
+                result?;
+            }
+        }
+        Poll::Ready(Ok(n))
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        ready!(self.writer.drain(cx))?;
+        Pin::new(&mut self.writer.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let w = &mut self.writer;
+        ready!(w.drain(cx))?;
+        if !w.ended {
+            w.pending = w.tx.seal(&[])?;
+            w.ended = true;
+        }
+        ready!(w.drain(cx))?;
+        Pin::new(&mut w.stream).poll_flush(cx)
+    }
+}
+
+pub struct Datagrams {
+    reader: Mutex<Chunks>,
+    writer: Mutex<Writer>,
+}
+pub(super) async fn udp(
+    stream: Stream,
+    uuid: [u8; 16],
+    target: SocketAddr,
+) -> io::Result<Datagrams> {
+    let (reader, writer) = start(stream, uuid, target, true).await?;
+    Ok(Datagrams {
+        reader: Mutex::new(reader),
+        writer: Mutex::new(writer),
+    })
+}
+impl Datagrams {
+    pub(super) async fn send(&self, data: &[u8]) -> io::Result<usize> {
+        if data.is_empty() || data.len() > MAX {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let mut w = self.writer.lock().await;
+        std::future::poll_fn(|cx| w.drain(cx)).await?;
+        w.pending = w.tx.seal(data)?;
+        std::future::poll_fn(|cx| w.drain(cx)).await?;
+        w.stream.flush().await?;
+        Ok(data.len())
+    }
+    pub(super) async fn recv(&self, out: &mut [u8]) -> io::Result<usize> {
+        let data = self
+            .reader
+            .lock()
+            .await
+            .next()
+            .await
+            .ok_or(ErrorKind::UnexpectedEof)??;
+        out.get_mut(..data.len())
+            .ok_or(ErrorKind::InvalidInput)?
+            .copy_from_slice(&data);
+        Ok(data.len())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::duplex;
+    fn cipher() -> Cipher {
+        let bytes = std::array::from_fn(|i| i as u8);
+        Cipher::new(bytes, bytes)
+    }
+    #[tokio::test]
+    async fn datagrams_survive_cancelled_partial_send() {
+        let (local, mut peer) = duplex(3);
+        let (_, writer) = tokio::io::split(Box::new(local) as Stream);
+        let socket = Datagrams {
+            reader: Mutex::new(stream::iter([Ok(vec![1, 2]), Ok(vec![3])]).boxed()),
+            writer: Mutex::new(Writer {
+                stream: writer,
+                tx: cipher(),
+                pending: vec![],
+                offset: 0,
+                ended: false,
+            }),
+        };
+        assert!(socket.send(&[]).await.is_err());
+        assert!(socket.send(&[0; MAX + 1]).await.is_err());
+        assert!(futures::poll!(Box::pin(socket.send(b"first"))).is_pending());
+        let receive = async {
+            let mut rx = cipher();
+            assert_eq!(rx.read(&mut peer).await.unwrap(), b"first");
+            assert_eq!(rx.read(&mut peer).await.unwrap(), b"second");
+        };
+        let (sent, ()) = tokio::join!(socket.send(b"second"), receive);
+        assert_eq!(sent.unwrap(), 6);
+        let mut out = [0];
+        assert!(socket.recv(&mut out).await.is_err());
+        assert_eq!(socket.recv(&mut out).await.unwrap(), 1);
+        assert_eq!(out, [3]);
+    }
+    #[tokio::test]
+    async fn independent_vector_and_eof_integrity() {
+        let mut tx = cipher();
+        let mut rx = cipher();
+        let frame = tx.seal(b"abc").unwrap();
+        assert_eq!(
+            frame,
+            [
+                0, 19, 0xad, 0xf3, 0x6e, 0x35, 0x44, 0x5f, 0xd9, 0x60, 0xa8, 0xe5, 0xb6, 0xf4,
+                0xfd, 0x4d, 0xbf, 0xcc, 0xa3, 0x47, 0x56
+            ]
+        );
+        assert_eq!(rx.read(&mut frame.as_slice()).await.unwrap(), b"abc");
+        let mut end = tx.seal(&[]).unwrap();
+        end[2] ^= 1;
+        assert!(rx.read(&mut end.as_slice()).await.is_err());
+        tx.counter = Some(u16::MAX);
+        assert!(tx.seal(b"last").is_ok());
+        assert!(tx.seal(b"wrap").is_err());
+    }
+    #[tokio::test]
+    async fn client_first_rejects_bad_response() {
+        let (local, mut peer) = duplex(512);
+        let mut client = connect(Box::new(local), [42; 16], "192.0.2.1:80".parse().unwrap())
+            .await
+            .unwrap();
+        client.write_all(b"abc").await.unwrap();
+        peer.write_all(&[0; 18]).await.unwrap();
+        peer.shutdown().await.unwrap();
+        assert!(client.read_u8().await.is_err());
+    }
+    #[tokio::test]
+    async fn half_close_once_with_fragmented_output() {
+        let (local, mut peer) = duplex(5);
+        let (_, writer) = tokio::io::split(Box::new(local) as Stream);
+        let mut client = Tcp {
+            chunks: stream::once(async { Ok(b"reply".to_vec()) }).boxed(),
+            buffer: io::Cursor::default(),
+            writer: Writer {
+                stream: writer,
+                tx: cipher(),
+                pending: vec![],
+                offset: 0,
+                ended: false,
+            },
+        };
+        let send = async {
+            client.write_all(&[3; MAX + 1]).await.unwrap();
+            client.shutdown().await.unwrap();
+            client.shutdown().await.unwrap();
+            assert!(client.write_u8(0).await.is_err());
+            let mut response = Vec::new();
+            client.read_to_end(&mut response).await.unwrap();
+            assert_eq!(response, b"reply");
+            drop(client);
+        };
+        let receive = async {
+            let mut rx = cipher();
+            assert_eq!(rx.read(&mut peer).await.unwrap(), vec![3; MAX]);
+            assert_eq!(rx.read(&mut peer).await.unwrap(), [3]);
+            assert!(rx.read(&mut peer).await.unwrap().is_empty());
+            assert!(peer.read_u8().await.is_err());
+        };
+        tokio::join!(send, receive);
+    }
+}

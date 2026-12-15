@@ -15,7 +15,7 @@
 |D-RULE-01|P1|有序首匹配、CIDR、端口、协议、域名通配符和获准规则集 → policy、providers|补进程、MAC、复杂组合和内核与用户态一致性|
 |D-SNIFF-01|P0|HTTP Host、跨记录 TLS SNI 和跨数据报 QUIC v1/v2 Initial → sniff、quic、[分片客机](../../harness/product/quic_split.py)|最多四包、40 毫秒、16 KiB。补 ECH 降级和真实浏览器差分|
 |D-DNS-01|P1|LAN 解析与指定接口解析 → DNS、egress|补外部 DNS 截获与绕过、双栈、加密上游经代理的引导依赖和循环|
-|D-DNS-02|P1|上游故障切换 → 双 WAN、[节点解析客机](../../harness/product/node_dns_retry.py)验证 SERVFAIL 回退和权威 NXDOMAIN 停止|[本机引导客机](../../harness/product/dns_bootstrap.py)验证 LAN hosts 不改变网关自身节点拨号。[撤权客机](../../harness/product/dns_revoke_retry.py)验证旧视图收到 SERVFAIL 或截断响应后不重试备用 DNS 或 TCP。[缓存隔离客机](../../harness/product/dns_scope_cache.py)验证授权前、授权期间和撤权后同域名分别访问预期上游，5 次查询仅产生 3 次上游请求。补请求和响应双向分流、固定 TTL、bootstrap 环与过期恢复|
+|D-DNS-02|P1|上游故障切换 → 双 WAN、[节点解析客机](../../harness/product/node_dns_retry.py)验证 SERVFAIL 回退和权威 NXDOMAIN 停止|[本机引导客机](../../harness/product/dns_bootstrap.py)验证 LAN hosts 不改变网关自身节点拨号。[撤权客机](../../harness/product/dns_revoke_retry.py)验证旧视图收到 SERVFAIL 或截断响应后不重试备用 DNS 或 TCP。[缓存隔离客机](../../harness/product/dns_scope_cache.py)验证授权前、授权期间和撤权后同域名分别访问预期上游，5 次查询仅产生 3 次上游请求。[答复 TTL](../../harness/product/dns_ttl_cap.py)覆盖缺省、7 秒和 0 秒上限，保留网关缓存。补请求和响应双向分流、固定 TTL、bootstrap 环与过期恢复|
 |D-DNS-03|P0|按客户端和 DNS 服务代次记录 TTL 与同地址贡献，见后续验证|[共享地址客机](../../harness/product/shared_dns.py)覆盖单客户端歧义、TTL 到期、重载撤销与重新解析。[双客户端客机](../../harness/product/client_dns.py)验证独立租约、同一目标和重载后角色交换|
 |D-NODE-01|P1|SOCKS4/4a/5、HTTP(S)、SS 三种传统 AEAD、SS2022、VMess AEAD、TUIC v5、Hysteria2、Trojan/VLESS TCP 和 UDP、WebSocket、AnyTLS 双栈 TCP 和 UDP 回环、TCP 链 → transport、any_interop|链式代理限 TCP。补真实网络、认证失败和各协议组合的双栈验证|
 |D-TRANS-01|P1|HTTP obfs、接口绑定、TLS 与 ALPN、WebSocket、HTTPUpgrade、单流 gRPC、VMess 遮罩与填充、AnyTLS 多路复用及填充 → ss、egress、any_session、any_padding|[MPTCP 客机](../../harness/product/mptcp.py)验证协商和授权。[双路径切换](../../harness/product/mptcp_failover.py)验证同一连接继续转发，[绑定限制](../../harness/product/mptcp_bound.py)阻止跨出口。补 uTLS、分片、UDP 跳端口、QUIC 拥塞及带宽。验证长期复用与异常退出|
@@ -44,7 +44,7 @@
 |EG-09|P0|[迟到 DNS 客机](../../harness/product/late_dns.py)验证错配和 22 秒后的回复均交付，超时计数一次，下一查询沿用原关联。[端口复用客机](../../harness/product/udp_reload.py)验证控制连接关闭后复用客户端五元组，旧中继迟到包不交付。已分别验证不同中继端口、复用同一中继套接字。强制网关侧端口复用已复现旧包串流。修复后，唯一可用端口受保护时关闭控制流，不向中继发送新包。端口范围恢复后新关联正常收发|
 |EG-10|P1|已有半关闭测试，需逐适配器覆盖迟到回复与能力拒绝|
 |EG-11|P1|缺同地址不同拨号器各自的缓存周期与失效证明|
-|EG-12|P0|已按开始顺序过滤迟到观察，路由替换时取消旧探测。双 SOCKS5 回环及[隔离客机](../../harness/product/borrow_health.py)验证共享目标返回 SERVFAIL 后客户端仍能查询另一 DNS 目标。匹配查询的 SERVFAIL 计入探测失败并清除旧延迟样本，保留既有冷却状态。[静默客机](../../harness/product/dns_silence.py)验证不同端点的双 SOCKS5 查询同目标超时后其他 DNS 仍可用，回环验证同端点别名及另有成功时保留故障判定。[探测轮转](../../harness/product/probe_fairness.py)验证两次重载中断后覆盖 24 个节点。跨协议依赖故障待验|
+|EG-12|P0|已按开始顺序过滤迟到观察，路由替换时取消旧探测。双 SOCKS5 回环及[隔离客机](../../harness/product/borrow_health.py)验证共享目标返回 SERVFAIL 后客户端仍能查询另一 DNS 目标。匹配查询的 SERVFAIL 计入探测失败并清除旧延迟样本，保留既有冷却状态。[静默客机](../../harness/product/dns_silence.py)验证不同端点的双 SOCKS5 查询同目标超时后其他 DNS 仍可用，回环验证同端点别名及另有成功时保留故障判定。[探测轮转](../../harness/product/probe_fairness.py)验证两次重载中断后覆盖 24 个节点。[跨协议客机](../../harness/product/cross_health.py)验证 SOCKS5 和 VLESS 共享 DNS 目标静默后，两种首选顺序均可访问独立 DNS 目标|
 |EG-13|P1|[UDP 链客机](../../harness/product/chain_udp.py)验证第二跳不支持时拒绝并记录位置，首跳零连接。[三跳客机](../../harness/product/chain_refusal.py)验证首跳、中间跳和组合拒绝，各跳与目标 TCP、UDP 零流量。各跳都支持时仍拒绝链式 UDP，记录首跳组合限制|
 |EG-14|P0|同订阅串行刷新。[同名资源隔离](../../harness/product/identity_binding.py)验证两订阅同名节点和资源的刷新、独立快照和离线出口。[迟到下载客机](../../harness/product/stale_refresh.py)逆序释放第三代规则源、第二代节点源和第一代主订阅响应，确认第四代出口不变、唯一快照逐字节不变且不含旧资源正文，离线重启仍使用第四代出口|
 |EG-15|P0|拒绝和断线防直连已有 VM，双栈 TCP/UDP 拒绝路径已断言不拨号、不生成节点健康观察。同一 DNS 目标的独立 SOCKS5 探测成功后，被拒客户端请求未改变观察次数、延迟样本或探测计数。SOCKS5 握手静默 5 秒后返回 `transport_failed`，可达的目标监听端零连接|

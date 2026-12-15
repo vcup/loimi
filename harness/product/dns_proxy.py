@@ -65,7 +65,7 @@ with socket.create_server(("192.0.2.1", 8088)) as http:
                 pass
             conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
                          + str(len(body)).encode() + b"\r\n\r\n" + body)
-for expected in ("192.0.2.53", "192.0.2.54", "192.0.2.53"):
+for expected in ("192.0.2.53", "192.0.2.54"):
     ready = select.select(listeners, [], [], 10)[0]
     assert [s.getsockname()[0] for s in ready] == [expected], ready
     q, client = ready[0].recvfrom(4096)
@@ -90,12 +90,16 @@ if sys.argv[1] == "ready":
     raise RuntimeError("subscriptions unavailable")
 
 for name, expected in [("default.test", "192.0.2.53"), ("a.priority.test", "192.0.2.54"),
-                       ("blocked.test", "192.0.2.53")]:
+                       ("blocked.test", None)]:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.settimeout(5)
         s.connect(("10.14.0.1", 53))
         s.send(dns.header(b"ab", 0x0100, 1) + dns.encode_name(name) + bytes.fromhex("00010001"))
         answer = s.recv(4096)
+        if expected is None:
+            assert answer[:2] == b"ab" and answer[3] & 15 == 2 and answer[6:8] == bytes(2), answer
+            print("LAN_DNS", name, "SERVFAIL", flush=True)
+            continue
         assert answer[:2] == b"ab" and answer[3] & 15 == 0 and answer[6:8] == b"\x00\x01"
         assert socket.inet_ntoa(answer[-4:]) == expected, answer
         print("LAN_DNS", name, expected, flush=True)

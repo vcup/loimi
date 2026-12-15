@@ -315,10 +315,17 @@ impl DnsService {
         };
         let query = filtered.as_ref();
         let view = *crate::proxy::runtime::DNS_VIEW.read().unwrap();
-        let ticket = self.projection.as_ref().map(|p| p.begin(peer));
+        // A local resolver may point back at the LAN listener. Keep gateway
+        // bootstrap queries independent of subscription routes and fake addresses.
+        let gateway = peer.is_some_and(|ip| {
+            let ip = ip.to_canonical();
+            ip.is_loopback() || ip == self.listen.ip().to_canonical()
+        });
+        let projection = self.projection.as_ref().filter(|_| !gateway);
+        let ticket = projection.map(|p| p.begin(peer));
         let respond_at = |outcome, upstream, reply: Vec<u8>, base: Option<Instant>| {
             let current = crate::proxy::runtime::DNS_VIEW.read().unwrap();
-            if self.projection.is_some() && *current != view {
+            if projection.is_some() && *current != view {
                 self.counters.servfail.fetch_add(1, Ordering::Relaxed);
                 return Ok(DnsOutcome {
                     outcome: "servfail",
@@ -332,7 +339,8 @@ impl DnsService {
                     ),
                 });
             }
-            let reply = if matches!(outcome, "cached" | "forwarded")
+            let reply = if !gateway
+                && matches!(outcome, "cached" | "forwarded")
                 && let Some(client) = peer
                 && let Some(pool) = crate::proxy::runtime::fake_pool()
             {
@@ -389,7 +397,7 @@ impl DnsService {
         }
         // Authoritative zones and explicit local forwarding rules always win.
         let mut remote = None;
-        if self.projection.is_some()
+        if projection.is_some()
             && std::ptr::eq(upstreams, self.upstreams.as_slice())
             && !upstreams.is_empty()
             && question.class == 1
@@ -1641,6 +1649,21 @@ lan {
                 socket.send_to(&reply, peer).unwrap();
             }
         });
+        let mut packet = QUERY[..12].to_vec();
+        write_name(&mut packet, &[b"api".to_vec(), b"test".to_vec()]);
+        packet.extend([0, 1, 0, 1]);
+        for peer in [
+            service.listen.ip(),
+            "127.0.0.1".parse().unwrap(),
+            "::1".parse().unwrap(),
+        ] {
+            let answer = service
+                .forward_with_profiles(Some(peer), DnsTransport::Udp, &packet, || {
+                    panic!("gateway consulted subscription DNS")
+                })
+                .unwrap();
+            assert_eq!(answer.reply.last(), Some(&1));
+        }
         assert_eq!(ask("api.test", false).reply.last(), Some(&1));
         assert_eq!(ask("api.test", true).upstream, Some(selected_addr));
         assert_eq!(ask("api.test", false).reply.last(), Some(&1));

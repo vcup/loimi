@@ -88,6 +88,8 @@ struct Leases {
     index: HashMap<Key, usize>,
     entries: HashMap<usize, (Key, Instant)>,
     cursor: usize,
+    #[cfg(test)]
+    scans: usize,
 }
 // A durable bitmap covers all subnets, including changes in the configured prefix.
 struct Reservation {
@@ -95,6 +97,7 @@ struct Reservation {
     bits: Vec<u8>,
     prior: Vec<u8>,
     expires: Instant,
+    quarantined_all_free: bool,
 }
 const BITMAP: usize = 16384;
 const ID: &[u8] = b"fake-ip-reservations-v1";
@@ -133,6 +136,7 @@ impl Pool {
             prior: bits.clone(),
             bits,
             expires: Instant::now() + Duration::from_secs(65),
+            quarantined_all_free: false,
         });
         Ok(())
     }
@@ -235,6 +239,18 @@ impl Pool {
             i
         } else {
             let n = (self.end - self.base - 1) as usize;
+            if leases.entries.len() == n
+                || leases
+                    .guard
+                    .as_ref()
+                    .is_some_and(|g| g.quarantined_all_free && Instant::now() < g.expires)
+            {
+                return None;
+            }
+            #[cfg(test)]
+            {
+                leases.scans += 1;
+            }
             let mut found = None;
             for _ in 0..n {
                 let i = leases.cursor;
@@ -250,7 +266,14 @@ impl Pool {
                 found = Some(i);
                 break;
             }
-            let i = found?;
+            let Some(i) = found else {
+                // Only a complete scan proves quarantine. Storage errors return
+                // immediately from reserve above and must remain retryable.
+                if let Some(guard) = leases.guard.as_mut() {
+                    guard.quarantined_all_free = true;
+                }
+                return None;
+            };
             leases.index.insert(key.clone(), i);
             leases.entries.insert(i, (key, until));
             i
@@ -289,8 +312,33 @@ mod tests {
             first
         );
         assert!(pool.allocate(client, "third.test", real, 60).is_none());
-        tokio::time::advance(Duration::from_secs(66)).await;
+        let scans = pool.leases.lock().unwrap().scans;
+        tokio::time::advance(Duration::from_secs(64)).await;
+        assert!(pool.allocate(client, "another.test", real, 60).is_none());
+        assert!(pool.allocate(client, "second.test", real, 60).is_some());
+        assert_eq!(pool.leases.lock().unwrap().scans, scans);
+        tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(pool.allocate(client, "third.test", real, 60), Some(first));
+    }
+    #[test]
+    fn failed_reservation_retries_immediately() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pool = Pool::new("198.18.0.0/30").unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        pool.protect(dir.path().to_owned()).unwrap();
+        let allocate = || {
+            pool.allocate(
+                "192.0.2.1".parse().unwrap(),
+                "a.test",
+                Ipv4Addr::LOCALHOST,
+                60,
+            )
+        };
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(allocate().is_none());
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(allocate().is_some());
     }
     #[tokio::test(start_paused = true)]
     async fn leases_are_client_scoped_and_never_rebound() {
@@ -308,7 +356,9 @@ mod tests {
         tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(pool.lookup(a, first), None);
         assert_eq!(pool.lookup(b, second), Some(("a.example".into(), real)));
+        let scans = pool.leases.lock().unwrap().scans;
         assert_eq!(pool.allocate(a, "b.example", real, 2), None);
+        assert_eq!(pool.leases.lock().unwrap().scans, scans);
         assert_eq!(pool.allocate(a, "a.example", real, 2), Some(first));
         assert_eq!(pool.lookup(a, first), Some(("a.example".into(), real)));
     }

@@ -338,14 +338,17 @@ async fn tcp(
         let mut outbound = meter.wrap(outbound);
         if let Some(health) = health {
             // Once a relay can have sent application data, never retry another node.
-            let _ = relay(&mut inbound, &mut outbound, prefix, &health).await;
+            let result = relay(&mut inbound, &mut outbound, prefix, &health).await;
+            outbound.finish(result);
             return;
         }
-        if outbound.write_all(&prefix).await.is_err() {
+        if let Err(e) = outbound.write_all(&prefix).await {
+            outbound.finish(Err(e));
             return;
         }
         drop(prefix);
-        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+        let result = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+        outbound.finish(result.map(|_| ()));
     }
 }
 
@@ -839,7 +842,7 @@ pub fn snapshot() -> Value {
         .lock()
         .unwrap()
         .map(|(hop, stage)| json!({"hop":hop,"stage":stage}));
-    json!({"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
+    json!({"last_tcp_end":status.meter.last_tcp(),"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
 }
 async fn probe_round(
     routes: Arc<Routes>,

@@ -65,7 +65,9 @@ def api(action, expected=200, authenticated=True, body=None):
     conn.close()
     assert response.status == expected, (action, response.status)
     if expected == 200:
+        global last_tcp
         status = json.loads(data)
+        last_tcp = status["last_tcp_end"]
         assert status["running"] is True and type(status["generation"]) is int
         assert type(status["paused"]) is bool
         assert status["traffic"] == expected_traffic, status["traffic"]
@@ -131,6 +133,12 @@ with client() as held:
     with client() as fresh:
         echo(fresh, b"restored")
     api("status")
+    import time
+    deadline = time.monotonic() + 4
+    while last_tcp != dict(upload_bytes=9, download_bytes=17, reason="completed"):
+        assert time.monotonic() < deadline, last_tcp
+        time.sleep(.05)
+        api("status")
     print("RELOAD_SWITCH_OK", flush=True)
 """
 

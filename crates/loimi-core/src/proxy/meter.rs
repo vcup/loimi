@@ -18,12 +18,27 @@ pub(super) struct Meter {
     udp_up: AtomicU64,
     udp_down: AtomicU64,
     pub(super) dns_health_timeouts: AtomicU64,
+    last: std::sync::Mutex<Option<TcpEnd>>,
+}
+#[derive(Clone, Copy, serde::Serialize)]
+struct TcpEnd {
+    upload_bytes: u64,
+    download_bytes: u64,
+    reason: &'static str,
 }
 impl Meter {
+    pub(super) fn last_tcp(&self) -> Option<Value> {
+        self.last.lock().unwrap().map(|e| json!(e))
+    }
     pub(super) fn wrap<T>(self: &Arc<Self>, inner: T) -> Metered<T> {
         Metered {
             inner,
             meter: self.clone(),
+            end: TcpEnd {
+                upload_bytes: 0,
+                download_bytes: 0,
+                reason: "cancelled",
+            },
         }
     }
     pub(super) fn udp_upload(&self, n: usize) {
@@ -45,6 +60,26 @@ impl Meter {
 pub(super) struct Metered<T> {
     inner: T,
     meter: Arc<Meter>,
+    end: TcpEnd,
+}
+impl<T> Metered<T> {
+    pub(super) fn finish(&mut self, result: io::Result<()>) {
+        self.end.reason = match result {
+            Ok(()) => "completed",
+            Err(e) => match e.kind() {
+                io::ErrorKind::UnexpectedEof => "unexpected_eof",
+                io::ErrorKind::BrokenPipe => "broken_pipe",
+                io::ErrorKind::ConnectionReset => "reset",
+                io::ErrorKind::TimedOut => "timeout",
+                _ => "io_error",
+            },
+        }
+    }
+}
+impl<T> Drop for Metered<T> {
+    fn drop(&mut self) {
+        *self.meter.last.lock().unwrap() = Some(self.end);
+    }
 }
 impl<T: AsyncRead + Unpin> AsyncRead for Metered<T> {
     fn poll_read(
@@ -54,6 +89,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for Metered<T> {
     ) -> Poll<io::Result<()>> {
         let before = buf.filled().len();
         ready!(Pin::new(&mut self.inner).poll_read(cx, buf))?;
+        self.end.download_bytes += (buf.filled().len() - before) as u64;
         self.meter
             .download
             .fetch_add((buf.filled().len() - before) as u64, Relaxed);
@@ -67,6 +103,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Metered<T> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let n = ready!(Pin::new(&mut self.inner).poll_write(cx, buf))?;
+        self.end.upload_bytes += n as u64;
         self.meter.upload.fetch_add(n as u64, Relaxed);
         Poll::Ready(Ok(n))
     }
@@ -104,7 +141,13 @@ mod tests {
             peer.shutdown().await.unwrap();
         };
         tokio::join!(send, respond);
-        assert!(stream.write_all(b"failed").await.is_err());
+        let error = stream.write_all(b"failed").await.unwrap_err();
+        stream.finish(Err(error));
+        drop(stream);
+        assert_eq!(
+            meter.last_tcp(),
+            Some(json!({"upload_bytes":10,"download_bytes":8,"reason":"broken_pipe"}))
+        );
         assert_eq!(
             meter.snapshot(),
             json!({"upload_bytes":10,"download_bytes":8,"udp_upload_packets":0,"udp_download_packets":0})
@@ -123,6 +166,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(buf.filled(), b"xok");
+        drop(stream);
+        assert_eq!(
+            meter.last_tcp(),
+            Some(json!({"upload_bytes":0,"download_bytes":2,"reason":"cancelled"}))
+        );
         meter.udp_upload(0);
         meter.udp_upload(7);
         meter.udp_download(3);

@@ -18,6 +18,7 @@ mod egress;
 pub mod fake_ip;
 mod feeds;
 pub mod geo;
+mod http_upgrade;
 mod hy_auth;
 #[cfg(test)]
 mod hy_interop;
@@ -57,6 +58,8 @@ mod tuic_interop;
 #[cfg(test)]
 mod tuic_tests;
 mod tuic_udp;
+#[cfg(test)]
+mod upgrade_tests;
 mod vless;
 mod vm_body;
 mod vm_header;

@@ -321,6 +321,7 @@ mod tests {
             name: "fixture".into(),
             ws_host: None,
             ws_path: None,
+            http_upgrade: None,
             account: None,
             hops: vec![],
             denied: Default::default(),

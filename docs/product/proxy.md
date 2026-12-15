@@ -53,6 +53,10 @@ subscription "remote" {
 
 `last_tcp_end.upload_bytes` 记录出口隧道接受的明文字节数。`flushed_upload_bytes` 记录最近一次成功刷新或写端关闭时的累计值，两者均不能证明远端应用已收到数据。UDP 首次应答计时从完整发包成功开始。
 
+## HTTPUpgrade
+
+VLESS、VMess 和 Trojan 节点可设置 `http-upgrade #true`，通过 `ws-host` 和 `ws-path` 指定 Host 与路径。启用 TLS 时先完成证书校验，收到合法的 HTTP 101 后再发送节点握手。响应头上限为 8 KiB，暂不支持提前数据。已使用独立模拟端验证三种协议。
+
 ## QUIC 代理和 Shadowsocks 2022
 
 `protocol "tuic"` 使用 v5，`username` 填 UUID，`password` 填密码。UDP 使用 native 模式。`protocol "hysteria2"` 使用 `password`，HTTP/3 认证要求状态码 233，UDP 还需要服务端明确启用。两者使用 TLS 1.3、`h3` 和证书主机名校验，每次拨号独占 QUIC 连接，暂不支持代理链和端口跳跃。已验证本地模拟端的 QUIC 回环。

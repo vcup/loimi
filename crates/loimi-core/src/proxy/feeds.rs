@@ -130,6 +130,7 @@ fn node(
         username: None,
         interface: None,
         resolver: None,
+        http_upgrade: None,
         ws_host: None,
         ws_path: None,
         account: None,
@@ -249,6 +250,8 @@ struct Options {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WsOptions {
+    #[serde(rename = "v2ray-http-upgrade")]
+    upgrade: Option<bool>,
     path: Option<String>,
     #[serde(default)]
     headers: WsHeaders,
@@ -291,7 +294,27 @@ impl Proxy {
         } else if self.version.is_some() || self.alpn.is_some() || self.udp_relay_mode.is_some() {
             return None;
         }
-        let ws = self.network.as_deref() == Some("ws");
+        let upgrade = self.network.as_deref() == Some("httpupgrade")
+            || self
+                .ws_opts
+                .as_ref()
+                .is_some_and(|opts| opts.upgrade == Some(true));
+        let ws = upgrade || self.network.as_deref() == Some("ws");
+        if upgrade
+            && (self.network.as_deref() == Some("tcp")
+                || self.network.is_none()
+                || self.ws_opts.as_ref().is_some_and(|o| {
+                    o.upgrade == Some(false)
+                        || o.path
+                            .as_deref()
+                            .and_then(|p| p.split_once('?'))
+                            .is_some_and(|(_, q)| {
+                                q.split('&').any(|v| v.split('=').next() == Some("ed"))
+                            })
+                }))
+        {
+            return None;
+        }
         let vmess = self.r#type == "vmess";
         if self
             .alter_id
@@ -302,7 +325,7 @@ impl Proxy {
             || self
                 .network
                 .as_deref()
-                .is_some_and(|s| !matches!(s, "tcp" | "ws"))
+                .is_some_and(|s| !matches!(s, "tcp" | "ws" | "httpupgrade"))
         {
             return None;
         }
@@ -379,6 +402,7 @@ impl Proxy {
                 password,
                 interface: None,
                 resolver: None,
+                http_upgrade: upgrade.then_some(true),
                 ws_host: opts.headers.host,
                 ws_path: ws.then(|| opts.path.unwrap_or_else(|| "/".into())),
                 account: None,
@@ -506,8 +530,9 @@ fn vmess(encoded: &str) -> Option<Node> {
     };
     let host = v.host.filter(|s| !s.is_empty());
     let path = v.path.filter(|s| !s.is_empty());
-    let ws_opts = if v.net.as_deref() == Some("ws") {
+    let ws_opts = if matches!(v.net.as_deref(), Some("ws" | "httpupgrade")) {
         Some(WsOptions {
+            upgrade: None,
             headers: WsHeaders { host },
             path,
         })
@@ -643,7 +668,11 @@ fn uri(line: &str) -> Option<Node> {
         alter_id: None,
         tls,
         sni: args.remove("sni"),
-        ws_opts: (args.get("type").is_some_and(|s| s == "ws")).then(|| WsOptions {
+        ws_opts: (args
+            .get("type")
+            .is_some_and(|s| matches!(s.as_str(), "ws" | "httpupgrade")))
+        .then(|| WsOptions {
+            upgrade: None,
             path: args.remove("path"),
             headers: WsHeaders {
                 host: args.remove("host"),
@@ -740,6 +769,46 @@ mod tests {
                 );
             }
             nodes[0].validate().unwrap();
+        }
+    }
+    #[test]
+    fn http_upgrade_links_and_clash() {
+        let id = "c4ea0111-336e-4441-8cf0-314a45ac7b91";
+        for protocol in ["vless", "trojan", "vmess"] {
+            let field = if protocol == "trojan" {
+                "password"
+            } else {
+                "uuid"
+            };
+            let yaml = format!(
+                "proxies: [{{name: edge, type: {protocol}, {field}: {id}, server: h.test, port: 443, tls: true, network: ws, ws-opts: {{v2ray-http-upgrade: true, path: /route, headers: {{Host: front.test}}}}}}]"
+            );
+            let link = if protocol == "vmess" {
+                let p = serde_json::json!({"v":"2","ps":"edge","add":"h.test","port":"443","id":id,"aid":"0","net":"httpupgrade","host":"front.test","path":"/route","tls":"tls"});
+                format!("vmess://{}", STANDARD.encode(p.to_string()))
+            } else {
+                format!(
+                    "{protocol}://{id}@h.test:443?security=tls&type=httpupgrade&host=front.test&path=%2Froute#edge"
+                )
+            };
+            let nodes = parse(yaml.as_bytes()).unwrap();
+            assert_eq!(nodes, parse(link.as_bytes()).unwrap());
+            assert_eq!(nodes[0].http_upgrade, Some(true));
+            assert_eq!(nodes[0].ws_path.as_deref(), Some("/route"));
+            nodes[0].validate().unwrap();
+            for invalid in [
+                "max-early-data: 1",
+                "v2ray-http-upgrade-fast-open: true",
+                "early-data-header-name: x",
+            ] {
+                assert!(parse(yaml.replace("path: /route", invalid).as_bytes()).is_err());
+            }
+        }
+        for extra in ["ed=1", "path=%2Froute%3Fed%3D1", "headerType=http"] {
+            assert!(
+                parse(format!("trojan://secret@h.test:443?type=httpupgrade&{extra}").as_bytes())
+                    .is_err()
+            );
         }
     }
     #[test]

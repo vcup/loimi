@@ -62,6 +62,8 @@ pub struct Node {
     pub ws_host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ws_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_upgrade: Option<bool>,
 }
 impl fmt::Debug for Node {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -100,7 +102,7 @@ impl Node {
             self.host.parse::<IpAddr>().is_err(),
         )?;
         let valid = |s: &str| (1..=255).contains(&s.len());
-        if self.ws_path.is_some() || self.ws_host.is_some() {
+        if self.http_upgrade.is_some() || self.ws_path.is_some() || self.ws_host.is_some() {
             if !matches!(
                 self.protocol,
                 Protocol::Vless | Protocol::Trojan | Protocol::Vmess
@@ -447,7 +449,14 @@ async fn wrap_stream(n: &Node, mut tunnel: Box<dyn Tunnel>) -> io::Result<Box<dy
     {
         tunnel = super::tls::wrap(tunnel, n).await?;
     }
-    if n.ws_path.is_some() || n.ws_host.is_some() {
+    if n.http_upgrade == Some(true) {
+        tunnel = super::http_upgrade::connect(
+            tunnel,
+            n.ws_host.as_deref().unwrap_or(&n.host),
+            n.ws_path.as_deref().unwrap_or("/"),
+        )
+        .await?;
+    } else if n.ws_path.is_some() || n.ws_host.is_some() {
         tunnel = super::websocket::connect(
             tunnel,
             n.ws_host.as_deref().unwrap_or(&n.host),
@@ -760,6 +769,7 @@ mod tests {
                 name: "test".into(),
                 ws_host: None,
                 ws_path: None,
+                http_upgrade: None,
                 account: None,
                 hops: vec![],
                 denied: Default::default(),

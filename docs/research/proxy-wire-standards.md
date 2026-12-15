@@ -87,3 +87,9 @@
 六位顾问各自分派两位同模型复核员，均为 DeepSeek Flash。起点 `7b8a462`，协议变更截至 `11eafab`，其后 `8433246` 统一 DNS 别名判定。`cargo test --offline --locked --workspace` 与严格 Clippy 通过，核心库 404 项常规测试通过。11 项需额外环境的测试已在协议变更完成后独立运行通过。
 
 独立服务端所需环境变量为 `LOIMI_ANYTLS_SERVER`、`LOIMI_HY_SERVER`、`LOIMI_TUIC_SERVER` 和 `LOIMI_VMESS_SERVER`，运行 `cargo test --offline --locked -p loimi-core --lib -- --ignored`。自建回环、官方向量、第三方服务端与透明转发客机是不同等级的证据。未验证的组合不能从相邻协议的成功推断。
+
+## 追加核验
+
+[RFC 1928 §7](https://www.rfc-editor.org/rfc/rfc1928.html#section-7) 的 UDP 报头没有关联编号。强制复用相同的网关和中继端口时，旧关联迟到包曾被新关联接收。`80e78bc` 为关闭后的端点组合保留 60 秒保护期，最多尝试 8 次分配。保护期是网关策略，进程重启及超期不提供此保证。受限端口耗尽后控制连接关闭，端口恢复后新流正常收发。
+
+`3866154` 补齐 IPv6 字面量的 HTTP authority 方括号。`7913b35` 为 TUIC TCP 增加应用心跳，为 Hysteria 2 启用 QUIC 保活。实际间隔 10 秒、对端超时 30 秒的回环测试中，空闲 33 秒后 TUIC TCP、Hysteria TCP 和 UDP 均可收发。

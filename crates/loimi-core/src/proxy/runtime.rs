@@ -790,6 +790,9 @@ pub(crate) fn dns_profiles() -> DnsProfiles {
     (feeds, status.geo.clone())
 }
 struct FeedStatus {
+    refresh_attempts: u64,
+    content_revision: u64,
+    content_id: Option<[u8; 32]>,
     dns_authorized: bool,
     node_dns_authorized: bool,
     dns_declared: Option<super::remote_dns::DnsSummary>,
@@ -813,6 +816,9 @@ struct FeedStatus {
 impl FeedStatus {
     fn pending(feed: &Subscription) -> Self {
         Self {
+            refresh_attempts: 0,
+            content_revision: 0,
+            content_id: None,
             dns_authorized: feed.import_dns == Some(true),
             node_dns_authorized: !feed.node_resolvers.is_empty(),
             dns_declared: None,
@@ -841,9 +847,16 @@ impl FeedStatus {
             self.interval
         };
         let now = now();
-        json!({"name":self.name,"interval_secs":interval,"account_blocked":self.enforce_account&&self.metadata.blocked(now),"last_error":self.last_error,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now),"profile":self.profile,"dns_authorized":self.dns_authorized,"node_dns_authorized":self.node_dns_authorized,"dns_declared":self.dns_declared})
+        json!({"name":self.name,"refresh_attempts":self.refresh_attempts,"content_revision":self.content_revision,"interval_secs":interval,"account_blocked":self.enforce_account&&self.metadata.blocked(now),"last_error":self.last_error,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now),"profile":self.profile,"dns_authorized":self.dns_authorized,"node_dns_authorized":self.node_dns_authorized,"dns_declared":self.dns_declared})
     }
     fn apply(&mut self, candidate: &Candidate, cached: bool, state: &'static str) {
+        if !cached {
+            self.refresh_attempts += 1;
+        }
+        if self.content_id != Some(candidate.content_id) {
+            self.content_revision += 1;
+            self.content_id = Some(candidate.content_id);
+        }
         self.dns.clone_from(&candidate.dns);
         self.count = candidate.nodes.len();
         self.last_error = None;
@@ -1452,6 +1465,7 @@ impl Runtime {
                         } else {delay=delay.min(1u64<<failures[index]);}
                         failures[index]=(failures[index]+1).min(8);
                         let mut entries=self.status.feeds.lock().unwrap();
+                        entries[index].refresh_attempts+=1;
                         entries[index].last_error=Some(failure);
                         entries[index].state=if entries[index].count==0{"failed"}else{"stale"};
                         tracing::warn!(index,"proxy subscription refresh failed; retaining previous routes");
@@ -1470,6 +1484,29 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+    #[test]
+    fn subscription_content_revision_ignores_fetch_time() {
+        let feed:Subscription=serde_json::from_value(json!({"name":"sample","interval_secs":3600,"url":"https://private.invalid/feed","provider_urls":["https://private.invalid/rules"]})).unwrap();
+        let mut status = FeedStatus::pending(&feed);
+        let body = "proxies: [{name: edge, type: http, server: edge.invalid, port: 3128}]\nrule-providers:\n  rules: {type: http, behavior: domain, format: text, url: https://private.invalid/rules}";
+        for (time, rule, rev) in [
+            (1, "first.test", 1),
+            (2, "first.test", 1),
+            (3, "second.test", 2),
+        ] {
+            let source=serde_json::from_value(json!({"fetched_at":time,"metadata":{},"body":body,"providers":{"rules":{"body":rule,"fetched_at":time}}})).unwrap();
+            let candidate = feed.prepare(source).unwrap();
+            status.apply(
+                &candidate,
+                time == 1,
+                if time == 1 { "stale" } else { "persisting" },
+            );
+            let view = status.view();
+            assert_eq!(view["content_revision"], rev);
+            assert_eq!(view["refresh_attempts"], time - 1);
+            assert!(!view.to_string().contains(rule));
+        }
+    }
     #[test]
     fn declared_dns_does_not_grant_policy() {
         let body = "proxies: [{name: edge, type: http, server: edge.invalid, port: 3128}]\ndns: {use-system-hosts: true, nameserver: [192.0.2.53], proxy-server-nameserver: [192.0.2.54]}";

@@ -166,6 +166,11 @@ impl NodeSources {
         }
         Ok(result)
     }
+    pub(super) fn bodies(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .map(|(name, r)| (name.as_str(), r.body.as_str()))
+    }
     pub(super) fn nodes(
         &self,
         sub: &Subscription,

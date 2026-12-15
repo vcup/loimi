@@ -90,6 +90,11 @@ fn check(spec: &Spec) -> Result<reqwest::Url, String> {
     Ok(u)
 }
 impl Providers {
+    pub(super) fn bodies(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .map(|(name, r)| (name.as_str(), r.body.as_str()))
+    }
     pub fn validate(&self, profile: &Profile, allowed: &[String]) -> Result<(), String> {
         let specs = authorized_specs(profile, allowed)?;
         if self.0.len() != specs.len() {

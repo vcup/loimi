@@ -57,6 +57,24 @@ pub(super) struct Source {
     pub(super) node_sources: super::node_sources::NodeSources,
 }
 impl Source {
+    fn content_id(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(Sha256::digest(self.body.as_bytes()));
+        for (kind, name, body) in self
+            .providers
+            .bodies()
+            .map(|(n, b)| (0u8, n, b))
+            .chain(self.node_sources.bodies().map(|(n, b)| (1u8, n, b)))
+        {
+            hash.update([kind]);
+            hash.update((name.len() as u64).to_be_bytes());
+            hash.update(name.as_bytes());
+            hash.update((body.len() as u64).to_be_bytes());
+            hash.update(body.as_bytes());
+        }
+        hash.finalize().into()
+    }
     pub(super) fn with_resources(
         &self,
         providers: super::providers::Providers,
@@ -76,6 +94,7 @@ pub(super) struct Candidate {
     pub profile: Profile,
     pub source: Source,
     pub encoded: Vec<u8>,
+    pub content_id: [u8; 32],
     pub dns: Option<std::sync::Arc<super::remote_dns::RemoteDns>>,
 }
 pub(super) fn now() -> u64 {
@@ -343,6 +362,7 @@ impl Subscription {
                 .map_err(|_| "invalid bound subscription node")?;
         }
         Ok(Candidate {
+            content_id: source.content_id(),
             encoded: super::cache::encode(&source)?,
             nodes,
             dns,

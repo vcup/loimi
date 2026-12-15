@@ -666,7 +666,9 @@ class Api:
                                  "tcp_sessions": 4, "udp_sessions": 5,
                                  "probe_success": 23, "probe_failure": 2, "no_alive": 4,
                                  "dns_health_timeouts": 6, "borrowed_dns_routes": 3,
-                                 "last_tcp_end": {"reason": "completed", "upload_bytes": 9, "download_bytes": 17},
+                                 "last_tcp_end": {"reason": "completed", "upload_bytes": 9, "download_bytes": 17,
+                                                  "flushed_upload_bytes": 1},
+                                 "last_dial_failure": {"network": "tcp", "reason": "deadline"},
                                  "last_chain_failure": {"hop": 2, "stage": "handshake"},
                                  "traffic": {"upload_bytes": 0, "download_bytes": 2048,
                                              "udp_upload_packets": 7, "udp_download_packets": 5},
@@ -682,7 +684,8 @@ class Api:
     @classmethod
     def groups(cls):
         return {"schema_version": 1, "groups": [{"subscription": "来源", "group": "线路",
-                "revision": 401, "members": ["默认", "备用"], "selected": cls.selected or "默认",
+                "revision": 401, "members": ["默认", "备用", "线路三", "线路四"], "selected": cls.selected or "默认",
+                "expansion": {"explicit": 2, "expanded": 3, "duplicates": 1, "members": 4, "default_kind": "node"},
                 "invalid": False, "override": cls.selected is not None}]}
 
     mode = "ok"
@@ -3903,7 +3906,8 @@ def main():
                       "UDP 上行 7 包 · 下行 5 包", "账户受限，已停用此订阅节点", "刷新间隔 60 秒")))
             check(f"proxy diagnostics at {width}px", not overflow() and all(text in details for text in (
                 "主动探测 · 成功 23 次 · 失败 2 次", "无可用节点 4 次", "DNS 健康超时 6 次",
-                "借用 DNS 样本选路 3 次", "正常关闭 · 上传 9 B · 下载 17 B", "第 2 跳握手失败")))
+                "借用 DNS 样本选路 3 次", "正常关闭 · 上传 9 B · 已刷新上行 1 B · 下载 17 B", "第 2 跳握手失败",
+                "最近拨号失败 · TCP · 超时", "已刷新上行 1 B")))
             check(f"proxy feed metadata renders at {width}px",
                   all(text in details for text in ("正在使用缓存", "上次获取 2024-01-01 00:00:00 UTC",
                       "已用 1.00 KiB · 剩余 0 B · 总量 1.00 KiB", "账户到期 2024-01-02 00:00:00 UTC",
@@ -3924,6 +3928,9 @@ def main():
                 driver.find_element(By.ID, "proxy-choices").click()
                 pick = (By.CSS_SELECTOR, "section[aria-labelledby=proxy-title] select")
                 Select(wait.until(EC.visibility_of_element_located(pick))).select_by_value("备用")
+                expansion = driver.find_element(*proxy).find_element(By.CSS_SELECTOR, "p.proxy-expansion")
+                check("proxy group expansion at 320px", not overflow() and
+                      "组展开 · 显式 2 · 追加 3 · 重复 1 · 成员 4 · 默认节点" in expansion.text)
                 reads = Api.proxy_reads
                 Api.conflict_once = True
                 driver.find_element(By.CLASS_NAME, "proxy-apply").click()

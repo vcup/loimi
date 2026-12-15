@@ -11,6 +11,7 @@ struct Snapshot {
     udp_sessions: u64,
     traffic: Option<Traffic>,
     last_tcp_end: Option<TcpEnd>,
+    last_dial_failure: Option<DialFailure>,
     last_chain_failure: Option<ChainFailure>,
     probe_success: Option<u64>,
     probe_failure: Option<u64>,
@@ -22,6 +23,7 @@ struct Snapshot {
 #[derive(Clone, Deserialize)]
 struct TcpEnd {
     reason: String,
+    flushed_upload_bytes: Option<u64>,
     upload_bytes: u64,
     download_bytes: u64,
 }
@@ -29,6 +31,58 @@ struct TcpEnd {
 struct ChainFailure {
     hop: u64,
     stage: String,
+}
+#[derive(Clone, Deserialize)]
+struct DialFailure {
+    network: String,
+    reason: String,
+}
+impl DialFailure {
+    fn summary(&self) -> String {
+        let network = match self.network.as_str() {
+            "tcp" => "TCP",
+            "udp" => "UDP",
+            _ => "未知协议",
+        };
+        let reason = match self.reason.as_str() {
+            "deadline" => "超时",
+            "invalid_mapping" => "映射失效",
+            "target_denied" => "目标受限",
+            "no_eligible_node" => "无可用节点",
+            "direct_failed" => "直连失败",
+            "policy_denied" => "策略拒绝",
+            "unknown_node" => "节点不存在",
+            "account_blocked" => "账户受限",
+            "udp_unsupported" => "不支持 UDP",
+            "endpoint_denied" => "节点地址受限",
+            "transport_failed" => "传输失败",
+            _ => "其他原因",
+        };
+        format!("最近拨号失败 · {network} · {reason}")
+    }
+}
+#[derive(Clone, Deserialize)]
+struct Expansion {
+    explicit: u64,
+    expanded: u64,
+    duplicates: u64,
+    members: u64,
+    default_kind: String,
+}
+impl Expansion {
+    fn summary(&self) -> String {
+        let kind = match self.default_kind.as_str() {
+            "node" => "节点",
+            "group" => "代理组",
+            "direct" => "直连",
+            "reject" => "拒绝",
+            _ => "未知",
+        };
+        format!(
+            "组展开 · 显式 {} · 追加 {} · 重复 {} · 成员 {} · 默认{kind}",
+            self.explicit, self.expanded, self.duplicates, self.members
+        )
+    }
 }
 impl Snapshot {
     fn diagnostics(&self) -> Vec<String> {
@@ -43,6 +97,9 @@ impl Snapshot {
         ) {
             lines.push(format!("无可用节点 {dead} 次 · DNS 健康超时 {timeouts} 次 · 借用 DNS 样本选路 {borrowed} 次"));
         }
+        if let Some(f) = &self.last_dial_failure {
+            lines.push(f.summary());
+        }
         if let Some(end) = &self.last_tcp_end {
             let reason = match end.reason.as_str() {
                 "completed" => "正常关闭",
@@ -54,8 +111,11 @@ impl Snapshot {
                 _ => "传输错误",
             };
             lines.push(format!(
-                "最近结束的 TCP 连接 · {reason} · 上传 {} · 下载 {}",
+                "最近结束的 TCP 连接 · {reason} · 上传 {}{} · 下载 {}",
                 size(end.upload_bytes),
+                end.flushed_upload_bytes
+                    .map(|n| format!(" · 已刷新上行 {}", size(n)))
+                    .unwrap_or_default(),
                 size(end.download_bytes)
             ));
         }
@@ -253,6 +313,7 @@ mod controls {
         subscription: String,
         group: String,
         members: Vec<String>,
+        expansion: Option<Expansion>,
         selected: Option<String>,
         #[serde(rename = "override")]
         manual: bool,
@@ -537,6 +598,7 @@ mod controls {
             <option value="" disabled selected=current.is_empty()>"请选择节点"</option>
             {g.members.into_iter().map(|m|view!{<option selected=m==current value=m.clone()>{m.clone()}</option>}).collect_view()}
             </select></label>
+            {g.expansion.map(|e|view!{<p class="proxy-expansion">{e.summary()}</p>})}
             <button type="button" class="proxy-apply" disabled=move||self.busy.get()||choice.get().is_empty() on:click=move|_|apply(Some(choice.get_untracked()))>"应用选择"</button>
             <button type="button" class="proxy-reset" disabled=move||self.busy.get()||!(g.manual || g.invalid) on:click=move|_|reset(None)>"撤销选择"</button></div>}
         }
@@ -632,12 +694,33 @@ fn traffic_and_admission() {
     assert_eq!(feed.details(|_| unreachable!()), ["刷新间隔 60 秒"]);
 }
 #[test]
+fn diagnostics_redact_unknown_values() {
+    let mut exp: Expansion = serde_json::from_str(
+        r#"{"explicit":2,"expanded":3,"duplicates":1,"members":4,"default_kind":"node"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        exp.summary(),
+        "组展开 · 显式 2 · 追加 3 · 重复 1 · 成员 4 · 默认节点"
+    );
+    exp.default_kind = "secret".into();
+    assert!(!exp.summary().contains("secret"));
+    let failure: DialFailure =
+        serde_json::from_str(r#"{"network":"tcp","reason":"deadline"}"#).unwrap();
+    assert_eq!(failure.summary(), "最近拨号失败 · TCP · 超时");
+}
+#[test]
 fn proxy_snapshot_contract() {
     let mut snapshot:Snapshot=serde_json::from_str(r#"{"schema_version":1,"running":true,"generation":1,"paused":false,"nodes":3,"tcp_sessions":4,"udp_sessions":5,"subscriptions":[{"name":"来源","nodes":2,"state":"stale"}]}"#).unwrap();
     assert!(crate::api::require_schema(&snapshot).is_ok());
     assert!(snapshot.traffic.is_none());
     assert!(snapshot.diagnostics().is_empty());
+    snapshot.last_dial_failure = Some(DialFailure {
+        network: "secret".into(),
+        reason: "secret".into(),
+    });
     snapshot.last_tcp_end = Some(TcpEnd {
+        flushed_upload_bytes: Some(1),
         reason: "secret".into(),
         upload_bytes: 1,
         download_bytes: 2,
@@ -647,6 +730,7 @@ fn proxy_snapshot_contract() {
         stage: "secret".into(),
     });
     let details = snapshot.diagnostics().join(" ");
+    assert!(details.contains("已刷新上行 1 B") && details.contains("未知协议 · 其他原因"));
     assert!(!details.contains("secret"));
     assert!(details.contains("传输错误") && details.contains("第 3 跳通信失败"));
     assert_eq!(

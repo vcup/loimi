@@ -20,6 +20,7 @@ type Key = (IpAddr, String, bool);
 #[derive(Default)]
 struct Table {
     entries: HashMap<Key, Entry>,
+    overflow: Vec<Option<Instant>>,
     floor: u64,
     view: u64,
 }
@@ -63,6 +64,9 @@ impl Producer {
 }
 impl Ticket<'_> {
     pub(crate) fn record(&self, reply: &[u8]) {
+        self.record_at(reply, Instant::now());
+    }
+    pub(crate) fn record_at(&self, reply: &[u8], base: Instant) {
         let Some(client) = self.client else { return };
         let Ok(msg) = Message::from_vec(reply) else {
             return;
@@ -112,7 +116,7 @@ impl Ticket<'_> {
                 if let Some(ip) = rr.data.ip_addr() {
                     let ttl = rr.ttl.min(ceiling);
                     if ttl > 0 && ttl <= i32::MAX as u32 {
-                        ips.push((ip, now + Duration::from_secs(ttl.into())));
+                        ips.push((ip, base + Duration::from_secs(ttl.into())));
                     }
                 }
             }
@@ -140,11 +144,24 @@ impl Ticket<'_> {
     }
 }
 impl Table {
+    // Collisions suppress a hint conservatively. Never infer uniqueness from incomplete data.
+    fn slot(&self, client: IpAddr, target: IpAddr) -> usize {
+        use std::hash::BuildHasher;
+        self.entries.hasher().hash_one((client, target)) as usize % LIMIT
+    }
+    fn suppress(&mut self, client: IpAddr, update: &Entry) {
+        for &(ip, until) in &update.ips {
+            let slot = self.slot(client, ip);
+            self.overflow.resize(LIMIT, None);
+            self.overflow[slot] = self.overflow[slot].max(Some(until));
+        }
+    }
     fn replace(&mut self, key: Key, mut update: Entry, now: Instant) {
         if update.seq <= self.entries.get(&key).map_or(self.floor, |old| old.seq) {
             return;
         }
         if update.ips.len() > MAX_RRSET {
+            self.suppress(key.0, &update);
             update.ips.clear();
             tracing::warn!("DNS projection RRset exceeds capacity");
         }
@@ -159,6 +176,7 @@ impl Table {
                 }
             });
             if self.entries.len() >= LIMIT {
+                self.suppress(key.0, &update);
                 self.floor = self.floor.max(update.seq);
                 tracing::warn!("DNS projection table full");
                 return;
@@ -170,6 +188,13 @@ impl Table {
         self.entries.insert(key, update);
     }
     fn domains(&self, client: IpAddr, target: IpAddr, now: Instant) -> Vec<String> {
+        if self
+            .overflow
+            .get(self.slot(client, target))
+            .is_some_and(|deadline| *deadline > Some(now))
+        {
+            return vec![];
+        }
         let mut hits: Vec<_> = self
             .entries
             .iter()
@@ -191,6 +216,7 @@ pub(super) fn invalidate() {
         let mut table = active.lock().unwrap();
         table.view = table.view.wrapping_add(1);
         table.entries.clear();
+        table.overflow.clear();
     }
 }
 pub fn domains(client: IpAddr, target: IpAddr) -> Vec<String> {
@@ -268,6 +294,62 @@ mod tests {
         nx[3] = 131;
         send().record(&nx);
         assert!(names(client, 0).is_empty());
+    }
+    #[test]
+    fn cached_answer_keeps_original_expiration() {
+        let producer = Producer::default();
+        let client = "192.0.2.2".parse().unwrap();
+        let dst = "192.0.2.1".parse().unwrap();
+        let base = Instant::now() - Duration::from_millis(900);
+        producer
+            .begin(Some(client))
+            .record_at(&reply(b'a', 1), base);
+        let t = producer.table.lock().unwrap();
+        assert_eq!(
+            t.domains(client, dst, base + Duration::from_millis(900)),
+            ["a"]
+        );
+        assert!(
+            t.domains(client, dst, base + Duration::from_secs(1))
+                .is_empty()
+        );
+    }
+    #[test]
+    fn dropped_contribution_hides_ambiguous_hint() {
+        let ip = "192.0.2.1".parse().unwrap();
+        let now = Instant::now();
+        for full in [false, true] {
+            let mut t = Table::default();
+            for i in 0..if full { LIMIT } else { 1 } {
+                let target = if i == 0 {
+                    ip
+                } else {
+                    "192.0.2.2".parse().unwrap()
+                };
+                t.replace(
+                    (ip, i.to_string(), false),
+                    Entry {
+                        seq: i as u64 + 1,
+                        ips: vec![(target, now + Duration::from_secs(10))],
+                    },
+                    now,
+                );
+            }
+            assert_eq!(t.domains(ip, ip, now), ["0"]);
+            t.replace(
+                (ip, "other".into(), false),
+                Entry {
+                    seq: 5000,
+                    ips: vec![
+                        (ip, now + Duration::from_secs(1));
+                        if full { 1 } else { MAX_RRSET + 1 }
+                    ],
+                },
+                now,
+            );
+            assert!(t.domains(ip, ip, now).is_empty());
+            assert_eq!(t.domains(ip, ip, now + Duration::from_secs(1)), ["0"]);
+        }
     }
     #[test]
     fn bounded_and_expired_watermark() {

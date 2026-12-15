@@ -316,7 +316,7 @@ impl DnsService {
         let query = filtered.as_ref();
         let view = *crate::proxy::runtime::DNS_VIEW.read().unwrap();
         let ticket = self.projection.as_ref().map(|p| p.begin(peer));
-        let respond = |outcome, upstream, reply: Vec<u8>| {
+        let respond_at = |outcome, upstream, reply: Vec<u8>, base: Option<Instant>| {
             let current = crate::proxy::runtime::DNS_VIEW.read().unwrap();
             if self.projection.is_some() && *current != view {
                 self.counters.servfail.fetch_add(1, Ordering::Relaxed);
@@ -345,7 +345,11 @@ impl DnsService {
                 DnsTransport::Tcp => reply,
             };
             if let Some(t) = &ticket {
-                t.record(&reply);
+                if let Some(base) = base {
+                    t.record_at(&reply, base);
+                } else {
+                    t.record(&reply);
+                }
             }
             Ok(DnsOutcome {
                 outcome,
@@ -354,6 +358,7 @@ impl DnsService {
                 reply,
             })
         };
+        let respond = |outcome, upstream, reply| respond_at(outcome, upstream, reply, None);
         // Only the peer-aware TCP path can authorize a transfer. Never recurse.
         if matches!(question.record_type, 251 | 252) {
             self.counters.rejected.fetch_add(1, Ordering::Relaxed);
@@ -433,13 +438,16 @@ impl DnsService {
         let unchecked = query[3] & 0x10 != 0;
         let cacheable = remote.is_none() && self.validator.is_none() && !unchecked;
         if cacheable
-            && let Some(reply) = self.cache.lock().ok().and_then(|mut cache| {
-                cache.select_view(view);
-                cache.get(query, started)
+            && let Some((reply, base)) = self.cache.lock().ok().and_then(|mut cache| {
+                let current = crate::proxy::runtime::DNS_VIEW.read().unwrap();
+                if *current != view || !cache.select_view(view) {
+                    return None;
+                }
+                cache.get(query, Instant::now())
             })
         {
             self.counters.cache_hits.fetch_add(1, Ordering::Relaxed);
-            return respond("cached", None, reply);
+            return respond_at("cached", None, reply, Some(base));
         }
         self.counters.cache_misses.fetch_add(1, Ordering::Relaxed);
         let mut last_error: Option<Error> = None;
@@ -525,12 +533,11 @@ impl DnsService {
         }
         if let Some((upstream, reply)) = answer {
             self.counters.forwarded.fetch_add(1, Ordering::Relaxed);
-            if cacheable
-                && let Ok(mut cache) = self.cache.lock()
-                && *crate::proxy::runtime::DNS_VIEW.read().unwrap() == view
-            {
-                cache.select_view(view);
-                cache.insert(query, &reply, Instant::now());
+            if cacheable && let Ok(mut cache) = self.cache.lock() {
+                let current = crate::proxy::runtime::DNS_VIEW.read().unwrap();
+                if *current == view && cache.select_view(view) {
+                    cache.insert(query, &reply, Instant::now());
+                }
             }
             return respond("forwarded", Some(upstream), reply);
         }

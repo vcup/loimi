@@ -16,7 +16,7 @@
 |D-SNIFF-01|P0|HTTP Host、跨记录 TLS SNI 和跨数据报 QUIC v1/v2 Initial → sniff、quic、[分片客机](../../harness/product/quic_split.py)|最多四包、40 毫秒、16 KiB。补 ECH 降级和真实浏览器差分|
 |D-DNS-01|P1|LAN 解析与指定接口解析 → DNS、egress|补外部 DNS 截获与绕过、双栈、加密上游经代理的引导依赖和循环|
 |D-DNS-02|P1|上游故障切换 → 双 WAN|补请求和响应双向分流、固定 TTL、缓存隔离、bootstrap 环与过期恢复|
-|D-DNS-03|P0|按客户端和 DNS 服务代次记录 TTL 与同地址贡献，见后续验证|补跨视图撤销与共享 IP 贡献的客机验证，见 NET-V10|
+|D-DNS-03|P0|按客户端和 DNS 服务代次记录 TTL 与同地址贡献，见后续验证|[共享地址客机](../../harness/product/shared_dns.py)覆盖单客户端歧义、TTL 到期、重载撤销与重新解析。待补多客户端隔离|
 |D-NODE-01|P1|SOCKS4/4a/5、HTTP(S)、SS 三种传统 AEAD、SS2022、VMess AEAD、TUIC v5、Hysteria2、Trojan/VLESS TCP 和 UDP、WebSocket、AnyTLS 双栈 TCP 和 UDP 回环、TCP 链 → transport、any_interop|链式代理限 TCP。补真实网络、认证失败和各协议组合的双栈验证|
 |D-TRANS-01|P1|HTTP obfs、接口绑定、TLS、WebSocket、AnyTLS 多路复用及填充 → ss、egress、any_session、any_padding|补 uTLS、分片、MPTCP、UDP 跳端口、QUIC 拥塞及带宽。验证长期复用与异常退出|
 |D-SUB-01|P0|六格式、缓存、账户、规则和节点来源独立刷新、版本化保存 → feeds、providers、sub_store|补来源并发失败、磁盘耗尽及断电恢复。来源授权与订阅管理授权分开验证|

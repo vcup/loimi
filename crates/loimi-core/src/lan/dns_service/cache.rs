@@ -29,12 +29,17 @@ impl DnsCache {
             expiry: BTreeSet::new(),
         }
     }
-    pub(super) fn select_view(&mut self, view: u64) {
+    pub(super) fn select_view(&mut self, view: u64) -> bool {
+        // A delayed query cannot evict a newer generation.
+        if view < self.view {
+            return false;
+        }
         if self.view != view {
             self.entries.clear();
             self.expiry.clear();
             self.view = view;
         }
+        true
     }
     pub(super) fn occupancy(&self, now: Instant) -> (usize, usize) {
         let expired = self
@@ -44,7 +49,7 @@ impl DnsCache {
             .count();
         (self.entries.len() - expired, self.capacity)
     }
-    pub(super) fn get(&mut self, query: &[u8], now: Instant) -> Option<Vec<u8>> {
+    pub(super) fn get(&mut self, query: &[u8], now: Instant) -> Option<(Vec<u8>, Instant)> {
         let key = query.get(2..)?;
         let entry = self.entries.get(key)?;
         if now >= entry.expires {
@@ -57,7 +62,8 @@ impl DnsCache {
         for &(offset, ttl) in &entry.ttls {
             reply[offset..offset + 4].copy_from_slice(&(ttl - age).to_be_bytes());
         }
-        Some(reply)
+        // Preserve the fractional second omitted by wire TTL aging.
+        Some((reply, entry.stored + Duration::from_secs(age.into())))
     }
     fn remove(&mut self, key: &[u8]) {
         if let Some((key, entry)) = self.entries.remove_entry(key) {
@@ -278,6 +284,26 @@ mod tests {
         assert_eq!((stats.timeout, stats.servfail, stats.forwarded), (1, 1, 0));
     }
     #[test]
+    fn late_lookup_preserves_new_view_and_original_expiry() {
+        let (q, mut r) = pair();
+        r[25..29].copy_from_slice(&2u32.to_be_bytes());
+        let now = Instant::now();
+        let mut cache = DnsCache::new(1);
+        assert!(cache.select_view(1));
+        assert!(cache.select_view(2));
+        assert!(cache.insert(&q, &r, now));
+        assert!(!cache.select_view(1));
+        assert!(cache.select_view(2));
+        for millis in [900, 1900] {
+            let (hit, base) = cache.get(&q, now + Duration::from_millis(millis)).unwrap();
+            assert_eq!(
+                base + Duration::from_secs(long(&hit, 25).unwrap().into()),
+                now + Duration::from_secs(2)
+            );
+        }
+        assert!(cache.get(&q, now + Duration::from_secs(2)).is_none());
+    }
+    #[test]
     fn ages_every_record_and_restores_client_id() {
         let (mut q, mut r) = pair();
         let now = Instant::now();
@@ -288,7 +314,7 @@ mod tests {
         r[50] = 2;
         assert!(cache.insert(&q, &r, now));
         q[0] = 9;
-        let hit = cache.get(&q, now + Duration::from_secs(5)).unwrap();
+        let (hit, _) = cache.get(&q, now + Duration::from_secs(5)).unwrap();
         assert_eq!(&hit[..2], &q[..2]);
         assert_eq!(long(&hit, 25), Some(25));
         assert_eq!(long(&hit, 41), Some(3));
@@ -311,7 +337,7 @@ mod tests {
             reply.push(7);
             assert!(cache.insert(&q, &reply, now));
             assert_eq!(
-                long(&cache.get(&q, now + Duration::from_secs(2)).unwrap(), 25),
+                long(&cache.get(&q, now + Duration::from_secs(2)).unwrap().0, 25),
                 Some(5)
             );
             assert!(cache.get(&q, now + Duration::from_secs(7)).is_none());

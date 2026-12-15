@@ -8,10 +8,32 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream, UdpSocket},
+    net::{TcpListener, UdpSocket},
     time::{sleep, timeout},
 };
 struct Server(Child);
+impl Server {
+    // A successful connect could be another concurrent test using the ephemeral
+    // port between the initial address selection and the reference server bind.
+    fn listening(&self, port: u16) -> bool {
+        let expected = format!("0100007F:{port:04X}");
+        let table = std::fs::read_to_string("/proc/net/tcp").unwrap();
+        let Some(inode) = table.lines().find_map(|row| {
+            let mut fields = row.split_whitespace();
+            if fields.nth(1)? != expected || fields.nth(1)? != "0A" {
+                return None;
+            }
+            fields.nth(5)
+        }) else {
+            return false;
+        };
+        let target = std::path::PathBuf::from(format!("socket:[{inode}]"));
+        std::fs::read_dir(format!("/proc/{}/fd", self.0.id()))
+            .unwrap()
+            .flatten()
+            .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|p| p == target))
+    }
+}
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -93,7 +115,7 @@ async fn vmess_aead_loopback(cipher: &str, chunks: Chunks) {
     timeout(Duration::from_secs(15), async {
         loop {
             assert!(server.0.try_wait().unwrap().is_none());
-            if TcpStream::connect(addr).await.is_ok() {
+            if server.listening(addr.port()) {
                 break;
             }
             sleep(Duration::from_millis(10)).await;

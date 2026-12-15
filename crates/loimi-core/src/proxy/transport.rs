@@ -261,7 +261,8 @@ impl Node {
                         valid(u)
                             && valid(p)
                             && (!matches!(self.protocol, Protocol::Http | Protocol::Https)
-                                || !u.contains(':'))
+                                || (!u.contains(':')
+                                    && !u.bytes().chain(p.bytes()).any(|b| b.is_ascii_control())))
                     }
                     _ => false,
                 }
@@ -1102,6 +1103,45 @@ mod tests {
         s
     }
     #[tokio::test]
+    async fn basic_rejects_ascii_controls() {
+        for protocol in [Protocol::Http, Protocol::Https] {
+            let (mut node, _) = proxy(protocol).await;
+            assert!(node.validate().is_ok());
+            for ctl in [0u8, 9, 10, 13, 31, 127] {
+                node.username = Some(format!("u{}", char::from(ctl)));
+                assert!(node.validate().is_err());
+                node.username = Some("u".into());
+                node.password = Some(format!("p{}", char::from(ctl)));
+                assert!(node.validate().is_err());
+                node.password = Some("p:ok".into());
+                assert!(node.validate().is_ok());
+            }
+        }
+    }
+    #[tokio::test]
+    async fn connect_ipv6_authority_ignores_success_framing() {
+        let (mut n, _) = proxy(Protocol::Http).await;
+        n.username = None;
+        n.password = None;
+        let (mut stream, mut peer) = tokio::io::duplex(512);
+        peer.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n*",
+        )
+        .await
+        .unwrap();
+        http(&mut stream, &n, "[2001:db8::1]:443".parse().unwrap())
+            .await
+            .unwrap();
+        stream.shutdown().await.unwrap();
+        let mut request = Vec::new();
+        peer.read_to_end(&mut request).await.unwrap();
+        assert_eq!(
+            request,
+            b"CONNECT [2001:db8::1]:443 HTTP/1.1\r\nHost: [2001:db8::1]:443\r\n\r\n"
+        );
+        assert_eq!(stream.read_u8().await.unwrap(), b'*');
+    }
+    #[tokio::test]
     async fn tcp_tunnels_preserve_early_data() {
         for protocol in [Protocol::Socks5, Protocol::Http] {
             let (node, server) = proxy(protocol).await;
@@ -1165,6 +1205,9 @@ mod tests {
         buf[21] = 54;
         relay.send_to(&buf[..n], addr).await.unwrap();
         buf[21] = 53;
+        buf[2] = 1; // RFC 1928 §7: drop unsupported fragments.
+        relay.send_to(&buf[..n], addr).await.unwrap();
+        buf[2] = 0;
         buf[22] = 98;
         relay.send_to(&buf[..n], addr).await.unwrap();
         assert_eq!(

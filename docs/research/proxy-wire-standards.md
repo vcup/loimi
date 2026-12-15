@@ -63,3 +63,9 @@
 - TUIC 仅验证 v5、`h3`、原生 UDP 和数值 IP 目标，不把这些产品限制说成协议强制要求。
 - [Hysteria Go 解析器](https://github.com/apernet/hysteria/blob/503144aae7d52c82f4ae5e765b9c9a36bfdc9523/core/internal/protocol/proxy.go)要求地址后至少一字节。实测 IPv4、IPv6 空数据报在 250 ms 内均未交付，随后同一会话的正常包和 2000 字节包双向成功。这是参考实现限制，不能据此推断所有服务端都会拒绝。
 - 已显式执行 11 项默认忽略测试，包含 anytls-go、sing-quic TUIC、Hysteria Go 和 V2Fly 六组 VMess 回环，另有两项隔离网络测试。未验证其他 TUIC ALPN、固定速率或未来版本 AnyTLS。
+
+## HTTP 与 SOCKS 顾问复核
+
+- [RFC 7617 §2](https://www.rfc-editor.org/rfc/rfc7617.html#section-2) 禁止 Basic 用户名和密码中的 ASCII 控制字符。基线校验只检查长度和用户名冒号，测试复现后已对 HTTP 和 HTTPS 拒绝 CTL，密码中的冒号仍允许。
+- [RFC 9112 §3.2.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.3) 的 IPv6 authority-form 已逐字节测试。成功响应同时携带 Content-Length、Transfer-Encoding 时仍直接交付首个隧道字节。SOCKS5 UDP 测试加入非零 FRAG，确认丢弃后仍可接收下一正常包。
+- [SOCKS4a 原始说明](https://www.openssh.org/txt/socks4a.protocol)旨在让代理解析目标名。Loimi 仅在 4a 名称字段发送原始 IPv4 数字字符串，不具备远端域名解析能力。不能直接用被动观察的 Host 或 SNI 替换原目标。

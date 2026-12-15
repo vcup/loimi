@@ -87,7 +87,7 @@ Clash 和 URI 可导入 `http`、`https`、`socks4`、`socks4a`、`socks5`、`vl
 
 在 `proxy` 块中使用 `geoip "/etc/loimi/geoip.dat"` 和 `geosite "/etc/loimi/geosite.dat"` 指定 V2Ray 格式的本地数据。单文件上限 64 MiB。更新文件后重启网关。
 
-使用 `loimi proxy-groups --config loimi.kdl` 查看已授权订阅的 select 组。`loimi proxy-select remote 香港 节点名 --config loimi.kdl` 固定成员，`loimi proxy-select remote 香港 --reset --config loimi.kdl` 恢复默认。选择按订阅身份、组名和成员名写入私有缓存。成员缺失时按当前订阅的默认值选路，界面标出原选择失效。订阅刷新失败后从 1 秒开始加倍重试，间隔最多为 256 秒且不超过配置周期。
+使用 `loimi proxy-groups --config loimi.kdl` 查看已授权订阅的 select 组。`loimi proxy-select remote 香港 节点名 --config loimi.kdl` 固定成员，`loimi proxy-select remote 香港 --reset --config loimi.kdl` 恢复默认。选择和恢复时可加 `--expected-revision`，值取自 `proxy-groups` 返回的 `revision`。版本冲突时重新读取组状态。选择按订阅身份、组名和成员名写入私有缓存。成员缺失时按当前订阅的默认值选路，界面标出原选择失效。订阅刷新失败后从 1 秒开始加倍重试，间隔最多为 256 秒且不超过配置周期。
 
 原生 JSON 示例
 

@@ -72,6 +72,9 @@ pub enum Command {
         member: Option<String>,
         #[arg(long, conflicts_with = "member")]
         reset: bool,
+        /// Only apply if the revision shown by proxy-groups is still current.
+        #[arg(long)]
+        expected_revision: Option<usize>,
     },
     /// Queue an immediate refresh of a named proxy subscription.
     ProxyRefresh { name: String },

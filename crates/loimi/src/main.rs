@@ -354,13 +354,20 @@ fn execute_command(
             subscription,
             group,
             member,
+            expected_revision,
             ..
         } => client::request(
             address,
             token,
             "POST",
             "/api/v1/proxy/groups/select",
-            Some(json!({"subscription":subscription,"group":group,"member":member})),
+            Some({
+                let mut body = json!({"subscription":subscription,"group":group,"member":member});
+                if let Some(revision) = expected_revision {
+                    body["expected_revision"] = json!(revision);
+                }
+                body
+            }),
         ),
         Command::ProxyRefresh { name } => client::request(
             address,
@@ -695,6 +702,8 @@ mod tests {
                 Some(json!({})),
             ),
             (Command::ProxyGroups, "GET", "/api/v1/proxy/groups", None),
+(Cli::try_parse_from(["loimi","proxy-select","remote","g","--reset","--expected-revision","42"]).unwrap().command,"POST","/api/v1/proxy/groups/select",Some(json!({"subscription":"remote","group":"g","member":null,"expected_revision":42}))),
+(Cli::try_parse_from(["loimi","proxy-select","remote","g","edge","--expected-revision","42"]).unwrap().command,"POST","/api/v1/proxy/groups/select",Some(json!({"subscription":"remote","group":"g","member":"edge","expected_revision":42}))),
             (
                 Cli::try_parse_from(["loimi", "proxy-select", "remote", "组 A", "节点 / B"])
                     .unwrap()

@@ -835,7 +835,7 @@ mod tests {
             assert_eq!(failure_kind(&error), expected);
         }
         let excessive = format!("[{}]", vec![NODE; MAX_NODES + 1].join(","));
-        let trailing = format!("{},null]", &excessive[..excessive.len() - 1]);
+        let trailing = format!("[{},null]", vec![NODE; MAX_NODES].join(","));
         assert_eq!(
             failure_kind(&parse_nodes(trailing.as_bytes()).unwrap_err()),
             "limit"
@@ -848,6 +848,39 @@ mod tests {
         assert_eq!(failure_kind("subscription HTTP status 403"), "download");
         assert_eq!(failure_kind("subscription DNS failed"), "download");
         assert_eq!(failure_kind("url?secret=hidden"), "parse");
+    }
+    #[test]
+    fn object_node_limits() {
+        let entries = vec!["null"; MAX_NODES + 1].join(",");
+        for body in [
+            format!("proxies: [{entries}]"),
+            format!(r#"{{"proxies":[{entries}]}}"#),
+            format!(r#"{{"version":1,"servers":[{entries}]}}"#),
+        ] {
+            assert_eq!(
+                failure_kind(&parse_nodes(body.as_bytes()).unwrap_err()),
+                "limit"
+            );
+            assert_eq!(ParseReport::diagnose(&body, &Default::default()), None);
+            assert_eq!(
+                failure_kind(&super::super::profile::Profile::parse(body.as_bytes()).unwrap_err()),
+                "limit"
+            );
+        }
+    }
+    #[test]
+    fn node_limit_excludes_profile_metadata() {
+        let entries = vec!["null"; MAX_NODES].join(",");
+        let body = format!("metadata: [{entries},null]\nproxies: [{entries}]");
+        assert_eq!(
+            ParseReport::diagnose(&body, &Default::default()),
+            Some(ParseReport::known(0, MAX_NODES))
+        );
+        let sources = serde_json::from_value(
+            serde_json::json!({"a":{"url":"https://example.invalid/a","body":"[null]"}}),
+        )
+        .unwrap();
+        assert_eq!(ParseReport::diagnose(&body, &sources), None);
     }
     #[test]
     fn parse_report_sources() {

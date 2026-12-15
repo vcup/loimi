@@ -50,6 +50,7 @@ pub(super) fn node_list(text: &str) -> bool {
 }
 pub(super) fn primary(bytes: &[u8]) -> Result<Vec<Node>, String> {
     let raw = text(bytes)?;
+    check_lists(content(&raw))?;
     let value: serde_yaml_ng::Mapping =
         serde_yaml_ng::from_str(content(&raw)).map_err(|_| "invalid subscription profile")?;
     match value.get("proxies") {
@@ -76,16 +77,45 @@ where
         }
         fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
             let mut items = Vec::new();
-            while let Some(item) = seq.next_element()? {
+            while items.len() < super::subscription::MAX_NODES {
+                let Some(item) = seq.next_element()? else {
+                    return Ok(items);
+                };
                 items.push(item);
-                if items.len() > super::subscription::MAX_NODES {
-                    return Err(serde::de::Error::custom("subscription exceeds node limit"));
-                }
+            }
+            if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                return Err(serde::de::Error::custom("subscription exceeds node limit"));
             }
             Ok(items)
         }
     }
     deserializer.deserialize_seq(List(std::marker::PhantomData))
+}
+
+// Preflight before untagged enum buffering or building a YAML mapping.
+// IgnoredAny is zero-sized, so the bounded visitor retains no node payloads.
+pub(super) fn check_lists(text: &str) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct Lists {
+        #[serde(rename = "proxies", default, deserialize_with = "bounded_list")]
+        _proxies: Vec<serde::de::IgnoredAny>,
+        #[serde(rename = "servers", default, deserialize_with = "bounded_list")]
+        _servers: Vec<serde::de::IgnoredAny>,
+    }
+    serde_yaml_ng::from_str::<Lists>(text)
+        .map(|_| ())
+        .map_err(|err| {
+            let msg = err.to_string();
+            let reason = msg
+                .strip_prefix("proxies: ")
+                .or_else(|| msg.strip_prefix("servers: "))
+                .unwrap_or(&msg);
+            if reason.starts_with("subscription exceeds node limit") {
+                "subscription exceeds node limit".into()
+            } else {
+                "invalid subscription profile".into()
+            }
+        })
 }
 
 // Diagnostics only. Never construct a candidate from recovered entries.
@@ -116,6 +146,7 @@ pub(super) fn inspect_entries(
         input.end().ok()?;
         return Some(());
     }
+    check_lists(text).ok()?;
     let mut map: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(text).ok()?;
     if map.contains_key("servers") {
         if map.contains_key("proxies") || map.get("version")?.as_u64()? != 1 {
@@ -179,6 +210,9 @@ fn links(text: &str) -> impl Iterator<Item = Option<Node>> + '_ {
 pub(super) fn parse_text(text: &str) -> Result<Vec<Node>, String> {
     if text.is_empty() {
         return Err("empty subscription".into());
+    }
+    if !node_list(text) {
+        check_lists(text)?;
     }
     let result: Option<Vec<Node>> = if node_list(text) {
         links(text).collect()

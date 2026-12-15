@@ -39,6 +39,7 @@ impl Profile {
         if text.starts_with('[') || super::feeds::node_list(text) {
             return Ok(Self::default());
         }
+        super::feeds::check_lists(text)?;
         let mut fields: Mapping = serde_yaml_ng::from_str(text).map_err(|_| INVALID)?;
         if fields.remove("proxies").is_none() && fields.contains_key("servers") {
             return Ok(Self::default());

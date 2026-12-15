@@ -9,7 +9,31 @@ use std::{
 };
 use tokio::time::Instant;
 
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FilterMode {
+    #[default]
+    Blacklist,
+    Whitelist,
+}
+
+#[derive(Default)]
+struct Selection {
+    deny: Filters,
+    allow: Option<Filters>,
+}
+impl Selection {
+    fn list(&mut self, mode: FilterMode) -> &mut Filters {
+        match mode {
+            FilterMode::Blacklist => &mut self.deny,
+            FilterMode::Whitelist => self.allow.get_or_insert_with(Filters::default),
+        }
+    }
+    fn excluded(&self, name: &str) -> bool {
+        self.deny.matches(name) || self.allow.as_ref().is_some_and(|list| !list.matches(name))
+    }
+}
+#[derive(Default)]
 struct Filters {
     exact: HashSet<String>,
     suffix: HashSet<String>,
@@ -94,9 +118,9 @@ impl Reservation {
 pub struct Pool {
     base: u32,
     end: u32,
-    local: Filters,
-    filters: RwLock<Filters>,
-    leases: Mutex<Leases>,
+    local: Selection,
+    filters: RwLock<Selection>,
+    leases: Arc<Mutex<Leases>>,
 }
 impl Pool {
     pub(super) fn protect(&self, dir: std::path::PathBuf) -> std::io::Result<()> {
@@ -116,6 +140,9 @@ impl Pool {
         Self::with_filters(cidr, &[])
     }
     pub fn with_filters(cidr: &str, filters: &[String]) -> Result<Self, String> {
+        Self::with_mode(cidr, filters, FilterMode::Blacklist)
+    }
+    pub fn with_mode(cidr: &str, filters: &[String], mode: FilterMode) -> Result<Self, String> {
         let invalid = || {
             "fake IP pool must be an aligned subnet of 198.18.0.0/15 with prefix /15 to /30"
                 .to_string()
@@ -131,40 +158,53 @@ impl Pool {
         if base & mask != 0 {
             return Err(invalid());
         }
-        let mut local = Filters::default();
+        let mut local = Selection::default();
+        let list = local.list(mode);
         for item in filters {
-            local.add(item)?;
+            list.add(item)?;
         }
         Ok(Self {
             base,
             end: base | mask,
-            filters: RwLock::new(local.clone()),
+            filters: RwLock::default(),
             local,
-            leases: Mutex::default(),
+            leases: Arc::default(),
         })
     }
+    pub(super) fn inherit(&mut self, old: &Pool) -> std::io::Result<()> {
+        if (self.base, self.end) != (old.base, old.end) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        self.leases = old.leases.clone();
+        Ok(())
+    }
     pub fn replace_filters(&self, profiles: &[Arc<Profile>]) {
-        let mut filters = self.local.clone();
+        let mut filters = Selection::default();
         for profile in profiles {
             let Some(dns) = profile.section("dns") else {
                 continue;
             };
-            if !matches!(
-                dns.get("fake-ip-filter-mode").and_then(|v| v.as_str()),
-                None | Some("blacklist")
-            ) {
-                continue;
-            }
+            let mode = match dns.get("fake-ip-filter-mode") {
+                None => FilterMode::Blacklist,
+                Some(v) => match v.as_str() {
+                    Some("blacklist") => FilterMode::Blacklist,
+                    Some("whitelist") => FilterMode::Whitelist,
+                    _ => continue,
+                },
+            };
             if let Some(list) = dns.get("fake-ip-filter").and_then(|v| v.as_sequence()) {
+                let dest = filters.list(mode);
                 for item in list.iter().filter_map(|v| v.as_str()) {
-                    let _ = filters.add(item);
+                    let _ = dest.add(item);
                 }
             }
         }
         *self.filters.write().unwrap() = filters;
     }
     pub fn excluded(&self, domain: &str) -> bool {
-        canonical(domain).is_none_or(|name| self.filters.read().unwrap().matches(&name))
+        canonical(domain).is_none_or(|name| {
+            self.local.excluded(&name) || self.filters.read().unwrap().excluded(&name)
+        })
     }
     pub fn contains(&self, ip: IpAddr) -> bool {
         matches!(ip,IpAddr::V4(a) if (self.base..=self.end).contains(&u32::from(a)))
@@ -180,7 +220,7 @@ impl Pool {
             return None;
         }
         let name = canonical(domain)?;
-        if self.filters.read().unwrap().matches(&name) {
+        if self.local.excluded(&name) || self.filters.read().unwrap().excluded(&name) {
             return None;
         }
         let key = Key {
@@ -306,5 +346,50 @@ mod tests {
         pool.replace_filters(&[]);
         assert!(!pool.excluded("time.example"));
         assert!(pool.excluded("h.local"));
+    }
+    #[test]
+    fn reload_preserves_live_leases() {
+        let pool = Pool::new("198.18.0.0/24").unwrap();
+        let client = "192.0.2.1".parse().unwrap();
+        let real = Ipv4Addr::new(203, 0, 113, 12);
+        let addr = pool.allocate(client, "example.test", real, 60).unwrap();
+        let mut new = Pool::with_mode("198.18.0.0/24", &[], FilterMode::Whitelist).unwrap();
+        new.inherit(&pool).unwrap();
+        assert_eq!(
+            new.lookup(client, addr),
+            Some(("example.test".into(), real))
+        );
+        assert!(new.excluded("example.test"));
+        assert!(Pool::new("198.18.1.0/24").unwrap().inherit(&pool).is_err());
+    }
+    #[test]
+    fn whitelist_intersection_and_client_isolation() {
+        let pool =
+            Pool::with_mode("198.18.0.0/24", &["+.test".into()], FilterMode::Whitelist).unwrap();
+        let profile = |s: &str| Arc::new(Profile::parse(s.as_bytes()).unwrap());
+        pool.replace_filters(&[
+            profile(
+                "dns: {fake-ip-filter-mode: whitelist, fake-ip-filter: [outside.org, '*.test']}",
+            ),
+            profile("dns: {fake-ip-filter: [blocked.test]}"),
+        ]);
+        let a = "192.0.2.1".parse().unwrap();
+        let b = "192.0.2.2".parse().unwrap();
+        let real = Ipv4Addr::new(203, 0, 113, 5);
+        for d in ["outside.org", "test", "x.y.test", "blocked.test"] {
+            assert!(pool.excluded(d));
+            assert_eq!(pool.allocate(a, d, real, 60), None);
+        }
+        let fake = pool.allocate(a, "A.TEST.", real, 60).unwrap();
+        assert!(!pool.excluded("a.test"));
+        assert_eq!(pool.lookup(b, fake), None);
+        pool.replace_filters(&[profile(
+            "dns: {fake-ip-filter-mode: whitelist, fake-ip-filter: []}",
+        )]);
+        assert!(pool.excluded("a.test"));
+        assert_eq!(pool.lookup(a, fake), Some(("a.test".into(), real)));
+        pool.replace_filters(&[]);
+        assert!(!pool.excluded("test"));
+        assert!(pool.excluded("outside.org"));
     }
 }

@@ -20,6 +20,8 @@ pub struct ProxyConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fake_ip_filter: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fake_ip_filter_mode: Option<super::fake_ip::FilterMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geoip: Option<std::path::PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geosite: Option<std::path::PathBuf>,
@@ -50,9 +52,13 @@ impl ProxyConfig {
             super::policy::Prefix::parse(cidr).map_err(|e| Error::new("config_proxy", e))?;
         }
         if let Some(range) = &self.fake_ip_range {
-            super::fake_ip::Pool::with_filters(range, &self.fake_ip_filter)
-                .map_err(|e| Error::new("config_proxy", e))?;
-        } else if !self.fake_ip_filter.is_empty() {
+            super::fake_ip::Pool::with_mode(
+                range,
+                &self.fake_ip_filter,
+                self.fake_ip_filter_mode.unwrap_or_default(),
+            )
+            .map_err(|e| Error::new("config_proxy", e))?;
+        } else if !self.fake_ip_filter.is_empty() || self.fake_ip_filter_mode.is_some() {
             return Err(Error::new(
                 "config_proxy",
                 "fake-ip-filter requires fake-ip-range",

@@ -455,7 +455,14 @@ impl Catalog {
         routes.pool = cfg
             .fake_ip_range
             .as_ref()
-            .map(|s| super::fake_ip::Pool::with_filters(s, &cfg.fake_ip_filter).map(Arc::new))
+            .map(|s| {
+                super::fake_ip::Pool::with_mode(
+                    s,
+                    &cfg.fake_ip_filter,
+                    cfg.fake_ip_filter_mode.unwrap_or_default(),
+                )
+                .map(Arc::new)
+            })
             .transpose()?;
         let routes = Arc::new(routes);
         Ok(Self {
@@ -763,7 +770,7 @@ pub fn reconcile_cache(state: &std::path::Path, cfg: Option<&ProxyConfig>) -> io
 impl Runtime {
     pub fn start(lan: &str, cfg: &ProxyConfig, state: &std::path::Path) -> io::Result<Self> {
         let (tx, commands) = mpsc::channel(8);
-        let (catalog, status) = Self::prepare(cfg, state, tx, 1, false)?;
+        let (catalog, status) = Self::prepare(cfg, state, tx, 1, false, None)?;
         let capture = Capture::start(lan)?;
         *CURRENT.lock().unwrap() = Arc::downgrade(&status);
         Ok(Self {
@@ -783,10 +790,19 @@ impl Runtime {
         control: mpsc::Sender<Command>,
         generation: u64,
         paused: bool,
+        old_pool: Option<&super::fake_ip::Pool>,
     ) -> io::Result<(Catalog, Arc<Status>)> {
         let directory = state.with_added_extension("subscriptions");
         let mut catalog = Catalog::new(cfg).map_err(io::Error::other)?;
-        if let Some(pool) = &catalog.routes.pool {
+        if let Some(old) = old_pool {
+            let routes = Arc::get_mut(&mut catalog.routes).ok_or(io::ErrorKind::InvalidInput)?;
+            let pool = routes
+                .pool
+                .as_mut()
+                .and_then(Arc::get_mut)
+                .ok_or(io::ErrorKind::InvalidInput)?;
+            pool.inherit(old)?;
+        } else if let Some(pool) = &catalog.routes.pool {
             pool.protect(state.with_added_extension("fake-ip"))?;
         }
         let status = Arc::new(Status {
@@ -839,6 +855,7 @@ impl Runtime {
             old.control.clone().unwrap(),
             old.generation + 1,
             old.paused.load(Ordering::Relaxed),
+            old.pool.as_deref(),
         )
         .map_err(|_| "proxy resource load failed")?;
 
@@ -963,6 +980,7 @@ mod tests {
             deny_endpoint: vec![],
             fake_ip_range: None,
             fake_ip_filter: Vec::new(),
+            fake_ip_filter_mode: None,
             geoip: None,
             geosite: None,
             probe_http: vec![],

@@ -69,6 +69,21 @@ pub(super) fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+fn validated_http_url(raw: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(raw).map_err(|_| "invalid subscription URL")?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.port() == Some(0)
+        || raw.contains(char::is_control)
+    {
+        return Err("expected HTTP(S) subscription URL without credentials or fragment".into());
+    }
+    Ok(url)
+}
+
 impl Subscription {
     pub(super) fn identity(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("serializable subscription")
@@ -105,16 +120,12 @@ impl Subscription {
         if !(1..=31_536_000).contains(&self.interval_secs) {
             return Err("invalid subscription refresh interval".into());
         }
-        let url = reqwest::Url::parse(&self.url).map_err(|_| "invalid subscription URL")?;
-        if !matches!(url.scheme(), "http" | "https")
-            || !url.has_host()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.fragment().is_some()
-            || url.port() == Some(0)
-            || self.url.contains(char::is_control)
-        {
-            return Err("expected HTTP(S) subscription URL without credentials or fragment".into());
+        if self.allow_mptcp == Some(true) && self.interface.is_some() {
+            return Err("MPTCP cannot be granted on a bound subscription".into());
+        }
+        let url = validated_http_url(&self.url)?;
+        for grant in self.provider_urls.iter().chain(&self.node_provider_urls) {
+            validated_http_url(grant)?;
         }
         super::egress::validate(
             self.interface.as_deref(),
@@ -405,6 +416,36 @@ mod tests {
                 .unwrap();
             assert_eq!(parsed.nodes[0].mptcp, None);
         }
+    }
+    #[test]
+    fn local_provider_grants_are_validated_without_fetching() {
+        for bad in [
+            "file:///secret",
+            "http://secret:p@localhost/",
+            "https://localhost:0/secret",
+            "https://localhost/#secret",
+            "https://localhost/secret\n",
+        ] {
+            for nodes in [true, false] {
+                let mut s = source("https://feed.test/");
+                let grants = if nodes {
+                    &mut s.node_provider_urls
+                } else {
+                    &mut s.provider_urls
+                };
+                grants.push(bad.into());
+                assert!(!s.validate().unwrap_err().contains("secret"));
+            }
+        }
+        let mut s = source("https://feed.test/");
+        s.provider_urls.push("https://host.test/rules?v=1".into());
+        s.node_provider_urls.push("http://[::1]:8080/nodes".into());
+        s.validate().unwrap();
+        s.interface = Some("wan0".into());
+        s.resolver = Some("192.0.2.1:53".parse().unwrap());
+        s.validate().unwrap();
+        s.allow_mptcp = Some(true);
+        assert!(s.validate().is_err());
     }
     fn source(url: &str) -> Subscription {
         Subscription {

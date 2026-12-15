@@ -379,6 +379,9 @@ fn execute_command(
         Command::ProxyStatus => {
             client::request(address, token, "GET", "/api/v1/proxy/status", None)
         }
+        Command::ProxyDiagnostics => {
+            client::request(address, token, "GET", "/api/v1/proxy/diagnostics", None)
+        }
         Command::ProxyReload => client::request(
             address,
             token,
@@ -779,6 +782,14 @@ mod tests {
         for (command, method, path, body) in lan.chain([
             (Command::ProxyStatus, "GET", "/api/v1/proxy/status", None),
             (
+                Cli::try_parse_from(["loimi", "proxy-diagnostics"])
+                    .unwrap()
+                    .command,
+                "GET",
+                "/api/v1/proxy/diagnostics",
+                None,
+            ),
+            (
                 Cli::try_parse_from(["loimi", "proxy-reload"])
                     .unwrap()
                     .command,
@@ -876,9 +887,10 @@ mod tests {
                 .unwrap();
                 String::from_utf8(request).unwrap()
             });
-            execute_command(address, "token", command).unwrap();
+            assert_eq!(execute_command(address, "token", command).unwrap(), json!({}));
             let request = responder.join().unwrap();
             assert!(request.starts_with(&format!("{method} {path} HTTP/1.1\r\n")));
+            assert!(request.lines().any(|line| line == "Authorization: Bearer token"));
             if let Some(body) = body {
                 assert!(
                     request.ends_with(&serde_json::to_string(&body).unwrap()),

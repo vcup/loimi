@@ -56,6 +56,8 @@ pub enum Command {
     WanStatus,
     /// Read live proxy sessions and subscription status from the management API.
     ProxyStatus,
+    /// Export redacted proxy diagnostics as JSON.
+    ProxyDiagnostics,
     /// Reload proxy settings from the daemon configuration file.
     ProxyReload,
     /// Pause the running proxy.

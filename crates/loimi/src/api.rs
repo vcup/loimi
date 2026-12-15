@@ -420,6 +420,7 @@ fn management_router(
     let api = Router::new()
         .route("/api/v1/status", get(status))
         .route("/api/v1/proxy/status", get(proxy_status))
+        .route("/api/v1/proxy/diagnostics", get(proxy_diagnostics))
         .route(
             "/api/v1/proxy/reload",
             post(|uri, body| proxy_control("reload", uri, body)),
@@ -768,6 +769,64 @@ async fn proxy_control(
         .await
         .map_err(|message| proxy_conflict("proxy_control", message))?;
     Ok(proxy_status().await)
+}
+
+async fn proxy_diagnostics() -> Json<Value> {
+    Json(redacted_diagnostics(&loimi_core::proxy::runtime::snapshot()))
+}
+
+fn redacted_diagnostics(snapshot: &Value) -> Value {
+    // Rebuild even nested objects: status may gain private fields or free-form errors.
+    fn decision(row: &Value) -> Option<Value> {
+        let network = row["network"].as_str()?;
+        let action = row["action"].as_str()?;
+        let result = row["result"].as_str()?;
+        let domain_source = row["domain_source"].as_str()?;
+        if !matches!(network, "tcp" | "udp")
+            || !matches!(action, "direct" | "proxy" | "reject")
+            || !matches!(result, "connected" | "failed" | "rejected")
+            || !matches!(
+                domain_source,
+                "none" | "dns" | "sniff" | "fake_ip" | "ambiguous"
+            )
+        {
+            return None;
+        }
+        let reason = match &row["reason"] {
+            Value::Null => None,
+            value => match value.as_str()? {
+                code @ ("interrupted" | "invalid_mapping" | "target_denied"
+                | "no_eligible_node" | "direct_failed" | "policy_denied"
+                | "unknown_node" | "account_blocked" | "udp_unsupported"
+                | "endpoint_denied" | "transport_failed") => Some(code),
+                _ => return None,
+            },
+        };
+        Some(json!({
+            "sequence": row["sequence"].as_u64()?, "attempts": row["attempts"].as_u64()?,
+            "network": network, "action": action, "result": result,
+            "domain_source": domain_source, "reason": reason,
+        }))
+    }
+    let decisions: Vec<_> = snapshot["recent_decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(decision)
+        .collect();
+    let cache = &snapshot["endpoint_cache"];
+    json!({
+        "schema_version": 1, "redacted": true,
+        "generation": snapshot["generation"].as_u64(), "running": snapshot["running"].as_bool(),
+        "decisions_evicted": snapshot["decisions_evicted"].as_u64(),
+        "recent_decisions": decisions,
+        "endpoint_cache": {
+            "hits": cache["hits"].as_u64().unwrap_or_default(),
+            "misses": cache["misses"].as_u64().unwrap_or_default(),
+            "expired": cache["expired"].as_u64().unwrap_or_default(),
+            "invalidated": cache["invalidated"].as_u64().unwrap_or_default(),
+        },
+    })
 }
 
 async fn proxy_status() -> Json<Value> {
@@ -1759,6 +1818,29 @@ async fn serve_access(
 mod tests {
     use super::*;
 
+    #[test]
+    fn diagnostics_only_export_known_fields_and_codes() {
+        let safe = json!({"network":"udp","action":"reject","result":"rejected",
+            "reason":"policy_denied","domain_source":"dns","sequence":2,"attempts":0});
+        let mut row = safe.clone();
+        row["client"] = json!("192.0.2.1");
+        let mut invalid = row.clone();
+        invalid["reason"] = json!("failed at https://example.invalid");
+        let report = redacted_diagnostics(&json!({
+            "generation":3,"running":true,"decisions_evicted":1,
+            "recent_decisions":[row,invalid],"subscriptions":["private"],
+            "endpoint_cache":{"hits":4,"misses":2,"expired":1,"invalidated":0,"host":"private"}
+        }));
+        assert_eq!(
+            report,
+            json!({
+                "schema_version":1,"redacted":true,"generation":3,"running":true,
+                "decisions_evicted":1,"recent_decisions":[safe],
+                "endpoint_cache":{"hits":4,"misses":2,"expired":1,"invalidated":0}
+            })
+        );
+    }
+
     #[tokio::test]
     async fn proxy_status_requires_auth_and_reports_disabled_runtime() {
         use tower::ServiceExt;
@@ -1892,6 +1974,36 @@ dns { upstream "192.0.2.1:53"; }
                     .unwrap();
                 assert_eq!(response.status(), expected);
             }
+        }
+        for authorized in [false, true] {
+            let mut request = axum::http::Request::get("/api/v1/proxy/diagnostics");
+            if authorized {
+                request = request.header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", config.management.token),
+                );
+            }
+            let response = router
+                .clone()
+                .oneshot(request.body(axum::body::Body::empty()).unwrap())
+                .await
+                .unwrap();
+            if !authorized {
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                continue;
+            }
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({
+                    "schema_version":1,"redacted":true,"generation":0,"running":false,
+                    "decisions_evicted":0,"recent_decisions":[],
+                    "endpoint_cache":{"hits":0,"misses":0,"expired":0,"invalidated":0}
+                })
+            );
         }
         let request = || axum::http::Request::get("/api/v1/proxy/status");
         let empty = axum::body::Body::empty;

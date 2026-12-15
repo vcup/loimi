@@ -637,28 +637,30 @@ async fn http(s: &mut impl Tunnel, n: &Node, target: SocketAddr) -> io::Result<(
     s.write_all(req.as_bytes()).await?;
     // Never consume bytes belonging to the tunnel.
     let mut headers = Vec::new();
-    while headers.len() < 16384 {
+    // RFC 9112 §9.2: interim responses precede the final response. Keep
+    // a single header budget across the sequence, not one per response.
+    for _ in 0..16384 {
         headers.push(s.read_u8().await?);
-        if headers.ends_with(b"\r\n\r\n") {
-            let status = headers.split(|&b| b == 13).next().ok_or_else(invalid)?;
-            return match status {
-                [
-                    b'H',
-                    b'T',
-                    b'T',
-                    b'P',
-                    b'/',
-                    b'1',
-                    b'.',
-                    b'0' | b'1',
-                    b' ',
-                    b'2',
-                    b'0'..=b'9',
-                    b'0'..=b'9',
-                    rest @ ..,
-                ] if rest.is_empty() || rest.starts_with(b" ") => Ok(()),
-                _ => Err(denied()),
-            };
+        if !headers.ends_with(b"\r\n\r\n") {
+            continue;
+        }
+        let status = headers.split(|&b| b == 13).next().ok_or_else(invalid)?;
+        let Some(line) = status
+            .strip_prefix(b"HTTP/1.1 ")
+            .or_else(|| status.strip_prefix(b"HTTP/1.0 "))
+        else {
+            return Err(denied());
+        };
+        let [class, b'0'..=b'9', b'0'..=b'9', rest @ ..] = line else {
+            return Err(denied());
+        };
+        if !rest.is_empty() && !rest.starts_with(b" ") {
+            return Err(denied());
+        }
+        match class {
+            b'2' => return Ok(()),
+            b'1' if !line.starts_with(b"101") => headers.clear(),
+            _ => return Err(denied()),
         }
     }
     Err(invalid())
@@ -894,6 +896,35 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
     const LIMIT: Duration = Duration::from_secs(2);
+    #[tokio::test]
+    async fn connect_interim_responses_preserve_tunnel_boundary() {
+        let (node, _) = proxy(Protocol::Http).await;
+        let target = "[2001:db8::1]:443".parse().unwrap();
+        for (code, success) in [(204, true), (299, true), (407, false), (101, false)] {
+            let (mut client, mut peer) = tokio::io::duplex(1024);
+            let reply = format!(
+                "HTTP/1.1 103 Early Hints\r\nX-A: a\r\n\r\nHTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 {code} Result\r\n\r\ntunnel"
+            );
+            peer.write_all(reply.as_bytes()).await.unwrap();
+            peer.shutdown().await.unwrap();
+            assert_eq!(http(&mut client, &node, target).await.is_ok(), success);
+            if success {
+                let mut data = Vec::new();
+                client.read_to_end(&mut data).await.unwrap();
+                assert_eq!(data, b"tunnel");
+            }
+        }
+    }
+    #[tokio::test]
+    async fn connect_header_limit_is_shared_by_interim_responses() {
+        let (node, _) = proxy(Protocol::Http).await;
+        let (mut client, mut peer) = tokio::io::duplex(32768);
+        let reply = "HTTP/1.1 103 Early Hints\r\n\r\n".repeat(650) + "HTTP/1.1 200 OK\r\n\r\n";
+        peer.write_all(reply.as_bytes()).await.unwrap();
+        peer.shutdown().await.unwrap();
+        let result = http(&mut client, &node, "127.0.0.1:443".parse().unwrap()).await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
     async fn proxy(protocol: Protocol) -> (Node, TcpListener) {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         (

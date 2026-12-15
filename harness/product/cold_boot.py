@@ -150,11 +150,11 @@ main()
 '''
 
 
-def include_modules(rootfs):
+def include_modules(rootfs, extra_modules=()):
     """Bundle the running kernel's ordered module closure without loading it on the host."""
     paths = dict.fromkeys(
         line.split()[1]
-        for name in ("virtio_pci", "virtio_blk", "ext4", "dummy")
+        for name in ("virtio_pci", "virtio_blk", "ext4", "dummy", *extra_modules)
         for line in subprocess.check_output(
             ["modprobe", "--show-depends", "--ignore-install", name], text=True, timeout=10,
         ).splitlines()
@@ -169,7 +169,7 @@ def include_modules(rootfs):
     (rootfs / "cold-boot-modules").write_text("".join(modules), encoding="utf-8")
 
 
-def build_initramfs(binary, output, scratch):
+def build_initramfs(binary, output, scratch, extra_modules=()):
     builder = load_vm_builder()
     empty_repo = scratch / "empty-repo"
     empty_repo.mkdir()
@@ -182,7 +182,7 @@ def build_initramfs(binary, output, scratch):
     # Staging under a fixed filename also avoids basename collisions with guest tools.
     shutil.copy2(binary, scratch / "loimi")
     copy_extras(rootfs, [*extras, scratch / "loimi"], builder)
-    include_modules(rootfs)
+    include_modules(rootfs, extra_modules)
     for name, contents in (("init.sh", GUEST_INIT), ("cold-boot.kdl", CONFIG),
                            ("cold-boot-guest.py", GUEST_CHECKS)):
         (rootfs / name).write_text(contents, encoding="utf-8")

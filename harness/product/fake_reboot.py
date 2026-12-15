@@ -32,6 +32,9 @@ def answer():
 
 threading.Thread(target=answer, daemon=True).start()
 server = subprocess.Popen(["loimi", "serve", "--config", "/fake.kdl", "--start-lan"])
+import os
+with open("/var/run/netns/client") as lan:
+    os.setns(lan.fileno())
 names = [f"boot{int(first)}-{i}.test" for i in range(3)]
 for _ in range(150):
     assert server.poll() is None
@@ -61,10 +64,13 @@ def main():
             disk.truncate(32 << 20)
         subprocess.run(["mkfs.ext4", "-q", "state.raw"], cwd=work, check=True, timeout=15)
         image = work / "guest.img"
-        cold.build_initramfs(args.binary.resolve(), image, work)
+        cold.build_initramfs(args.binary.resolve(), image, work, ("veth",))
         root = work / "rootfs"
         (root / "init.sh").write_text(cache.INIT.replace("ip link set lo up",
-            "ip link set lo up\nip addr add 10.13.0.200/32 dev lo"))
+            "ip link set lo up\nip addr add 10.13.0.200/32 dev lo").replace(
+            "ip link add lan0 type dummy",
+            "mkdir -p /var/run\nip netns add client\nip link add lan0 type veth peer name eth1 netns client\n"
+            "ip -n client addr add 10.14.0.100/24 dev eth1\nip -n client link set eth1 up"))
         (root / "fake.kdl").write_text(CONFIG)
         (root / "probe.py").write_text(PROBE)
         (root / "dns_server.py").write_bytes((Path(__file__).parent / "roles/dns_server.py").read_bytes())

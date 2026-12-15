@@ -83,6 +83,12 @@ for failure in (None, "last", "first"):
                 forward.sendall(incoming.recv(1))
                 out.sendall(second.recv(1))
                 assert endpoint.recv(1) == b"q"
+                # Propagate a clean FIN through both hops before replying.
+                assert incoming.recv(1) == b""
+                forward.shutdown(socket.SHUT_WR)
+                assert second.recv(1) == b""
+                out.shutdown(socket.SHUT_WR)
+                assert endpoint.recv(1) == b""
                 endpoint.sendall(b"r")
                 second.sendall(out.recv(1))
                 incoming.sendall(forward.recv(1))
@@ -109,7 +115,12 @@ else:
     with socket.create_connection(("10.13.0.200", 9090), timeout=6) as conn:
         try:
             conn.sendall(b"q")
+            if success:
+                conn.shutdown(socket.SHUT_WR)
             assert conn.recv(1) == (b"r" if success else b"")
+            if success:
+                assert conn.recv(1) == b""
+                print("CHAIN_HALF_CLOSE_OK", flush=True)
         except ConnectionResetError:
             assert not success
 """
@@ -117,6 +128,8 @@ else:
 
 if __name__ == "__main__":
     lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
-    if not {"CHAIN_AUTH_NO_LEAK", "CHAIN_STATUS_OK", "CHAIN_PROXY_OK", "LOIMI_VM_RESULT=0"}.issubset(lines):
+    required = {"CHAIN_AUTH_NO_LEAK", "CHAIN_STATUS_OK", "CHAIN_PROXY_OK",
+                "CHAIN_HALF_CLOSE_OK", "LOIMI_VM_RESULT=0"}
+    if not required.issubset(lines):
         raise SystemExit("\n".join(lines[-35:]))
-    print("CHAIN_PROXY_OK two CONNECT hops, separate auth, 407 fails closed, authenticated hop diagnostics")
+    print("CHAIN_PROXY_OK two CONNECT hops, half-close, separate auth, 407 fails closed, authenticated hop diagnostics")

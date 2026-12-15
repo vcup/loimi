@@ -266,24 +266,32 @@ impl RemoteDns {
         }
     }
     /// A remote rule can narrow the LAN resolver pool, never create a new endpoint.
-    pub(super) fn node_resolver(
+    pub(super) fn node_resolvers(
         &self,
         allowed: &[std::net::SocketAddr],
-    ) -> Option<std::net::SocketAddr> {
+    ) -> Vec<std::net::SocketAddr> {
         if self.enabled == Some(false) {
-            return None;
+            return Vec::new();
         }
-        self.proxy.iter().find_map(|value| {
+        Self::authorized_udp(self.proxy.iter(), allowed)
+    }
+    fn authorized_udp<'a>(
+        sources: impl Iterator<Item = &'a String>,
+        allowed: &[std::net::SocketAddr],
+    ) -> Vec<std::net::SocketAddr> {
+        let mut servers = Vec::new();
+        for value in sources {
             let raw = value.strip_prefix("udp://").unwrap_or(value);
-            let addr = raw
-                .parse()
-                .or_else(|_| {
-                    raw.parse::<IpAddr>()
-                        .map(|ip| std::net::SocketAddr::new(ip, 53))
-                })
-                .ok()?;
-            allowed.contains(&addr).then_some(addr)
-        })
+            if let Ok(addr) = raw.parse().or_else(|_| {
+                raw.parse::<IpAddr>()
+                    .map(|ip| std::net::SocketAddr::new(ip, 53))
+            }) && allowed.contains(&addr)
+                && !servers.contains(&addr)
+            {
+                servers.push(addr);
+            }
+        }
+        servers
     }
     pub(crate) fn permitted(
         &self,
@@ -294,7 +302,6 @@ impl RemoteDns {
         if self.enabled == Some(false) {
             return Ok(None);
         }
-        let mut servers = Vec::new();
         let sources = match query {
             Some(q) => {
                 let mut policy = find(&self.policies, q);
@@ -319,20 +326,12 @@ impl RemoteDns {
             }
             None => &self.default,
         };
-        for value in sources
-            .iter()
-            .chain(self.fallback.iter().filter(|_| query.is_none()))
-        {
-            let raw = value.strip_prefix("udp://").unwrap_or(value);
-            if let Ok(addr) = raw.parse().or_else(|_| {
-                raw.parse::<IpAddr>()
-                    .map(|ip| std::net::SocketAddr::new(ip, 53))
-            }) && allowed.contains(&addr)
-                && !servers.contains(&addr)
-            {
-                servers.push(addr);
-            }
-        }
+        let servers = Self::authorized_udp(
+            sources
+                .iter()
+                .chain(self.fallback.iter().filter(|_| query.is_none())),
+            allowed,
+        );
         if (query.is_some() || !self.default.is_empty() || !self.fallback.is_empty())
             && servers.is_empty()
         {

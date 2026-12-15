@@ -22,6 +22,14 @@
 - TUIC 支持 Clash 与 `tuic://` 的 v5 UUID 和密码认证。UDP 中继模式限 `native`，ALPN 为 `h3`。
 - Hysteria2 支持 Clash 的 `password` 及 `hy2://`、`hysteria2://`。可指定 `sni` 和 `udp`。不接受关闭证书校验、Salamander 混淆和端口跳跃。
 
+## 后续合成验证
+
+以下字段组合没有出现在这批真实样本中，不能从实测表推断其互通性。
+
+- VMess 允许 AES-128-GCM 和 ChaCha20-Poly1305。Clash `global-padding: true` 同时开启长度遮罩和全局填充。六种组合已通过 [V2Fly 回环](../../crates/loimi-core/src/proxy/vm_interop.rs)。
+- Clash `mptcp` 需要本地 `allow-mptcp #true`。指定接口与多路径不能同时启用。详见[双出口约束](../../harness/product/mptcp_bound.py)。
+- 三份 YAML 均仅观察到一个 `proxy-server-nameserver`。多解析器顺序与本地授权撤销由[合成订阅测试](../../crates/loimi-core/src/proxy/subscription.rs)覆盖，不改变订阅下载和 LAN 解析器。
+
 ## 按格式统计
 
 数字为字段出现次数。`[]` 展开序列，`*` 归并动态或未知键，`=` 单列允许公开的枚举及布尔分布，`—` 表示未观察到。响应头按字段名计数。类型为解码后的 Python 类型，SIP002 凭据已拆分，节点和组的引用计数包含重复项。

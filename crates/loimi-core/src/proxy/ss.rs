@@ -354,6 +354,7 @@ mod tests {
             vmess_padding: None,
             account: None,
             hops: vec![],
+            alternate_resolvers: vec![],
             denied: Default::default(),
             host: "127.0.0.1".into(),
             port,

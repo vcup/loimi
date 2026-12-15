@@ -1,6 +1,6 @@
 use hickory_net::proto::{
     op::{Message, MessageType, Query, ResponseCode},
-    rr::{Name, RData, RecordType},
+    rr::{DNSClass, Name, RData, RecordType},
 };
 use std::{io, net::SocketAddr, time::Duration};
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
@@ -157,6 +157,15 @@ pub(super) async fn resolve(
     device: Option<&str>,
     resolver: Option<SocketAddr>,
 ) -> io::Result<Vec<SocketAddr>> {
+    resolve_ordered(host, port, device, resolver, &[]).await
+}
+pub(super) async fn resolve_ordered(
+    host: &str,
+    port: u16,
+    device: Option<&str>,
+    resolver: Option<SocketAddr>,
+    alternates: &[SocketAddr],
+) -> io::Result<Vec<SocketAddr>> {
     if let Ok(ip) = host.parse() {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
@@ -164,27 +173,45 @@ pub(super) async fn resolve(
         return Ok(tokio::net::lookup_host((host, port)).await?.collect());
     };
     let ns = resolver.ok_or(io::ErrorKind::InvalidInput)?;
-    let query = |kind| tokio::time::timeout(Duration::from_secs(2), lookup(host, kind, d, ns));
-    let (a, aaaa) = tokio::join!(query(RecordType::A), query(RecordType::AAAA));
-    let ips: Vec<_> = [a, aaaa]
-        .into_iter()
-        .flatten()
-        .flatten()
-        .flatten()
-        .map(|ip| SocketAddr::new(ip, port))
-        .collect();
-    if ips.is_empty() {
-        Err(io::Error::other("bound DNS resolution failed"))
-    } else {
-        Ok(ips)
+
+    let end = tokio::time::Instant::now() + Duration::from_secs(4);
+    for server in std::iter::once(ns).chain(alternates.iter().copied()) {
+        let now = tokio::time::Instant::now();
+        if now >= end {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let until = end.min(now + Duration::from_secs(2));
+        let query = |kind| tokio::time::timeout_at(until, lookup(host, kind, d, server));
+        let (a, aaaa) = tokio::join!(query(RecordType::A), query(RecordType::AAAA));
+        let mut addresses = Vec::new();
+        let mut negatives = 0;
+        let mut nx = false;
+        for answer in [a, aaaa].into_iter().flatten().flatten() {
+            match answer {
+                Answer::Addresses(ips) => {
+                    addresses.extend(ips.into_iter().map(|ip| SocketAddr::new(ip, port)))
+                }
+                Answer::Absent => negatives += 1,
+                Answer::NxDomain => nx = true,
+            }
+        }
+        if !addresses.is_empty() {
+            return Ok(addresses);
+        }
+        if nx || negatives == 2 {
+            return Err(io::ErrorKind::NotFound.into());
+        }
     }
+    Err(io::Error::other("bound DNS resolution failed"))
 }
-async fn lookup(
-    host: &str,
-    kind: RecordType,
-    device: &str,
-    ns: SocketAddr,
-) -> io::Result<Vec<std::net::IpAddr>> {
+
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Addresses(Vec<std::net::IpAddr>),
+    Absent,
+    NxDomain,
+}
+async fn lookup(host: &str, kind: RecordType, device: &str, ns: SocketAddr) -> io::Result<Answer> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut name = Name::from_ascii(host).map_err(io::Error::other)?;
     name.set_fqdn(true);
@@ -201,7 +228,11 @@ async fn lookup(
         let meta = &answer.metadata;
         if meta.id != query.metadata.id
             || meta.message_type != MessageType::Response
-            || meta.response_code != ResponseCode::NoError
+            || meta.op_code != query.metadata.op_code
+            || !matches!(
+                meta.response_code,
+                ResponseCode::NoError | ResponseCode::NXDomain
+            )
             || answer.queries != query.queries
         {
             return Err(io::ErrorKind::InvalidData.into());
@@ -220,21 +251,28 @@ async fn lookup(
             return Err(io::ErrorKind::InvalidData.into());
         }
     }
-    for _ in 0..16 {
-        let Some(alias) = msg.answers.iter().find_map(|r| match &r.data {
-            RData::CNAME(alias) if r.name == name => Some(alias.0.clone()),
-            _ => None,
-        }) else {
-            break;
-        };
-        name = alias;
-    }
-    Ok(msg
+    let (name, _) = super::dns_alias::terminal(&msg, name).ok_or(io::ErrorKind::InvalidData)?;
+    let ips: Vec<_> = msg
         .answers
         .iter()
-        .filter(|r| r.name == name && r.data.record_type() == kind)
+        .filter(|r| r.dns_class == DNSClass::IN && r.name == name && r.data.record_type() == kind)
         .filter_map(|r| r.data.ip_addr())
-        .collect())
+        .collect();
+    if msg.metadata.response_code == ResponseCode::NoError && !ips.is_empty() {
+        return Ok(Answer::Addresses(ips));
+    }
+    // A referral or an unexplained empty response is not proof of absence.
+    let soa = msg.authorities.iter().any(|r| {
+        r.dns_class == DNSClass::IN && matches!(r.data, RData::SOA(_)) && r.name.zone_of(&name)
+    });
+    if !ips.is_empty() || !(soa || msg.metadata.authoritative) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(if msg.metadata.response_code == ResponseCode::NXDomain {
+        Answer::NxDomain
+    } else {
+        Answer::Absent
+    })
 }
 
 #[cfg(test)]
@@ -244,6 +282,78 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+    #[tokio::test(start_paused = true)]
+    async fn ordered_dns_budget() {
+        let mut sockets = Vec::new();
+        for _ in 0..3 {
+            sockets.push(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        }
+        let servers: Vec<_> = sockets.iter().map(|s| s.local_addr().unwrap()).collect();
+        let start = tokio::time::Instant::now();
+        assert!(
+            resolve_ordered("node.test", 80, Some("lo"), Some(servers[0]), &servers[1..])
+                .await
+                .is_err()
+        );
+        assert_eq!(start.elapsed(), Duration::from_secs(4));
+        assert_eq!(
+            sockets[2].try_recv_from(&mut [0; 512]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+    #[tokio::test]
+    async fn ordered_bound_dns() {
+        use hickory_net::proto::rr::{Record, rdata::A};
+        async fn reply(dns: &UdpSocket, code: ResponseCode, positive: bool) {
+            let mut buf = [0; 512];
+            for _ in 0..2 {
+                let (n, peer) = dns.recv_from(&mut buf).await.unwrap();
+                let mut msg = Message::from_vec(&buf[..n]).unwrap();
+                msg.metadata.message_type = MessageType::Response;
+                msg.metadata.response_code = code;
+                msg.metadata.authoritative = true;
+                if positive && msg.queries[0].query_type() == RecordType::A {
+                    msg.answers.push(Record::from_rdata(
+                        msg.queries[0].name().clone(),
+                        30,
+                        RData::A(A::new(192, 0, 2, 10)),
+                    ));
+                }
+                dns.send_to(&msg.to_vec().unwrap(), peer).await.unwrap();
+            }
+        }
+        let first = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let second = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let spare = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let servers = [second.local_addr().unwrap(), spare.local_addr().unwrap()];
+        let query = || {
+            resolve_ordered(
+                "node.test",
+                443,
+                Some("lo"),
+                Some(first.local_addr().unwrap()),
+                &servers,
+            )
+        };
+        let (result, ()) = tokio::join!(query(), async {
+            reply(&first, ResponseCode::ServFail, false).await;
+            reply(&second, ResponseCode::NoError, true).await;
+        });
+        assert_eq!(
+            result.unwrap(),
+            ["192.0.2.10:443".parse::<SocketAddr>().unwrap()]
+        );
+        for code in [ResponseCode::NXDomain, ResponseCode::NoError] {
+            let (result, ()) = tokio::join!(query(), reply(&first, code, false));
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+        }
+        for dns in [&second, &spare] {
+            assert_eq!(
+                dns.try_recv(&mut [0; 512]).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
+    }
     #[tokio::test]
     async fn mptcp_loopback_or_kernel_rejection() {
         for addr in ["127.0.0.1:0", "[::1]:0"] {
@@ -355,7 +465,7 @@ mod tests {
             let query = || lookup("node.test", RecordType::A, "lo", ns);
             assert_eq!(
                 query().await.unwrap(),
-                vec!["192.0.2.2".parse::<std::net::IpAddr>().unwrap()]
+                Answer::Addresses(vec!["192.0.2.2".parse::<std::net::IpAddr>().unwrap()])
             );
             assert!(query().await.is_err());
         };

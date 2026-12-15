@@ -34,6 +34,8 @@ pub struct Node {
     #[serde(skip)]
     pub(super) hops: Vec<Node>,
     #[serde(skip)]
+    pub(super) alternate_resolvers: Vec<SocketAddr>,
+    #[serde(skip)]
     pub(super) account: Option<std::sync::Arc<super::metadata::Metadata>>,
     #[serde(skip)]
     pub(super) denied: std::sync::Arc<Vec<super::policy::Prefix>>,
@@ -328,8 +330,14 @@ impl Node {
     }
     // Resolve once and pass only checked numeric addresses to each transport.
     pub(super) async fn endpoints(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-        let addresses =
-            super::egress::resolve(host, port, self.interface.as_deref(), self.resolver).await?;
+        let addresses = super::egress::resolve_ordered(
+            host,
+            port,
+            self.interface.as_deref(),
+            self.resolver,
+            &self.alternate_resolvers,
+        )
+        .await?;
         self.filter_candidates(addresses)
     }
     fn filter_candidates(&self, mut addresses: Vec<SocketAddr>) -> io::Result<Vec<SocketAddr>> {
@@ -900,6 +908,7 @@ mod tests {
                 vmess_padding: None,
                 account: None,
                 hops: vec![],
+                alternate_resolvers: vec![],
                 denied: Default::default(),
                 protocol,
                 host: "127.0.0.1".into(),

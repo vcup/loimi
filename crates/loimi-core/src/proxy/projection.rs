@@ -2,7 +2,7 @@
 //! can publish routes. Failed and truncated responses never replace an RRset.
 use hickory_net::proto::{
     op::{Message, MessageType, ResponseCode},
-    rr::{DNSClass, RData, RecordType},
+    rr::{DNSClass, RecordType},
 };
 use std::{
     collections::HashMap,
@@ -90,32 +90,9 @@ impl Ticket<'_> {
             .to_ascii()
             .trim_end_matches('.')
             .to_ascii_lowercase();
-        let mut owner = q.name().clone();
-        let mut ceiling = u32::MAX;
-        for depth in 0..=16 {
-            let mut next = None;
-            let mut address = false;
-            for rr in &msg.answers {
-                if rr.name != owner || rr.dns_class != DNSClass::IN {
-                    continue;
-                }
-                if let RData::CNAME(c) = &rr.data {
-                    if next.is_some_and(|target| target != &c.0) {
-                        return;
-                    }
-                    next = Some(&c.0);
-                    ceiling = ceiling.min(rr.ttl);
-                } else if rr.data.ip_addr().is_some() {
-                    address = true;
-                }
-            }
-            let Some(target) = next else { break };
-            // A CNAME cannot coexist with addresses; cycles also hit the depth bound.
-            if depth == 16 || address {
-                return;
-            }
-            owner = target.clone();
-        }
+        let Some((owner, ceiling)) = super::dns_alias::terminal(&msg, q.name().clone()) else {
+            return;
+        };
         let now = Instant::now();
         let mut ips = Vec::new();
         if !nx {

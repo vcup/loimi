@@ -292,10 +292,12 @@ impl Subscription {
         } else {
             None
         };
-        let resolver = remote
+        let mut resolvers = remote
             .as_ref()
-            .and_then(|d| d.node_resolver(&self.node_resolvers))
-            .or(self.resolver);
+            .map(|d| d.node_resolvers(&self.node_resolvers))
+            .unwrap_or_default()
+            .into_iter();
+        let resolver = resolvers.next().or(self.resolver);
         let account = (self.enforce_account == Some(true))
             .then(|| std::sync::Arc::new(source.metadata.clone()));
         for node in &mut nodes {
@@ -305,6 +307,7 @@ impl Subscription {
             node.account.clone_from(&account);
             node.interface.clone_from(&self.interface);
             node.resolver = resolver;
+            node.alternate_resolvers = resolvers.as_slice().to_vec();
             node.validate()
                 .map_err(|_| "invalid bound subscription node")?;
         }
@@ -514,7 +517,7 @@ mod tests {
             providers: Default::default(),
             node_sources: Default::default(),
             body: format!(
-                "proxies: [{{name: edge, type: http, server: proxy.test, port: 3128}}]\ndns: {{enable: {enabled}, proxy-server-nameserver: [192.0.2.8, udp://192.0.2.2]}}"
+                "proxies: [{{name: edge, type: http, server: proxy.test, port: 3128}}]\ndns: {{enable: {enabled}, proxy-server-nameserver: [192.0.2.8, udp://192.0.2.2, 192.0.2.2, 192.0.2.3]}}"
             ),
         };
         assert_eq!(
@@ -525,6 +528,31 @@ mod tests {
         let candidate = feed.prepare(snapshot(true)).unwrap();
         assert_eq!(candidate.nodes[0].resolver, Some(feed.node_resolvers[0]));
         assert!(candidate.dns.is_none());
+        assert!(candidate.nodes[0].alternate_resolvers.is_empty());
+        let secondary = "192.0.2.3:53".parse().unwrap();
+        feed.node_resolvers.insert(0, secondary);
+        let both = feed.prepare(snapshot(true)).unwrap();
+        assert_eq!(both.nodes[0].resolver, candidate.nodes[0].resolver);
+        assert_eq!(both.nodes[0].alternate_resolvers, [secondary]);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("subscriptions");
+        feed.persist(&dir, &both.encoded).unwrap();
+        assert_eq!(
+            feed.restore(&dir).unwrap().nodes[0].alternate_resolvers,
+            [secondary]
+        );
+        let mut revoked = feed.clone();
+        revoked.node_resolvers.remove(0);
+        assert!(revoked.restore(&dir).is_none());
+        let fresh = revoked
+            .prepare(serde_json::from_slice(&both.encoded).unwrap())
+            .unwrap();
+        assert!(fresh.nodes[0].alternate_resolvers.is_empty());
+        assert!(
+            feed.prepare(snapshot(false)).unwrap().nodes[0]
+                .alternate_resolvers
+                .is_empty()
+        );
         assert_eq!(
             feed.prepare(snapshot(false)).unwrap().nodes[0].resolver,
             feed.resolver

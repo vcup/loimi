@@ -114,7 +114,8 @@ def check(generation, state):
             assert feed["content_revision"] == feed["persisted_revision"] == 1
             if generation == 4:
                 assert feed["refresh_attempts"] == 1
-                assert feed["last_refresh"] == dict(candidate_nodes=1, published=True, persisted=True)
+                assert feed["last_refresh"] == dict(candidate_nodes=1, parsed_nodes=1, rejected_nodes=0,
+                                                    published=True, persisted=True)
             break
         assert time.monotonic() < end, feed["state"]
         time.sleep(.05)

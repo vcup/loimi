@@ -9,6 +9,7 @@ struct Snapshot {
     nodes: u64,
     tcp_sessions: u64,
     udp_sessions: u64,
+    traffic: Option<Traffic>,
     subscriptions: Vec<Subscription>,
 }
 impl crate::api::Contract for Snapshot {
@@ -17,7 +18,27 @@ impl crate::api::Contract for Snapshot {
     }
 }
 #[derive(Clone, Deserialize)]
+struct Traffic {
+    upload_bytes: u64,
+    download_bytes: u64,
+    udp_upload_packets: u64,
+    udp_download_packets: u64,
+}
+impl Traffic {
+    fn summary(&self) -> String {
+        format!(
+            "代理流量 · 上传 {} · 下载 {} · UDP 上行 {} 包 · 下行 {} 包",
+            size(self.upload_bytes),
+            size(self.download_bytes),
+            self.udp_upload_packets,
+            self.udp_download_packets
+        )
+    }
+}
+#[derive(Clone, Deserialize)]
 struct Subscription {
+    account_blocked: Option<bool>,
+    interval_secs: Option<u64>,
     name: String,
     nodes: u64,
     state: String,
@@ -72,6 +93,12 @@ fn timestamp(secs: u64) -> String {
 impl Subscription {
     fn details(&self, time: fn(u64) -> String) -> Vec<String> {
         let mut rows = Vec::new();
+        if self.account_blocked == Some(true) {
+            rows.push("账户受限，已停用此订阅节点".into());
+        }
+        if let Some(interval) = self.interval_secs {
+            rows.push(format!("刷新间隔 {interval} 秒"));
+        }
         if self.cached == Some(true) {
             rows.push("正在使用缓存".into());
         }
@@ -361,6 +388,7 @@ pub fn ProxyStatus(app: crate::ui::AppContext) -> impl IntoView {
     Some(Err(_))=>"无法读取代理状态，请刷新重试。".into_view(),
     Some(Ok(data))=>view!{
     <p>{data.summary()}</p>
+    {data.traffic.as_ref().map(|t|view!{<p>{t.summary()}</p>})}
     <div class="toolbar">
     <button id="proxy-reload" type="button" disabled=move||actions.busy.get()||!data.running on:click=move |_|actions.manage("reload",result)>"重载代理配置"</button>
     <button id="proxy-toggle" type="button" disabled=move||actions.busy.get()||!data.running on:click=move |_|actions.manage(if data.paused{"resume"}else{"pause"},result)>{if data.paused{"恢复代理"}else{"暂停代理"}}</button>
@@ -387,9 +415,28 @@ fn subscription_details_are_selective() {
     );
 }
 #[test]
+fn traffic_and_admission() {
+    let traffic: Traffic = serde_json::from_str(r#"{"upload_bytes":0,"download_bytes":2048,"udp_upload_packets":7,"udp_download_packets":5}"#).unwrap();
+    assert_eq!(
+        traffic.summary(),
+        "代理流量 · 上传 0 B · 下载 2.00 KiB · UDP 上行 7 包 · 下行 5 包"
+    );
+    let mut feed: Subscription = serde_json::from_str(
+        r#"{"name":"test","state":"ready","nodes":2,"account_blocked":true,"interval_secs":60}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        feed.details(|_| unreachable!()),
+        ["账户受限，已停用此订阅节点", "刷新间隔 60 秒"]
+    );
+    feed.account_blocked = Some(false);
+    assert_eq!(feed.details(|_| unreachable!()), ["刷新间隔 60 秒"]);
+}
+#[test]
 fn proxy_snapshot_contract() {
     let mut snapshot:Snapshot=serde_json::from_str(r#"{"schema_version":1,"running":true,"generation":1,"paused":false,"nodes":3,"tcp_sessions":4,"udp_sessions":5,"subscriptions":[{"name":"来源","nodes":2,"state":"stale"}]}"#).unwrap();
     assert!(crate::api::require_schema(&snapshot).is_ok());
+    assert!(snapshot.traffic.is_none());
     assert_eq!(
         snapshot.summary(),
         "运行中 · 3 个节点 · TCP 会话 4 · UDP 会话 5 · 配置代次 1"

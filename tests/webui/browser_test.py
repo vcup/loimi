@@ -658,8 +658,11 @@ class Api:
     def proxy_status():
         return {"schema_version": 1, "running": True, "paused": Api.paused, "generation": Api.generation, "nodes": 3,
                                  "tcp_sessions": 4, "udp_sessions": 5,
+                                 "traffic": {"upload_bytes": 0, "download_bytes": 2048,
+                                             "udp_upload_packets": 7, "udp_download_packets": 5},
                                  "subscriptions": [{"name": "来源", "nodes": 2, "state": "stale",
                                      "cached": True, "fetched_at": 1704067200,
+                                     "account_blocked": True, "interval_secs": 60,
                                      "account": {"used_bytes": 1024, "remaining_bytes": 0,
                                                  "total_bytes": 1024, "expired": True, "expires_at": 1704153600},
                                      "profile": {"rules": 5, "proxy_groups": 3, "rule_providers": 1,
@@ -3847,6 +3850,9 @@ def main():
             proxy = (By.CSS_SELECTOR, "section[aria-labelledby='proxy-title']")
             wait.until(EC.text_to_be_present_in_element(proxy, "来源 · 2 个节点 · 数据已过期"))
             details = driver.find_element(*proxy).text
+            check(f"proxy traffic and admission render at {width}px",
+                  all(text in details for text in ("代理流量 · 上传 0 B · 下载 2.00 KiB",
+                      "UDP 上行 7 包 · 下行 5 包", "账户受限，已停用此订阅节点", "刷新间隔 60 秒")))
             check(f"proxy feed metadata renders at {width}px",
                   all(text in details for text in ("正在使用缓存", "上次获取 2024-01-01 00:00:00 UTC",
                       "已用 1.00 KiB · 剩余 0 B · 总量 1.00 KiB", "账户到期 2024-01-02 00:00:00 UTC",

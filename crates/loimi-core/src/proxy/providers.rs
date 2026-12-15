@@ -130,6 +130,7 @@ impl Providers {
                 body.lines()
                     .map(str::trim)
                     .filter(|l| !l.is_empty() && !l.starts_with(['#', ';']))
+                    .take(50_001)
                     .map(str::to_owned)
                     .collect()
             } else {

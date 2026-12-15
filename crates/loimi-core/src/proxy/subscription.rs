@@ -105,7 +105,15 @@ impl Subscription {
     }
     pub(super) fn restore(&self, dir: &std::path::Path) -> Option<Candidate> {
         let bytes = super::cache::load(dir, &self.identity()).ok()??;
-        self.prepare(serde_json::from_slice(&bytes).ok()?).ok()
+        let candidate = self.prepare(serde_json::from_slice(&bytes).ok()?).ok()?;
+        // Offline snapshots bypass the body checks in Providers::update.
+        // Validate even when the current policy only consumes the node pool.
+        candidate
+            .source
+            .providers
+            .entries(&candidate.profile)
+            .ok()?;
+        Some(candidate)
     }
     pub(super) fn persist(&self, dir: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
         super::cache::store_subscription(dir, &self.identity(), bytes)
@@ -452,7 +460,7 @@ mod tests {
         }
     }
     #[test]
-    fn restore_rejects_missing_authorized_rule_body() {
+    fn restore_rejects_missing_or_invalid_authorized_rule_body() {
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("subscriptions");
         let mut feed = source("https://test.invalid/feed");
@@ -462,6 +470,16 @@ mod tests {
         feed.persist(&cache, &serde_json::to_vec(&snapshot).unwrap())
             .unwrap();
         assert!(feed.restore(&cache).is_none());
+        for invalid in [
+            "# comment\n; ignored".to_owned(),
+            "a".repeat(1025),
+            "a\n".repeat(50_001),
+        ] {
+            snapshot["providers"] = serde_json::json!({"ports":invalid});
+            feed.persist(&cache, &serde_json::to_vec(&snapshot).unwrap())
+                .unwrap();
+            assert!(feed.restore(&cache).is_none());
+        }
         snapshot["providers"] = serde_json::json!({"ports":"DST-PORT,443"});
         feed.persist(&cache, &serde_json::to_vec(&snapshot).unwrap())
             .unwrap();

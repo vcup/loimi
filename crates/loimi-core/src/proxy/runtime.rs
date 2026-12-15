@@ -449,37 +449,35 @@ async fn udp(
     };
     drop(routes);
     let mut buffer = vec![0; 65536];
-    let first = sleep(FIRST_REPLY);
-    tokio::pin!(first);
     let observer = health.clone();
     let mut questions =
         (health.is_some() && flow.1.port() == 53).then(super::dns_evidence::Pending::default);
-    if let Some(p) = &mut questions {
-        p.sent(&packet);
-    }
-    match session.send(&packet).await {
-        Ok(n) => meter.udp_upload(n),
-        Err(_) => {
+    match timeout(FIRST_REPLY, session.send(&packet)).await {
+        Ok(Ok(n)) if n == packet.len() => meter.udp_upload(n),
+        _ => {
             if let Some(h) = &observer {
                 h.report(false)
             }
             return flow;
         }
     }
+    let first = sleep(FIRST_REPLY);
+    tokio::pin!(first);
+    if let Some(p) = &mut questions {
+        p.sent(&packet);
+    }
     drop(packet);
     loop {
         tokio::select! {
             packet=queue.recv()=>{
                 let Some(packet)=packet else {break};
+                match timeout(FIRST_REPLY,session.send(&packet)).await {Ok(Ok(n)) if n==packet.len()=>meter.udp_upload(n),_=>{if let Some(h)=&observer{h.report(false)}break;}}
                 if let Some(p)=&mut questions{
                     let waiting=p.waiting();
                     p.sent(&packet);
                     if !waiting && p.waiting(){first.as_mut().reset(tokio::time::Instant::now()+FIRST_REPLY);}
                 }
-                if let Ok(n)=session.send(&packet).await{meter.udp_upload(n);}else{
-                    if let Some(h)=&observer{h.report(false)}
-                    break;
-                }
+
             }
             result=session.recv(&mut buffer)=>{
                 if let Ok(n)=&result{meter.udp_download(*n);}
@@ -639,17 +637,19 @@ static CURRENT: Mutex<Weak<Status>> = Mutex::new(Weak::new());
 pub fn fake_pool() -> Option<Arc<super::fake_ip::Pool>> {
     CURRENT.lock().unwrap().upgrade()?.pool.clone()
 }
-pub fn dns_profiles() -> Vec<Arc<super::remote_dns::RemoteDns>> {
+pub(crate) type DnsProfiles = (Vec<Arc<super::remote_dns::RemoteDns>>, super::geo::Geo);
+pub(crate) fn dns_profiles() -> DnsProfiles {
     let Some(status) = CURRENT.lock().unwrap().upgrade() else {
-        return vec![];
+        return Default::default();
     };
-    status
+    let feeds = status
         .feeds
         .lock()
         .unwrap()
         .iter()
         .filter_map(|f| f.dns.clone())
-        .collect()
+        .collect();
+    (feeds, status.geo.clone())
 }
 struct FeedStatus {
     enforce_account: bool,
@@ -712,6 +712,7 @@ impl FeedStatus {
 }
 #[derive(Default)]
 struct Status {
+    geo: super::geo::Geo,
     last_chain_failure: ChainFailure,
     revision: AtomicUsize,
     meter: Arc<super::meter::Meter>,
@@ -995,6 +996,7 @@ impl Runtime {
         let seed = std::collections::hash_map::RandomState::new().hash_one(generation)
             & ((1u64 << 52) - 1);
         let status = Arc::new(Status {
+            geo: catalog.geo.clone(),
             revision: AtomicUsize::new(seed as usize),
             control: Some(control),
             generation,

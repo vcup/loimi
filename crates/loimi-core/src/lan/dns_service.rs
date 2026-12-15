@@ -290,7 +290,7 @@ impl DnsService {
         peer: Option<std::net::IpAddr>,
         transport: DnsTransport,
         query: &[u8],
-        profiles: impl FnOnce() -> Vec<Arc<crate::proxy::remote_dns::RemoteDns>>,
+        profiles: impl FnOnce() -> crate::proxy::runtime::DnsProfiles,
     ) -> Result<DnsOutcome, Error> {
         let started = Instant::now();
         let question = match validate_query(query) {
@@ -371,7 +371,7 @@ impl DnsService {
             && !upstreams.is_empty()
             && question.class == 1
         {
-            let profiles = profiles();
+            let (profiles, geo) = profiles();
             if !profiles.is_empty()
                 && question.labels.iter().all(|l| !l.contains(&b'.'))
                 && let Ok(q) = String::from_utf8(question.labels.join(&b'.'))
@@ -384,9 +384,30 @@ impl DnsService {
                         Self::subscription_reply(query, &question, host),
                     );
                 }
-                remote = [Some(q.as_str()), None]
-                    .into_iter()
-                    .find_map(|query| profiles.iter().find_map(|p| p.permitted(query, upstreams)));
+                'routes: for name in [Some(q.as_str()), None] {
+                    for p in &profiles {
+                        match p.permitted(name, upstreams, &geo) {
+                            Ok(Some(selected)) => {
+                                remote = Some(selected);
+                                break 'routes;
+                            }
+                            Ok(None) => {}
+                            Err(()) => {
+                                self.counters.servfail.fetch_add(1, Ordering::Relaxed);
+                                return respond(
+                                    "servfail",
+                                    None,
+                                    Self::local_reply(
+                                        query,
+                                        RCODE_SERVFAIL,
+                                        Some(&question),
+                                        "policy unavailable",
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
             }
         }
         let upstreams = remote.as_deref().unwrap_or(upstreams);
@@ -1507,6 +1528,30 @@ lan {
     }
 
     #[test]
+    fn missing_site_or_unauthorized_upstream_stops_dns() {
+        use crate::proxy::{profile::Profile, remote_dns::RemoteDns};
+        let config = fixture();
+        let plan = LanPlan::from_config(&config).unwrap().unwrap();
+        let mut service = DnsService::new(&config, &plan).unwrap();
+        service.projection = Some(Default::default());
+        let upstream = UdpSocket::bind("127.0.0.1:0").unwrap();
+        service.upstreams = vec![upstream.local_addr().unwrap()];
+        for key in ["geosite:missing", "+.test"] {
+            let yaml = format!("dns: {{nameserver-policy: {{'{key}': [192.0.2.199]}}}}");
+            let profile = RemoteDns::parse(&Profile::parse(yaml.as_bytes()).unwrap()).unwrap();
+            let mut packet = QUERY[..12].to_vec();
+            write_name(&mut packet, &[b"api".to_vec(), b"test".to_vec()]);
+            packet.extend([0, 1, 0, 1]);
+            let response = service
+                .forward_with_profiles(None, DnsTransport::Udp, &packet, || {
+                    (vec![Arc::new(profile)], Default::default())
+                })
+                .unwrap();
+            assert_eq!(response.reply[3] & 15, 2);
+            assert_eq!(service.counters().upstream_attempts, 0);
+        }
+    }
+    #[test]
     fn subscription_policy_is_scoped_and_cache_isolated() {
         use crate::proxy::{profile::Profile, remote_dns::RemoteDns};
         let local = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -1533,7 +1578,10 @@ lan {
             packet.extend([0, 1, 0, 1]);
             service
                 .forward_with_profiles(None, DnsTransport::Udp, &packet, || {
-                    if on { vec![profile.clone()] } else { vec![] }
+                    (
+                        if on { vec![profile.clone()] } else { vec![] },
+                        Default::default(),
+                    )
                 })
                 .unwrap()
         };

@@ -1,5 +1,5 @@
 //! Read-only DNS policy from a subscription. Never log endpoints or query names.
-use super::profile::Profile;
+use super::{geo::Geo, profile::Profile};
 use serde::Serialize;
 use serde_yaml_ng::Value;
 use std::{collections::BTreeMap, fmt, net::IpAddr};
@@ -19,6 +19,7 @@ impl fmt::Debug for Host {
 pub struct RemoteDns {
     hosts: BTreeMap<String, Host>,
     policies: BTreeMap<String, Vec<String>>,
+    sites: Vec<(String, Vec<String>)>,
     default: Vec<String>,
     fallback: Vec<String>,
     bootstrap: Vec<String>,
@@ -153,11 +154,18 @@ impl RemoteDns {
                 "nameserver-policy" => {
                     for (k, v) in v.as_mapping().ok_or(INVALID)? {
                         let pattern = k.as_str().ok_or(INVALID)?;
-                        if pattern.starts_with("geosite:") || pattern.starts_with("rule-set:") {
+                        if pattern.starts_with("rule-set:") {
                             result.unsupported += 1;
                             continue;
                         }
                         let servers = strings(v)?;
+                        if let Some(tag) = pattern.strip_prefix("geosite:") {
+                            if tag.trim().is_empty() || servers.is_empty() {
+                                return Err(INVALID.into());
+                            }
+                            result.sites.push((tag.to_owned(), servers));
+                            continue;
+                        }
                         if servers.is_empty()
                             || result.policies.insert(key(pattern)?, servers).is_some()
                         {
@@ -173,7 +181,7 @@ impl RemoteDns {
     pub fn summary(&self) -> DnsSummary {
         DnsSummary {
             hosts: self.hosts.len(),
-            policies: self.policies.len(),
+            policies: self.policies.len() + self.sites.len(),
             nameservers: self.default.len(),
             fallback: self.fallback.len(),
             bootstrap: self.bootstrap.len(),
@@ -209,13 +217,29 @@ impl RemoteDns {
         &self,
         query: Option<&str>,
         allowed: &[std::net::SocketAddr],
-    ) -> Option<Vec<std::net::SocketAddr>> {
+        geo: &Geo,
+    ) -> Result<Option<Vec<std::net::SocketAddr>>, ()> {
         if self.enabled == Some(false) {
-            return None;
+            return Ok(None);
         }
         let mut servers = Vec::new();
         let sources = match query {
-            Some(name) => find(&self.policies, name)?,
+            Some(q) => {
+                let mut policy = find(&self.policies, q);
+                if policy.is_none() && !self.sites.is_empty() {
+                    let domain = name(q).map_err(|_| ())?;
+                    for (tag, servers) in &self.sites {
+                        if geo.site(tag).ok_or(())?.contains(&domain) {
+                            policy = Some(servers);
+                            break;
+                        }
+                    }
+                }
+                let Some(policy) = policy else {
+                    return Ok(None);
+                };
+                policy
+            }
             None => &self.default,
         };
         for value in sources
@@ -232,7 +256,10 @@ impl RemoteDns {
                 servers.push(addr);
             }
         }
-        (!servers.is_empty()).then_some(servers)
+        if query.is_some() && servers.is_empty() {
+            return Err(());
+        }
+        Ok((!servers.is_empty()).then_some(servers))
     }
     /// Return one mapping only. The caller must bound any alias traversal.
     pub fn lookup(&self, query: &str) -> Option<&Host> {
@@ -281,7 +308,7 @@ dns:
         assert_eq!(d.nameservers("example.test"), ["192.0.2.3"]);
         assert_eq!(d.nameservers("a.b.example.test"), ["192.0.2.3"]);
         assert!(d.nameservers("badexample.test")[0].contains("secret"));
-        assert_eq!(d.summary().unsupported, 1);
+        assert_eq!(d.summary().unsupported, 0);
         assert!(!format!("{d:?}").contains("secret"));
         assert!(
             !serde_json::to_string(&d.summary())
@@ -296,12 +323,40 @@ dns:
             "192.0.2.3:53".parse().unwrap(),
             "192.0.2.4:53".parse().unwrap(),
         ];
-        assert_eq!(dns.permitted(None, &allowed).unwrap(), allowed);
         assert_eq!(
-            dns.permitted(Some("example.test"), &allowed).unwrap(),
+            dns.permitted(None, &allowed, &Geo::default())
+                .unwrap()
+                .unwrap(),
+            allowed
+        );
+        assert_eq!(
+            dns.permitted(Some("example.test"), &allowed, &Geo::default())
+                .unwrap()
+                .unwrap(),
             allowed[1..]
         );
-        assert!(dns.permitted(None, &[]).is_none());
+        assert!(dns.permitted(None, &[], &Geo::default()).unwrap().is_none());
+    }
+    #[test]
+    fn geosite_requires_local_data_and_authorized_endpoint() {
+        let dns=parse("dns: {nameserver: [192.0.2.1], nameserver-policy: {'geosite:cn': [192.0.2.2], exact.test: 192.0.2.1}}").unwrap();
+        let allowed = [
+            "192.0.2.1:53".parse().unwrap(),
+            "192.0.2.2:53".parse().unwrap(),
+        ];
+        let q = Some("WWW.Test.");
+        assert!(dns.permitted(q, &allowed, &Geo::default()).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("site");
+        std::fs::write(&path, b"\x0a\x0e\x0a\x02CN\x12\x08\x08\x02\x12\x04test").unwrap();
+        let geo = Geo::load(None, Some(&path)).unwrap();
+        assert_eq!(dns.permitted(q, &allowed, &geo), Ok(Some(vec![allowed[1]])));
+        assert!(dns.permitted(q, &allowed[..1], &geo).is_err());
+        assert_eq!(dns.permitted(Some("other.net"), &allowed, &geo), Ok(None));
+        assert_eq!(
+            dns.permitted(Some("exact.test"), &allowed, &geo),
+            Ok(Some(vec![allowed[0]]))
+        );
     }
     #[test]
     fn invalid_and_disabled() {

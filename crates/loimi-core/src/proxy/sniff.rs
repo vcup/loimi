@@ -89,6 +89,10 @@ fn parse_hello(bytes: &[u8]) -> Option<String> {
     while !extensions.is_empty() {
         let kind = extensions.split_off(..2)?;
         let mut ext = vector(&mut extensions, 2)?;
+        // An outer name may identify a cover service. GREASE is indistinguishable here.
+        if kind == [0xfe, 0x0d] {
+            return None;
+        }
         if kind == [0, 0] {
             let mut list = vector(&mut ext, 2)?;
             if result.is_some() || !ext.is_empty() || list.split_off_first()? != &0 {
@@ -132,6 +136,17 @@ mod tests {
         }
         let wire: Vec<_> = h.chunks(1).flat_map(record).collect();
         assert_eq!(sniff_domain(&wire).as_deref(), Some("a.b"));
+    }
+    #[test]
+    fn ech_outer_name_is_not_a_routing_hint() {
+        for offset in [47, 59] {
+            let mut h = hello();
+            let ext = [0xfe, 0x0d, 0, 1, 0];
+            h[3] += 5;
+            h[46] += 5;
+            h.splice(offset..offset, ext);
+            assert_eq!(sniff_domain(&record(&h)), None);
+        }
     }
     #[test]
     fn reject_invalid_records() {

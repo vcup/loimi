@@ -22,7 +22,7 @@ proxy {
 
 按书写顺序取第一条匹配的规则，单条规则的条件要同时满足。`source` 与 `destination` 接受 IP 或 CIDR。`port` 是目标端口或闭区间，上例包含 80 和 443 之间的全部端口。`direct` 由网关连接目的端。`reject` 终止转发。节点失败不会隐式切换为直连。
 
-TCP 可从 HTTP Host 或 TLS ClientHello SNI 获取域名。`domain` 匹配完整名称，`domain-suffix` 匹配域及其子域。没有可识别域名时，TCP 和 UDP 均可使用当前客户端的 DNS 记录。域名由客户端提供，不宜作为访问授权依据。
+TCP 可从 HTTP Host 或 TLS ClientHello SNI 获取域名。QUIC v1/v2 Initial 最多合并四个数据报里的 CRYPTO 片段，总等待上限 40 毫秒。检测到 ECH 扩展时忽略外层 SNI，包括无法区分的 GREASE。`domain` 匹配完整名称，`domain-suffix` 匹配域及其子域。没有可识别域名时，TCP 和 UDP 均可使用当前客户端的 DNS 记录。域名由客户端提供，不宜作为访问授权依据。
 
 HTTP CONNECT 仅用于 TCP。SOCKS5 支持 TCP 和 UDP，UDP 需要上游支持 UDP ASSOCIATE。认证时在节点内同时指定 `username` 和 `password`。两种代理握手均不提供传输加密，应使用可信网络。`fallback` 按顺序选择成员，`round-robin` 轮换起点，失败节点按传输协议暂时降级。
 

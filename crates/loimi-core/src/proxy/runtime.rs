@@ -111,7 +111,30 @@ impl Imported {
     }
 }
 type ChainFailure = Arc<Mutex<Option<(usize, &'static str)>>>;
+type Decisions = Arc<Mutex<std::collections::VecDeque<Decision>>>;
+#[derive(Clone, Copy, serde::Serialize)]
+struct Decision {
+    network: &'static str,
+    action: &'static str,
+    result: &'static str,
+    reason: Option<&'static str>,
+    sequence: u64,
+    attempts: usize,
+}
+// Also finish a pending decision when the outer dial deadline expires.
+struct PendingDecision<'a>(&'a Decisions, Decision);
+impl Drop for PendingDecision<'_> {
+    fn drop(&mut self) {
+        let mut log = self.0.lock().unwrap();
+        if log.len() == 16 {
+            log.pop_back();
+        }
+        self.1.sequence = log.front().map_or(1, |d| d.sequence + 1);
+        log.push_front(self.1);
+    }
+}
 struct Routes {
+    decisions: Decisions,
     retired: tokio::sync::watch::Sender<bool>,
     bindings: Arc<super::affinity::Affinity>,
     strict: Option<Duration>,
@@ -210,6 +233,7 @@ impl Routes {
             strict: cfg.strict_affinity_secs.map(Duration::from_secs),
             revisions,
             targets,
+            decisions: Default::default(),
             last_chain_failure: Default::default(),
             pool: None,
             policy,
@@ -313,6 +337,38 @@ impl Routes {
         domain: Option<&str>,
         connect: impl AsyncFn(Option<&Node>, SocketAddr, Duration) -> io::Result<T>,
     ) -> Result<(T, Option<policy::Health>), &'static str> {
+        let mut pending = PendingDecision(
+            &self.decisions,
+            Decision {
+                network: if net == Network::Tcp { "tcp" } else { "udp" },
+                action: "proxy",
+                result: "failed",
+                reason: Some("interrupted"),
+                sequence: 0,
+                attempts: 0,
+            },
+        );
+        let decision = &mut pending.1;
+        let result = self
+            .dial_recorded(net, (client, target), domain, connect, decision)
+            .await;
+        decision.reason = result.as_ref().err().copied();
+        if matches!(decision.reason, Some("target_denied" | "invalid_mapping"))
+            && decision.attempts == 0
+        {
+            decision.action = "reject";
+            decision.result = "rejected";
+        }
+        result
+    }
+    async fn dial_recorded<T>(
+        &self,
+        net: Network,
+        (client, target): Flow,
+        domain: Option<&str>,
+        connect: impl AsyncFn(Option<&Node>, SocketAddr, Duration) -> io::Result<T>,
+        decision: &mut Decision,
+    ) -> Result<(T, Option<policy::Health>), &'static str> {
         let mut target = target;
         let mapping = if let Some(pool) = &self.pool
             && pool.contains(target.ip())
@@ -361,16 +417,26 @@ impl Routes {
                 }
             }
         };
+
         for action in self.route(net, client, target, domain) {
             let name = match action {
                 Action::Direct => {
+                    decision.action = "direct";
+                    decision.attempts += 1;
                     return dial(None)
                         .await?
-                        .map(|s| (s, None))
+                        .map(|s| {
+                            decision.result = "connected";
+                            (s, None)
+                        })
                         .map_err(|_| "direct_failed");
                 }
                 Action::Node(name) => name,
-                _ => return Err("policy_denied"),
+                _ => {
+                    decision.action = "reject";
+                    decision.result = "rejected";
+                    return Err("policy_denied");
+                }
             };
             let node = self.nodes.get(&name).ok_or("unknown_node")?;
             if node.account.as_ref().is_some_and(|a| a.blocked(now())) {
@@ -385,6 +451,7 @@ impl Routes {
                 continue;
             }
             let health = self.policy.health(&name, net, target);
+            decision.attempts += 1;
             let work = dial(Some(node));
             let result = if let Some(account) = &node.account {
                 let Some(result) = account.while_valid(work).await else {
@@ -405,6 +472,7 @@ impl Routes {
                 continue;
             }
             if let Ok(socket) = result {
+                decision.result = "connected";
                 return Ok((socket, Some(health)));
             }
             reason = "transport_failed";
@@ -933,6 +1001,7 @@ struct Status {
     tcx_order: crate::config::TcxOrder,
     geo: super::geo::Geo,
     last_chain_failure: ChainFailure,
+    decisions: Mutex<Decisions>,
     revision: AtomicUsize,
     meter: Arc<super::meter::Meter>,
     control: Option<mpsc::Sender<Command>>,
@@ -1019,6 +1088,7 @@ impl Status {
     }
 
     fn publish(&self, routes: &Routes) {
+        *self.decisions.lock().unwrap() = routes.decisions.clone();
         *self.endpoint_caches.lock().unwrap() = routes
             .nodes
             .values()
@@ -1138,6 +1208,11 @@ pub fn request_refresh(name: &str) -> Result<(), String> {
     feed.wake.notify_one();
     Ok(())
 }
+fn decision_snapshot(decisions: &Decisions, view: &mut Value) {
+    let log = decisions.lock().unwrap().clone();
+    view["decisions_evicted"] = json!(log.back().map_or(0, |d| d.sequence - 1));
+    view["recent_decisions"] = json!(log);
+}
 pub fn snapshot() -> Value {
     let status = CURRENT.lock().unwrap().upgrade();
     let running = status.is_some();
@@ -1160,6 +1235,8 @@ pub fn snapshot() -> Value {
         .unwrap()
         .map(|(hop, stage)| json!({"hop":hop,"stage":stage}));
     let mut view = json!({"last_dial_failure":status.meter.last_dial_failure(),"last_tcp_end":status.meter.last_tcp(),"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds});
+    let decisions = status.decisions.lock().unwrap().clone();
+    decision_snapshot(&decisions, &mut view);
     if running {
         let mut totals = [0usize; 4];
         for cache in status.endpoint_caches.lock().unwrap().iter() {
@@ -1446,6 +1523,7 @@ impl Runtime {
             control: Some(control),
             generation,
             paused: paused.into(),
+            decisions: Default::default(),
             last_chain_failure: catalog.routes.last_chain_failure.clone(),
             no_alive: catalog.routes.policy.no_alive.clone(),
             borrowed_dns_routes: catalog.routes.policy.borrowed_dns_routes.clone(),
@@ -1841,6 +1919,61 @@ mod tests {
         );
         assert_eq!(status.probe_success.load(Ordering::Relaxed), 1);
         assert_eq!(status.probe_failure.load(Ordering::Relaxed), 0);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn recent_decisions_are_bounded_and_generation_local() {
+        let routes = Catalog::new(&config(Action::Direct)).unwrap().routes;
+        let status = Status::default();
+        status.publish(&routes);
+        let flow = (
+            "192.0.2.1:1234".parse().unwrap(),
+            "192.0.2.2:443".parse().unwrap(),
+        );
+        for _ in 0..17 {
+            assert!(
+                routes
+                    .dial_current::<()>(
+                        Network::Tcp,
+                        flow,
+                        Some("private.test"),
+                        async |_, _, _| Err(io::Error::other("secret"))
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+        let next = Catalog::new(&config(Action::Reject)).unwrap().routes;
+        status.publish(&next);
+        assert!(
+            routes
+                .dial_current(Network::Udp, flow, None, async |_, _, _| Ok(()))
+                .await
+                .is_ok()
+        );
+        let log = routes.decisions.lock().unwrap().clone();
+        assert_eq!(log.len(), 16);
+        let mut view = json!({});
+        decision_snapshot(&routes.decisions, &mut view);
+        assert_eq!(view["decisions_evicted"], 2);
+        assert_eq!(view["recent_decisions"][15]["sequence"], 3);
+        assert_eq!(
+            json!(log[0]),
+            json!({"sequence":18,"reason":null,"network":"udp","action":"direct","result":"connected","attempts":1})
+        );
+        assert_eq!(
+            json!(log[1]),
+            json!({"sequence":17,"reason":"direct_failed","network":"tcp","action":"direct","result":"failed","attempts":1})
+        );
+        assert!(
+            next.dial_current(Network::Udp, flow, None, async |_, _, _| Ok(()))
+                .await
+                .is_err()
+        );
+        let current = status.decisions.lock().unwrap().clone();
+        assert_eq!(
+            json!(*current.lock().unwrap()),
+            json!([{"sequence":1,"reason":"policy_denied","network":"udp","action":"reject","result":"rejected","attempts":0}])
+        );
     }
     #[tokio::test(start_paused = true)]
     async fn renewed_mapping_only_extends_new_plans() {

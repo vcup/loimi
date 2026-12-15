@@ -1917,6 +1917,7 @@ dns { upstream "192.0.2.1:53"; }
             serde_json::from_slice::<Value>(&body).unwrap(),
             json!({
                 "schema_version": 1, "running": false, "nodes": 0,
+                "recent_decisions": [], "decisions_evicted": 0,
                 "paused": false, "generation": 0,"last_chain_failure":null,"last_dial_failure":null,"dns_health_timeouts":0,"last_tcp_end":null,
                 "traffic":{"upload_bytes":0,"download_bytes":0,"udp_upload_packets":0,"udp_download_packets":0,
                     "udp_capacity_rejections":0,"udp_queue_full_drops":0},

@@ -219,6 +219,30 @@ mod tests {
         packet
     }
     #[test]
+    fn rfc_client_initial_vectors() {
+        // Published protected packets, independent of the local packet builder.
+        // https://www.rfc-editor.org/rfc/rfc9001.html#section-a.2
+        // https://www.rfc-editor.org/rfc/rfc9369.html#section-a.2
+        for hex in [
+            include_str!("vectors/rfc9001-a2.hex"),
+            include_str!("vectors/rfc9369-a2.hex"),
+        ] {
+            let mut bytes: Vec<u8> = hex
+                .lines()
+                .flat_map(|line| {
+                    assert!(line.len().is_multiple_of(2));
+                    (0..line.len())
+                        .step_by(2)
+                        .map(move |i| u8::from_str_radix(&line[i..i + 2], 16).unwrap())
+                })
+                .collect();
+            assert_eq!(bytes.len(), 1200);
+            assert_eq!(domain(&bytes).as_deref(), Some("example.com"));
+            bytes[1199] ^= 1;
+            assert_eq!(domain(&bytes), None);
+        }
+    }
+    #[test]
     fn authenticated_initial() {
         for v in [Version::V1, Version::V2] {
             let mut p = initial(v);

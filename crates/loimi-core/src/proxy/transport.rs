@@ -142,6 +142,7 @@ impl Node {
                 && self.obfs_host.is_none()
         } else if self.protocol == Protocol::Shadowsocks {
             super::ss::supported(self.cipher.as_deref())
+                && super::ss::valid_key(self)
                 && self.username.is_none()
                 && self.password.as_deref().is_some_and(|p| !p.is_empty())
                 && self.obfs_host.as_deref().is_none_or(|h| {

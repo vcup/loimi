@@ -112,11 +112,11 @@ fn node(
     password: String,
     obfs_host: Option<String>,
 ) -> Option<Node> {
-    if !matches!(
-        method,
-        "aes-128-gcm" | "aes-256-gcm" | "chacha20-ietf-poly1305"
-    ) {
-        return None;
+    match method {
+        "aes-128-gcm" | "aes-256-gcm" | "chacha20-ietf-poly1305" => {}
+        "2022-blake3-aes-128-gcm" | "2022-blake3-aes-256-gcm" | "2022-blake3-chacha20-poly1305"
+            if obfs_host.is_none() => {}
+        _ => return None,
     }
     Some(Node {
         name,
@@ -590,10 +590,18 @@ fn uri(line: &str) -> Option<Node> {
 }
 fn sip(line: &str) -> Option<Node> {
     let url = Url::parse(line).ok()?;
-    if url.password().is_some() || !matches!(url.path(), "" | "/") {
+    if !matches!(url.path(), "" | "/") {
         return None;
     }
-    let auth = decode(&percent(url.username())?)?;
+    let user = percent(url.username())?;
+    let auth = if let Some(password) = url.password() {
+        if !user.starts_with("2022-") || user.contains(':') {
+            return None;
+        }
+        format!("{user}:{}", percent(password)?)
+    } else {
+        decode(&user)?
+    };
     let (method, password) = auth.split_once(':')?;
     let mut obfs_host = None;
     for (k, v) in url.query_pairs() {
@@ -621,6 +629,40 @@ fn sip(line: &str) -> Option<Node> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ss2022_feed_equivalence() {
+        for (method, len) in [
+            ("2022-blake3-aes-128-gcm", 16),
+            ("2022-blake3-aes-256-gcm", 32),
+            ("2022-blake3-chacha20-poly1305", 32),
+        ] {
+            let key = STANDARD.encode(vec![0xfb; len]);
+            let yaml = format!(
+                "proxies: [{{name: edge, type: ss, server: h.test, port: 443, cipher: {method}, password: '{key}'}}]"
+            );
+            let sip = serde_json::json!({"version":1,"servers":[{"remarks":"edge","server":"h.test","server_port":443,"method":method,"password":key}]});
+            let escaped = key
+                .replace('+', "%2B")
+                .replace('/', "%2F")
+                .replace('=', "%3D");
+            let auth = URL_SAFE_NO_PAD.encode(format!("{method}:{key}"));
+            let nodes = parse(yaml.as_bytes()).unwrap();
+            assert_eq!(nodes[0].password.as_deref(), Some(key.as_str()));
+            assert_eq!(nodes, parse(sip.to_string().as_bytes()).unwrap());
+            for userinfo in [format!("{method}:{escaped}"), auth] {
+                let url = format!("ss://{userinfo}@h.test:443/");
+                assert_eq!(nodes, parse(format!("{url}#edge").as_bytes()).unwrap());
+                assert!(
+                    parse(
+                        format!("{url}?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dmask.test")
+                            .as_bytes()
+                    )
+                    .is_err()
+                );
+            }
+            nodes[0].validate().unwrap();
+        }
+    }
     #[test]
     fn websocket_feed_equivalence() {
         let yaml=b"proxies: [{name: edge, type: trojan, password: demo, server: h.test, port: 443, network: ws, ws-opts: {path: /route, headers: {Host: front.test}}}]";

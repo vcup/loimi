@@ -1,4 +1,4 @@
-//! Shadowsocks AEAD v1. HTTP transport applies only to the TCP stream.
+//! Shadowsocks AEAD v1 and 2022. HTTP transport applies only to the TCP stream.
 use super::transport::{Node, Tunnel};
 use shadowsocks::{
     ProxyClientStream, ProxySocket, ServerAddr, ServerConfig, config::ServerType, context::Context,
@@ -13,6 +13,9 @@ use std::{
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 fn method(cipher: Option<&str>) -> Option<CipherKind> {
     match cipher.unwrap_or("aes-128-gcm") {
+        "2022-blake3-aes-128-gcm" => Some(CipherKind::AEAD2022_BLAKE3_AES_128_GCM),
+        "2022-blake3-aes-256-gcm" => Some(CipherKind::AEAD2022_BLAKE3_AES_256_GCM),
+        "2022-blake3-chacha20-poly1305" => Some(CipherKind::AEAD2022_BLAKE3_CHACHA20_POLY1305),
         "aes-128-gcm" => Some(CipherKind::AES_128_GCM),
         "aes-256-gcm" => Some(CipherKind::AES_256_GCM),
         "chacha20-ietf-poly1305" => Some(CipherKind::CHACHA20_POLY1305),
@@ -24,6 +27,10 @@ pub(super) fn supported(cipher: Option<&str>) -> bool {
     method(cipher).is_some()
 }
 
+pub(super) fn valid_key(n: &Node) -> bool {
+    !n.cipher.as_deref().is_some_and(|s| s.starts_with("2022-"))
+        || (n.obfs_host.is_none() && config(n).is_ok())
+}
 fn config(n: &Node) -> io::Result<ServerConfig> {
     let addr = n
         .host
@@ -154,7 +161,13 @@ impl AsyncWrite for Upgrade {
         Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
+struct Association {
+    client: u64,
+    sequence: std::sync::atomic::AtomicU64,
+    replay: std::sync::Mutex<super::ss_replay::Replay>,
+}
 pub struct Datagrams {
+    association: Option<Association>,
     socket: ProxySocket<shadowsocks::net::UdpSocket>,
     target: Address,
 }
@@ -175,20 +188,59 @@ pub(super) async fn udp(n: &Node, target: SocketAddr) -> io::Result<Datagrams> {
     };
     let socket =
         ProxySocket::connect_with_opts(Context::new_shared(ServerType::Local), &cfg, &opts).await?;
+    let association = if cfg.method().is_aead_2022() {
+        let mut bytes = [0; 8];
+        std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
+        Some(Association {
+            client: u64::from_be_bytes(bytes),
+            sequence: 1.into(),
+            replay: Default::default(),
+        })
+    } else {
+        None
+    };
     Ok(Datagrams {
+        association,
         socket,
         target: target.into(),
     })
 }
 impl Datagrams {
     pub(super) async fn send(&self, data: &[u8]) -> io::Result<usize> {
-        self.socket.send(&self.target, data).await?;
+        if let Some(a) = &self.association {
+            use std::sync::atomic::Ordering::Relaxed;
+            let mut ctrl = shadowsocks::relay::udprelay::options::UdpSocketControlData::default();
+            ctrl.client_session_id = a.client;
+            ctrl.packet_id = a
+                .sequence
+                .try_update(Relaxed, Relaxed, |v| v.checked_add(1))
+                .map_err(|_| io::ErrorKind::ConnectionAborted)?;
+            self.socket
+                .send_with_ctrl(&self.target, &ctrl, data)
+                .await?;
+        } else {
+            self.socket.send(&self.target, data).await?;
+        }
         Ok(data.len())
     }
     pub(super) async fn recv(&self, data: &mut [u8]) -> io::Result<usize> {
         let mut packet = vec![0; 65536];
         loop {
-            let (len, addr, _) = self.socket.recv(&mut packet).await?;
+            let (len, addr, _, control) = self.socket.recv_with_ctrl(&mut packet).await?;
+            if let Some(a) = &self.association {
+                let Some(c) = control else {
+                    continue;
+                };
+                if c.client_session_id != a.client
+                    || !a
+                        .replay
+                        .lock()
+                        .unwrap()
+                        .accept(c.server_session_id, c.packet_id)
+                {
+                    continue;
+                }
+            }
             if addr == self.target {
                 let size = len.min(data.len());
                 data[..size].copy_from_slice(&packet[..size]);

@@ -29,7 +29,7 @@ socket2 = { version = "0.6", features = ["all"] }
 time.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 base64 = "0.22"
-shadowsocks = { version = "=1.25.0", default-features = false, features = ["aead-cipher"] }
+shadowsocks = { version = "=1.25.0", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
 percent-encoding = "2"
 serde_yaml_ng = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }

@@ -1166,57 +1166,91 @@ async fn probe_round(
     dns: Vec<SocketAddr>,
     status: Arc<Status>,
 ) {
-    let mut jobs = Vec::new();
-    for (name, node) in &routes.nodes {
-        for &target in &http {
-            if routes.allowed(target) {
-                jobs.push((name, node, Network::Tcp, target));
+    let nodes = routes.nodes.iter().collect::<Vec<_>>();
+    // Balance batches so nine nodes do not leave one isolated observer.
+    let batch_size = nodes.len().div_ceil(nodes.len().div_ceil(8).max(1)).max(1);
+    for batch in nodes.chunks(batch_size) {
+        let mut jobs = Vec::new();
+        for &(name, node) in batch {
+            for &target in &http {
+                if routes.allowed(target) {
+                    jobs.push((name, node, Network::Tcp, target));
+                }
+            }
+            if node.supports_udp() {
+                for &target in &dns {
+                    if routes.allowed(target) {
+                        jobs.push((name, node, Network::Udp, target));
+                    }
+                }
             }
         }
-        if node.supports_udp() {
-            for &target in &dns {
-                if routes.allowed(target) {
-                    jobs.push((name, node, Network::Udp, target));
+        // A single silent route is still a node failure. Correlate only post-send
+        // timeouts through distinct endpoints in this bounded batch.
+        let mut silent = HashMap::<SocketAddr, Vec<_>>::new();
+        let mut answered = std::collections::HashSet::new();
+        let probes = futures::stream::iter(jobs)
+            .map(|(name, node, net, target)| {
+                let health = routes.policy.probe_health(name, net, target);
+                async move {
+                    let work = async {
+                        match net {
+                            Network::Tcp => super::active::http(node, target, CONNECT).await,
+                            Network::Udp => super::active::dns(node, target, CONNECT).await,
+                        }
+                    };
+                    let result = if let Some(account) = &node.account {
+                        account.while_valid(work).await?
+                    } else {
+                        work.await
+                    };
+                    Some((node, net, target, health, result))
                 }
+            })
+            .buffer_unordered(8);
+        tokio::pin!(probes);
+        while let Some(observation) = probes.next().await {
+            let Some((node, net, target, health, result)) = observation else {
+                continue;
+            };
+            match result {
+                Err("endpoint-denied") => continue,
+                Err("dns-silence") => {
+                    health.invalidate_sample();
+                    silent
+                        .entry(target)
+                        .or_default()
+                        .push(((&node.host, node.port), health));
+                    continue;
+                }
+                Err("dns-servfail") => health.invalidate_sample(),
+                _ => {
+                    if net == Network::Udp && result.is_ok() {
+                        answered.insert(target);
+                    }
+                    health.record(result.is_ok(), result.ok());
+                }
+            }
+            let count = if result.is_ok() {
+                &status.probe_success
+            } else {
+                &status.probe_failure
+            };
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+        for (target, observations) in silent {
+            let shared = !answered.contains(&target)
+                && observations
+                    .iter()
+                    .any(|(endpoint, _)| endpoint != &observations[0].0);
+            for (_, health) in observations {
+                if !shared {
+                    health.record(false, None);
+                }
+                status.probe_failure.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
-    futures::stream::iter(jobs)
-        .for_each_concurrent(8, |(name, node, net, target)| {
-            let health = routes.policy.probe_health(name, net, target);
-            let status = &status;
-            async move {
-                let work = async {
-                    match net {
-                        Network::Tcp => super::active::http(node, target, CONNECT).await,
-                        Network::Udp => super::active::dns(node, target, CONNECT).await,
-                    }
-                };
-                let result = if let Some(account) = &node.account {
-                    let Some(result) = account.while_valid(work).await else {
-                        return;
-                    };
-                    result
-                } else {
-                    work.await
-                };
-                if result == Err("endpoint-denied") {
-                    return;
-                }
-                if result == Err("dns-servfail") {
-                    health.invalidate_sample();
-                } else {
-                    health.record(result.is_ok(), result.ok());
-                }
-                let count = if result.is_ok() {
-                    &status.probe_success
-                } else {
-                    &status.probe_failure
-                };
-                count.fetch_add(1, Ordering::Relaxed);
-            }
-        })
-        .await;
 }
 static CONFIG_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 pub fn config_path() -> Option<std::path::PathBuf> {
@@ -2232,6 +2266,61 @@ mod tests {
             .await
             .is_err()
         );
+    }
+    #[tokio::test]
+    async fn dns_silence_requires_distinct_endpoints_and_no_success() {
+        use super::super::active::tests::dns_response;
+        for alias in [true, false] {
+            let mut cfg = config(Action::Group("pool".into()));
+            let a = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let c = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let second = if alias { &a } else { &b };
+            let mut members = vec![];
+            for (name, server) in [("a", &a), ("b", second), ("c", &c)] {
+                if alias && name == "c" {
+                    continue;
+                }
+                cfg.nodes.push(serde_json::from_value(json!({"name":name,"protocol":"socks5","host":"127.0.0.1","port":server.local_addr().unwrap().port()})).unwrap());
+                members.push(name.into());
+            }
+            cfg.groups.push(Group {
+                name: "pool".into(),
+                members,
+                strategy: Strategy::Fallback,
+            });
+            let routes = Catalog::new(&cfg).unwrap().routes;
+            let status = Arc::new(Status::default());
+            let dns = "127.0.0.1:53".parse().unwrap();
+            timeout(Duration::from_secs(9), async {
+                tokio::join!(
+                    probe_round(routes.clone(), vec![], vec![dns], status.clone()),
+                    dns_response(&a, None),
+                    dns_response(second, None),
+                    async {
+                        if !alias {
+                            dns_response(&c, Some((false, false))).await;
+                        }
+                    }
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!(status.probe_failure.load(Ordering::Relaxed), 2);
+            let choices = routes.policy.route(Network::Udp, dns, dns, None);
+            if alias {
+                assert_eq!(choices, [Action::Reject]);
+            } else {
+                assert_eq!(
+                    choices,
+                    [
+                        Action::Node("c".into()),
+                        Action::Node("a".into()),
+                        Action::Node("b".into())
+                    ]
+                );
+            }
+        }
     }
     #[tokio::test]
     async fn shared_dns_servfail_counts_without_disabling_the_pool() {

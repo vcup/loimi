@@ -50,7 +50,8 @@ pub(super) async fn http(node: &Node, target: SocketAddr, limit: Duration) -> Sa
 }
 
 pub(super) async fn dns(node: &Node, target: SocketAddr, limit: Duration) -> Sample {
-    measure(limit, async {
+    let mut sent = false;
+    let result = measure(limit, async {
         let session = connect_udp(Some(node), target, limit)
             .await
             .map_err(connect_error)?;
@@ -61,6 +62,7 @@ pub(super) async fn dns(node: &Node, target: SocketAddr, limit: Duration) -> Sam
             .push(Query::query(Name::root(), RecordType::NS));
         let bytes = query.to_vec().map_err(|_| "write")?;
         session.send(&bytes).await.map_err(|_| "write")?;
+        sent = true;
         let mut packet = vec![0; 65536];
         let len = session.recv(&mut packet).await.map_err(|_| "read")?;
         let reply = Message::from_vec(&packet[..len]).map_err(|_| "invalid-response")?;
@@ -81,7 +83,12 @@ pub(super) async fn dns(node: &Node, target: SocketAddr, limit: Duration) -> Sam
                 .any(|r| r.name == Name::root() && r.data.record_type() == RecordType::NS);
         valid.then_some(()).ok_or("invalid-response")
     })
-    .await
+    .await;
+    if sent && result == Err("timeout") {
+        Err("dns-silence")
+    } else {
+        result
+    }
 }
 
 #[cfg(test)]
@@ -91,6 +98,12 @@ pub(super) mod tests {
     use tokio::net::{TcpListener, UdpSocket};
     const LIMIT: Duration = Duration::from_secs(2);
     pub(in crate::proxy) async fn dns_peer(server: &TcpListener, wrong_id: bool, servfail: bool) {
+        dns_response(server, Some((wrong_id, servfail))).await;
+    }
+    pub(in crate::proxy) async fn dns_response(
+        server: &TcpListener,
+        response: Option<(bool, bool)>,
+    ) {
         let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let (mut s, _) = server.accept().await.unwrap();
         let mut request = [0; 10];
@@ -106,6 +119,10 @@ pub(super) mod tests {
         let mut data = [0; 512];
         let (len, client) = relay.recv_from(&mut data).await.unwrap();
         assert_eq!(&data[..10], &[0, 0, 0, 1, 127, 0, 0, 1, 0, 53]);
+        let Some((wrong_id, servfail)) = response else {
+            let _ = s.read_u8().await;
+            return;
+        };
         let mut packet = data[..len].to_vec();
         packet[10] ^= u8::from(wrong_id);
         packet[12] = 0x81;

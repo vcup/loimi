@@ -30,6 +30,45 @@ fn decode(s: &str) -> Option<String> {
         .and_then(|v| String::from_utf8(v).ok())
 }
 
+// Only report presence. Never decode or persist a remote filename.
+fn has_filename(disposition: &str) -> bool {
+    let mut quoted = false;
+    let mut escaped = false;
+    let parameters = disposition.split(|c| {
+        if escaped {
+            escaped = false;
+        } else if quoted && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            quoted = !quoted;
+        } else if !quoted && c == ';' {
+            return true;
+        }
+        false
+    });
+    parameters.skip(1).any(|parameter| {
+        let Some((key, value)) = parameter.split_once('=') else {
+            return false;
+        };
+        let value = value.trim();
+        if key.trim().eq_ignore_ascii_case("filename*") {
+            let mut parts = value.splitn(3, '\'');
+            return parts.next().is_some_and(|charset| !charset.is_empty())
+                && parts.next().is_some()
+                && parts.next().is_some_and(|name| !name.is_empty());
+        }
+        if !key.trim().eq_ignore_ascii_case("filename") {
+            return false;
+        }
+        if let Some(inner) = value.strip_prefix('"') {
+            return inner
+                .strip_suffix('"')
+                .is_some_and(|name| !name.trim().is_empty());
+        }
+        !value.is_empty() && !value.contains('"')
+    })
+}
+
 impl Metadata {
     /// Input has already passed the subscription download size limit.
     pub fn parse(headers: &HeaderMap, body: &[u8]) -> Self {
@@ -45,10 +84,7 @@ impl Metadata {
                 Some(encoded) => decode(encoded).is_some_and(|text| !text.trim().is_empty()),
                 None => true,
             }),
-            has_filename: header("content-disposition").is_some_and(|s| {
-                s.split(';')
-                    .any(|x| x.trim().to_ascii_lowercase().starts_with("filename"))
-            }),
+            has_filename: header("content-disposition").is_some_and(has_filename),
             has_web_page: header("profile-web-page-url").is_some(),
             has_support_url: header("support-url").is_some(),
             update_interval_secs: header("profile-update-interval")
@@ -287,6 +323,27 @@ mod tests {
         m.update_interval_secs = Some(2);
         assert_eq!(m.suggested_interval(3600), 60);
         assert_eq!(m.suggested_interval(30), 30);
+    }
+    #[test]
+    fn filename_requires_a_nonempty_parameter() {
+        for (value, expected) in [
+            ("attachment; filename_hint=private", false),
+            ("attachment; filename", false),
+            ("attachment; filename=", false),
+            (r#"attachment; filename="""#, false),
+            (r#"attachment; note="x;filename=private""#, false),
+            (r#"attachment; note="x\";filename=private""#, false),
+            (r#"attachment; FileName = "private;name""#, true),
+            ("attachment; filename*=UTF-8''private%20name", true),
+            ("attachment; filename*=UTF-8''", false),
+            ("attachment; filename*=private", false),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert("content-disposition", value.parse().unwrap());
+            let info = Metadata::parse(&headers, b"");
+            assert_eq!(info.has_filename, expected, "{value}");
+            assert!(!info.status(0).to_string().contains("private"));
+        }
     }
     #[test]
     fn precedence_and_redaction() {

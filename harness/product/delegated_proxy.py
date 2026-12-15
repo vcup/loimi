@@ -61,8 +61,8 @@ proxy-groups:
 rules:
   - DST-PORT,9101,REJECT
   - DST-PORT,9104,REJECT
-  - DST-PORT,9105,edge
-  - DST-PORT,9106,REJECT
+  - AND,((DST-PORT,9105),(DOMAIN-REGEX,^edge[0-9]{1,3}[.]test$)),edge
+  - AND,((DST-PORT,9106),(NOT,((DOMAIN,blocked.test)))),DIRECT
   - MATCH,DIRECT
 '''
 
@@ -110,7 +110,12 @@ with socket.create_server(("192.0.2.1", 8088)) as server:
                 while stream.readline() not in (b"", b"\r\n"):
                     pass
                 conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
-            assert conn.recv(1) == b"?"
+            if port == 9105:
+                assert stream.readline() == b"GET / HTTP/1.1\r\n"
+                assert stream.readline() == b"Host: edge42.test\r\n"
+                assert stream.readline() == b"\r\n"
+            else:
+                assert conn.recv(1) == b"?"
             conn.sendall(str(expected if step >= 4 else port).encode())
 assert not select.select(listeners, [], [], .5)[0]
 print("NO_REMOTE_LEAK", flush=True)
@@ -184,7 +189,7 @@ for port in range(9101, 9108):
             except ConnectionResetError:
                 pass
         else:
-            conn.sendall(b"?")
+            conn.sendall(b"GET / HTTP/1.1\r\nHost: edge42.test\r\n\r\n" if port == 9105 else b"?")
             assert conn.makefile("rb").read(4) == str(port).encode(), port
 print("DELEGATION_OK", flush=True)
 """

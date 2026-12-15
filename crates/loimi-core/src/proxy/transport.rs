@@ -146,7 +146,7 @@ impl Node {
                 return Err(invalid());
             }
             super::websocket::validate(
-                self.ws_host.as_deref().unwrap_or(&self.host),
+                &authority(self.ws_host.as_deref().unwrap_or(&self.host)),
                 self.ws_path.as_deref().unwrap_or("/"),
             )?;
         }
@@ -549,6 +549,13 @@ pub async fn connect_tcp(
         )
     })
 }
+fn authority(host: &str) -> std::borrow::Cow<'_, str> {
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]").into()
+    } else {
+        host.into()
+    }
+}
 async fn wrap_stream(n: &Node, mut tunnel: Box<dyn Tunnel>) -> io::Result<Box<dyn Tunnel>> {
     if n.protocol != Protocol::Anytls
         && (matches!(n.protocol, Protocol::Https | Protocol::Trojan) || n.tls == Some(true))
@@ -558,7 +565,7 @@ async fn wrap_stream(n: &Node, mut tunnel: Box<dyn Tunnel>) -> io::Result<Box<dy
     if let Some(service) = &n.grpc_service {
         return super::grpc::connect(
             tunnel,
-            n.sni.as_deref().unwrap_or(&n.host),
+            &authority(n.sni.as_deref().unwrap_or(&n.host)),
             service,
             n.protocol == Protocol::Trojan || n.tls == Some(true),
         )
@@ -567,14 +574,14 @@ async fn wrap_stream(n: &Node, mut tunnel: Box<dyn Tunnel>) -> io::Result<Box<dy
     if n.http_upgrade == Some(true) {
         tunnel = super::http_upgrade::connect(
             tunnel,
-            n.ws_host.as_deref().unwrap_or(&n.host),
+            &authority(n.ws_host.as_deref().unwrap_or(&n.host)),
             n.ws_path.as_deref().unwrap_or("/"),
         )
         .await?;
     } else if n.ws_path.is_some() || n.ws_host.is_some() {
         tunnel = super::websocket::connect(
             tunnel,
-            n.ws_host.as_deref().unwrap_or(&n.host),
+            &authority(n.ws_host.as_deref().unwrap_or(&n.host)),
             n.ws_path.as_deref().unwrap_or("/"),
         )
         .await?;
@@ -959,6 +966,24 @@ mod tests {
             },
             server,
         )
+    }
+    #[tokio::test]
+    async fn ipv6_upgrade_authority() {
+        let (mut node, _) = proxy(Protocol::Vless).await;
+        node.host = "2001:db8::1".into();
+        node.username = None;
+        node.password = Some("00112233-4455-6677-8899-aabbccddeeff".into());
+        node.ws_path = Some("/test".into());
+        node.validate().unwrap();
+        node.http_upgrade = Some(true);
+        node.validate().unwrap();
+        let (client, mut peer) = tokio::io::duplex(512);
+        peer.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n").await.unwrap();
+        let tunnel = wrap_stream(&node, Box::new(client)).await.unwrap();
+        drop(tunnel);
+        let mut request = String::new();
+        peer.read_to_string(&mut request).await.unwrap();
+        assert!(request.contains("\r\nHost: [2001:db8::1]\r\n"));
     }
     #[tokio::test]
     async fn mptcp_rejects_bound_egress() {

@@ -48,6 +48,8 @@ mod socks4;
 mod ss;
 #[cfg(test)]
 mod ss2022_tests;
+#[cfg(test)]
+mod ss_fallback_tests;
 mod ss_replay;
 mod stable;
 mod sub_edit;

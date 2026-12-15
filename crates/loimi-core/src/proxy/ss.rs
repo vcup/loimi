@@ -220,8 +220,15 @@ pub struct Datagrams {
     target: Address,
 }
 pub(super) async fn udp(n: &Node, target: SocketAddr) -> io::Result<Datagrams> {
-    let mut cfg = config(n)?;
-    let remote = n.endpoints(&n.host, n.port).await?[0];
+    let addresses = n.endpoints(&n.host, n.port).await?;
+    udp_candidates(n, target, addresses).await
+}
+
+async fn udp_socket(
+    n: &Node,
+    cfg: &mut ServerConfig,
+    remote: SocketAddr,
+) -> io::Result<ProxySocket<shadowsocks::net::UdpSocket>> {
     cfg.set_addr(ServerAddr::SocketAddr(remote));
     let opts = shadowsocks::net::ConnectOpts {
         bind_interface: n.interface.clone(),
@@ -234,8 +241,27 @@ pub(super) async fn udp(n: &Node, target: SocketAddr) -> io::Result<Datagrams> {
             .transpose()?,
         ..Default::default()
     };
-    let socket =
-        ProxySocket::connect_with_opts(Context::new_shared(ServerType::Local), &cfg, &opts).await?;
+
+    Ok(ProxySocket::connect_with_opts(Context::new_shared(ServerType::Local), cfg, &opts).await?)
+}
+
+// Only pass filtered numeric endpoints. Once connected the association owns
+// exactly one socket, so send failures cannot replay a datagram elsewhere.
+pub(super) async fn udp_candidates(
+    n: &Node,
+    target: SocketAddr,
+    addresses: Vec<SocketAddr>,
+) -> io::Result<Datagrams> {
+    let mut cfg = config(n)?;
+    let mut remaining = addresses.into_iter().peekable();
+    let socket = loop {
+        let remote = remaining.next().ok_or(io::ErrorKind::AddrNotAvailable)?;
+        match udp_socket(n, &mut cfg, remote).await {
+            Ok(socket) => break socket,
+            Err(err) if remaining.peek().is_none() => return Err(err),
+            Err(_) => continue,
+        }
+    };
     let association = if cfg.method().is_aead_2022() {
         let mut bytes = [0; 8];
         std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
@@ -457,6 +483,44 @@ mod tests {
                     remote.read_exact(&mut buf).await.unwrap();
                     assert_eq!(&buf, b"reply");
                 }
+            }
+        })
+        .await
+        .unwrap();
+    }
+    #[tokio::test]
+    async fn udp_tries_candidates_only_until_connected() {
+        timeout(LIMIT, async {
+            let mut n = node(0);
+            n.host = "127.0.0.1".into();
+            let server = ProxySocket::bind(
+                Context::new_shared(ServerType::Server),
+                &config(&n).unwrap(),
+            )
+            .await
+            .unwrap();
+            let first = server.local_addr().unwrap();
+            let unused = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let target = "192.0.2.1:53".parse().unwrap();
+            let bad = "255.255.255.255:53".parse().unwrap();
+            for interface in [None, Some("lo".into())] {
+                n.interface = interface;
+                assert!(udp_candidates(&n, target, vec![bad]).await.is_err());
+                let session =
+                    udp_candidates(&n, target, vec![bad, first, unused.local_addr().unwrap()])
+                        .await
+                        .unwrap();
+                let mut buf = [0; 512];
+                for payload in [b"one", b"two"] {
+                    session.send(payload).await.unwrap();
+                    let (size, _, dest, _) = server.recv_from(&mut buf).await.unwrap();
+                    assert_eq!(dest, Address::SocketAddress(target));
+                    assert_eq!(&buf[..size], payload);
+                }
+                assert_eq!(
+                    unused.try_recv(&mut buf).unwrap_err().kind(),
+                    io::ErrorKind::WouldBlock
+                );
             }
         })
         .await

@@ -49,10 +49,16 @@ class Handler(socketserver.StreamRequestHandler):
             assert self.rfile.read(1) == b"?"
             self.wfile.write(b"new" if self.server.server_address[1] == 3128 else b"old")
             return
-        assert line[0] == b"GET" and line[1] in (b"/old", b"/middle", b"/nodes")
-        held = {b"/old": "main", b"/nodes": "provider"}.get(line[1])
-        if held and Path("/tmp/revoked").exists():
-            Path("/tmp/unexpected-fetch").touch()
+        assert line[0] == b"GET" and line[1] in (b"/old", b"/middle", b"/nodes", b"/rules")
+        held = {b"/old": "main", b"/nodes": "provider", b"/rules": "rules"}.get(line[1])
+        if held:
+            rules_only = Path("/tmp/rules-only").exists()
+            try:
+                Path("/tmp/requested-" + held).touch(exist_ok=False)
+            except FileExistsError:
+                Path("/tmp/unexpected-fetch").touch()
+            if Path("/tmp/revoked").exists() or (held == "rules") != rules_only:
+                Path("/tmp/unexpected-fetch").touch()
         if Path("/tmp/offline").exists():
             self.wfile.write(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
             Path("/tmp/refused").touch()
@@ -61,8 +67,10 @@ class Handler(socketserver.StreamRequestHandler):
                                 port=3129 if held else 3128)]).encode()
         if line[1] == b"/middle":
             body = b"proxy-providers:\n  pool: {type: http, url: http://192.0.2.1:8088/nodes}\n"
-            if Path("/tmp/revoked").exists():
-                body += b"proxies:\n  - {name: edge, type: http, server: 192.0.2.1, port: 3128}\n"
+            body += b"rule-providers:\n  ports: {type: http, behavior: classical, format: text, url: http://192.0.2.1:8088/rules}\n"
+            body += b"proxies:\n  - {name: edge, type: http, server: 192.0.2.1, port: 3128}\n"
+        elif line[1] == b"/rules":
+            body = b"DST-PORT,9101\n"
         elif line[1] == b"/nodes":
             body = b"proxies:\n  - {name: retired, type: http, server: 192.0.2.1, port: 3129}\n"
         self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body[:1])
@@ -128,20 +136,27 @@ elif mode == "race":
     assert api("reload")["generation"] == 2
     wait_for("held-provider")
     assert api()["nodes"] == 0
+    Path("/tmp/rules-only").touch()
+    config.write_text(original.replace('8088/old"',
+        '8088/middle"; provider-url "http://192.0.2.1:8088/rules"'))
+    assert api("reload")["generation"] == 3
+    wait_for("held-rules")
+    assert api()["nodes"] == 0
     Path("/tmp/revoked").touch()
     config.write_text(original.replace("8088/old", "8088/middle"))
-    assert api("reload")["generation"] == 3
-    check(3, "ready")
+    assert api("reload")["generation"] == 4
+    check(4, "ready")
     directory = Path("/tmp/network.toml.subscriptions")
     snapshot, = directory.glob("*.snapshot")
     baseline = snapshot.read_bytes()
-    for name in ("provider", "main"):
+    assert b"DST-PORT,9101" not in baseline and b"retired" not in baseline
+    for name in ("rules", "provider", "main"):
         Path("/tmp/release-" + name).touch()
         wait_for("released-" + name)
-        check(3, "ready")
+        check(4, "ready")
     for _ in range(5):
         time.sleep(.1)
-        check(3, "ready")
+        check(4, "ready")
         assert list(directory.glob("*.snapshot")) == [snapshot]
         assert snapshot.read_bytes() == baseline
     Path("/tmp/offline").touch()

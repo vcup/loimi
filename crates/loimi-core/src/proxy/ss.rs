@@ -164,6 +164,13 @@ pub(super) async fn udp(n: &Node, target: SocketAddr) -> io::Result<Datagrams> {
     cfg.set_addr(ServerAddr::SocketAddr(remote));
     let opts = shadowsocks::net::ConnectOpts {
         bind_interface: n.interface.clone(),
+        bind_local_addr: n
+            .interface
+            .as_deref()
+            .map(|device| {
+                super::egress::source_for(device, remote).map(|ip| SocketAddr::new(ip, 0))
+            })
+            .transpose()?,
         ..Default::default()
     };
     let socket =
@@ -290,6 +297,36 @@ mod tests {
                     remote.read_exact(&mut buf).await.unwrap();
                     assert_eq!(&buf, b"reply");
                 }
+            }
+        })
+        .await
+        .unwrap();
+    }
+    #[tokio::test]
+    async fn udp_binds_source_for_proxy_endpoint_family() {
+        timeout(LIMIT, async {
+            for (host, target) in [("127.0.0.1", "[2001:db8::1]:53"), ("::1", "192.0.2.1:53")] {
+                let mut n = node(0);
+                n.host = host.into();
+                n.interface = Some("lo".into());
+                let server = ProxySocket::bind(
+                    Context::new_shared(ServerType::Server),
+                    &config(&n).unwrap(),
+                )
+                .await
+                .unwrap();
+                let remote = server.local_addr().unwrap();
+                n.port = remote.port();
+                let dest = target.parse().unwrap();
+                let session = connect_udp(Some(&n), dest, LIMIT).await.unwrap();
+                session.send(b"probe").await.unwrap();
+                let mut data = [0; 512];
+                let (len, peer, address, _) = server.recv_from(&mut data).await.unwrap();
+                assert_eq!(peer.ip(), remote.ip());
+                assert_eq!(address, Address::SocketAddress(dest));
+                assert_eq!(&data[..len], b"probe");
+                n.interface = Some("loimi-missing".into());
+                assert!(connect_udp(Some(&n), dest, LIMIT).await.is_err());
             }
         })
         .await

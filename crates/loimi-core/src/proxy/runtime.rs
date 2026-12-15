@@ -518,12 +518,26 @@ async fn refresh(
             .next_delay(&old.profile, &feed.provider_urls, now)
             .ok()
             .flatten();
-        let due = resources.filter(|d| *d < remaining);
+        let nodes = old
+            .source
+            .node_sources
+            .next_delay(&old.profile, &feed, now)
+            .ok()
+            .flatten();
+        let due = resources
+            .into_iter()
+            .chain(nodes)
+            .min()
+            .filter(|d| *d < remaining);
         tokio::select! {
             _=sleep(Duration::from_secs(due.unwrap_or(remaining)))=>{
                 if due.is_some(){
-                    let updated=old.profile.1.refresh_due(&feed,&old.profile,super::subscription::now()).await;
-                    let candidate=updated.and_then(|resources|{old.source.providers=resources;feed.prepare(old.source)});
+                    let now=super::subscription::now();
+                    let candidate=async {
+                        if resources==due {old.source.providers=old.profile.1.refresh_due(&feed,&old.profile,now).await?;}
+                        if nodes==due {old.source.node_sources=old.source.node_sources.refresh_due(&feed,&old.profile,now).await?;}
+                        feed.prepare(old.source)
+                    }.await;
                     return (index,candidate,true);
                 }
             }
@@ -1146,7 +1160,7 @@ impl Runtime {
                         entries[index].state=if entries[index].count==0{"failed"}else{"stale"};
                         tracing::warn!(index,"proxy subscription refresh failed; retaining previous routes");
                     }
-                    feeds.push(refresh(index, feed.clone(), delay,self.status.feeds.lock().unwrap()[index].wake.clone(),accepted.filter(|_|!feed.provider_urls.is_empty())));
+                    feeds.push(refresh(index, feed.clone(), delay,self.status.feeds.lock().unwrap()[index].wake.clone(),accepted.filter(|_|!feed.provider_urls.is_empty()||!feed.node_provider_urls.is_empty())));
                 }
             }
         }

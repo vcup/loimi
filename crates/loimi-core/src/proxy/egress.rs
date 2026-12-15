@@ -23,6 +23,71 @@ pub(super) fn validate(
     }
     Ok(())
 }
+// A device-bound route can borrow an address from another interface while
+// DHCP is pending. Ask the kernel for its choice without sending a datagram.
+pub(super) fn source_for(device: &str, target: SocketAddr) -> io::Result<std::net::IpAddr> {
+    validate(Some(device), None, false)?;
+    let probe = socket2::Socket::new(
+        socket2::Domain::for_address(target),
+        socket2::Type::DGRAM,
+        None,
+    )?;
+    probe.bind_device(Some(device.as_bytes()))?;
+    probe.connect(&target.into())?;
+    let source = probe
+        .local_addr()?
+        .as_socket()
+        .ok_or(io::ErrorKind::AddrNotAvailable)?
+        .ip();
+    check_source(device, source)?;
+    Ok(source)
+}
+
+fn check_source(device: &str, source: std::net::IpAddr) -> io::Result<()> {
+    let mut head = std::ptr::null_mut();
+    // SAFETY: getifaddrs owns all entries until freeifaddrs below. Addresses
+    // are checked for null and cast only according to their address family.
+    unsafe {
+        if libc::getifaddrs(&mut head) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut cursor = head;
+        let mut found = false;
+        while let Some(entry) = cursor.as_ref() {
+            cursor = entry.ifa_next;
+            let addr = entry.ifa_addr;
+            if addr.is_null()
+                || entry.ifa_name.is_null()
+                || std::ffi::CStr::from_ptr(entry.ifa_name).to_bytes() != device.as_bytes()
+            {
+                continue;
+            }
+            let ip = match (*addr).sa_family as i32 {
+                libc::AF_INET => std::net::IpAddr::from(
+                    (*addr.cast::<libc::sockaddr_in>())
+                        .sin_addr
+                        .s_addr
+                        .to_ne_bytes(),
+                ),
+                libc::AF_INET6 => {
+                    std::net::IpAddr::from((*addr.cast::<libc::sockaddr_in6>()).sin6_addr.s6_addr)
+                }
+                _ => continue,
+            };
+            if ip == source.to_canonical() && !ip.is_unspecified() {
+                found = true;
+                break;
+            }
+        }
+        libc::freeifaddrs(head);
+        if found {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::AddrNotAvailable.into())
+        }
+    }
+}
+
 pub(super) async fn tcp(addr: SocketAddr, device: &str) -> io::Result<TcpStream> {
     dial(addr, Some(device), false).await
 }
@@ -38,6 +103,7 @@ pub(super) async fn dial(
     };
     if let Some(device) = device {
         socket2::SockRef::from(&socket).bind_device(Some(device.as_bytes()))?;
+        socket.bind(SocketAddr::new(source_for(device, addr)?, 0))?;
     }
     if fast_open {
         use std::os::fd::AsRawFd;
@@ -59,10 +125,12 @@ pub(super) async fn dial(
     socket.connect(addr).await
 }
 pub(super) async fn udp(addr: SocketAddr, device: Option<&str>) -> io::Result<UdpSocket> {
-    let socket = UdpSocket::bind(if addr.is_ipv4() {
-        "0.0.0.0:0"
+    let socket = UdpSocket::bind(if let Some(device) = device {
+        SocketAddr::new(source_for(device, addr)?, 0)
+    } else if addr.is_ipv4() {
+        SocketAddr::from(([0; 4], 0))
     } else {
-        "[::]:0"
+        SocketAddr::from(([0; 16], 0))
     })
     .await?;
     if let Some(d) = device {
@@ -164,6 +232,24 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+    #[tokio::test]
+    async fn device_owns_selected_source() {
+        assert_eq!(
+            check_source("lo", "192.0.2.123".parse().unwrap())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AddrNotAvailable
+        );
+        for addr in ["127.0.0.1:0", "[::1]:0"] {
+            let listener = TcpListener::bind(addr).await.unwrap();
+            let target = listener.local_addr().unwrap();
+            assert_eq!(source_for("lo", target).unwrap(), target.ip());
+            let stream = tcp(target, "lo").await.unwrap();
+            assert_eq!(stream.local_addr().unwrap().ip(), target.ip());
+            let socket = udp(target, Some("lo")).await.unwrap();
+            assert_eq!(socket.local_addr().unwrap().ip(), target.ip());
+        }
+    }
     #[tokio::test]
     async fn missing_interface_never_uses_loopback() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

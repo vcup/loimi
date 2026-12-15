@@ -5,7 +5,9 @@ use super::{
     transport::Node,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::time::Duration;
 const LIMIT: usize = 1 << 20;
 const TOTAL: usize = 3 * LIMIT;
 const INVALID: &str = "invalid node provider";
@@ -15,8 +17,14 @@ pub(super) struct NodeSources(BTreeMap<String, Resource>);
 struct Resource {
     url: String,
     body: String,
+    #[serde(default)]
+    fetched_at: u64,
 }
-fn authorized(sub: &Subscription, profile: &Profile) -> Result<BTreeMap<String, String>, String> {
+struct Spec {
+    url: String,
+    interval: u64,
+}
+fn authorized(sub: &Subscription, profile: &Profile) -> Result<BTreeMap<String, Spec>, String> {
     let mut out = BTreeMap::new();
     if sub.node_provider_urls.is_empty() {
         return Ok(out);
@@ -53,41 +61,88 @@ fn authorized(sub: &Subscription, profile: &Profile) -> Result<BTreeMap<String, 
         {
             return Err(INVALID.into());
         }
-        out.insert(name.to_owned(), url.to_owned());
+        let interval = match spec.get("interval") {
+            None => 0,
+            Some(v) => v.as_u64().filter(|v| *v <= 31_536_000).ok_or(INVALID)?,
+        };
+        out.insert(
+            name.to_owned(),
+            Spec {
+                url: url.to_owned(),
+                interval,
+            },
+        );
     }
     Ok(out)
 }
 impl NodeSources {
     pub(super) async fn fetch(sub: &Subscription, profile: &Profile) -> Result<Self, String> {
+        Self::default().update(sub, profile, None).await
+    }
+    fn delay(&self, name: &str, spec: &Spec, now: u64) -> Option<u64> {
+        if spec.interval == 0 {
+            return None;
+        }
+        let age = self
+            .0
+            .get(name)
+            .filter(|r| r.url == spec.url)
+            .map_or(u64::MAX, |r| now.saturating_sub(r.fetched_at));
+        Some(spec.interval.max(60).saturating_sub(age))
+    }
+    pub(super) fn next_delay(
+        &self,
+        profile: &Profile,
+        sub: &Subscription,
+        now: u64,
+    ) -> Result<Option<u64>, String> {
+        Ok(authorized(sub, profile)?
+            .iter()
+            .filter_map(|(name, spec)| self.delay(name, spec, now))
+            .min())
+    }
+    pub(super) async fn refresh_due(
+        &self,
+        sub: &Subscription,
+        profile: &Profile,
+        now: u64,
+    ) -> Result<Self, String> {
+        self.update(sub, profile, Some(now)).await
+    }
+    async fn update(
+        &self,
+        sub: &Subscription,
+        profile: &Profile,
+        now: Option<u64>,
+    ) -> Result<Self, String> {
         let mut result = Self::default();
         let mut remaining = TOTAL;
-        for (name, url) in authorized(sub, profile)? {
+        let mut pending = Vec::new();
+        // Reserve retained bytes before downloading, independent of provider order.
+        for (name, spec) in authorized(sub, profile)? {
+            if let Some(now) = now
+                && self.delay(&name, &spec, now) != Some(0)
+            {
+                let old = self
+                    .0
+                    .get(&name)
+                    .filter(|r| r.url == spec.url && r.body.len() <= LIMIT)
+                    .ok_or(INVALID)?;
+                remaining = remaining.checked_sub(old.body.len()).ok_or(INVALID)?;
+                result.0.insert(name, old.clone());
+            } else {
+                pending.push((name, spec.url));
+            }
+        }
+        for (name, url) in pending {
             let limit = remaining.min(LIMIT);
             if limit == 0 {
                 return Err(INVALID.into());
             }
             let address = reqwest::Url::parse(&url).map_err(|_| INVALID)?;
-            let mut builder = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(15))
-                .user_agent(concat!("Loimi/", env!("CARGO_PKG_VERSION")));
-            if let Some(device) = &sub.interface {
-                builder = builder.interface(device);
-                if let Some(host) = address.domain() {
-                    let ips = super::egress::resolve(
-                        host,
-                        address.port_or_known_default().ok_or(INVALID)?,
-                        Some(device),
-                        sub.resolver,
-                    )
-                    .await
-                    .map_err(|_| INVALID)?;
-                    builder = builder.resolve_to_addrs(host, &ips);
-                }
-            }
-            let mut response = builder
-                .build()
+            let mut response = sub
+                .http_client(&address)
+                .await
                 .map_err(|_| INVALID)?
                 .get(address)
                 .send()
@@ -107,7 +162,14 @@ impl NodeSources {
             }
             remaining -= bytes.len();
             let body = String::from_utf8(bytes).map_err(|_| INVALID)?;
-            result.0.insert(name, Resource { url, body });
+            result.0.insert(
+                name,
+                Resource {
+                    url,
+                    body,
+                    fetched_at: now.unwrap_or_else(super::subscription::now),
+                },
+            );
         }
         Ok(result)
     }
@@ -123,10 +185,10 @@ impl NodeSources {
         let mut nodes = BTreeMap::new();
         let mut total = 0;
         let mut count = 0;
-        for (name, url) in specs {
+        for (name, spec) in specs {
             let resource = self.0.get(&name).ok_or(INVALID)?;
             total += resource.body.len();
-            if url != resource.url || resource.body.len() > LIMIT || total > TOTAL {
+            if spec.url != resource.url || resource.body.len() > LIMIT || total > TOTAL {
                 return Err(INVALID.into());
             }
             let entries = parse_nodes(resource.body.as_bytes()).map_err(|_| INVALID)?;
@@ -199,6 +261,77 @@ mod tests {
             cache.0.get_mut("pool").unwrap().body = body;
             assert!(cache.nodes(&other, &other_profile).is_err());
         }
+    }
+    #[tokio::test]
+    async fn refresh_only_due_sources_and_recheck_authorization() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/fresh", listener.local_addr().unwrap());
+        let (mut sub, default_profile) = setup(&url);
+        let fixed = "http://127.0.0.1:1/fixed";
+        sub.node_provider_urls.push(fixed.into());
+        let profile=Profile::parse(format!("proxy-providers:\n  pool: {{type: http, url: '{url}', interval: 1}}\n  fixed: {{type: http, url: '{fixed}'}}").as_bytes()).unwrap();
+        let mut old = NodeSources::default();
+        for (name, address) in [("pool", url.as_str()), ("fixed", fixed)] {
+            old.0.insert(
+                name.into(),
+                Resource {
+                    url: address.into(),
+                    body: "previous".into(),
+                    fetched_at: 100,
+                },
+            );
+        }
+        assert_eq!(old.next_delay(&default_profile, &sub, 160).unwrap(), None);
+        assert_eq!(old.next_delay(&profile, &sub, 159).unwrap(), Some(1));
+        assert_eq!(old.next_delay(&profile, &sub, 160).unwrap(), Some(0));
+        assert!(old.refresh_due(&sub, &profile, 159).await.unwrap() == old);
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req = [0; 10];
+            socket.read_exact(&mut req).await.unwrap();
+            assert_eq!(&req, b"GET /fresh");
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew")
+                .await
+                .unwrap()
+        };
+        let next = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(server, old.refresh_due(&sub, &profile, 160)).1
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(next.0["pool"].body, "new");
+        assert_eq!(next.0["pool"].fetched_at, 160);
+        assert_eq!(next.0["fixed"].fetched_at, 100);
+        assert_eq!(next.next_delay(&profile, &sub, 160).unwrap(), Some(60));
+        sub.node_provider_urls.remove(0);
+        assert_eq!(next.next_delay(&profile, &sub, 221).unwrap(), None);
+        assert_eq!(
+            next.refresh_due(&sub, &profile, 221).await.unwrap().0.len(),
+            1
+        );
+    }
+    #[tokio::test]
+    async fn retained_resources_count_towards_budget() {
+        let url = "http://127.0.0.1:1/source";
+        let (sub, _) = setup(url);
+        let mut old = NodeSources::default();
+        let mut text = String::from("proxy-providers:\n");
+        for i in 0..4 {
+            let name = format!("p{i}");
+            text.push_str(&format!("  {name}: {{type: http, url: '{url}'}}\n"));
+            old.0.insert(
+                name,
+                Resource {
+                    url: url.into(),
+                    body: " ".repeat(LIMIT),
+                    fetched_at: 10,
+                },
+            );
+        }
+        let profile = Profile::parse(text.as_bytes()).unwrap();
+        assert!(old.refresh_due(&sub, &profile, 15).await.is_err());
     }
     #[tokio::test]
     async fn rejects_redirect_and_oversize() {

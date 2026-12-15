@@ -1,7 +1,7 @@
 //! Only locally authorized provider URLs can be downloaded.
 use super::{profile::Profile, subscription::Subscription};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
 const LIMIT: usize = 1024 * 1024;
 const TOTAL: usize = 3 * LIMIT;
 const INVALID: &str = "invalid rule provider";
@@ -207,27 +207,9 @@ impl Providers {
                 result.0.insert(name, resource.clone());
                 continue;
             }
-            let mut builder = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(15))
-                .user_agent(concat!("Loimi/", env!("CARGO_PKG_VERSION")));
-            if let Some(device) = &sub.interface {
-                builder = builder.interface(device);
-                if let Some(host) = url.domain() {
-                    let addresses = super::egress::resolve(
-                        host,
-                        url.port_or_known_default().ok_or(INVALID)?,
-                        Some(device),
-                        sub.resolver,
-                    )
-                    .await
-                    .map_err(|_| INVALID)?;
-                    builder = builder.resolve_to_addrs(host, &addresses);
-                }
-            }
-            let mut response = builder
-                .build()
+            let mut response = sub
+                .http_client(&url)
+                .await
                 .map_err(|_| INVALID)?
                 .get(url)
                 .send()

@@ -52,7 +52,7 @@ pub(super) struct Source {
     #[serde(default)]
     pub(super) providers: super::providers::Providers,
     #[serde(default)]
-    node_sources: super::node_sources::NodeSources,
+    pub(super) node_sources: super::node_sources::NodeSources,
 }
 pub(super) struct Candidate {
     pub nodes: Vec<Node>,
@@ -126,32 +126,46 @@ impl Subscription {
     pub async fn fetch(&self) -> Result<Vec<Node>, String> {
         Ok(self.download().await?.nodes)
     }
-    pub(super) async fn download(&self) -> Result<Candidate, String> {
-        self.validate()?;
-        // Never forward a secret URL through environment proxies or redirects.
-        let mut builder = reqwest::Client::builder();
-        if let Some(d) = &self.interface {
-            builder = builder.interface(d);
-            let url = reqwest::Url::parse(&self.url).map_err(|_| "invalid subscription URL")?;
-            if let Some(domain) = url.domain() {
-                let ips = super::egress::resolve(
-                    domain,
-                    url.port_or_known_default().unwrap(),
-                    Some(d),
-                    self.resolver,
-                )
-                .await
-                .map_err(|_| "subscription DNS failed")?;
-                builder = builder.resolve_to_addrs(domain, &ips);
-            }
-        }
-        let client = builder
+    pub(super) async fn http_client(&self, url: &reqwest::Url) -> Result<reqwest::Client, String> {
+        let mut builder = reqwest::Client::builder()
             .user_agent(concat!("Loimi/", env!("CARGO_PKG_VERSION")))
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(15));
+        if let Some(device) = &self.interface {
+            let port = url
+                .port_or_known_default()
+                .ok_or("invalid subscription URL")?;
+            let addresses = if let Some(domain) = url.domain() {
+                super::egress::resolve(domain, port, Some(device), self.resolver)
+                    .await
+                    .map_err(|_| "subscription DNS failed")?
+            } else {
+                url.socket_addrs(|| None)
+                    .map_err(|_| "invalid subscription URL")?
+            };
+            let source = addresses
+                .iter()
+                .find_map(|a| super::egress::source_for(device, *a).ok())
+                .ok_or("subscription request failed")?;
+            builder = builder.interface(device).local_address(source);
+            if let Some(domain) = url.domain() {
+                let compatible = addresses
+                    .into_iter()
+                    .filter(|a| a.is_ipv4() == source.is_ipv4())
+                    .collect::<Vec<_>>();
+                builder = builder.resolve_to_addrs(domain, &compatible);
+            }
+        }
+        builder
             .build()
-            .map_err(|_| "cannot initialize subscription client")?;
+            .map_err(|_| "cannot initialize subscription client".into())
+    }
+    pub(super) async fn download(&self) -> Result<Candidate, String> {
+        self.validate()?;
+        // Never forward a secret URL through environment proxies or redirects.
+        let url = reqwest::Url::parse(&self.url).map_err(|_| "invalid subscription URL")?;
+        let client = self.http_client(&url).await?;
         let mut response = client
             .get(&self.url)
             .send()

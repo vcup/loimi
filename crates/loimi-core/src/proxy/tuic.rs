@@ -2,6 +2,30 @@
 use super::transport::{Node, Tunnel};
 use quinn::Connection;
 use std::{io, net::SocketAddr};
+pub(super) struct Heartbeat(tokio::task::JoinHandle<()>);
+impl Drop for Heartbeat {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+impl Heartbeat {
+    pub(super) fn start(keep: Connection) -> Self {
+        let heartbeat = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = keep.closed() => break,
+                    _ = tokio::time::sleep(super::quic_client::KEEP_ALIVE) => {
+                        if keep.send_datagram_wait(vec![5, 4].into()).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        Self(heartbeat)
+    }
+}
 pub(super) async fn authenticate(n: &Node, conn: &Connection) -> io::Result<()> {
     let id = n
         .username
@@ -41,7 +65,10 @@ pub(super) async fn tcp(conn: Connection, target: SocketAddr) -> io::Result<Box<
     let (mut send, recv) = conn.open_bi().await?;
     send.write_all(&connect_header(target)).await?;
     // TUIC has no Connect reply. FIN closes only the sending direction.
-    Ok(Box::new(tokio::io::join(recv, send)))
+    Ok(Box::new(super::quic_client::Tcp {
+        inner: tokio::io::join(recv, send),
+        _owner: Heartbeat::start(conn),
+    }))
 }
 #[cfg(test)]
 mod tests {

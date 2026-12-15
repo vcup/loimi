@@ -32,8 +32,11 @@ fn server() -> (Endpoint, Node, CertificateDer<'static>) {
     .with_single_cert(vec![root.clone()], key.into())
     .unwrap();
     tls.alpn_protocols = vec![b"h3".to_vec()];
-    let config =
+    let mut config =
         quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls).unwrap()));
+    Arc::get_mut(&mut config.transport)
+        .unwrap()
+        .max_idle_timeout(Some(quinn::VarInt::from_u32(1000).into()));
     let endpoint = Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
     let node=serde_json::from_value(serde_json::json!({"name":"fixture","protocol":"tuic","host":"127.0.0.1","port":endpoint.local_addr().unwrap().port(),"sni":"proxy.invalid","username":"00010203-0405-0607-0809-0a0b0c0d0e0f","password":"test"})).unwrap();
     (endpoint, node, root)
@@ -73,6 +76,8 @@ async fn tcp_authenticated_half_close() {
                 let (stream, conn) =
                     tokio::join!(connect_tcp(Some(&node), target, LIMIT), accept(&endpoint));
                 let mut stream = stream.unwrap();
+                tokio::time::sleep(Duration::from_millis(1400)).await;
+                assert_eq!(&conn.read_datagram().await.unwrap()[..], &[5, 4]);
                 stream.write_all(b"query").await.unwrap();
                 stream.shutdown().await.unwrap();
 
@@ -96,6 +101,11 @@ async fn tcp_authenticated_half_close() {
                 let mut buf = Vec::new();
                 stream.read_to_end(&mut buf).await.unwrap();
                 assert_eq!(buf, b"reply");
+                drop(stream);
+                assert!(matches!(
+                    conn.closed().await,
+                    quinn::ConnectionError::ApplicationClosed(_)
+                ));
             }
         }),
     )

@@ -31,8 +31,11 @@ fn server() -> (Endpoint, Node, CertificateDer<'static>) {
     .with_single_cert(vec![root.clone()], key.into())
     .unwrap();
     tls.alpn_protocols = vec![b"h3".to_vec()];
-    let config =
+    let mut config =
         quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls).unwrap()));
+    Arc::get_mut(&mut config.transport)
+        .unwrap()
+        .max_idle_timeout(Some(quinn::VarInt::from_u32(1000).into()));
     let endpoint = Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
     let node=serde_json::from_value(serde_json::json!({"name":"fixture","protocol":"hysteria2","host":"127.0.0.1","port":endpoint.local_addr().unwrap().port(),"sni":"proxy.invalid","password":"test"})).unwrap();
     (endpoint, node, root)
@@ -118,6 +121,7 @@ async fn tcp_response_and_half_close() {
                 rx.read_exact(&mut vec![0; n]).await.unwrap();
                 tx.write_all(b"\0\x02ok\x03pad").await.unwrap();
                 assert_eq!(rx.read_to_end(32).await.unwrap(), b"query");
+                assert!(conn.stats().frame_rx.ping > 0);
                 tx.write_all(b"reply").await.unwrap();
                 tx.finish().unwrap();
                 (conn, _h3)
@@ -126,6 +130,7 @@ async fn tcp_response_and_half_close() {
                 let mut s = connect_tcp(Some(&node), "[2001:db8::1]:443".parse().unwrap(), LIMIT)
                     .await
                     .unwrap();
+                tokio::time::sleep(Duration::from_millis(1400)).await;
                 s.write_all(b"query").await.unwrap();
                 s.shutdown().await.unwrap();
                 let mut buf = Vec::new();
@@ -150,8 +155,10 @@ async fn udp_native_reordered_response() {
                 accept(&endpoint, 233, true)
             );
             let session = result.unwrap();
+            tokio::time::sleep(Duration::from_millis(1400)).await;
             session.send(b"abc").await.unwrap();
             let pkt = conn.read_datagram().await.unwrap();
+            assert!(conn.stats().frame_rx.ping > 0);
             assert_eq!(&pkt[6..], b"\0\x01\x0c192.0.2.1:53abc");
             for (id, body) in [(1, "ply"), (0, "re")] {
                 let mut frag = pkt[..21].to_vec();

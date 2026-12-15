@@ -11,6 +11,45 @@ use std::{
 };
 use tokio_rustls::rustls::{self, RootCertStore};
 
+use std::time::Duration;
+pub(super) const KEEP_ALIVE: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(10)
+};
+pub(super) struct Tcp<G> {
+    pub(super) inner: tokio::io::Join<quinn::RecvStream, quinn::SendStream>,
+    pub(super) _owner: G,
+}
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+};
+impl<G: Unpin> tokio::io::AsyncRead for Tcp<G> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+impl<G: Unpin> tokio::io::AsyncWrite for Tcp<G> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 static PUBLIC: LazyLock<Arc<RootCertStore>> = LazyLock::new(|| {
     Arc::new(RootCertStore::from_iter(
         webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
@@ -46,9 +85,14 @@ pub(super) async fn connect(n: &Node, addr: SocketAddr, alpn: &[u8]) -> io::Resu
         .with_root_certificates(roots)
         .with_no_client_auth();
     tls.alpn_protocols = vec![alpn.to_vec()];
-    let config = quinn::ClientConfig::new(Arc::new(
+    let mut config = quinn::ClientConfig::new(Arc::new(
         QuicClientConfig::try_from(tls).map_err(io::Error::other)?,
     ));
+    if n.protocol == super::transport::Protocol::Hysteria2 {
+        let mut transport = quinn::TransportConfig::default();
+        transport.keep_alive_interval(Some(KEEP_ALIVE));
+        config.transport_config(Arc::new(transport));
+    }
     // The connected UDP socket pins the peer and source. egress checks interface ownership.
     let socket = egress::udp(addr, n.interface.as_deref())
         .await?

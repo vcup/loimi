@@ -77,7 +77,7 @@ VLESS、VMess 和 Trojan 节点可设置 `http-upgrade #true`，通过 `ws-host`
 
 ## QUIC 代理和 Shadowsocks 2022
 
-`protocol "tuic"` 使用 v5，`username` 填 UUID，`password` 填密码。UDP 使用 native 模式。`protocol "hysteria2"` 使用 `password`，HTTP/3 认证要求状态码 233，UDP 还需要服务端明确启用。两者使用 TLS 1.3、`h3` 和证书主机名校验，每次拨号独占 QUIC 连接，暂不支持代理链和端口跳跃。已验证本地模拟端的 QUIC 回环。
+`protocol "tuic"` 使用 v5，`username` 填 UUID，`password` 填密码。UDP 使用 native 模式。`protocol "hysteria2"` 使用 `password`，HTTP/3 认证要求状态码 233，UDP 还需要服务端明确启用。两者使用 TLS 1.3、`h3` 和证书主机名校验，每次拨号独占 QUIC 连接。TUIC 使用协议心跳，Hysteria 2 使用 QUIC PING，保活间隔为 10 秒。服务端空闲超时短于该间隔时仍可能断开。暂不支持代理链和端口跳跃。已验证本地模拟端的 QUIC 回环。
 
 `protocol "shadowsocks"` 支持 `2022-blake3-aes-128-gcm`、`2022-blake3-aes-256-gcm` 和 `2022-blake3-chacha20-poly1305`。密钥分别为 16、32、32 字节的 Base64 表示。2022 节点禁用 HTTP obfs。每条 UDP 关联跟踪最多 8 个服务端会话，每个使用 128 包滑动窗口拒绝重放。
 

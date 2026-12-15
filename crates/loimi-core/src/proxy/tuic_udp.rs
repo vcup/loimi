@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicU16, Ordering},
     time::{Duration, Instant},
 };
-use tokio::{sync::Mutex, task::JoinHandle};
+use tokio::sync::Mutex;
 
 const PREFIX: [u8; 4] = [5, 2, 0, 1];
 const MAX_PENDING: usize = 8;
@@ -18,7 +18,7 @@ pub struct Datagrams {
     address: Vec<u8>,
     sequence: AtomicU16,
     pending: Mutex<Assembly>,
-    heartbeat: JoinHandle<()>,
+    _heartbeat: super::tuic::Heartbeat,
 }
 
 fn address(target: SocketAddr) -> Vec<u8> {
@@ -38,31 +38,13 @@ fn address(target: SocketAddr) -> Vec<u8> {
 }
 
 pub(super) fn new(conn: quinn::Connection, target: SocketAddr) -> Datagrams {
-    let keep = conn.clone();
-    let heartbeat = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = keep.closed() => break,
-                _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                    if keep.send_datagram_wait(vec![5, 4].into()).await.is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
+    let heartbeat = super::tuic::Heartbeat::start(conn.clone());
     Datagrams {
         conn,
         address: address(target),
         sequence: AtomicU16::new(0),
         pending: Mutex::default(),
-        heartbeat,
-    }
-}
-
-impl Drop for Datagrams {
-    fn drop(&mut self) {
-        self.heartbeat.abort();
+        _heartbeat: heartbeat,
     }
 }
 

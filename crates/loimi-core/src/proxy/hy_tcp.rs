@@ -9,38 +9,7 @@ impl Drop for Owner {
         self.0.close(0u32.into(), b"");
     }
 }
-struct Tcp {
-    inner: tokio::io::Join<quinn::RecvStream, quinn::SendStream>,
-    _owner: Owner,
-}
-use std::{
-    pin::Pin,
-    task::{Context, Poll},
-};
-impl tokio::io::AsyncRead for Tcp {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_read(cx, buf)
-    }
-}
-impl tokio::io::AsyncWrite for Tcp {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
+use super::quic_client::Tcp;
 pub(super) async fn connect(
     conn: quinn::Connection,
     target: SocketAddr,

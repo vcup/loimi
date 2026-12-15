@@ -166,11 +166,23 @@ pub(super) async fn resolve_ordered(
     resolver: Option<SocketAddr>,
     alternates: &[SocketAddr],
 ) -> io::Result<Vec<SocketAddr>> {
+    Ok(resolve_timed(host, port, device, resolver, alternates)
+        .await?
+        .0)
+}
+
+pub(super) async fn resolve_timed(
+    host: &str,
+    port: u16,
+    device: Option<&str>,
+    resolver: Option<SocketAddr>,
+    alternates: &[SocketAddr],
+) -> io::Result<(Vec<SocketAddr>, Option<tokio::time::Instant>)> {
     if let Ok(ip) = host.parse() {
-        return Ok(vec![SocketAddr::new(ip, port)]);
+        return Ok((vec![SocketAddr::new(ip, port)], None));
     }
     let Some(d) = device else {
-        return Ok(tokio::net::lookup_host((host, port)).await?.collect());
+        return Ok((tokio::net::lookup_host((host, port)).await?.collect(), None));
     };
     let ns = resolver.ok_or(io::ErrorKind::InvalidInput)?;
 
@@ -184,11 +196,13 @@ pub(super) async fn resolve_ordered(
         let query = |kind| tokio::time::timeout_at(until, lookup(host, kind, d, server));
         let (a, aaaa) = tokio::join!(query(RecordType::A), query(RecordType::AAAA));
         let mut addresses = Vec::new();
+        let mut ttl = u32::MAX;
         let mut negatives = 0;
         let mut nx = false;
         for answer in [a, aaaa].into_iter().flatten().flatten() {
             match answer {
-                Answer::Addresses(ips) => {
+                Answer::Addresses(ips, seconds) => {
+                    ttl = ttl.min(seconds);
                     addresses.extend(ips.into_iter().map(|ip| SocketAddr::new(ip, port)))
                 }
                 Answer::Absent => negatives += 1,
@@ -196,7 +210,11 @@ pub(super) async fn resolve_ordered(
             }
         }
         if !addresses.is_empty() {
-            return Ok(addresses);
+            let expires = now + Duration::from_secs(ttl.into());
+            return Ok((
+                addresses,
+                (expires > tokio::time::Instant::now()).then_some(expires),
+            ));
         }
         if nx || negatives == 2 {
             return Err(io::ErrorKind::NotFound.into());
@@ -207,7 +225,7 @@ pub(super) async fn resolve_ordered(
 
 #[derive(Debug, PartialEq)]
 enum Answer {
-    Addresses(Vec<std::net::IpAddr>),
+    Addresses(Vec<std::net::IpAddr>, u32),
     Absent,
     NxDomain,
 }
@@ -251,15 +269,20 @@ async fn lookup(host: &str, kind: RecordType, device: &str, ns: SocketAddr) -> i
             return Err(io::ErrorKind::InvalidData.into());
         }
     }
-    let (name, _) = super::dns_alias::terminal(&msg, name).ok_or(io::ErrorKind::InvalidData)?;
+    let (name, mut ttl) =
+        super::dns_alias::terminal(&msg, name).ok_or(io::ErrorKind::InvalidData)?;
     let ips: Vec<_> = msg
         .answers
         .iter()
         .filter(|r| r.dns_class == DNSClass::IN && r.name == name && r.data.record_type() == kind)
-        .filter_map(|r| r.data.ip_addr())
+        .filter_map(|r| {
+            let ip = r.data.ip_addr()?;
+            ttl = ttl.min(r.ttl);
+            Some(ip)
+        })
         .collect();
     if msg.metadata.response_code == ResponseCode::NoError && !ips.is_empty() {
-        return Ok(Answer::Addresses(ips));
+        return Ok(Answer::Addresses(ips, ttl));
     }
     // A referral or an unexplained empty response is not proof of absence.
     let soa = msg.authorities.iter().any(|r| {
@@ -282,6 +305,61 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+    #[tokio::test]
+    async fn timed_dns_minimum() {
+        use hickory_net::proto::rr::{
+            Record,
+            rdata::{A, AAAA, CNAME},
+        };
+        use tokio::time::Instant;
+        let dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let ns = Some(dns.local_addr().unwrap());
+        for (alias, v6, min) in [(8, 10, 8), (30, 5, 5), (30, 0, 0)] {
+            let reply = async {
+                let mut buf = [0; 512];
+                let mut received = None;
+                for _ in 0..2 {
+                    let (n, peer) = dns.recv_from(&mut buf).await.unwrap();
+                    received.get_or_insert_with(Instant::now);
+                    let mut msg = Message::from_vec(&buf[..n]).unwrap();
+                    msg.metadata.message_type = MessageType::Response;
+                    let q = &msg.queries[0];
+                    let target = Name::from_ascii("target.test.").unwrap();
+                    msg.answers.push(Record::from_rdata(
+                        q.name().clone(),
+                        alias,
+                        RData::CNAME(CNAME(target.clone())),
+                    ));
+                    let (ttl, data) = if q.query_type() == RecordType::A {
+                        (20, RData::A(A::new(192, 0, 2, 1)))
+                    } else {
+                        (v6, RData::AAAA(AAAA("2001:db8::1".parse().unwrap())))
+                    };
+                    msg.answers.push(Record::from_rdata(target, ttl, data));
+                    dns.send_to(&msg.to_vec().unwrap(), peer).await.unwrap();
+                }
+                received.unwrap()
+            };
+            let start = Instant::now();
+            let (answer, received) =
+                tokio::join!(resolve_timed("node.test", 443, Some("lo"), ns, &[]), reply);
+            let (addresses, expires) = answer.unwrap();
+            assert_eq!(addresses.len(), 2);
+            if min == 0 {
+                assert_eq!(expires, None);
+            } else {
+                let queried = expires.unwrap() - Duration::from_secs(min);
+                assert!((start..=received).contains(&queried));
+            }
+        }
+        assert_eq!(
+            resolve_timed("192.0.2.1", 443, Some("lo"), ns, &[])
+                .await
+                .unwrap()
+                .1,
+            None
+        );
+    }
     #[tokio::test(start_paused = true)]
     async fn ordered_dns_budget() {
         let mut sockets = Vec::new();
@@ -465,7 +543,7 @@ mod tests {
             let query = || lookup("node.test", RecordType::A, "lo", ns);
             assert_eq!(
                 query().await.unwrap(),
-                Answer::Addresses(vec!["192.0.2.2".parse::<std::net::IpAddr>().unwrap()])
+                Answer::Addresses(vec!["192.0.2.2".parse::<std::net::IpAddr>().unwrap()], 60)
             );
             assert!(query().await.is_err());
         };

@@ -220,8 +220,12 @@ pub struct Datagrams {
     target: Address,
 }
 pub(super) async fn udp(n: &Node, target: SocketAddr) -> io::Result<Datagrams> {
-    let addresses = n.endpoints(&n.host, n.port).await?;
-    udp_candidates(n, target, addresses).await
+    let (addresses, token) = n.dial_addresses(&n.host, n.port).await?;
+    let result = udp_candidates(n, target, addresses).await;
+    if result.is_err() {
+        n.invalidate(token);
+    }
+    result
 }
 
 async fn udp_socket(
@@ -357,6 +361,7 @@ mod tests {
             account: None,
             hops: vec![],
             alternate_resolvers: vec![],
+            endpoint_cache: Default::default(),
             denied: Default::default(),
             host: "127.0.0.1".into(),
             port,

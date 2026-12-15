@@ -27,12 +27,46 @@ pub enum Protocol {
     Http,
     Shadowsocks,
 }
+// One slot per dialer. Runtime state never participates in node identity.
+#[derive(Clone, Default)]
+pub(super) struct EndpointCache(std::sync::Arc<tokio::sync::Mutex<Option<Answer>>>);
+impl PartialEq for EndpointCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for EndpointCache {}
+
+struct Answer {
+    token: std::sync::Arc<()>,
+    host: String,
+    port: u16,
+    interface: Option<String>,
+    resolver: Option<SocketAddr>,
+    alternates: Vec<SocketAddr>,
+    addresses: Vec<SocketAddr>,
+    expires: tokio::time::Instant,
+}
+
+impl Answer {
+    fn matches(&self, node: &Node, now: tokio::time::Instant) -> bool {
+        now < self.expires
+            && self.host == node.host
+            && self.port == node.port
+            && self.interface == node.interface
+            && self.resolver == node.resolver
+            && self.alternates == node.alternate_resolvers
+    }
+}
+
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
     pub name: String,
     #[serde(skip)]
     pub(super) hops: Vec<Node>,
+    #[serde(skip)]
+    pub(super) endpoint_cache: EndpointCache,
     #[serde(skip)]
     pub(super) alternate_resolvers: Vec<SocketAddr>,
     #[serde(skip)]
@@ -286,8 +320,12 @@ impl Node {
     }
     async fn open(&self) -> io::Result<TcpStream> {
         self.validate()?;
-        self.dial(self.endpoints(&self.host, self.port).await?)
-            .await
+        let (addresses, token) = self.dial_addresses(&self.host, self.port).await?;
+        let result = self.dial(addresses).await;
+        if result.is_err() {
+            self.invalidate(token);
+        }
+        result
     }
     async fn dial(&self, addresses: Vec<SocketAddr>) -> io::Result<TcpStream> {
         // Linux may add peer-advertised subflows outside the filtered address set.
@@ -331,6 +369,67 @@ impl Node {
     }
     // Resolve once and pass only checked numeric addresses to each transport.
     pub(super) async fn endpoints(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        Ok(self.dial_addresses(host, port).await?.0)
+    }
+    pub(super) fn invalidate(&self, token: Option<std::sync::Arc<()>>) {
+        if let Some(token) = token
+            && let Ok(mut slot) = self.endpoint_cache.0.try_lock()
+            && slot
+                .as_ref()
+                .is_some_and(|a| std::sync::Arc::ptr_eq(&a.token, &token))
+        {
+            *slot = None;
+        }
+    }
+    pub(super) async fn dial_addresses(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> io::Result<(Vec<SocketAddr>, Option<std::sync::Arc<()>>)> {
+        if self.resolver.is_none()
+            || host != self.host
+            || port != self.port
+            || host.parse::<IpAddr>().is_ok()
+        {
+            return Ok((self.uncached_endpoints(host, port).await?, None));
+        }
+        // Serialize refreshes only among clones of this dialer.
+        let mut slot = self.endpoint_cache.0.lock().await;
+        let now = tokio::time::Instant::now();
+        if let Some(answer) = slot.as_ref().filter(|a| a.matches(self, now)) {
+            return Ok((
+                self.filter_candidates(answer.addresses.clone())?,
+                Some(answer.token.clone()),
+            ));
+        }
+        let (addresses, expiry) = super::egress::resolve_timed(
+            host,
+            port,
+            self.interface.as_deref(),
+            self.resolver,
+            &self.alternate_resolvers,
+        )
+        .await?;
+        *slot = None;
+        let filtered = self.filter_candidates(addresses.clone())?;
+        if let Some(expires) = expiry.map(|end| end.min(now + Duration::from_secs(30)))
+            && expires > tokio::time::Instant::now()
+            && (1..=64).contains(&addresses.len())
+        {
+            *slot = Some(Answer {
+                token: Default::default(),
+                host: host.to_owned(),
+                port,
+                interface: self.interface.clone(),
+                resolver: self.resolver,
+                alternates: self.alternate_resolvers.clone(),
+                addresses: addresses.clone(),
+                expires,
+            });
+        }
+        Ok((filtered, slot.as_ref().map(|a| a.token.clone())))
+    }
+    async fn uncached_endpoints(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         let addresses = super::egress::resolve_ordered(
             host,
             port,
@@ -746,7 +845,7 @@ async fn socks(
             }
             let host = std::str::from_utf8(&domain).map_err(|_| invalid())?;
             return n
-                .endpoints(host, port)
+                .uncached_endpoints(host, port)
                 .await?
                 .into_iter()
                 .next()
@@ -1043,6 +1142,7 @@ mod tests {
                 vmess_padding: None,
                 account: None,
                 hops: vec![],
+                endpoint_cache: Default::default(),
                 alternate_resolvers: vec![],
                 denied: Default::default(),
                 protocol,
@@ -1062,6 +1162,48 @@ mod tests {
             },
             server,
         )
+    }
+    #[tokio::test]
+    async fn endpoint_cache_is_local_and_rechecks_policy() {
+        let (mut node, _) = proxy(Protocol::Socks5).await;
+        node.host = "proxy.test".into();
+        node.resolver = Some("127.0.0.1:53".parse().unwrap());
+        let clone = node.clone();
+        let serialized = serde_json::to_string(&node).unwrap();
+        let now = tokio::time::Instant::now();
+        let addr = SocketAddr::new("192.0.2.1".parse().unwrap(), node.port);
+        let answer = Answer {
+            token: Default::default(),
+            host: node.host.clone(),
+            port: node.port,
+            interface: None,
+            resolver: node.resolver,
+            alternates: vec![],
+            addresses: vec![addr],
+            expires: now + Duration::from_secs(30),
+        };
+        assert!(!answer.matches(&node, answer.expires));
+        let current = answer.token.clone();
+        *node.endpoint_cache.0.lock().await = Some(answer);
+        clone.invalidate(Some(Default::default()));
+        assert_eq!(
+            clone.endpoints(&clone.host, clone.port).await.unwrap(),
+            vec![addr]
+        );
+        let fresh: Node = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(fresh, node);
+        assert!(fresh.endpoint_cache.0.lock().await.is_none());
+        assert_eq!(serialized, serde_json::to_string(&node).unwrap());
+        node.denied = vec![super::super::policy::Prefix::parse("192.0.2.0/24").unwrap()].into();
+        assert_eq!(
+            node.endpoints(&node.host, node.port)
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        clone.invalidate(Some(current));
+        assert!(node.endpoint_cache.0.lock().await.is_none());
     }
     #[tokio::test]
     async fn ipv6_upgrade_authority() {

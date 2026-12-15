@@ -6,11 +6,11 @@
 
 |编号|优先级|已有实现或证据入口|待实现或验证|
 |---|---|---|---|
-|D-CAP-01|P0|LAN 双栈 TCP/UDP → capture、VM|[网关与 LAN 对照](../../harness/product/host_scope.py)验证相同目标 TCP、UDP 仅网关自身请求到达。补 WAN、分片与 VLAN 场景，逐跳核对原目的与回包源|
+|D-CAP-01|P0|LAN 双栈 TCP/UDP → capture、VM|[网关与 LAN 对照](../../harness/product/host_scope.py)验证相同目标 TCP、UDP 仅网关自身请求到达。[WAN 入站](../../harness/product/wan_entry.py)验证同目标 TCP 与 UDP 仅 LAN 命中拒绝。补分片与 VLAN 场景，逐跳核对原目的与回包源|
 |D-HOOK-01|P0|LAN TCX → capture、VM|[首末挂载客机](../../harness/product/proxy_tcx.py)验证两个外部程序执行计数及 SIGTERM/SIGKILL 后链接保留。[设备客机](../../harness/product/proxy_device.py)验证删除、同名重建停机及地址变更存活。补第三方冲突和整组进程被杀后的归属恢复。classic/cgroup 适用性待裁定|
 |D-NS-01|P1|客机借 netns 隔离测试|产品 netns、Netkit/veth 创建、重入、失效及清理尚无等价证据|
 |L-TPROXY-01|P0|本机透明套接字与监听态校验 → BPF、VM|容器与 route-mode 交接、跨 WAN MTU 变化、回退元组碰撞需单测和抓包|
-|D-PATH-01|P0|直连、代理、拒绝、指定接口 → runtime、VM|补内核直通与用户态差分、fullcone、UDP 五元组重用和跨代迟到包归属|
+|D-PATH-01|P0|直连、代理、拒绝、指定接口 → runtime、VM|[迟到包](../../harness/product/udp_late.py)验证同源端口重开且中继端口变化时旧应答未混入。补内核直通与用户态差分、fullcone 和中继端口复用|
 |D-MARK-01|P0|固定 mark、表与规则冲突检查 → capture|[掩码客机](../../harness/product/mark_overlap.py)验证 IPv4/IPv6 优先掩码、默认查表、黑洞拒绝、仅输出接口及 ICMP 共存和第三方规则保留。补动态变更、自身流量、跨版本 map ABI 和退役证据|
 |D-RULE-01|P1|有序首匹配、CIDR、端口、协议、域名通配符和获准规则集 → policy、providers|补进程、MAC、复杂组合和内核与用户态一致性|
 |D-SNIFF-01|P0|HTTP Host、跨记录 TLS SNI 和跨数据报 QUIC v1/v2 Initial → sniff、quic、[分片客机](../../harness/product/quic_split.py)|最多四包、40 毫秒、16 KiB。补 ECH 降级和真实浏览器差分|

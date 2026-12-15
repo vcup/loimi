@@ -158,7 +158,7 @@ loimi proxy-subscription-delete extra --expected-revision "$rev" --config loimi.
 - `provider-url "https://example.org/domain.yaml"` 按完整地址授权下载一个规则源，可重复。支持 domain、ipcidr、classical 的 YAML 和文本格式。最多 32 个源，每源最多 1 MiB、5 万项，合计最多 3 MiB。忽略远端文件路径。授权规则资源按 `interval` 独立刷新，最短 60 秒。缺省或零值随订阅更新。
 - `node-resolver "192.0.2.53:53"` 允许订阅的 `proxy-server-nameserver` 从指定地址中选择 UDP 解析器，可重复，需绑定 `interface`。无匹配时继续使用本地 `resolver`。此授权只影响节点解析。
 - `node-provider-url` 按完整 URL 授权 `proxy-providers` 中的 HTTP(S) 节点来源。每份最多 1 MiB，最多 32 个来源，合计 3 MiB。组内 `use` 按名称选择已授权来源。`include-all-providers` 包含所有获准来源，`include-all-proxies` 包含主订阅的显式节点。合并后最多 1024 个节点，重名会拒绝整次更新。节点来源默认随主订阅刷新。设置非零 `interval` 后独立调度，最短 60 秒。
-- `enforce-account #true` 在明确过期或额度耗尽时停止使用该订阅节点建立新连接和主动探测。账户信息缺失时仍可使用。订阅更新继续运行。
+- `enforce-account #true` 在明确过期或额度耗尽时停止使用该订阅节点建立新连接和主动探测。等待握手期间过期会取消拨号和探测，已建立的通道保留。账户信息缺失时仍可使用。订阅更新继续运行。
 - `use-update-interval #true` 允许响应头建议缩短本地刷新周期。远端建议的下限为 60 秒。两个选项默认关闭。
 - `import-dns #true` 独立授权 LAN DNS 使用订阅 hosts 和 nameserver-policy。所有已授权订阅的域名策略优先于 nameserver 和 fallback。后两者按顺序参与失败重试。本地权威区和条件转发优先，策略只能选择本地已有的默认上游。这个选项作用于 LAN DNS 查询，范围不限于 `group:remote` 的流量。
 

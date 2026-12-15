@@ -160,15 +160,52 @@ impl Metadata {
             .map(|(t, u)| t.saturating_sub(u))
             .or(self.remaining_bytes)
     }
-    fn expired(&self, now: u64) -> Option<bool> {
-        self.expires_at.map(|end| end <= now).or_else(|| {
-            Some(
-                time::OffsetDateTime::from_unix_timestamp(now.try_into().ok()?)
-                    .ok()?
-                    .date()
-                    > self.expires_date?,
-            )
+    fn deadline(&self) -> Option<u64> {
+        self.expires_at.or_else(|| {
+            // Date-only subscriptions remain valid through the UTC calendar day.
+            let start = self.expires_date?.midnight().assume_utc().unix_timestamp();
+            Some((start + 86_400).try_into().unwrap_or(0))
         })
+    }
+    fn expired(&self, now: u64) -> Option<bool> {
+        self.deadline().map(|end| end <= now)
+    }
+
+    pub(super) async fn while_valid<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        self.run_until_expiry(work, || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+        })
+        .await
+    }
+
+    async fn run_until_expiry<T>(
+        &self,
+        work: impl Future<Output = T>,
+        clock: impl Fn() -> std::time::Duration,
+    ) -> Option<T> {
+        use std::time::Duration;
+        if self.remaining() == Some(0) {
+            return None;
+        }
+        let Some(deadline) = self.deadline().map(Duration::from_secs) else {
+            return Some(work.await);
+        };
+        tokio::pin!(work);
+        loop {
+            let now = clock();
+            if now >= deadline {
+                return None;
+            }
+            // Bound waits even for extreme timestamps and recheck wall-clock adjustments.
+            let wait = (deadline - now).min(Duration::from_secs(1));
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep(wait) => continue,
+                value = &mut work => return (clock()<deadline).then_some(value),
+            }
+        }
     }
     pub(super) fn blocked(&self, now: u64) -> bool {
         self.expired(now) == Some(true) || self.remaining() == Some(0)
@@ -300,6 +337,69 @@ mod tests {
         assert_eq!(quantity("1.5 GiB"), Some(1_610_612_736));
         assert_eq!(quantity("1.5.1GB"), None);
         assert!(parse_date("2025-02-29").is_none());
+    }
+    #[tokio::test(start_paused = true)]
+    async fn cancels_at_timestamp_and_next_utc_midnight() {
+        use std::time::Duration;
+        for m in [
+            Metadata {
+                expires_at: Some(86400),
+                ..Default::default()
+            },
+            Metadata {
+                expires_date: parse_date("1970-01-01"),
+                ..Default::default()
+            },
+        ] {
+            let start = tokio::time::Instant::now();
+            let now = || Duration::from_millis(86_399_750) + start.elapsed();
+            let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
+            let work = async move {
+                let _guard = tx;
+                std::future::pending::<()>().await
+            };
+            assert_eq!(m.run_until_expiry(work, now).await, None);
+            assert_eq!(start.elapsed(), Duration::from_millis(250));
+            assert!(matches!(
+                rx.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+            ));
+            assert!(m.blocked(86400));
+            assert!(!m.blocked(86399));
+        }
+    }
+    #[tokio::test]
+    async fn rejects_before_poll_and_rechecks_completion() {
+        let m = Metadata {
+            expires_at: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(
+            m.while_valid(async { panic!("expired work was polled") })
+                .await,
+            None::<()>
+        );
+        let now = std::cell::Cell::new(std::time::Duration::ZERO);
+        assert_eq!(
+            m.run_until_expiry(
+                async {
+                    now.set(std::time::Duration::from_secs(1));
+                    42
+                },
+                || now.get()
+            )
+            .await,
+            None
+        );
+        assert_eq!(
+            Metadata::default().while_valid(async { 42 }).await,
+            Some(42)
+        );
+        let empty = Metadata {
+            remaining_bytes: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(empty.while_valid(async { 42 }).await, None);
     }
     #[test]
     fn sip008() {

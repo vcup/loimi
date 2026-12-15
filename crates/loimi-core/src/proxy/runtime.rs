@@ -346,7 +346,16 @@ impl Routes {
                 continue;
             }
             let health = self.policy.health(&name, net, target);
-            let result = connect(Some(node), target, CONNECT).await;
+            let work = connect(Some(node), target, CONNECT);
+            let result = if let Some(account) = &node.account {
+                let Some(result) = account.while_valid(work).await else {
+                    reason = "account_blocked";
+                    continue;
+                };
+                result
+            } else {
+                work.await
+            };
             if let Err(error) = &result
                 && let Some(failure) = transport::chain_failure(error)
             {
@@ -997,12 +1006,19 @@ async fn probe_round(
             let health = routes.policy.probe_health(name, net, target);
             let status = &status;
             async move {
-                if node.account.as_ref().is_some_and(|a| a.blocked(now())) {
-                    return;
-                }
-                let result = match net {
-                    Network::Tcp => super::active::http(node, target, CONNECT).await,
-                    Network::Udp => super::active::dns(node, target, CONNECT).await,
+                let work = async {
+                    match net {
+                        Network::Tcp => super::active::http(node, target, CONNECT).await,
+                        Network::Udp => super::active::dns(node, target, CONNECT).await,
+                    }
+                };
+                let result = if let Some(account) = &node.account {
+                    let Some(result) = account.while_valid(work).await else {
+                        return;
+                    };
+                    result
+                } else {
+                    work.await
                 };
                 if result == Err("endpoint-denied") {
                     return;

@@ -12,7 +12,7 @@
 |L-TPROXY-01|P0|本机透明套接字与监听态校验 → BPF、VM|容器与 route-mode 交接、跨 WAN MTU 变化、回退元组碰撞需单测和抓包|
 |D-PATH-01|P0|直连、代理、拒绝、指定接口 → runtime、VM|补内核直通与用户态差分、fullcone、UDP 五元组重用和跨代迟到包归属|
 |D-MARK-01|P0|固定 mark、表与规则冲突检查 → capture|补冲突 mark 掩码、自身流量、跨版本 map ABI 和退役证据|
-|D-RULE-01|P1|有序首匹配、CIDR、端口、协议、域名通配符和获准规则集 → policy、providers|补进程、MAC、Geo 属性过滤、复杂组合和内核与用户态一致性|
+|D-RULE-01|P1|有序首匹配、CIDR、端口、协议、域名通配符和获准规则集 → policy、providers|补进程、MAC、复杂组合和内核与用户态一致性|
 |D-SNIFF-01|P0|HTTP Host、跨记录 TLS SNI 和跨数据报 QUIC v1/v2 Initial → sniff、quic、[分片客机](../../harness/product/quic_split.py)|最多四包、40 毫秒、16 KiB。补 ECH 降级和真实浏览器差分|
 |D-DNS-01|P1|LAN 解析与指定接口解析 → DNS、egress|补外部 DNS 截获与绕过、双栈、加密上游经代理的引导依赖和循环|
 |D-DNS-02|P1|上游故障切换 → 双 WAN|补请求和响应双向分流、固定 TTL、缓存隔离、bootstrap 环与过期恢复|
@@ -40,7 +40,7 @@
 |EG-05|P1|[亲和状态机](../../crates/loimi-core/src/proxy/affinity.rs)验证签发方隔离与并发首绑。[客机](../../harness/product/strict_affinity.py)验证本地组固定期限、重载、节点删除及旧通道保留。跨进程绑定和远端组不在当前范围|
 |EG-06|P0|HTTP CONNECT 凭据变化保留原通道且新连接改用新凭据，缺其他协议差分|
 |EG-07|P0|[客机对照](../../harness/product/deny_fake.py)验证 Fake IP 还原后禁止目标的 TCP 和 UDP 零外发。远端解析的终点证明仍待核对|
-|EG-08|P0|缺每次回退前重校地址族、约束有效期和重新规划|
+|EG-08|P0|[静态 IPv4 回退](../../harness/product/deny_fallback.py)验证禁止地址零发包。[暂停与重载](../../harness/product/revoke_pending.py)取消待握手请求。仍缺跨族重校、约束有效期和重新规划|
 |EG-09|P0|[迟到 DNS 客机](../../harness/product/late_dns.py)验证错配和 22 秒后的回复均交付，超时计数一次，下一查询沿用原关联。仍需验证关闭后端口复用|
 |EG-10|P1|已有半关闭测试，需逐适配器覆盖迟到回复与能力拒绝|
 |EG-11|P1|缺同地址不同拨号器各自的缓存周期与失效证明|
@@ -71,7 +71,7 @@
 - D-SUB-01、D-API-01 已在隔离客机验证有效订阅、错误刷新、离线重启、选择成员、刷新后沿用名称和撤销。见[订阅恢复测试](../../harness/product/proxy_smoke.py)和[授权测试](../../harness/product/delegated_proxy.py)。仍需验证磁盘耗尽、缓存损坏和实际断电。
 - D-DNS-03 已按客户地址和 DNS 服务代次记录 TTL 与同 IP 多个贡献。单元测试覆盖撤销和迟到应答。还需跨视图的客机端到端验证。
 - EG-12 已按拨号开始顺序分配健康观察序号。HTTP 和 DNS 探测通过回环测试。仍需核对[上游曾出现的风险](../research/proxy-health-risks.md)。
-- D-RULE-01 已支持本地授权的规则源和地理数据。Geo 数据仅验证合成样本，未覆盖属性过滤。已支持本地授权的 Fake IP 子网和订阅域名例外。[客机测试](../../harness/product/fake_proxy.py)覆盖 IPv4 合成、例外、TCP 和 UDP。重建隔离用模拟时钟验证，仍需真实重启验证。字段来源见[六格式统计](../research/subscription-fields.md)。
+- D-RULE-01 已支持本地授权的规则源和地理数据。Geo 数据仅验证合成样本。[属性客机](../../harness/product/geo_attr.py)验证获准直连和其他属性拒绝，DNS 单测覆盖正反属性与上游授权交集。已支持本地授权的 Fake IP 子网和订阅域名例外。[客机测试](../../harness/product/fake_proxy.py)覆盖 IPv4 合成、例外、TCP 和 UDP。重建隔离用模拟时钟验证，仍需真实重启验证。字段来源见[六格式统计](../research/subscription-fields.md)。
 
 ## 订阅专项
 

@@ -27,6 +27,8 @@
 | `proxy/borrow-dns-health` | `#true` / `#false` | 0..1 |
 | `proxy/strict-affinity-secs` | U64 | 0..1 |
 | `node/udp` | `#true` / `#false` | 0..1 |
+| `node/mptcp` | `#true` / `#false` | 0..1 |
+| `subscription/allow-mptcp` | `#true` / `#false` | 0..1 |
 | `node/tfo` | `#true` / `#false` | 0..1 |
 | `proxy/chain` | 名称 + 子节点块 | 0..n |
 | `chain/hop` | 字符串 | 1..n |

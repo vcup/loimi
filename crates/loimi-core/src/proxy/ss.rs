@@ -365,6 +365,7 @@ mod tests {
             sni: None,
             udp: None,
             tfo: None,
+            mptcp: None,
             obfs_host: None,
             interface: None,
             resolver: None,

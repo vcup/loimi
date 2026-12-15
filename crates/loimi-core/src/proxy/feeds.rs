@@ -147,6 +147,7 @@ fn node(
         sni: None,
         tls: None,
         udp: None,
+        mptcp: None,
         tfo: None,
     })
 }
@@ -246,6 +247,8 @@ struct Proxy {
     ws_opts: Option<WsOptions>,
     skip_cert_verify: Option<bool>,
     udp: Option<bool>,
+    #[serde(default, deserialize_with = "provided")]
+    mptcp: Option<bool>,
     tfo: Option<bool>,
     r#type: String,
     plugin: Option<String>,
@@ -469,6 +472,7 @@ impl Proxy {
                 hops: vec![],
                 denied: Default::default(),
                 udp: self.udp,
+                mptcp: self.mptcp,
                 tfo: self.tfo,
                 obfs_host: None,
                 cipher,
@@ -497,6 +501,7 @@ impl Proxy {
             host,
         )?;
         n.udp = self.udp;
+        n.mptcp = self.mptcp;
         n.tfo = self.tfo;
         Some(n)
     }
@@ -635,6 +640,7 @@ fn vmess(encoded: &str) -> Option<Node> {
         ws_opts,
         skip_cert_verify: None,
         udp: v.udp,
+        mptcp: None,
         tfo: None,
         r#type: "vmess".into(),
         cipher: v.scy,
@@ -771,6 +777,7 @@ fn uri(line: &str) -> Option<Node> {
         } else {
             None
         },
+        mptcp: None,
         tfo: None,
     };
     if !args.is_empty() {
@@ -1048,6 +1055,27 @@ mod tests {
         for s in [&uri, &status, yaml] {
             for feed in [s.to_string(), STANDARD.encode(s)] {
                 assert_eq!(parse(feed.as_bytes()).unwrap(), expected)
+            }
+        }
+    }
+    #[test]
+    fn clash_mptcp_requires_a_boolean() {
+        for options in [
+            "type: ss, cipher: aes-128-gcm, password: demo",
+            "type: socks5",
+        ] {
+            let feed = |suffix: &str| {
+                format!("proxies: [{{name: edge, server: h.test, port: 443, {options}{suffix}}}]")
+            };
+            for (suffix, expected) in [
+                ("", None),
+                (", mptcp: true", Some(true)),
+                (", mptcp: false", Some(false)),
+            ] {
+                assert_eq!(parse(feed(suffix).as_bytes()).unwrap()[0].mptcp, expected);
+            }
+            for suffix in [", mptcp: null", ", mptcp: 1", ", mptcp: 'true'"] {
+                assert!(parse(feed(suffix).as_bytes()).is_err());
             }
         }
     }

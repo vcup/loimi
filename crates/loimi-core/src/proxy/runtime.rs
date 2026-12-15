@@ -1506,6 +1506,7 @@ mod tests {
             denied: Default::default(),
             udp: None,
             tfo: None,
+            mptcp: None,
             interface: None,
             resolver: None,
         };
@@ -1521,6 +1522,7 @@ mod tests {
             policy: None,
             allow_direct: None,
             enforce_account: None,
+            allow_mptcp: None,
             use_update_interval: None,
             import_dns: None,
             provider_urls: Vec::new(),
@@ -1577,6 +1579,7 @@ mod tests {
                 denied: Default::default(),
                 udp: None,
                 tfo: None,
+                mptcp: None,
                 interface: None,
                 resolver: None,
             });
@@ -1676,6 +1679,7 @@ mod tests {
             policy: None,
             allow_direct: None,
             enforce_account: None,
+            allow_mptcp: None,
             use_update_interval: None,
             import_dns: None,
             provider_urls: Vec::new(),
@@ -1713,6 +1717,7 @@ mod tests {
             denied: Default::default(),
             udp: None,
             tfo: None,
+            mptcp: None,
             interface: None,
             resolver: None,
         };

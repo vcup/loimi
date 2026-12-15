@@ -89,14 +89,26 @@ fn check_source(device: &str, source: std::net::IpAddr) -> io::Result<()> {
 }
 
 pub(super) async fn tcp(addr: SocketAddr, device: &str) -> io::Result<TcpStream> {
-    dial(addr, Some(device), false).await
+    dial(addr, Some(device), false, false).await
 }
 pub(super) async fn dial(
     addr: SocketAddr,
     device: Option<&str>,
     fast_open: bool,
+    mptcp: bool,
 ) -> io::Result<TcpStream> {
-    let socket = if addr.is_ipv4() {
+    if fast_open && mptcp {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let socket = if mptcp {
+        let raw = socket2::Socket::new(
+            socket2::Domain::for_address(addr),
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::from(262)),
+        )?;
+        raw.set_nonblocking(true)?;
+        TcpSocket::from_std_stream(raw.into())
+    } else if addr.is_ipv4() {
         TcpSocket::new_v4()?
     } else {
         TcpSocket::new_v6()?
@@ -232,6 +244,47 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+    #[tokio::test]
+    async fn mptcp_loopback_or_kernel_rejection() {
+        for addr in ["127.0.0.1:0", "[::1]:0"] {
+            let listener = TcpListener::bind(addr).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            assert_eq!(
+                dial(addr, None, true, true).await.unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            if let Err(error) = socket2::Socket::new(
+                socket2::Domain::for_address(addr),
+                socket2::Type::STREAM,
+                Some(socket2::Protocol::from(262)),
+            ) {
+                assert_eq!(
+                    dial(addr, None, false, true)
+                        .await
+                        .unwrap_err()
+                        .raw_os_error(),
+                    error.raw_os_error()
+                );
+                continue;
+            }
+            assert!(
+                dial(addr, Some("loimi-missing"), false, true)
+                    .await
+                    .is_err()
+            );
+            let mut client = dial(addr, Some("lo"), false, true).await.unwrap();
+            let socket = socket2::SockRef::from(&client);
+            assert_eq!(
+                socket.protocol().unwrap(),
+                Some(socket2::Protocol::from(262))
+            );
+            assert_eq!(socket.device().unwrap().as_deref(), Some(&b"lo"[..]));
+            let (mut peer, source) = listener.accept().await.unwrap();
+            assert_eq!(source.ip(), addr.ip());
+            client.write_all(b"a").await.unwrap();
+            assert_eq!(peer.read_u8().await.unwrap(), b'a');
+        }
+    }
     #[tokio::test]
     async fn device_owns_selected_source() {
         assert_eq!(

@@ -59,6 +59,10 @@ subscription "remote" {
 
 订阅详情分别列出 DNS 声明数量、局域网 DNS 授权和节点解析授权。声明计数不代表可用上游数量。`use-system-hosts` 仅供查看，网关不会据此读取宿主文件。刷新失败时继续展示上次成功加载的声明。
 
+## MPTCP
+
+本地节点设置 `mptcp #true` 后，网关用 Linux MPTCP 套接字连接代理服务器。订阅的 `mptcp: true` 还需要本地 `allow-mptcp #true`。不能与 TCP Fast Open 同时启用，QUIC 节点不接受此选项。内核不支持时建连失败。对端未协商 MPTCP 时，内核可以使用普通 TCP。多路径管理由 Linux 负责。
+
 ## TLS 协商
 
 TLS 节点可重复填写 `alpn`，按配置顺序提供最多 16 个不重复的协议名。显式配置后，服务端必须选中其中一项。HTTPS、WebSocket 和 HTTPUpgrade 仅允许 `http/1.1`，gRPC 仅允许 `h2`。TUIC 和 Hysteria 2 自动协商 `h3`。

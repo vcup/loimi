@@ -24,6 +24,8 @@ pub struct Subscription {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enforce_account: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_mptcp: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_update_interval: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_dns: Option<bool>,
@@ -297,6 +299,9 @@ impl Subscription {
         let account = (self.enforce_account == Some(true))
             .then(|| std::sync::Arc::new(source.metadata.clone()));
         for node in &mut nodes {
+            if self.allow_mptcp != Some(true) {
+                node.mptcp = None;
+            }
             node.account.clone_from(&account);
             node.interface.clone_from(&self.interface);
             node.resolver = resolver;
@@ -375,12 +380,40 @@ mod tests {
     };
     const NODE: &str = r#"{"name":"n","protocol":"socks5","host":"::1","port":1080}"#;
 
+    #[test]
+    fn cached_mptcp_requires_current_authorization() {
+        let mut feed = source("https://test.invalid/feed");
+        let dir = tempfile::tempdir().unwrap();
+        let body =
+            "proxies: [{name: edge, type: http, server: 192.0.2.1, port: 3128, mptcp: true}]";
+        feed.allow_mptcp = Some(true);
+        let candidate = feed
+            .prepare(
+                serde_json::from_value(
+                    serde_json::json!({"fetched_at":1,"metadata":{},"body":body}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let cache = dir.path().join("subscriptions");
+        feed.persist(&cache, &candidate.encoded).unwrap();
+        assert_eq!(feed.restore(&cache).unwrap().nodes[0].mptcp, Some(true));
+        for grant in [None, Some(false)] {
+            feed.allow_mptcp = grant;
+            assert!(feed.restore(dir.path()).is_none());
+            let parsed = feed
+                .prepare(serde_json::from_slice(&candidate.encoded).unwrap())
+                .unwrap();
+            assert_eq!(parsed.nodes[0].mptcp, None);
+        }
+    }
     fn source(url: &str) -> Subscription {
         Subscription {
             name: "feed".into(),
             policy: None,
             allow_direct: None,
             enforce_account: None,
+            allow_mptcp: None,
             use_update_interval: None,
             import_dns: None,
             provider_urls: Vec::new(),

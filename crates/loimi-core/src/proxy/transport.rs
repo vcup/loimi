@@ -45,6 +45,8 @@ pub struct Node {
     pub udp: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tfo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mptcp: Option<bool>,
     pub protocol: Protocol,
     pub host: String,
     pub port: u16,
@@ -158,6 +160,12 @@ impl Node {
         if (self.protocol != Protocol::Vmess
             && (self.vmess_masking.is_some() || self.vmess_padding.is_some()))
             || (self.vmess_padding == Some(true) && self.vmess_masking != Some(true))
+        {
+            return Err(invalid());
+        }
+        if self.mptcp == Some(true)
+            && (self.tfo == Some(true)
+                || matches!(self.protocol, Protocol::Tuic | Protocol::Hysteria2))
         {
             return Err(invalid());
         }
@@ -283,7 +291,14 @@ impl Node {
             && matches!(self.protocol, Protocol::Socks5 | Protocol::Shadowsocks);
         let mut error = invalid();
         for addr in addresses {
-            match super::egress::dial(addr, self.interface.as_deref(), fast_open).await {
+            match super::egress::dial(
+                addr,
+                self.interface.as_deref(),
+                fast_open,
+                self.mptcp == Some(true),
+            )
+            .await
+            {
                 Ok(s) => return Ok(s),
                 Err(e) => error = e,
             }
@@ -885,6 +900,7 @@ mod tests {
                 password: Some("p".into()),
                 udp: None,
                 tfo: None,
+                mptcp: None,
                 obfs_host: None,
                 cipher: None,
                 sni: None,

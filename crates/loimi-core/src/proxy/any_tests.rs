@@ -77,7 +77,7 @@ async fn fragmented_interleaved_streams_heartbeat_and_fin() {
             let _ = peer.read_u8().await;
         };
         let client = async {
-            let session = Session::new(Box::new(io), "abc").await.unwrap();
+            let session = Session::unpadded(Box::new(io), "abc").await.unwrap();
             let mut one = session
                 .open("192.0.2.1:443".parse().unwrap())
                 .await
@@ -126,7 +126,7 @@ async fn v1_without_ack_and_truncated_frame() {
             peer.shutdown().await.unwrap();
         };
         let client = async {
-            let session = Session::new(Box::new(io), "abc").await.unwrap();
+            let session = Session::unpadded(Box::new(io), "abc").await.unwrap();
             let mut stream = session
                 .open("192.0.2.1:443".parse().unwrap())
                 .await

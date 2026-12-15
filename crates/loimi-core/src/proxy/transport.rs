@@ -248,7 +248,13 @@ impl fmt::Debug for dyn Tunnel {
         f.write_str("Tunnel")
     }
 }
-type SessionSlot = std::sync::Arc<tokio::sync::Mutex<Option<super::any_session::Session>>>;
+struct BoundSession {
+    policy: super::any_session::Policy,
+    session: super::any_session::Session,
+    peer: SocketAddr,
+    local: IpAddr,
+}
+type SessionSlot = std::sync::Arc<tokio::sync::Mutex<Option<BoundSession>>>;
 struct Entry {
     node: Node,
     addresses: Vec<SocketAddr>,
@@ -284,12 +290,26 @@ async fn multiplex(n: &Node, target: SocketAddr) -> io::Result<Box<dyn Tunnel>> 
         pool.last().unwrap().slot.clone()
     };
     let mut guard = slot.lock().await;
-    if guard.as_ref().is_none_or(Session::closed) {
+    if guard.as_ref().is_none_or(|s| {
+        s.session.closed()
+            || n.interface.as_deref().is_some_and(|device| {
+                super::egress::source_for(device, s.peer).ok() != Some(s.local)
+            })
+    }) {
         let stream = n.dial(addresses).await?;
+        let peer = stream.peer_addr()?;
+        let local = stream.local_addr()?.ip();
         let tls = super::tls::wrap(Box::new(stream), n).await?;
-        *guard = Some(Session::new(tls, n.password.as_deref().ok_or_else(invalid)?).await?);
+        let policy = guard.as_ref().map(|s| s.policy.clone()).unwrap_or_default();
+        *guard = Some(BoundSession {
+            policy: policy.clone(),
+            peer,
+            local,
+            session: Session::with_policy(tls, n.password.as_deref().ok_or_else(invalid)?, policy)
+                .await?,
+        });
     }
-    let session = guard.as_ref().unwrap().clone();
+    let session = guard.as_ref().unwrap().session.clone();
     drop(guard);
     session.open(target).await
 }

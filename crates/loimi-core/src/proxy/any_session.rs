@@ -50,9 +50,19 @@ struct Stream {
     eof: bool,
 }
 
+use super::any_padding::Scheme;
+pub(super) type Policy = Arc<std::sync::Mutex<Scheme>>;
 impl Session {
-    pub(super) async fn new(mut tls: Box<dyn Tunnel>, password: &str) -> io::Result<Self> {
-        write(&mut tls, &wire::auth(password)).await?;
+    pub(super) async fn new(tls: Box<dyn Tunnel>, password: &str) -> io::Result<Self> {
+        Self::with_policy(tls, password, Policy::default()).await
+    }
+    pub(super) async fn with_policy(
+        mut tls: Box<dyn Tunnel>,
+        password: &str,
+        policy: Policy,
+    ) -> io::Result<Self> {
+        let scheme = policy.lock().unwrap().clone();
+        write(&mut tls, &wire::auth(password, scheme.auth_len()?)).await?;
         // Each permit covers one outstanding write plus one final FIN.
         let (commands, rx) = mpsc::channel(2 * LIMIT);
         let (mut reader, writer) = tokio::io::split(tls);
@@ -69,12 +79,17 @@ impl Session {
             }
         });
         tokio::spawn(async move {
-            let _ = run(writer, rx, frames).await;
+            let _ = run(writer, rx, frames, scheme, policy).await;
         });
         Ok(Self {
             commands,
             slots: Arc::new(Semaphore::new(LIMIT)),
         })
+    }
+    #[cfg(test)]
+    pub(super) async fn unpadded(tls: Box<dyn Tunnel>, password: &str) -> io::Result<Self> {
+        let scheme = Scheme::parse(b"stop=1\n0=30-30").unwrap();
+        Self::with_policy(tls, password, Arc::new(std::sync::Mutex::new(scheme))).await
     }
     pub(super) fn closed(&self) -> bool {
         self.commands.is_closed()
@@ -122,14 +137,32 @@ async fn write(w: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()
     .await?
 }
 
+async fn send(
+    w: &mut (impl AsyncWrite + Unpin),
+    scheme: &Scheme,
+    packet: &mut u32,
+    data: &[u8],
+) -> io::Result<()> {
+    *packet = packet.saturating_add(1);
+    timeout(WRITE, async {
+        for record in scheme.records(*packet, data)? {
+            w.write_all(&record).await?;
+        }
+        w.flush().await
+    })
+    .await?
+}
 async fn run(
     mut w: impl AsyncWrite + Unpin,
     mut commands: mpsc::Receiver<Command>,
     mut frames: mpsc::Receiver<(u8, u32, Vec<u8>)>,
+    scheme: Scheme,
+    policy: Policy,
 ) -> io::Result<()> {
     let mut active = HashMap::<u32, Entry>::new();
     let mut last = 0u32;
     let mut v2 = false;
+    let mut packet = 0u32;
     let mut expires = Instant::now() + IDLE;
     loop {
         let busy = !active.is_empty();
@@ -151,12 +184,12 @@ async fn run(
                     }
                     last = last.checked_add(1).ok_or(ErrorKind::ConnectionAborted)?;
                     let mut bytes = if last == 1 {
-                        wire::settings()
+                        wire::settings(scheme.md5())
                     } else {
                         Vec::new()
                     };
                     bytes.extend(wire::open(last, target));
-                    write(&mut w, &bytes).await?;
+                    send(&mut w, &scheme, &mut packet, &bytes).await?;
                     if last == 1 || !v2 {
                         entry.confirm(Ok(()));
                     }
@@ -166,13 +199,13 @@ async fn run(
                 }
                 Command::Write(id, data, done) => {
                     if active.contains_key(&id) {
-                        write(&mut w, &wire::frame(2, id, &data)?).await?;
+                        send(&mut w, &scheme, &mut packet, &wire::frame(2, id, &data)?).await?;
                         let _ = done.send(());
                     }
                 }
                 Command::Finish(id, _slot, done) => {
                     if let Some(entry) = active.remove(&id) {
-                        write(&mut w, &wire::frame(3, id, &[])?).await?;
+                        send(&mut w, &scheme, &mut packet, &wire::frame(3, id, &[])?).await?;
                         entry.eof();
                     }
                     if let Some(done) = done {
@@ -182,9 +215,14 @@ async fn run(
             },
             Some(Event::Remote((cmd, id, body))) => {
                 match cmd {
-                    0 | 6 | 9 => {}
+                    0 | 9 => {}
+                    6 if id == 0 => {
+                        if let Some(next) = Scheme::parse(&body) {
+                            *policy.lock().unwrap() = next;
+                        }
+                    }
                     10 if id == 0 => v2 = body.split(|b| *b == b'\n').any(|line| line == b"v=2"),
-                    8 => write(&mut w, &wire::frame(9, id, &[])?).await?,
+                    8 => send(&mut w, &scheme, &mut packet, &wire::frame(9, id, &[])?).await?,
                     5 => break,
                     3 => {
                         if let Some(entry) = active.remove(&id) {
@@ -211,7 +249,8 @@ async fn run(
                             if entry.data.capacity() <= 1 || entry.data.try_send(Ok(body)).is_err()
                             {
                                 active.remove(&id);
-                                write(&mut w, &wire::frame(3, id, &[])?).await?;
+                                send(&mut w, &scheme, &mut packet, &wire::frame(3, id, &[])?)
+                                    .await?;
                             }
                         }
                     }
@@ -319,7 +358,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn ack_timeout_releases_only_pending_stream() {
         let (tls, mut peer) = duplex(4096);
-        let session = Session::new(Box::new(tls), "abc").await.unwrap();
+        let session = Session::unpadded(Box::new(tls), "abc").await.unwrap();
         let dst = "192.0.2.1:443".parse().unwrap();
         let mut first = session.open(dst).await.unwrap();
         let mut auth = [0; 64];
@@ -351,9 +390,39 @@ mod tests {
         );
     }
     #[tokio::test(start_paused = true)]
+    async fn policy_update_only_changes_next_session() {
+        let (tls, mut peer) = duplex(4096);
+        let policy = Policy::default();
+        let session = Session::with_policy(Box::new(tls), "abc", policy.clone())
+            .await
+            .unwrap();
+        peer.read_exact(&mut [0; 64]).await.unwrap();
+        let update = b"stop=1\n0=17-17";
+        peer.write_all(&wire::frame(6, 0, update).unwrap())
+            .await
+            .unwrap();
+        peer.write_all(&wire::frame(6, 0, b"invalid").unwrap())
+            .await
+            .unwrap();
+        peer.write_all(&wire::frame(8, 7, &[]).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(wire::read(&mut peer).await.unwrap().0, 9);
+        assert_eq!(policy.lock().unwrap().auth_len().unwrap(), 17);
+        assert_eq!(Policy::default().lock().unwrap().auth_len().unwrap(), 30);
+        drop(session);
+        let (tls, mut peer) = duplex(1024);
+        let _session = Session::with_policy(Box::new(tls), "abc", policy)
+            .await
+            .unwrap();
+        let mut auth = [0; 51];
+        peer.read_exact(&mut auth).await.unwrap();
+        assert_eq!(&auth[32..34], &[0, 17]);
+    }
+    #[tokio::test(start_paused = true)]
     async fn idle_session_expires() {
         let (tls, _peer) = duplex(1024);
-        let session = Session::new(Box::new(tls), "abc").await.unwrap();
+        let session = Session::unpadded(Box::new(tls), "abc").await.unwrap();
         timeout(IDLE + ACK, session.commands.closed())
             .await
             .unwrap();

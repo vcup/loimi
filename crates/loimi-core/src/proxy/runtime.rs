@@ -1151,6 +1151,7 @@ impl Runtime {
                         if !Arc::ptr_eq(&previous_routes, &self.catalog.routes) {
                             // The pending round owns the previous endpoints and admission policy.
                             probes.clear();
+                            super::transport::clear_sessions();
                             self.status.publish(&self.catalog.routes);
                         }
                         let cached=feed.persist(&self.directory,&std::mem::take(&mut candidate.encoded)).is_ok();

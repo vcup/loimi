@@ -20,6 +20,7 @@ hickory-net = { version = "=0.26.4", features = ["dnssec-ring"] }
 libc.workspace = true
 serde.workspace = true
 sha2.workspace = true
+md-5 = "=0.11.0"
 serde_json.workspace = true
 socket2 = { version = "0.6", features = ["all"] }
 time.workspace = true

@@ -145,7 +145,13 @@ async fn anytls_reuses_one_authenticated_connection() {
         use super::any_frame::{frame, read};
         assert_eq!(read(&mut s).await.unwrap().0, 4);
         for (id, port) in [(1, 80u16), (2, 443)] {
-            assert_eq!(read(&mut s).await.unwrap(), (1, id, vec![]));
+            loop {
+                let f = read(&mut s).await.unwrap();
+                if f.0 != 0 {
+                    assert_eq!(f, (1, id, vec![]));
+                    break;
+                }
+            }
             let (_, stream, address) = read(&mut s).await.unwrap();
             assert_eq!(stream, id);
             assert_eq!(&address[5..], &port.to_be_bytes());

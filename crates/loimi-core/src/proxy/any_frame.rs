@@ -3,23 +3,20 @@ use sha2::{Digest, Sha256};
 use std::{io, net::SocketAddr};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-pub(super) fn auth(password: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64);
+pub(super) fn auth(password: &str, len: u16) -> Vec<u8> {
+    let mut out = Vec::with_capacity(34 + usize::from(len));
     out.extend(Sha256::digest(password.as_bytes()));
-    out.extend(30u16.to_be_bytes());
-    out.resize(64, 0);
+    out.extend(len.to_be_bytes());
+    out.resize(34 + usize::from(len), 0);
     out
 }
-
-pub(super) fn settings() -> Vec<u8> {
-    const DATA: &str = concat!(
-        "v=2\nclient=loimi/",
-        env!("CARGO_PKG_VERSION"),
-        "\npadding-md5=75cff2ad89aadf5e257059ee571ebe11"
+pub(super) fn settings(md5: &str) -> Vec<u8> {
+    let data = format!(
+        "v=2\nclient=loimi/{}\npadding-md5={md5}",
+        env!("CARGO_PKG_VERSION")
     );
-    frame(4, 0, DATA.as_bytes()).expect("static settings fit a single frame")
+    frame(4, 0, data.as_bytes()).unwrap()
 }
-
 pub(super) fn frame(cmd: u8, id: u32, data: &[u8]) -> io::Result<Vec<u8>> {
     let length = u16::try_from(data.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
     let mut out = Vec::with_capacity(7 + data.len());
@@ -71,7 +68,7 @@ mod tests {
             0xf2, 0x00, 0x15, 0xad,
         ]);
         expected[33] = 30;
-        assert_eq!(auth("abc"), expected);
+        assert_eq!(auth("abc", 30), expected);
         assert_eq!(
             open(1, "192.0.2.1:443".parse().unwrap()),
             [
@@ -88,7 +85,7 @@ mod tests {
     }
     #[tokio::test]
     async fn fragmented_settings_and_ipv6_open() {
-        let mut bytes = settings();
+        let mut bytes = settings("75cff2ad89aadf5e257059ee571ebe11");
         bytes.extend(open(0x01020304, "[::1]:53".parse().unwrap()));
         let (mut tx, mut rx) = tokio::io::duplex(1);
         let write = async move { tx.write_all(&bytes).await.unwrap() };

@@ -192,7 +192,12 @@ impl Routes {
         if cfg.strict_affinity_secs.is_some() {
             use sha2::{Digest, Sha256};
             for (name, node) in &nodes {
-                let bytes = serde_json::to_vec(&(node, &node.hops)).map_err(|_| "invalid path")?;
+                // Locally authorized resolver alternatives are runtime-only fields.
+                let path = std::iter::once(node)
+                    .chain(&node.hops)
+                    .map(|hop| (hop, &hop.alternate_resolvers))
+                    .collect::<Vec<_>>();
+                let bytes = serde_json::to_vec(&path).map_err(|_| "invalid path")?;
                 revisions.insert(
                     name.clone(),
                     u64::from_be_bytes(Sha256::digest(bytes)[..8].try_into().unwrap()),
@@ -1413,6 +1418,16 @@ mod tests {
         let first = choose(&old);
         assert_eq!(first.len(), 1);
         assert_eq!(choose(&old), first);
+        let mut changed = cfg.clone();
+        for n in &mut changed.nodes {
+            n.alternate_resolvers.push("192.0.2.53:53".parse().unwrap());
+        }
+        let mut alternate = Catalog::new(&changed).unwrap().routes;
+        Arc::get_mut(&mut alternate)
+            .unwrap()
+            .bindings
+            .clone_from(&old.bindings);
+        assert!(choose(&alternate).is_empty());
         for n in &mut cfg.nodes {
             n.port += 1;
         }

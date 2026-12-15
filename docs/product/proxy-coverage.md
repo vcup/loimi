@@ -39,14 +39,14 @@
 |EG-04|P0|[四代客机](../../harness/product/stale_refresh.py)在第二至四代保持主订阅 URL 和正文不变，依次仅授权节点源、仅授权规则源、全部撤权。两源仅在各自获授权时请求一次|
 |EG-05|P1|[亲和状态机](../../crates/loimi-core/src/proxy/affinity.rs)验证签发方隔离与并发首绑。[客机](../../harness/product/strict_affinity.py)验证本地组固定期限、重载、节点删除及旧通道保留。跨进程绑定和远端组不在当前范围|
 |EG-06|P0|[轮换客机](../../harness/product/credential_proxy.py)验证原生 JSON 刷新为带内外 UTF-8 标记、分行且无填充的 URL 安全 Base64 后，HTTP CONNECT 和 SOCKS5 同节点换密码时新连接逐字节使用新凭据、旧连接继续双向收发。其他协议仍待验证|
-|EG-07|P0|[客机对照](../../harness/product/deny_fake.py)验证 Fake IP 还原后禁止目标的 TCP 和 UDP 零外发。远端解析的终点证明仍待核对|
+|EG-07|P0|[客机对照](../../harness/product/deny_fake.py)验证 Fake IP 还原后禁止目标的 TCP 和 UDP 零外发。[HTTP CONNECT](../../harness/product/target_proof.py) 验证允许时使用本地还原的数字地址，禁止时代理和目标均无连接。其余协议待核对|
 |EG-08|P0|[双栈回退](../../harness/product/deny_fallback.py)验证 IPv4 主节点返回 502 后，IPv4 和 IPv6 备用节点允许时均回显，禁止时目标 IP 零包。[暂停与重载](../../harness/product/revoke_pending.py)取消待握手请求。绑定接口的本地解析器仅返回 AAAA 时也验证了允许与禁止两种结果。同一域名第二次解析换到禁止地址时，目标零包，客户端从恢复的主节点取得不同回显。暂停时钟验证 Fake IP 租期限制 TCP 与 UDP 待拨号及回退，续租只延长新计划|
 |EG-09|P0|[迟到 DNS 客机](../../harness/product/late_dns.py)验证错配和 22 秒后的回复均交付，超时计数一次，下一查询沿用原关联。[端口复用客机](../../harness/product/udp_reload.py)验证控制连接关闭后复用客户端五元组，旧中继迟到包不交付。已分别验证不同中继端口、复用同一中继套接字。强制网关侧端口复用已复现旧包串流。修复后，唯一可用端口受保护时关闭控制流，不向中继发送新包。端口范围恢复后新关联正常收发|
 |EG-10|P1|已有半关闭测试，需逐适配器覆盖迟到回复与能力拒绝|
 |EG-11|P1|缺同地址不同拨号器各自的缓存周期与失效证明|
 |EG-12|P0|已按开始顺序过滤迟到观察，路由替换时取消旧探测。双 SOCKS5 回环及[隔离客机](../../harness/product/borrow_health.py)验证共享目标返回 SERVFAIL 后客户端仍能查询另一 DNS 目标。匹配查询的 SERVFAIL 计入探测失败并清除旧延迟样本，保留既有冷却状态。超时及跨拨号器依赖故障待验|
 |EG-13|P1|[UDP 链客机](../../harness/product/chain_udp.py)验证第二跳不支持时拒绝并记录位置，首跳零连接。各跳都支持时仍拒绝链式 UDP，记录首跳组合限制|
-|EG-14|P0|同订阅串行刷新。[迟到下载客机](../../harness/product/stale_refresh.py)逆序释放第三代规则源、第二代节点源和第一代主订阅响应，确认第四代出口不变、唯一快照逐字节不变且不含旧资源正文，离线重启仍使用第四代出口|
+|EG-14|P0|同订阅串行刷新。[同名资源隔离](../../harness/product/identity_binding.py)验证两订阅同名节点和资源的刷新、独立快照和离线出口。[迟到下载客机](../../harness/product/stale_refresh.py)逆序释放第三代规则源、第二代节点源和第一代主订阅响应，确认第四代出口不变、唯一快照逐字节不变且不含旧资源正文，离线重启仍使用第四代出口|
 |EG-15|P0|拒绝和断线防直连已有 VM，双栈 TCP/UDP 拒绝路径已断言不拨号、不生成节点健康观察。同一 DNS 目标的独立 SOCKS5 探测成功后，被拒客户端请求未改变观察次数、延迟样本或探测计数。SOCKS5 握手静默 5 秒后返回 `transport_failed`，可达的目标监听端零连接|
 |EG-16|P0|已发送后不自动重放。[重载客机](../../harness/product/reload_proxy.py)验证关闭原因和隧道刷新字节。远端应用收件没有通用回执|
 

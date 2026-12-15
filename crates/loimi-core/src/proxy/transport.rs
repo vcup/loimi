@@ -177,7 +177,10 @@ impl Node {
         } else if self.protocol == Protocol::Vmess {
             self.username.is_none()
                 && self.obfs_host.is_none()
-                && self.cipher.as_deref() == Some("aes-128-gcm")
+                && matches!(
+                    self.cipher.as_deref(),
+                    Some("aes-128-gcm" | "chacha20-poly1305")
+                )
                 && self.vm_id().is_ok()
         } else if self.protocol == Protocol::Anytls {
             self.username.is_none()
@@ -528,7 +531,15 @@ async fn handshake(
         Protocol::Socks5 => {
             socks(&mut tunnel, n, 1, target).await?;
         }
-        Protocol::Vmess => return super::vm_body::connect(tunnel, n.vm_id()?, target).await,
+        Protocol::Vmess => {
+            return super::vm_body::connect(
+                tunnel,
+                n.vm_id()?,
+                target,
+                n.cipher.as_deref() == Some("chacha20-poly1305"),
+            )
+            .await;
+        }
         Protocol::Tuic | Protocol::Hysteria2 => return Err(io::ErrorKind::Unsupported.into()),
         Protocol::Anytls => {
             let tls = super::tls::wrap(tunnel, n).await?;
@@ -706,7 +717,13 @@ pub async fn connect_udp(
             if n.protocol == Protocol::Vmess {
                 let stream = wrap_stream(n, Box::new(s)).await?;
                 return Ok(UdpSession::Vmess(Box::new(
-                    super::vm_body::udp(stream, n.vm_id()?, target).await?,
+                    super::vm_body::udp(
+                        stream,
+                        n.vm_id()?,
+                        target,
+                        n.cipher.as_deref() == Some("chacha20-poly1305"),
+                    )
+                    .await?,
                 )));
             }
             if matches!(n.protocol, Protocol::Vless | Protocol::Trojan) {

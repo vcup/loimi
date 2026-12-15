@@ -20,7 +20,17 @@ impl Drop for Server {
 }
 #[tokio::test]
 #[ignore = "requires the official v2fly server"]
-async fn vmess_aead_loopback() {
+async fn aes_128_gcm_loopback() {
+    vmess_aead_loopback("aes-128-gcm").await;
+}
+
+#[tokio::test]
+#[ignore = "requires the official v2fly server"]
+async fn chacha20_poly1305_loopback() {
+    vmess_aead_loopback("chacha20-poly1305").await;
+}
+
+async fn vmess_aead_loopback(cipher: &str) {
     let bin = std::env::var_os("LOIMI_VMESS_SERVER").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("server.json");
@@ -39,7 +49,11 @@ async fn vmess_aead_loopback() {
             .spawn()
             .unwrap(),
     );
-    let node:Node=serde_json::from_value(serde_json::json!({"name":"official","protocol":"vmess","host":"127.0.0.1","port":addr.port(),"password":id,"cipher":"aes-128-gcm"})).unwrap();
+    let node: Node = serde_json::from_value(serde_json::json!({
+        "name": "official", "protocol": "vmess", "host": "127.0.0.1",
+        "port": addr.port(), "password": id, "cipher": cipher
+    }))
+    .unwrap();
     let limit = Duration::from_secs(5);
     timeout(Duration::from_secs(15), async {
         loop {

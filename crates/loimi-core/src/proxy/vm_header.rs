@@ -46,6 +46,7 @@ pub(super) fn request(
     uuid: [u8; 16],
     target: SocketAddr,
     udp: bool,
+    chacha: bool,
 ) -> io::Result<(Vec<u8>, Keys)> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -53,13 +54,14 @@ pub(super) fn request(
         .as_secs();
     let mut seed = [0; 45];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
-    encode(uuid, target, udp, now, seed)
+    encode(uuid, target, udp, chacha, now, seed)
 }
 
 fn encode(
     uuid: [u8; 16],
     target: SocketAddr,
     udp: bool,
+    chacha: bool,
     now: u64,
     seed: [u8; 45],
 ) -> io::Result<(Vec<u8>, Keys)> {
@@ -89,7 +91,13 @@ fn encode(
     header.extend(tx_iv);
     header.extend(tx_key);
     // ChunkStream, no padding, AES-128-GCM, reserved, command.
-    header.extend([marker, 1, 3, 0, if udp { 2 } else { 1 }]);
+    header.extend([
+        marker,
+        1,
+        if chacha { 4 } else { 3 },
+        0,
+        if udp { 2 } else { 1 },
+    ]);
     header.extend(target.port().to_be_bytes());
     match target {
         SocketAddr::V4(a) => {
@@ -183,6 +191,7 @@ mod tests {
             .parse()
             .unwrap(),
             udp,
+            false,
             1700000000,
             seed,
         )

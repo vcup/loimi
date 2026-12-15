@@ -379,10 +379,6 @@ impl Proxy {
                 }
                 "vmess"
                     if self.username.is_none()
-                        && matches!(
-                            self.cipher.as_deref(),
-                            None | Some("auto" | "aes-128-gcm")
-                        )
                         && self.uuid.as_deref().and_then(super::vless::uuid).is_some() =>
                 {
                     Protocol::Vmess
@@ -417,6 +413,15 @@ impl Proxy {
                 (_, None, p) => p,
                 _ => return None,
             };
+            let cipher = if vmess {
+                Some(match self.cipher.as_deref() {
+                    None | Some("auto" | "aes-128-gcm") => "aes-128-gcm".into(),
+                    Some("chacha20-poly1305") => "chacha20-poly1305".into(),
+                    _ => return None,
+                })
+            } else {
+                None
+            };
             let opts = self.ws_opts.unwrap_or_default();
             return Some(Node {
                 name: self.name,
@@ -437,7 +442,7 @@ impl Proxy {
                 udp: self.udp,
                 tfo: self.tfo,
                 obfs_host: None,
-                cipher: vmess.then(|| "aes-128-gcm".into()),
+                cipher,
                 tls: (vmess || protocol == Protocol::Vless).then_some(encrypted),
                 sni: self.sni,
             });
@@ -1095,6 +1100,24 @@ vless://c4ea0111-336e-4441-8cf0-314a45ac7b91@h.test:443?type=tcp&security=tls&en
         );
         assert_eq!(node.password.as_deref(), Some(id));
         assert_eq!(node.cipher.as_deref(), Some("aes-128-gcm"));
+        for method in ["auto", "chacha20-poly1305", "none", "zero"] {
+            let mut variant = payload.clone();
+            variant["scy"] = json!(method);
+            let clash = parse(yaml.replace("aes-128-gcm", method).as_bytes());
+            let uri = parse(link(&variant).as_bytes());
+            if matches!(method, "none" | "zero") {
+                assert!(clash.is_err() && uri.is_err());
+                continue;
+            }
+            let expected = if method == "auto" {
+                "aes-128-gcm"
+            } else {
+                method
+            };
+            let parsed = clash.unwrap();
+            assert_eq!(parsed, uri.unwrap());
+            assert_eq!(parsed[0].cipher.as_deref(), Some(expected));
+        }
         assert!(node.supports_udp());
         node.validate().unwrap();
         for bad in [

@@ -1,4 +1,4 @@
-//! VMess ChunkStream with clear length and one AES-GCM tag per chunk.
+//! VMess ChunkStream with clear length and one AEAD tag per chunk.
 use super::{transport::Tunnel, vm_header};
 use aes_gcm::{Aes128Gcm, KeyInit, aead::Aead};
 use futures::{
@@ -21,15 +21,31 @@ type Chunks = BoxStream<'static, io::Result<Vec<u8>>>;
 const TAG: usize = 16;
 const MAX: usize = 2048 - 2 - TAG;
 
+use chacha20poly1305::ChaCha20Poly1305;
+use md5::{Digest, Md5};
+
+enum Method {
+    Aes(Box<Aes128Gcm>),
+    ChaCha(ChaCha20Poly1305),
+}
 struct Cipher {
-    aes: Aes128Gcm,
+    method: Method,
     iv: [u8; 16],
     counter: Option<u16>,
 }
 impl Cipher {
-    fn new(key: [u8; 16], iv: [u8; 16]) -> Self {
+    fn new(key: [u8; 16], iv: [u8; 16], chacha: bool) -> Self {
         Self {
-            aes: Aes128Gcm::new(&key.into()),
+            method: if chacha {
+                // VMess expands each direction independently as MD5(K) || MD5(MD5(K)).
+                let first = Md5::digest(key);
+                let mut expanded = [0; 32];
+                expanded[..16].copy_from_slice(&first);
+                expanded[16..].copy_from_slice(&Md5::digest(first));
+                Method::ChaCha(ChaCha20Poly1305::new(&expanded.into()))
+            } else {
+                Method::Aes(Box::new(Aes128Gcm::new(&key.into())))
+            },
             iv,
             counter: Some(0),
         }
@@ -46,10 +62,11 @@ impl Cipher {
     }
     fn seal(&mut self, data: &[u8]) -> io::Result<Vec<u8>> {
         let nonce = self.nonce()?;
-        let body = self
-            .aes
-            .encrypt(&nonce.into(), data)
-            .map_err(|_| ErrorKind::InvalidInput)?;
+        let body = match &self.method {
+            Method::Aes(a) => a.encrypt(&nonce.into(), data),
+            Method::ChaCha(a) => a.encrypt(&nonce.into(), data),
+        }
+        .map_err(|_| ErrorKind::InvalidInput)?;
         let mut frame = Vec::with_capacity(2 + body.len());
         frame.extend((body.len() as u16).to_be_bytes());
         frame.extend(body);
@@ -63,9 +80,11 @@ impl Cipher {
         }
         let mut body = vec![0; size];
         r.read_exact(&mut body).await?;
-        self.aes
-            .decrypt(&nonce.into(), body.as_slice())
-            .map_err(|_| ErrorKind::InvalidData.into())
+        match &self.method {
+            Method::Aes(a) => a.decrypt(&nonce.into(), body.as_slice()),
+            Method::ChaCha(a) => a.decrypt(&nonce.into(), body.as_slice()),
+        }
+        .map_err(|_| ErrorKind::InvalidData.into())
     }
 }
 
@@ -74,13 +93,14 @@ async fn start(
     uuid: [u8; 16],
     target: SocketAddr,
     udp: bool,
+    chacha: bool,
 ) -> io::Result<(Chunks, Writer)> {
-    let (request, keys) = vm_header::request(uuid, target, udp)?;
+    let (request, keys) = vm_header::request(uuid, target, udp, chacha)?;
     stream.write_all(&request).await?;
     stream.flush().await?;
     let (reader, writer) = tokio::io::split(stream);
-    let tx = Cipher::new(keys.tx_key, keys.tx_iv);
-    let rx = Cipher::new(keys.rx_key, keys.rx_iv);
+    let tx = Cipher::new(keys.tx_key, keys.tx_iv, chacha);
+    let rx = Cipher::new(keys.rx_key, keys.rx_iv, chacha);
     // Keep the in-progress header or chunk read alive across cancelled reads.
     // Waiting for the response here would deadlock client-first protocols.
     let chunks = stream::try_unfold(
@@ -139,8 +159,9 @@ pub(super) async fn connect(
     stream: Stream,
     uuid: [u8; 16],
     target: SocketAddr,
+    chacha: bool,
 ) -> io::Result<Stream> {
-    let (chunks, writer) = start(stream, uuid, target, false).await?;
+    let (chunks, writer) = start(stream, uuid, target, false, chacha).await?;
     Ok(Box::new(Tcp {
         chunks,
         writer,
@@ -214,8 +235,9 @@ pub(super) async fn udp(
     stream: Stream,
     uuid: [u8; 16],
     target: SocketAddr,
+    chacha: bool,
 ) -> io::Result<Datagrams> {
-    let (reader, writer) = start(stream, uuid, target, true).await?;
+    let (reader, writer) = start(stream, uuid, target, true, chacha).await?;
     Ok(Datagrams {
         reader: Mutex::new(reader),
         writer: Mutex::new(writer),
@@ -253,7 +275,7 @@ mod tests {
     use tokio::io::duplex;
     fn cipher() -> Cipher {
         let bytes = std::array::from_fn(|i| i as u8);
-        Cipher::new(bytes, bytes)
+        Cipher::new(bytes, bytes, false)
     }
     #[tokio::test]
     async fn datagrams_survive_cancelled_partial_send() {
@@ -285,6 +307,24 @@ mod tests {
         assert_eq!(out, [3]);
     }
     #[tokio::test]
+    async fn chacha_vector_and_authenticated_eof() {
+        let bytes = std::array::from_fn(|i| i as u8);
+        let mut tx = Cipher::new(bytes, bytes, true);
+        let mut rx = Cipher::new(bytes, bytes, true);
+        let frame = tx.seal(b"abc").unwrap();
+        assert_eq!(
+            frame,
+            [
+                0, 19, 0xe1, 0x7c, 0x73, 0x44, 0x1e, 0x8b, 0x6e, 0xe8, 0xec, 0x9d, 0xe1, 0xff,
+                0x4a, 0xfc, 0xd9, 0xd8, 0xee, 0x1e, 0xdd
+            ]
+        );
+        assert_eq!(rx.read(&mut frame.as_slice()).await.unwrap(), b"abc");
+        assert!(cipher().read(&mut frame.as_slice()).await.is_err());
+        let end = tx.seal(&[]).unwrap();
+        assert!(rx.read(&mut end.as_slice()).await.unwrap().is_empty());
+    }
+    #[tokio::test]
     async fn independent_vector_and_eof_integrity() {
         let mut tx = cipher();
         let mut rx = cipher();
@@ -307,9 +347,14 @@ mod tests {
     #[tokio::test]
     async fn client_first_rejects_bad_response() {
         let (local, mut peer) = duplex(512);
-        let mut client = connect(Box::new(local), [42; 16], "192.0.2.1:80".parse().unwrap())
-            .await
-            .unwrap();
+        let mut client = connect(
+            Box::new(local),
+            [42; 16],
+            "192.0.2.1:80".parse().unwrap(),
+            false,
+        )
+        .await
+        .unwrap();
         client.write_all(b"abc").await.unwrap();
         peer.write_all(&[0; 18]).await.unwrap();
         peer.shutdown().await.unwrap();

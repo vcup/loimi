@@ -11,6 +11,7 @@ pub struct RemoteRules {
     entries: Vec<(Condition, Action)>,
     needs_domain: bool,
     unresolved: usize,
+    direct_cutoff: Option<usize>,
 }
 
 enum Condition {
@@ -203,6 +204,7 @@ impl RemoteRules {
             }
         }
         let mut compiled = Self::default();
+        let mut unknown_process = false;
         for (index, item) in rules.iter().enumerate() {
             let error = |reason: &str| format!("subscription rule {}: {reason}", index + 1);
             let text = item.as_str().ok_or_else(|| error("expected rule string"))?;
@@ -248,9 +250,18 @@ impl RemoteRules {
             if matches!(condition, Condition::MissingData) {
                 compiled.unresolved += 1;
                 compiled.entries.push((condition, Action::Reject));
-            } else if !matches!(condition, Condition::Process) {
+            } else if matches!(condition, Condition::Process) {
+                // LAN packets carry no reliable client process identity.
+                unknown_process = true;
+                compiled.direct_cutoff.get_or_insert(compiled.entries.len());
+            } else if unknown_process && matches!(action, Action::Direct) {
+                compiled.entries.push((condition, Action::Reject));
+            } else {
                 compiled.entries.push((condition, action.clone()));
             }
+        }
+        if unknown_process {
+            compiled.entries.push((Condition::Always, Action::Reject));
         }
         Ok(compiled)
     }
@@ -260,6 +271,7 @@ impl RemoteRules {
     pub fn needs_domain(&self) -> bool {
         self.needs_domain
     }
+    #[cfg(test)]
     pub fn route(
         &self,
         network: Network,
@@ -267,11 +279,23 @@ impl RemoteRules {
         destination: SocketAddr,
         domain: Option<&str>,
     ) -> Option<&Action> {
+        self.route_with_direct(network, source, destination, domain)
+            .map(|(action, _)| action)
+    }
+    /// The flag also gates DIRECT members when expanding the selected group.
+    pub fn route_with_direct(
+        &self,
+        network: Network,
+        source: SocketAddr,
+        destination: SocketAddr,
+        domain: Option<&str>,
+    ) -> Option<(&Action, bool)> {
         let domain = domain.and_then(normalize);
         self.entries
             .iter()
-            .find(|(c, _)| c.matches(network, source, destination, domain.as_deref()))
-            .map(|(_, a)| a)
+            .enumerate()
+            .find(|(_, (c, _))| c.matches(network, source, destination, domain.as_deref()))
+            .map(|(i, (_, a))| (a, self.direct_cutoff.is_none_or(|limit| i < limit)))
     }
 }
 
@@ -293,6 +317,27 @@ mod tests {
         );
         assert_eq!(
             rules.route(Network::Tcp, addr, addr, None),
+            Some(&Action::Reject)
+        );
+    }
+    #[test]
+    fn process_rules_block_direct_only_after_their_position() {
+        let input = "rules:\n - DOMAIN,early.test,DIRECT\n - PROCESS-NAME,secret,node\n - DOMAIN,group.test,group\n - MATCH,DIRECT";
+        let profile = Profile::parse(input.as_bytes()).unwrap();
+        assert_eq!(profile.summary().unavailable_process_rules, 1);
+        assert!(!format!("{profile:?}").contains("secret"));
+        let rules = compile(input).unwrap();
+        let addr = "192.0.2.1:443".parse().unwrap();
+        let decide = |d| rules.route_with_direct(Network::Tcp, addr, addr, Some(d));
+        assert_eq!(decide("early.test"), Some((&Action::Direct, true)));
+        assert_eq!(
+            decide("group.test"),
+            Some((&Action::Group("group".into()), false))
+        );
+        assert_eq!(decide("other.test"), Some((&Action::Reject, false)));
+        let rules = compile("rules: ['PROCESS-NAME,secret,DIRECT']").unwrap();
+        assert_eq!(
+            rules.route(Network::Udp, addr, addr, None),
             Some(&Action::Reject)
         );
     }

@@ -34,7 +34,9 @@ impl RemoteGroups {
             nodes: HashSet::new(),
             groups: BTreeMap::new(),
         };
-        for node in nodes {
+        let mut budget = 16usize << 20;
+        let ordered = nodes.collect::<Vec<_>>();
+        for &node in &ordered {
             if special(node) || node.trim().is_empty() || !out.nodes.insert(node.to_owned()) {
                 return Err("ambiguous subscription node".into());
             }
@@ -59,17 +61,63 @@ impl RemoteGroups {
                 Some("url-test") => Kind::UrlTest,
                 _ => return Err(bad()),
             };
-            let values = row
-                .get("proxies")
-                .and_then(Value::as_sequence)
-                .ok_or_else(bad)?;
-            if values.is_empty() || values.len() > 2048 {
+            let expand = match row.get("include-all-proxies") {
+                None => false,
+                Some(v) => v.as_bool().ok_or_else(bad)?,
+            };
+            let values = match row.get("proxies") {
+                None if expand => &[][..],
+                Some(v) => v.as_sequence().ok_or_else(bad)?.as_slice(),
+                None => return Err(bad()),
+            };
+            if values.len() > 2048 {
                 return Err(bad());
             }
-            let members = values
-                .iter()
-                .map(|v| v.as_str().map(str::to_owned).ok_or_else(bad))
-                .collect::<Result<_, _>>()?;
+            let mut seen = HashSet::new();
+            let mut members = Vec::new();
+            for v in values {
+                let s = v.as_str().ok_or_else(bad)?;
+                if seen.insert(s) {
+                    members.push(s.to_owned());
+                }
+            }
+            if expand {
+                let filters = |key: &str| -> Result<_, String> {
+                    let Some(value) = row.get(key) else {
+                        return Ok(None);
+                    };
+                    let expr = value.as_str().ok_or_else(bad)?;
+                    if expr.is_empty() {
+                        return Ok(None);
+                    }
+                    if expr.len() > 4096 {
+                        return Err(bad());
+                    }
+                    regex::RegexSetBuilder::new(expr.split('`'))
+                        .size_limit(1 << 20)
+                        .build()
+                        .map(Some)
+                        .map_err(|_| bad())
+                };
+                let include = filters("filter")?;
+                let exclude = filters("exclude-filter")?;
+                for &s in &ordered {
+                    if include.as_ref().is_none_or(|re| re.is_match(s))
+                        && !exclude.as_ref().is_some_and(|re| re.is_match(s))
+                        && seen.insert(s)
+                    {
+                        members.push(s.to_owned());
+                    }
+                }
+            }
+            if members.is_empty() || members.len() > 2048 {
+                return Err(bad());
+            }
+            for member in &members {
+                budget = budget
+                    .checked_sub(member.len() + size_of::<String>())
+                    .ok_or_else(bad)?;
+            }
             out.groups.insert(
                 name.to_owned(),
                 Group {
@@ -247,12 +295,32 @@ mod tests {
         assert_eq!(g.resolve("unknown"), [Action::Reject]);
     }
     #[test]
+    fn expand_and_refresh() {
+        let profile = Profile::parse(b"proxies: []\nproxy-groups:\n- {name: all, type: select, proxies: [fixed,fixed], include-all-proxies: true, filter: '^hk`^jp', exclude-filter: slow}").unwrap();
+        let build = |nodes: Vec<&str>| RemoteGroups::build(&profile, nodes.into_iter()).unwrap();
+        let old = build(vec!["jp2", "hk1", "hk-slow", "us", "fixed"]);
+        assert_eq!(old.choices().next().unwrap().1, ["fixed", "jp2", "hk1"]);
+        old.select("all", "hk1").unwrap();
+        let fresh = build(vec!["fixed", "hk3"]);
+        assert_eq!(fresh.choices().next().unwrap().1, ["fixed", "hk3"]);
+        assert!(fresh.select("all", "hk1").is_err());
+        assert_eq!(old.resolve("all"), [Action::Node("hk1".into())]);
+        let auto = compile("- {name: auto, type: fallback, include-all-proxies: true}").unwrap();
+        assert_eq!(
+            auto.resolve("auto"),
+            [Action::Node("a".into()), Action::Node("b".into())]
+        );
+    }
+    #[test]
     fn invalid() {
         for data in [
             "- {name: x, type: select, proxies: [a, secret]}",
             "- {name: a, type: select, proxies: [b]}",
             "- {name: x, type: select, proxies: [a, y]}\n- {name: y, type: fallback, proxies: [x]}",
             "- {name: x, type: select, proxies: []}",
+            "- {name: x, type: select, include-all-proxies: true, filter: secret}",
+            "- {name: x, type: select, include-all-proxies: true, filter: '[secret'}",
+            "- {name: x, type: select, include-all-proxies: secret}",
             "- {name: x, type: select, proxies: [a], use: [secret]}",
         ] {
             assert!(!compile(data).err().unwrap().contains("secret"));

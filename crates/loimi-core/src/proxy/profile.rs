@@ -14,6 +14,7 @@ pub struct ProfileSummary {
     pub sections: usize,
     pub proxy_groups: usize,
     pub rules: usize,
+    pub unavailable_process_rules: usize,
     pub proxy_providers: usize,
     pub rule_providers: usize,
     pub dns: bool,
@@ -79,6 +80,17 @@ impl Profile {
             sections: self.0.len(),
             proxy_groups: items("proxy-groups"),
             rules: items("rules"),
+            unavailable_process_rules: self
+                .section("rules")
+                .and_then(Value::as_sequence)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|rule| {
+                    rule.split_once(',')
+                        .is_some_and(|(kind, _)| kind.trim() == "PROCESS-NAME")
+                })
+                .count(),
             proxy_providers: providers("proxy-providers"),
             rule_providers: providers("rule-providers"),
             dns: self.section("dns").is_some(),
@@ -114,6 +126,7 @@ confidential-key: [false, {nested: [3, null]}]
                 sections: 6,
                 proxy_groups: 1,
                 rules: 2,
+                unavailable_process_rules: 0,
                 proxy_providers: 1,
                 rule_providers: 1,
                 dns: true

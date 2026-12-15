@@ -75,13 +75,13 @@ impl Imported {
                 .get(name)
                 .and_then(|key| policy.latency(key, network, destination))
         };
-        let selected = if let Some(group) = &self.group {
-            self.groups.resolve_with(group, latency)
+        let (selected, direct) = if let Some(group) = &self.group {
+            (self.groups.resolve_with(group, latency),true)
         } else {
-            match self.rules.route(network, source, destination, domain) {
-                Some(Action::Group(g)) => self.groups.resolve_with(g, latency),
-                Some(a) => vec![a.clone()],
-                None => vec![Action::Reject],
+            match self.rules.route_with_direct(network, source, destination, domain) {
+                Some((Action::Group(g),ok)) => (self.groups.resolve_with(g, latency),ok),
+                Some((a,ok)) => (vec![a.clone()],ok),
+                None => (vec![Action::Reject],false),
             }
         };
         selected
@@ -93,7 +93,7 @@ impl Imported {
                     .cloned()
                     .map(Action::Node)
                     .unwrap_or(Action::Reject),
-                Action::Direct if self.allow_direct => Action::Direct,
+                Action::Direct if self.allow_direct && direct => Action::Direct,
                 _ => Action::Reject,
             })
             .collect()

@@ -1594,6 +1594,41 @@ mod tests {
         assert_eq!(status.probe_success.load(Ordering::Relaxed), 1);
         assert_eq!(status.probe_failure.load(Ordering::Relaxed), 0);
     }
+    #[tokio::test]
+    async fn stalled_proxy_never_falls_back_to_direct() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = config(Action::Node("edge".into()));
+        cfg.nodes.push(serde_json::from_value(json!({"name":"edge","protocol":"socks5","host":"127.0.0.1","port":server.local_addr().unwrap().port()})).unwrap());
+        let routes = Catalog::new(&cfg).unwrap().routes;
+        let flow = (
+            "192.0.2.1:3456".parse().unwrap(),
+            target.local_addr().unwrap(),
+        );
+        let started = std::time::Instant::now();
+        let handshake = async {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut greeting = [0; 3];
+            socket.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting, [5, 1, 0]);
+            socket
+        };
+        let (result, _socket) = timeout(CONNECT + Duration::from_secs(2), async {
+            tokio::join!(
+                routes.dial_current(Network::Tcp, flow, None, transport::connect_tcp),
+                handshake
+            )
+        })
+        .await
+        .unwrap();
+        assert!(matches!(result, Err("transport_failed")));
+        assert!(started.elapsed() >= CONNECT);
+        assert!(
+            timeout(Duration::from_millis(100), target.accept())
+                .await
+                .is_err()
+        );
+    }
     #[test]
     fn denied_routes_do_not_dial_or_record_failure() {
         let mut cfg = config(Action::Reject);

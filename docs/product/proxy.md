@@ -95,7 +95,7 @@ VLESS、VMess 和 Trojan 节点可设置 `http-upgrade #true`，通过 `ws-host`
 
 ## 合成 IPv4 地址
 
-在 `proxy` 中设置 `fake-ip-range "198.18.0.0/24"` 启用。选择与本地网络无冲突的 `198.18.0.0/15` 子网，前缀长度 15 到 30。使用可重复的 `fake-ip-filter "bypass.example"` 排除域名。使用 `fake-ip-filter-mode "whitelist"` 时只为匹配项签发。启用 `import-dns` 的订阅可增加域名例外。多个远端白名单取并集，再与本地白名单取交集，黑名单优先。只有本地配置能启用或指定地址池。
+在 `proxy` 中设置 `fake-ip-range "198.18.0.0/24"` 启用。选择与本地网络无冲突的 `198.18.0.0/15` 子网，前缀长度 15 到 30。使用可重复的 `fake-ip-filter "bypass.example"` 排除域名。使用 `fake-ip-filter-mode "whitelist"` 时只为匹配项签发。启用 `import-dns` 的订阅可增加域名例外。多个远端白名单取并集，再与本地白名单取交集，黑名单优先。授权 `import-dns` 后，非法过滤模式、非列表或无效域名模式会拒绝本次更新，保留上次有效配置。只有 `node-resolver` 授权时不导入这些设置，也不解析 LAN 的 `hosts`。只有本地配置能启用或指定地址池。
 
 外部 A 记录按客户端分配，TTL 最长 60 秒。AAAA、权威应答及 DNSSEC 相关查询保留原结果。使用 TCP 或 UDP 时按原客户端和合成地址查询目标。每个组合占用一个地址直到服务重启，池满返回 SERVFAIL。私有目录保留已用地址位图，重启后这些地址隔离 65 秒。位图目录锁被占用时，需要持久化的新分配返回 SERVFAIL，已有映射继续可用。
 

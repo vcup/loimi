@@ -22,7 +22,30 @@ struct Selection {
     deny: Filters,
     allow: Option<Filters>,
 }
+pub(super) fn validate_filters(profile: &Profile) -> Result<(), String> {
+    Selection::default().import(profile)
+}
 impl Selection {
+    fn import(&mut self, profile: &Profile) -> Result<(), String> {
+        let Some(dns) = profile.section("dns") else {
+            return Ok(());
+        };
+        let mode = match dns.get("fake-ip-filter-mode") {
+            None => FilterMode::Blacklist,
+            Some(v) => match v.as_str() {
+                Some("blacklist") => FilterMode::Blacklist,
+                Some("whitelist") => FilterMode::Whitelist,
+                _ => return Err("invalid fake-ip-filter-mode".into()),
+            },
+        };
+        let dest = self.list(mode);
+        if let Some(value) = dns.get("fake-ip-filter") {
+            for item in value.as_sequence().ok_or("invalid fake-ip-filter")? {
+                dest.add(item.as_str().ok_or("invalid fake-ip-filter")?)?;
+            }
+        }
+        Ok(())
+    }
     fn list(&mut self, mode: FilterMode) -> &mut Filters {
         match mode {
             FilterMode::Blacklist => &mut self.deny,
@@ -187,22 +210,10 @@ impl Pool {
     pub fn replace_filters(&self, profiles: &[Arc<Profile>]) {
         let mut filters = Selection::default();
         for profile in profiles {
-            let Some(dns) = profile.section("dns") else {
-                continue;
-            };
-            let mode = match dns.get("fake-ip-filter-mode") {
-                None => FilterMode::Blacklist,
-                Some(v) => match v.as_str() {
-                    Some("blacklist") => FilterMode::Blacklist,
-                    Some("whitelist") => FilterMode::Whitelist,
-                    _ => continue,
-                },
-            };
-            if let Some(list) = dns.get("fake-ip-filter").and_then(|v| v.as_sequence()) {
-                let dest = filters.list(mode);
-                for item in list.iter().filter_map(|v| v.as_str()) {
-                    let _ = dest.add(item);
-                }
+            // Authorized profiles are validated before publication. Preserve
+            // the complete previous selection if this invariant is ever lost.
+            if filters.import(profile).is_err() {
+                return;
             }
         }
         *self.filters.write().unwrap() = filters;

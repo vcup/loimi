@@ -88,6 +88,7 @@ impl DnsSummary {
                 "proxy-server-nameserver" => summary.proxy = count(),
                 "direct-nameserver" => summary.direct = count(),
                 "nameserver-policy" => summary.policies = value.as_mapping().map_or(0, |m| m.len()),
+                "fake-ip-filter" | "fake-ip-filter-mode" => {}
                 _ => summary.unsupported += 1,
             }
         }
@@ -191,6 +192,7 @@ impl RemoteDns {
         let Some(dns) = profile.section("dns") else {
             return Ok(result);
         };
+        super::fake_ip::validate_filters(profile)?;
         for (k, v) in dns.as_mapping().ok_or(INVALID)? {
             match k.as_str().ok_or(INVALID)? {
                 "enable" => result.enabled = Some(v.as_bool().ok_or(INVALID)?),
@@ -224,6 +226,7 @@ impl RemoteDns {
                         }
                     }
                 }
+                "fake-ip-filter" | "fake-ip-filter-mode" => {}
                 _ => result.unsupported += 1,
             }
         }
@@ -408,6 +411,23 @@ mod tests {
     }
     fn parse(text: &str) -> Result<RemoteDns, String> {
         RemoteDns::parse(&Profile::parse(text.as_bytes())?)
+    }
+    #[test]
+    fn imported_fake_filters_are_checked_before_publication() {
+        for fields in [
+            "fake-ip-filter-mode: typo",
+            "fake-ip-filter: not-a-list",
+            "fake-ip-filter: [ok.test, 42]",
+            "fake-ip-filter: [bad..test]",
+        ] {
+            assert!(parse(&format!("dns: {{{fields}}}")).is_err(), "{fields}");
+        }
+        let p =
+            Profile::parse(b"dns: {fake-ip-filter-mode: whitelist, fake-ip-filter: ['+.test']}")
+                .unwrap();
+        let declared = DnsSummary::declared(&p).unwrap();
+        assert_eq!(declared.unsupported, 0);
+        assert_eq!(declared, RemoteDns::parse(&p).unwrap().summary());
     }
     #[test]
     fn authorized_domain_resource_is_scoped() {

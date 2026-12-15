@@ -90,6 +90,46 @@ pub fn update(
     expected: &str,
     input: Option<&Path>,
 ) -> Result<Value, &'static str> {
+    transaction(path, name, expected, None, || {
+        input
+            .map(|path| Target::open(path)?.read().map(|v| v.0))
+            .transpose()
+    })
+}
+
+// An HTTP request can supply only the fragment, never a filesystem path.
+pub fn managed(
+    path: &Path,
+    expected_token: &str,
+    change: Option<(&str, &str, Option<&str>)>,
+) -> Result<Value, &'static str> {
+    if let Some((name, expected, body)) = change {
+        return transaction(path, name, expected, Some(expected_token), || {
+            Ok(body.map(str::to_owned))
+        });
+    }
+    let (text, _) = Target::open(path)?.read()?;
+    authorize(&text, expected_token)?;
+    summary(&text)
+}
+
+fn authorize(text: &str, expected_token: &str) -> Result<(), &'static str> {
+    let config = Config::parse_kdl(text).map_err(|_| "forbidden")?;
+    if config.management.token != expected_token
+        || config.proxy.and_then(|p| p.manage_subscriptions) != Some(true)
+    {
+        return Err("forbidden");
+    }
+    Ok(())
+}
+
+fn transaction(
+    path: &Path,
+    name: &str,
+    expected: &str,
+    token: Option<&str>,
+    input: impl FnOnce() -> Result<Option<String>, &'static str>,
+) -> Result<Value, &'static str> {
     let target = Target::open(path)?;
     let directory = &target.directory;
     let meta = directory.metadata().map_err(|_| IO)?;
@@ -98,12 +138,14 @@ pub fn update(
     }
     directory.lock().map_err(|_| IO)?;
     let (before, inode) = target.read()?;
+    // Check the current local authorization under the same lock as the CAS.
+    if let Some(token) = token {
+        authorize(&before, token)?;
+    }
     if revision(&before) != expected {
         return Err(CONFLICT);
     }
-    let body = input
-        .map(|path| Target::open(path)?.read().map(|v| v.0))
-        .transpose()?;
+    let body = input()?;
     let after = super::sub_edit::edit(&before, name, body.as_deref())
         .map_err(|_| "invalid subscription change")?;
     if after.len() > LIMIT {
@@ -136,6 +178,61 @@ lan { enabled #true; interface "lan0"; address "192.168.1.1/24"; pool-start "192
 proxy { default "reject"; /* 留存 */ }
 "#;
 
+    const TOKEN: &str = "01234567890123456789012345678901";
+    const FRAGMENT: &str =
+        r#"subscription "feed" { url "https://example.org/private"; interval-secs 60; }"#;
+    #[test]
+    fn managed_requires_current_local_permission_before_cas() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        let enabled = BASE.replace("default", "manage-subscriptions #true; default");
+        let rev = revision(&enabled);
+        for disabled in [
+            BASE.into(),
+            enabled.replace("#true; default", "#false; default"),
+            enabled.replace(TOKEN, "11111111111111111111111111111111"),
+        ] {
+            fs::write(&path, &disabled).unwrap();
+            for change in [
+                None,
+                Some(("feed", rev.as_str(), Some(FRAGMENT))),
+                Some(("feed", rev.as_str(), None)),
+            ] {
+                assert_eq!(managed(&path, TOKEN, change), Err("forbidden"));
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), disabled);
+        }
+    }
+    #[test]
+    fn managed_edit_is_atomic_and_redacted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        fs::write(
+            &path,
+            BASE.replace("default", "manage-subscriptions #true; default"),
+        )
+        .unwrap();
+        let first = managed(&path, TOKEN, None).unwrap();
+        let rev = first["revision"].as_str().unwrap();
+        let put = || managed(&path, TOKEN, Some(("feed", rev, Some(FRAGMENT))));
+        let result = std::thread::scope(|scope| {
+            let other = scope.spawn(put);
+            [put(), other.join().unwrap()]
+        });
+        assert!(result.contains(&Err(CONFLICT)));
+        let saved = result.into_iter().find_map(Result::ok).unwrap();
+        assert_eq!(saved["subscriptions"], json!(["feed"]));
+        assert!(!saved.to_string().contains("private"));
+        let rev = saved["revision"].as_str().unwrap();
+        assert_eq!(
+            managed(&path, TOKEN, Some(("feed", rev, Some("private {")))),
+            Err("invalid subscription change")
+        );
+        assert_eq!(managed(&path, TOKEN, None).unwrap(), saved);
+        let deleted = managed(&path, TOKEN, Some(("feed", rev, None))).unwrap();
+        assert_eq!(deleted["subscriptions"], json!([]));
+        assert_eq!(list(&path).unwrap(), deleted);
+    }
     #[test]
     fn rejects_unsafe_files_and_paths() {
         let d = tempfile::tempdir().unwrap();

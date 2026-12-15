@@ -906,6 +906,9 @@ async fn probe_round(
         .await;
 }
 static CONFIG_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+pub fn config_path() -> Option<std::path::PathBuf> {
+    CONFIG_PATH.lock().unwrap().clone()
+}
 pub fn set_config_path(path: std::path::PathBuf) {
     *CONFIG_PATH.lock().unwrap() = Some(path);
 }
@@ -1187,6 +1190,7 @@ mod tests {
             probe_http: vec![],
             probe_dns: vec![],
             borrow_dns_health: None,
+            manage_subscriptions: None,
             nodes: vec![],
             groups: vec![],
             rules: vec![],

@@ -96,6 +96,12 @@ loimi proxy-subscription-delete extra --expected-revision "$rev" --config loimi.
 
 本地组可设 `strategy "min-latency"`。订阅的 url-test 组使用本地测量。延迟样本有效期 120 秒。TCP 和 UDP 独立计量。Clash 的 `udp`、`tfo` 和 Quantumult X 的 `udp-relay`、`fast-open` 控制节点传输选项。本地节点使用 `udp #false` 禁止 UDP。HTTP CONNECT 不启用 TCP 快速打开。
 
+## WebUI 订阅管理
+
+在本地 `proxy` 块中显式设置 `manage-subscriptions #true` 并重启后，管理令牌持有者可新增、完整替换和删除订阅。这项权限允许指定下载 URL、解析器、接口和委托策略，只授予可信管理员。请使用可信管理网络或加密通道。默认关闭，在线重载不能开启权限。移除磁盘授权或更换磁盘令牌会阻止旧令牌继续编辑订阅，其他管理接口仍需重启才能切换令牌。
+
+页面仅显示名称和版本。保存时提交一个完整的 KDL 订阅节点，JSON 请求不得超过 64 KiB。冲突时重新打开并核对版本。保存后单独重载。默认 systemd 凭据副本只读，请用本地命令编辑源配置后重启服务。
+
 ## 订阅和诊断
 
 每次刷新整体替换同名组。推荐使用 HTTPS。Loimi 根据响应内容识别原生 JSON 数组、SIP008 v1 的 `servers`、Clash 系列 YAML 的 `proxies`、SIP002 节点列表和 Quantumult X 节点行，支持外层 Base64 以及 Shadowrocket 的首行 `STATUS=`。默认使用节点池。配置快照保留附带信息，订阅不能写回 KDL。

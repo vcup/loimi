@@ -649,6 +649,12 @@ def storage_write_breaker(key: str) -> bytes:
 
 
 class Api:
+    sub_enabled = False
+    sub_revision = 1
+    sub_names = ["来源"]
+    sub_posts = []
+    sub_fragment = 'subscription "test" { url "https://example.invalid/private"; interval-secs 60; }'
+
     proxy_reads = 0
     paused = False
     generation = 1
@@ -837,6 +843,33 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def subscriptions(self, operation=None, raw=None):
+        if not self.headers.get("Authorization", "").startswith("Bearer "):
+            self.reply(401, {"schema_version": 1, "error": "authentication required"})
+            return
+        if not Api.sub_enabled:
+            self.reply(403, {"schema_version": 1, "error": "disabled"})
+            return
+        if operation:
+            body = json.loads(raw)
+            Api.sub_posts.append(operation)
+            if body.get("expected_revision") != f"{Api.sub_revision:064x}":
+                self.reply(409, {"schema_version": 1, "error": "revision changed"})
+                return
+            expected = {"name": "test", "expected_revision": f"{Api.sub_revision:064x}"}
+            if operation == "put":
+                expected["fragment"] = Api.sub_fragment
+            if body != expected:
+                self.reply(400, {"schema_version": 1, "error": "invalid request"})
+                return
+            if operation == "put" and "test" not in Api.sub_names:
+                Api.sub_names.append("test")
+            elif operation == "delete":
+                Api.sub_names.remove("test")
+            Api.sub_revision += 1
+        self.reply(200, {"schema_version": 1, "revision": f"{Api.sub_revision:064x}",
+                         "subscriptions": Api.sub_names})
+
     def do_GET(self):
         path = urlparse(self.path).path
         if path.startswith("/responsive-frame"):
@@ -864,6 +897,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(401, {"schema_version": 1, "status": "failed", "stage": "authentication",
                                  "captured_at": CAPTURED, "source_revision": REVISION,
                                  "error": "valid Bearer token required"})
+                return
+            if path == "/api/v1/proxy/subscriptions":
+                self.subscriptions()
                 return
             if path == "/api/v1/proxy/groups":
                 Api.proxy_reads += 1
@@ -1037,6 +1073,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             Api.selected = body["member"]
             self.reply(200, Api.groups())
+            return
+        if path in ("/api/v1/proxy/subscriptions/put", "/api/v1/proxy/subscriptions/delete"):
+            self.subscriptions(path.rsplit("/", 1)[1], raw)
             return
         if path == "/api/v1/proxy/subscriptions/refresh":
             assert json.loads(raw) == {"name": "来源"}
@@ -3900,6 +3939,48 @@ def main():
                 driver.find_element(By.CLASS_NAME, "proxy-update").click()
                 wait.until(EC.text_to_be_present_in_element(proxy, "订阅更新已排队"))
                 check("refresh hides proxy members", Api.updates == 1 and not driver.find_elements(*pick))
+
+                def sub_control(suffix):
+                    return wait.until(EC.element_to_be_clickable((By.ID, "proxy-sub-" + suffix)))
+
+                def sub_message(text):
+                    wait.until(EC.text_to_be_present_in_element((By.ID, "proxy-sub-notice"), text))
+
+                sub_control("open").click()
+                sub_message("本机未开放订阅管理")
+                check("disabled subscription editor sends no writes", not Api.sub_posts)
+                Api.sub_enabled = True
+                for stale in (True, False):
+                    sub_control("open").click()
+                    name = sub_control("name")
+                    name.clear()
+                    name.send_keys("test")
+                    sub_control("fragment").send_keys(Api.sub_fragment)
+                    if stale:
+                        Api.sub_revision += 1
+                    sub_control("put").click()
+                    if stale:
+                        sub_message("配置版本已变化")
+                        check("subscription conflict does not retry",
+                              Api.sub_posts == ["put"] and "test" not in Api.sub_names)
+                sub_message("配置已保存，请手动重载代理配置")
+                check("subscription saved without reload or secret retention",
+                      Api.sub_names == ["来源", "test"] and Api.generation == 2
+                      and not any(field.get_property("value") for field in
+                                  driver.find_elements(By.ID, "proxy-sub-fragment")) and not overflow())
+                name = sub_control("name")
+                name.clear()
+                name.send_keys("test")
+                sub_control("delete").click()
+                confirm = sub_control("confirm")
+                check("subscription deletion requires confirmation", Api.sub_posts == ["put", "put"])
+                confirm.click()
+                wait.until(lambda _: Api.sub_names == ["来源"])
+                sub_message("配置已保存，请手动重载代理配置")
+                check("subscription deletion uses new revision without reloading",
+                      Api.sub_posts == ["put", "put", "delete"] and Api.generation == 2)
+                sub_control("close").click()
+                Api.sub_enabled = False
             check(f"proxy snapshot renders at {width}px",
                   "运行中 · 3 个节点 · TCP 会话 4 · UDP 会话 5" in driver.find_element(*proxy).text)
             check(f"no {sweep} page-level horizontal overflow at {width}px", not overflow())

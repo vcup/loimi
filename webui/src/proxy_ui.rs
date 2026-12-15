@@ -266,6 +266,140 @@ mod controls {
         groups: RwSignal<Option<Vec<Group>>>,
         notice: RwSignal<&'static str>,
     }
+    #[derive(Clone, Deserialize)]
+    struct LocalList {
+        schema_version: u32,
+        revision: String,
+        subscriptions: Vec<String>,
+    }
+    impl crate::api::Contract for LocalList {
+        fn schema_version(&self) -> u32 {
+            self.schema_version
+        }
+    }
+    #[derive(Clone, Copy)]
+    struct Editor {
+        actions: Actions,
+        list: RwSignal<Option<LocalList>>,
+        notice: RwSignal<&'static str>,
+        name: RwSignal<String>,
+        fragment: RwSignal<String>,
+        confirm: RwSignal<bool>,
+    }
+    impl Editor {
+        fn close(self) {
+            self.list.set(None);
+            self.name.set(String::new());
+            self.fragment.set(String::new());
+            self.confirm.set(false);
+            self.notice.set("");
+        }
+        fn request(self, op: &'static str) {
+            if self.actions.busy.get_untracked() {
+                return;
+            }
+            let Some(token) = self.actions.app.token.get_untracked() else {
+                return;
+            };
+            let base = "/api/v1/proxy/subscriptions";
+            let auth = format!("Bearer {token}");
+            let req = if op.is_empty() {
+                Request::get(base).header("Authorization", &auth).build()
+            } else {
+                let Some(list) = self.list.get_untracked() else {
+                    return;
+                };
+                let name = self.name.get_untracked();
+                if name.trim().is_empty() {
+                    return;
+                }
+                let mut data = json!({"name":name,"expected_revision":list.revision});
+                if op == "put" {
+                    data["fragment"] = self.fragment.get_untracked().into();
+                } else if !self.confirm.get_untracked() || !list.subscriptions.contains(&name) {
+                    return;
+                }
+                self.confirm.set(false);
+                self.fragment.set(String::new());
+                Request::post(&format!("{base}/{op}"))
+                    .header("Authorization", &auth)
+                    .json(&data)
+            };
+            let Ok(req) = req else {
+                self.notice.set("无法构建订阅请求。");
+                return;
+            };
+            self.actions.busy.set(true);
+            self.notice.set("正在处理…");
+            spawn_local(async move {
+                let response = crate::api::json::<LocalList>(req).await;
+                if self.actions.busy.try_set(false).is_some()
+                    || self.actions.app.token.get_untracked() != Some(token)
+                {
+                    return;
+                }
+                match response {
+                    Ok(list) => {
+                        self.list.set(Some(list));
+                        self.notice.set(if op.is_empty() {
+                            ""
+                        } else {
+                            "配置已保存，请手动重载代理配置。"
+                        });
+                    }
+                    Err(e) => {
+                        self.close();
+                        self.notice.set(match e.status {
+                            Some(403) => "本机未开放订阅管理。",
+                            Some(409) => "配置版本已变化，请重新打开订阅管理。",
+                            _ => "订阅操作失败，请重新打开并核对配置。",
+                        });
+                        if e.status == Some(401) {
+                            crate::ui::handle_failure(self.actions.app, e);
+                        }
+                    }
+                }
+            });
+        }
+    }
+    pub(super) fn editor(actions: Actions) -> impl IntoView {
+        let ed = Editor {
+            actions,
+            list: create_rw_signal(None),
+            notice: create_rw_signal(""),
+            name: create_rw_signal(String::new()),
+            fragment: create_rw_signal(String::new()),
+            confirm: create_rw_signal(false),
+        };
+        create_effect(move |_| {
+            actions.app.token.track();
+            ed.close();
+        });
+        let busy = move || actions.busy.get();
+        view! {
+        <section aria-labelledby="proxy-sub-heading" style="overflow-wrap:anywhere">
+        <h3 id="proxy-sub-heading">"本地订阅配置"</h3>
+        <p role="status" id="proxy-sub-notice">{move||ed.notice.get()}</p>
+        {move||match ed.list.get(){
+        None=>view!{<button type="button" id="proxy-sub-open" disabled=busy on:click=move|_|ed.request("")>"打开订阅管理"</button>}.into_view(),
+        Some(list)=>view!{
+        <button type="button" id="proxy-sub-close" disabled=busy on:click=move|_|ed.close()>"关闭订阅管理"</button>
+        <p>"已保存的订阅"</p><ul>{list.subscriptions.into_iter().map(|n|view!{<li>{n}</li>}).collect_view()}</ul>
+        <label for="proxy-sub-name">"订阅名称"</label>
+        <input id="proxy-sub-name" autocomplete="off" style="max-width:100%" disabled=busy prop:value=move||ed.name.get() on:input=move|ev|{ed.confirm.set(false);ed.name.set(event_target_value(&ev));}/>
+        <p>"粘贴完整的同名 subscription KDL 节点。保存将替换原节点，提交后清空片段。"</p>
+        <label for="proxy-sub-fragment">"订阅片段（可能包含密钥）"</label>
+        <textarea id="proxy-sub-fragment" rows="5" style="width:100%;box-sizing:border-box" autocomplete="off" spellcheck="false" disabled=busy prop:value=move||ed.fragment.get() on:input=move|ev|{ed.confirm.set(false);ed.fragment.set(event_target_value(&ev));}></textarea>
+        <div class="toolbar">
+        <button type="button" id="proxy-sub-put" disabled=move||busy()||ed.name.with(|s|s.trim().is_empty())||ed.fragment.with(|s|s.trim().is_empty()) on:click=move|_|ed.request("put")>"保存订阅"</button>
+        <button type="button" id="proxy-sub-delete" disabled=move||busy()||!ed.list.with(|v|v.as_ref().is_some_and(|l|l.subscriptions.contains(&ed.name.get()))) on:click=move|_|ed.confirm.set(true)>"删除订阅"</button>
+        </div>
+        <Show when=move||ed.confirm.get()><p>"确认删除订阅「"{move||ed.name.get()}"」？"</p>
+        <button type="button" id="proxy-sub-confirm" disabled=busy on:click=move|_|ed.request("delete")>"确认删除"</button>
+        <button type="button" on:click=move|_|ed.confirm.set(false)>"取消"</button></Show>
+        }.into_view()}}
+        </section>}
+    }
     impl Actions {
         pub(super) fn new(app: crate::ui::AppContext) -> Self {
             Self {
@@ -461,7 +595,7 @@ pub fn ProxyStatus(app: crate::ui::AppContext) -> impl IntoView {
     <h3>"订阅"</h3>
     {if data.subscriptions.is_empty(){"暂无订阅".into_view()}else{view!{<ul>{data.subscriptions.iter().map(|s|view!{<li style="overflow-wrap:anywhere"><strong>{s.summary()}</strong>{actions.refresh(s.name.clone())}{s.details(timestamp).into_iter().map(|row|view!{<div>{row}</div>}).collect_view()}</li>}).collect_view()}</ul>}.into_view()}}
     }.into_view(),
-    }}</div>{actions.panel()}</section>
+    }}</div>{actions.panel()}{controls::editor(actions)}</section>
     }
 }
 

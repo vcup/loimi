@@ -435,6 +435,12 @@ fn management_router(
         .route("/api/v1/proxy/groups", get(proxy_groups))
         .route("/api/v1/proxy/groups/select", post(proxy_select))
         .route("/api/v1/proxy/subscriptions/refresh", post(proxy_refresh))
+        .route("/api/v1/proxy/subscriptions", get(subscription_list))
+        .route("/api/v1/proxy/subscriptions/put", post(subscription_put))
+        .route(
+            "/api/v1/proxy/subscriptions/delete",
+            post(subscription_delete),
+        )
         .route("/api/v1/wan/status", get(crate::wan_api::status))
         .route(
             "/api/v1/wan/apply",
@@ -603,6 +609,94 @@ async fn proxy_refresh(
     Ok(Json(json!({"schema_version":1,"status":"queued"})))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubscriptionPut {
+    name: String,
+    expected_revision: String,
+    fragment: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubscriptionDelete {
+    name: String,
+    expected_revision: String,
+}
+fn invalid_edit(error: JsonRejection) -> ApiError {
+    if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        return json_rejection(error);
+    }
+    ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "subscription_config",
+        "invalid subscription request",
+    )
+}
+async fn subscription_list(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    subscription_document(state, None).await
+}
+async fn subscription_put(
+    State(state): State<AppState>,
+    body: Result<Json<SubscriptionPut>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(r) = body.map_err(invalid_edit)?;
+    subscription_document(state, Some((r.name, r.expected_revision, Some(r.fragment)))).await
+}
+async fn subscription_delete(
+    State(state): State<AppState>,
+    body: Result<Json<SubscriptionDelete>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(r) = body.map_err(invalid_edit)?;
+    subscription_document(state, Some((r.name, r.expected_revision, None))).await
+}
+async fn subscription_document(
+    state: AppState,
+    change: Option<(String, String, Option<String>)>,
+) -> Result<Json<Value>, ApiError> {
+    let failure = |status, msg| ApiError::new(status, "subscription_config", msg);
+    if !state
+        .wan
+        .proxy
+        .as_ref()
+        .is_some_and(|cfg| cfg.manage_subscriptions == Some(true))
+    {
+        return Err(failure(
+            StatusCode::FORBIDDEN,
+            "subscription management disabled",
+        ));
+    }
+    let path = loimi_core::proxy::runtime::config_path()
+        .ok_or_else(|| failure(StatusCode::FORBIDDEN, "configuration unavailable"))?;
+    let result = tokio::task::spawn_blocking(move || {
+        loimi_core::proxy::sub_store::managed(
+            &path,
+            &state.token,
+            change
+                .as_ref()
+                .map(|(name, rev, body)| (name.as_str(), rev.as_str(), body.as_deref())),
+        )
+    })
+    .await
+    .map_err(|_| {
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "configuration operation failed",
+        )
+    })?;
+    result.map(Json).map_err(|e| match e {
+        "forbidden" => failure(StatusCode::FORBIDDEN, "subscription management disabled"),
+        "configuration revision changed" => {
+            failure(StatusCode::CONFLICT, "configuration revision changed")
+        }
+        "invalid subscription change" => {
+            failure(StatusCode::BAD_REQUEST, "invalid subscription change")
+        }
+        _ => failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "configuration unavailable or read-only",
+        ),
+    })
+}
 async fn proxy_groups() -> Json<Value> {
     Json(loimi_core::proxy::runtime::group_choices())
 }

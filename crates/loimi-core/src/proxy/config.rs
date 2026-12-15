@@ -31,6 +31,8 @@ pub struct ProxyConfig {
     pub probe_dns: Vec<std::net::SocketAddr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub borrow_dns_health: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manage_subscriptions: Option<bool>,
     #[serde(default)]
     pub nodes: Vec<Node>,
     #[serde(default)]

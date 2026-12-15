@@ -99,6 +99,14 @@ const FIELDS: &[Field] = &[
     Field::new("proxy", "geoip", "geoip", Text, false, false),
     Field::new("proxy", "geosite", "geosite", Text, false, false),
     Field::new("proxy", "probe-http", "probe_http", Socket, true, false),
+    Field::new(
+        "proxy",
+        "manage-subscriptions",
+        "manage_subscriptions",
+        Bool,
+        false,
+        false,
+    ),
     Field::new("proxy", "probe-dns", "probe_dns", Socket, true, false),
     Field::new(
         "proxy",

@@ -22,6 +22,7 @@
 | `proxy/geoip` | 字符串 | 0..1 |
 | `proxy/geosite` | 字符串 | 0..1 |
 | `proxy/probe-http` | IP:端口 | 0..n |
+| `proxy/manage-subscriptions` | `#true` / `#false` | 0..1 |
 | `proxy/probe-dns` | IP:端口 | 0..n |
 | `proxy/borrow-dns-health` | `#true` / `#false` | 0..1 |
 | `node/udp` | `#true` / `#false` | 0..1 |

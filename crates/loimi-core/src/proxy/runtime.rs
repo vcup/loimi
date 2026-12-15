@@ -265,7 +265,12 @@ impl Routes {
     }
 }
 
-async fn tcp(routes: Arc<Routes>, mut inbound: TcpStream, flow: Flow) {
+async fn tcp(
+    meter: Arc<super::meter::Meter>,
+    routes: Arc<Routes>,
+    mut inbound: TcpStream,
+    flow: Flow,
+) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut prefix = Vec::new();
     let domain = if routes.policy.needs_domain()
@@ -298,7 +303,7 @@ async fn tcp(routes: Arc<Routes>, mut inbound: TcpStream, flow: Flow) {
     } else {
         None
     };
-    if let Ok(Some((mut outbound, health))) = timeout(
+    if let Ok(Some((outbound, health))) = timeout(
         Duration::from_secs(20),
         routes.dial(
             Network::Tcp,
@@ -310,6 +315,7 @@ async fn tcp(routes: Arc<Routes>, mut inbound: TcpStream, flow: Flow) {
     .await
     {
         drop(routes);
+        let mut outbound = meter.wrap(outbound);
         if let Some(health) = health {
             // Once a relay can have sent application data, never retry another node.
             let _ = relay(&mut inbound, &mut outbound, prefix, &health).await;
@@ -386,14 +392,30 @@ async fn relay(
 }
 
 async fn udp(
+    meter: Arc<super::meter::Meter>,
     capture: &Capture,
     routes: Arc<Routes>,
     flow: Flow,
     mut queue: mpsc::Receiver<Vec<u8>>,
 ) -> Flow {
+    let Some(packet) = queue.recv().await else {
+        return flow;
+    };
+    let domain = if routes.policy.needs_domain()
+        || routes.imported.values().any(|r| r.rules.needs_domain())
+    {
+        super::quic::domain(&packet)
+    } else {
+        None
+    };
     let Ok(Some((session, mut health))) = timeout(
         Duration::from_secs(20),
-        routes.dial(Network::Udp, flow, None, transport::connect_udp),
+        routes.dial(
+            Network::Udp,
+            flow,
+            domain.as_deref(),
+            transport::connect_udp,
+        ),
     )
     .await
     else {
@@ -404,16 +426,27 @@ async fn udp(
     let first = sleep(FIRST_REPLY);
     tokio::pin!(first);
     let observer = health.clone();
+    match session.send(&packet).await {
+        Ok(n) => meter.udp_upload(n),
+        Err(_) => {
+            if let Some(h) = &observer {
+                h.report(false)
+            }
+            return flow;
+        }
+    }
+    drop(packet);
     loop {
         tokio::select! {
             packet=queue.recv()=>{
                 let Some(packet)=packet else {break};
-                if session.send(&packet).await.is_err(){
+                if let Ok(n)=session.send(&packet).await{meter.udp_upload(n);}else{
                     if let Some(h)=&observer{h.report(false)}
                     break;
                 }
             }
             result=session.recv(&mut buffer)=>{
+                if let Ok(n)=&result{meter.udp_download(*n);}
                 let Ok(n)=result else{
                     if let Some(h)=&observer{h.report(false)}
                     break;
@@ -605,6 +638,7 @@ impl FeedStatus {
 }
 #[derive(Default)]
 struct Status {
+    meter: Arc<super::meter::Meter>,
     control: Option<mpsc::Sender<Command>>,
     generation: u64,
     paused: std::sync::atomic::AtomicBool,
@@ -707,7 +741,7 @@ pub fn snapshot() -> Value {
             .iter()
             .filter_map(|f| f["nodes"].as_u64())
             .sum::<u64>();
-    json!({"running":running,"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
+    json!({"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
 }
 async fn probe_round(
     routes: Arc<Routes>,
@@ -875,7 +909,7 @@ impl Runtime {
             return Err("gateway restart required".into());
         }
         let cfg = config.proxy.ok_or("proxy block required")?;
-        let (catalog, status) = Self::prepare(
+        let (catalog, mut status) = Self::prepare(
             &cfg,
             &state,
             old.control.clone().unwrap(),
@@ -885,6 +919,9 @@ impl Runtime {
         )
         .map_err(|_| "proxy resource load failed")?;
 
+        Arc::get_mut(&mut status)
+            .ok_or("candidate status shared")?
+            .meter = old.meter.clone();
         Ok((cfg, catalog, status))
     }
     pub async fn run(&mut self) -> io::Result<()> {
@@ -951,7 +988,7 @@ impl Runtime {
                 incoming = self.capture.accept(), if streams.len() < TCP_LIMIT => {
                     let (socket, client, target) = incoming?;
                     if self.status.paused.load(Ordering::Relaxed){continue;}
-                    streams.push(tcp(self.catalog.routes.clone(), socket, (client, target)));
+                    streams.push(tcp(self.status.meter.clone(),self.catalog.routes.clone(), socket, (client, target)));
                 }
                 Some(()) = streams.next() => {}
                 packet = self.capture.recv(&mut buf) => {
@@ -960,7 +997,7 @@ impl Runtime {
                     if !self.status.paused.load(Ordering::Relaxed) && !queues.contains_key(&flow) && queues.len() < UDP_LIMIT {
                         let (tx, rx) = mpsc::channel(4);
                         queues.insert(flow, tx);
-                        sessions.push(udp(&self.capture, self.catalog.routes.clone(), flow, rx));
+                        sessions.push(udp(self.status.meter.clone(),&self.capture, self.catalog.routes.clone(), flow, rx));
                     }
                     if let Some(tx) = queues.get(&flow) {
                         let _ = tx.try_send(buf[..n].to_vec());
@@ -1246,7 +1283,12 @@ mod tests {
                 ..Default::default()
             });
             let routes = Catalog::new(&cfg).unwrap().routes;
-            let relay = tcp(routes, socket, (source, dest.local_addr().unwrap()));
+            let relay = tcp(
+                Default::default(),
+                routes,
+                socket,
+                (source, dest.local_addr().unwrap()),
+            );
             let request = async {
                 client.write_all(b"GET / HTTP/1.1\r\nHo").await.unwrap();
                 sleep(Duration::from_millis(10)).await;

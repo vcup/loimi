@@ -103,6 +103,9 @@ fn node(
         username: None,
         interface: None,
         resolver: None,
+        ws_host: None,
+        ws_path: None,
+        hops: vec![],
         denied: Default::default(),
         obfs_host,
         cipher: Some(method.into()),
@@ -181,6 +184,7 @@ struct Proxy {
     sni: Option<String>,
     uuid: Option<String>,
     network: Option<String>,
+    ws_opts: Option<WsOptions>,
     skip_cert_verify: Option<bool>,
     udp: Option<bool>,
     tfo: Option<bool>,
@@ -194,10 +198,29 @@ struct Options {
     mode: String,
     host: String,
 }
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WsOptions {
+    path: Option<String>,
+    #[serde(default)]
+    headers: WsHeaders,
+}
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WsHeaders {
+    #[serde(alias = "Host")]
+    host: Option<String>,
+}
 impl Proxy {
     fn into_node(self) -> Option<Node> {
+        let ws = self.network.as_deref() == Some("ws");
         if self.skip_cert_verify == Some(true)
-            || self.network.as_deref().is_some_and(|s| s != "tcp")
+            || (ws && !matches!(self.r#type.as_str(), "vless" | "trojan"))
+            || (!ws && self.ws_opts.is_some())
+            || self
+                .network
+                .as_deref()
+                .is_some_and(|s| !matches!(s, "tcp" | "ws"))
         {
             return None;
         }
@@ -235,6 +258,7 @@ impl Proxy {
                 (_, None, p) => p,
                 _ => return None,
             };
+            let opts = self.ws_opts.unwrap_or_default();
             return Some(Node {
                 name: self.name,
                 host: self.server,
@@ -244,6 +268,9 @@ impl Proxy {
                 password,
                 interface: None,
                 resolver: None,
+                ws_host: opts.headers.host,
+                ws_path: ws.then(|| opts.path.unwrap_or_else(|| "/".into())),
+                hops: vec![],
                 denied: Default::default(),
                 udp: self.udp,
                 tfo: self.tfo,
@@ -373,6 +400,12 @@ fn uri(line: &str) -> Option<Node> {
         uuid,
         tls,
         sni: args.remove("sni"),
+        ws_opts: (args.get("type").is_some_and(|s| s == "ws")).then(|| WsOptions {
+            path: args.remove("path"),
+            headers: WsHeaders {
+                host: args.remove("host"),
+            },
+        }),
         network: args.remove("type"),
         r#type: url.scheme().into(),
         cipher: None,
@@ -420,6 +453,17 @@ fn sip(line: &str) -> Option<Node> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn websocket_feed_equivalence() {
+        let yaml=b"proxies: [{name: edge, type: trojan, password: demo, server: h.test, port: 443, network: ws, ws-opts: {path: /route, headers: {Host: front.test}}}]";
+        let link = b"trojan://demo@h.test:443?type=ws&path=%2Froute&host=front.test#edge";
+        let nodes = parse(yaml).unwrap();
+        assert_eq!(nodes, parse(link).unwrap());
+        assert_eq!(nodes[0].ws_path.as_deref(), Some("/route"));
+        assert_eq!(nodes[0].ws_host.as_deref(), Some("front.test"));
+        nodes[0].validate().unwrap();
+        assert!(parse(b"trojan://demo@h.test:443?type=tcp&path=%2Froute").is_err());
+    }
     #[test]
     fn sip008_equivalent_and_atomic() {
         use serde_json::json;
@@ -564,7 +608,7 @@ vless://c4ea0111-336e-4441-8cf0-314a45ac7b91@h.test:443?type=tcp&security=tls&en
             "https://h.test?allowInsecure=1",
             "vless://hidden@h.test:443?security=reality",
             "vless://hidden@h.test:443?security=tls&security=none",
-            "vless://hidden@h.test:443?type=ws",
+            "vless://hidden@h.test:443?type=unknown",
             "proxies: [{name: h, type: socks5, server: h.test, port: 443, tls: true}]",
             "proxies: [{name: h, type: http, tls: true, skip-cert-verify: true, server: h.test, port: 443}]",
             "proxies: [{name: h, type: vless, server: h.test, port: 443, uuid: hidden, flow: unsupported}]",

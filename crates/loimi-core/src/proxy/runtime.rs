@@ -126,6 +126,7 @@ impl Routes {
                 // stable across reorderings and escape configured names.
                 let mut key = format!("subscription-{index}-{}", node.name);
                 while nodes.contains_key(&key)
+                    || cfg.chains.iter().any(|c| c.name == key)
                     || cfg.groups.iter().any(|g| g.name == key)
                     || cfg.subscriptions.iter().any(|s| s.name == key)
                 {
@@ -154,6 +155,17 @@ impl Routes {
         let denied = Arc::new(parse(&cfg.deny_endpoint)?);
         for node in nodes.values_mut() {
             node.denied = denied.clone();
+        }
+        for chain in &cfg.chains {
+            let hops = chain
+                .hops
+                .iter()
+                .map(|key| nodes.get(key).cloned().ok_or("unknown chain member"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut node = hops.first().ok_or("empty chain")?.clone();
+            node.name = chain.name.clone();
+            node.hops = hops;
+            nodes.insert(node.name.clone(), node);
         }
         let targets = parse(&cfg.deny_target)?;
         let names = nodes.keys().cloned().collect::<Vec<_>>();
@@ -946,6 +958,7 @@ mod tests {
     };
     fn config(default: Action) -> ProxyConfig {
         ProxyConfig {
+            chains: vec![],
             deny_target: vec![],
             deny_endpoint: vec![],
             fake_ip_range: None,
@@ -985,6 +998,9 @@ mod tests {
             cipher: None,
             sni: None,
             tls: None,
+            ws_host: None,
+            ws_path: None,
+            hops: vec![],
             denied: Default::default(),
             udp: None,
             tfo: None,
@@ -1043,6 +1059,9 @@ mod tests {
                 cipher: None,
                 sni: None,
                 tls: None,
+                ws_host: None,
+                ws_path: None,
+                hops: vec![],
                 denied: Default::default(),
                 udp: None,
                 tfo: None,
@@ -1145,6 +1164,9 @@ mod tests {
             cipher: None,
             sni: None,
             tls: None,
+            ws_host: None,
+            ws_path: None,
+            hops: vec![],
             denied: Default::default(),
             udp: None,
             tfo: None,

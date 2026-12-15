@@ -28,6 +28,8 @@ pub enum Protocol {
 pub struct Node {
     pub name: String,
     #[serde(skip)]
+    pub(super) hops: Vec<Node>,
+    #[serde(skip)]
     pub(super) denied: std::sync::Arc<Vec<super::policy::Prefix>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
@@ -50,6 +52,10 @@ pub struct Node {
     pub sni: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ws_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ws_path: Option<String>,
 }
 impl fmt::Debug for Node {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -61,7 +67,12 @@ impl fmt::Debug for Node {
 }
 impl Node {
     pub fn supports_udp(&self) -> bool {
-        matches!(self.protocol, Protocol::Socks5 | Protocol::Shadowsocks) && self.udp != Some(false)
+        self.hops.is_empty()
+            && matches!(
+                self.protocol,
+                Protocol::Socks5 | Protocol::Shadowsocks | Protocol::Vless | Protocol::Trojan
+            )
+            && self.udp != Some(false)
     }
     pub fn validate(&self) -> io::Result<()> {
         super::egress::validate(
@@ -70,6 +81,15 @@ impl Node {
             self.host.parse::<IpAddr>().is_err(),
         )?;
         let valid = |s: &str| (1..=255).contains(&s.len());
+        if self.ws_path.is_some() || self.ws_host.is_some() {
+            if !matches!(self.protocol, Protocol::Vless | Protocol::Trojan) {
+                return Err(invalid());
+            }
+            super::websocket::validate(
+                self.ws_host.as_deref().unwrap_or(&self.host),
+                self.ws_path.as_deref().unwrap_or("/"),
+            )?;
+        }
         let encrypted = matches!(self.protocol, Protocol::Https | Protocol::Trojan)
             || self.protocol == Protocol::Vless && self.tls == Some(true);
         if self.tls.is_some_and(|v| v != encrypted)
@@ -203,30 +223,61 @@ pub async fn connect_tcp(
         let Some(n) = node else {
             return Ok(Box::new(TcpStream::connect(target).await?) as Box<dyn Tunnel>);
         };
-        let s = n.open().await?;
-        if n.protocol == Protocol::Shadowsocks {
-            return super::ss::tcp(n, s, target).await;
-        }
-        let mut tunnel: Box<dyn Tunnel> = Box::new(s);
-        if matches!(n.protocol, Protocol::Https | Protocol::Trojan) || n.tls == Some(true) {
-            tunnel = super::tls::wrap(tunnel, n).await?;
-        }
-        match n.protocol {
-            Protocol::Socks4 | Protocol::Socks4a => {
-                return super::socks4::connect(tunnel, n, target).await;
-            }
-            Protocol::Trojan | Protocol::Vless => {
-                return super::vless::connect(tunnel, n, target).await;
-            }
-            Protocol::Https | Protocol::Http => http(&mut tunnel, n, target).await?,
-            Protocol::Socks5 => {
-                socks(&mut tunnel, n, 1, target).await?;
-            }
-            Protocol::Shadowsocks => unreachable!(),
+        let hops = if n.hops.is_empty() {
+            std::slice::from_ref(n)
+        } else {
+            &n.hops
+        };
+        let mut tunnel: Box<dyn Tunnel> = Box::new(hops[0].open().await?);
+        for (i, hop) in hops.iter().enumerate() {
+            let dest = if let Some(next) = hops.get(i + 1) {
+                next.endpoints(&next.host, next.port).await?[0]
+            } else {
+                target
+            };
+            tunnel = handshake(hop, tunnel, dest).await?;
         }
         Ok(tunnel)
     })
     .await?
+}
+async fn wrap_stream(n: &Node, mut tunnel: Box<dyn Tunnel>) -> io::Result<Box<dyn Tunnel>> {
+    if matches!(n.protocol, Protocol::Https | Protocol::Trojan) || n.tls == Some(true) {
+        tunnel = super::tls::wrap(tunnel, n).await?;
+    }
+    if n.ws_path.is_some() || n.ws_host.is_some() {
+        tunnel = super::websocket::connect(
+            tunnel,
+            n.ws_host.as_deref().unwrap_or(&n.host),
+            n.ws_path.as_deref().unwrap_or("/"),
+        )
+        .await?;
+    }
+    Ok(tunnel)
+}
+async fn handshake(
+    n: &Node,
+    mut tunnel: Box<dyn Tunnel>,
+    target: SocketAddr,
+) -> io::Result<Box<dyn Tunnel>> {
+    if n.protocol == Protocol::Shadowsocks {
+        return super::ss::tcp(n, tunnel, target).await;
+    }
+    tunnel = wrap_stream(n, tunnel).await?;
+    match n.protocol {
+        Protocol::Socks4 | Protocol::Socks4a => {
+            return super::socks4::connect(tunnel, n, target).await;
+        }
+        Protocol::Trojan | Protocol::Vless => {
+            return super::vless::connect(tunnel, n, target).await;
+        }
+        Protocol::Https | Protocol::Http => http(&mut tunnel, n, target).await?,
+        Protocol::Socks5 => {
+            socks(&mut tunnel, n, 1, target).await?;
+        }
+        Protocol::Shadowsocks => unreachable!(),
+    }
+    Ok(tunnel)
 }
 
 async fn http(s: &mut impl Tunnel, n: &Node, target: SocketAddr) -> io::Result<()> {
@@ -339,6 +390,7 @@ async fn socks(
 }
 
 pub enum UdpSession {
+    Remote(Box<super::remote_datagram::Datagrams>),
     Shadowsocks(Box<super::ss::Datagrams>),
     Plain {
         socket: UdpSocket,
@@ -364,6 +416,12 @@ pub async fn connect_udp(
                 )));
             }
             let mut s = n.open().await?;
+            if matches!(n.protocol, Protocol::Vless | Protocol::Trojan) {
+                let stream = wrap_stream(n, Box::new(s)).await?;
+                return Ok(UdpSession::Remote(Box::new(
+                    super::remote_datagram::connect(stream, n, target).await?,
+                )));
+            }
             let peer = s.peer_addr()?;
             let wildcard = if peer.is_ipv4() {
                 SocketAddr::from(([0; 4], 0))
@@ -401,6 +459,7 @@ pub async fn connect_udp(
 impl UdpSession {
     pub async fn send(&self, data: &[u8]) -> io::Result<usize> {
         let (socket, control, header) = match self {
+            Self::Remote(s) => return s.send(data).await,
             Self::Shadowsocks(s) => return s.send(data).await,
             Self::Plain {
                 socket,
@@ -418,6 +477,7 @@ impl UdpSession {
     }
     pub async fn recv(&self, data: &mut [u8]) -> io::Result<usize> {
         let (socket, control, header) = match self {
+            Self::Remote(s) => return s.recv(data).await,
             Self::Shadowsocks(s) => return s.recv(data).await,
             Self::Plain {
                 socket,
@@ -448,6 +508,9 @@ mod tests {
         (
             Node {
                 name: "test".into(),
+                ws_host: None,
+                ws_path: None,
+                hops: vec![],
                 denied: Default::default(),
                 protocol,
                 host: "127.0.0.1".into(),

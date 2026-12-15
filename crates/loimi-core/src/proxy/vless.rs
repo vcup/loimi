@@ -9,7 +9,7 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
-fn uuid(input: &str) -> Option<[u8; 16]> {
+pub(super) fn uuid(input: &str) -> Option<[u8; 16]> {
     if !matches!(input.len(), 32 | 36) {
         return None;
     }
@@ -33,7 +33,6 @@ pub(super) fn validate(n: &Node) -> bool {
     n.username.is_none()
         && n.obfs_host.is_none()
         && n.cipher.is_none()
-        && n.udp != Some(true)
         && match n.protocol {
             Protocol::Trojan => n.tls != Some(false) && !secret.is_empty(),
             Protocol::Vless => uuid(secret).is_some(),

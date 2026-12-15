@@ -10,6 +10,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 #[serde(deny_unknown_fields)]
 pub struct ProxyConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chains: Vec<Chain>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny_target: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny_endpoint: Vec<String>,
@@ -36,6 +38,12 @@ pub struct ProxyConfig {
     pub default: Action,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Chain {
+    pub name: String,
+    pub hops: Vec<String>,
+}
 impl ProxyConfig {
     pub fn validate(&self) -> Result<(), Error> {
         for cidr in self.deny_target.iter().chain(&self.deny_endpoint) {
@@ -68,6 +76,21 @@ impl ProxyConfig {
             node.validate()
                 .map_err(|_| Error::new("config_proxy", "invalid proxy node or credentials"))?;
             names.push(node.name.clone());
+        }
+        for chain in &self.chains {
+            let mut seen = std::collections::HashSet::new();
+            if !(2..=8).contains(&chain.hops.len())
+                || chain
+                    .hops
+                    .iter()
+                    .any(|h| !seen.insert(h) || !self.nodes.iter().any(|n| &n.name == h))
+            {
+                return Err(Error::new(
+                    "config_proxy",
+                    "chain requires 2 to 8 distinct local nodes",
+                ));
+            }
+            names.push(chain.name.clone());
         }
         // Before the first successful refresh each subscription is a closed group.
         let mut groups = self.groups.clone();

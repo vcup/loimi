@@ -10,10 +10,7 @@ use std::{
     pin::Pin,
     task::{Context as Task, Poll, ready},
 };
-use tokio::{
-    io::{AsyncBufRead, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf},
-    net::TcpStream,
-};
+use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 fn method(cipher: Option<&str>) -> Option<CipherKind> {
     match cipher.unwrap_or("aes-128-gcm") {
         "aes-128-gcm" => Some(CipherKind::AES_128_GCM),
@@ -42,7 +39,7 @@ fn config(n: &Node) -> io::Result<ServerConfig> {
 }
 pub(super) async fn tcp(
     n: &Node,
-    socket: TcpStream,
+    socket: Box<dyn Tunnel>,
     target: SocketAddr,
 ) -> io::Result<Box<dyn Tunnel>> {
     let cfg = config(n)?;
@@ -70,7 +67,7 @@ pub(super) async fn tcp(
             header: Some(Vec::new()),
         })
     } else {
-        Box::new(socket)
+        socket
     };
     let mut proxy = ProxyClientStream::from_stream(
         Context::new_shared(ServerType::Local),
@@ -83,7 +80,7 @@ pub(super) async fn tcp(
     Ok(Box::new(proxy))
 }
 struct Upgrade {
-    inner: BufReader<TcpStream>,
+    inner: BufReader<Box<dyn Tunnel>>,
     request: Option<Vec<u8>>,
     sent: usize,
     prepared: bool,
@@ -215,6 +212,9 @@ mod tests {
     fn node(port: u16) -> Node {
         Node {
             name: "fixture".into(),
+            ws_host: None,
+            ws_path: None,
+            hops: vec![],
             denied: Default::default(),
             host: "127.0.0.1".into(),
             port,

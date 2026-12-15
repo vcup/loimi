@@ -66,6 +66,8 @@ with ExitStack() as stack:
         assert resolve("origin.test") == ip
         probe(good, "1", True)
         probe(blocked, "unknown", False)
+        # Keep the two names on distinct clients even if probe() changes namespaces.
+        os.setns(clients[blocked].fileno())
         assert resolve("alias.test") == ip
         probe(blocked, "alias", False)
         probe(good, "2", True)

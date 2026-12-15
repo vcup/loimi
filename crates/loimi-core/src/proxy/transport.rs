@@ -66,6 +66,8 @@ pub struct Node {
     pub http_upgrade: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grpc_service: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alpn: Vec<String>,
 }
 impl fmt::Debug for Node {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -149,6 +151,32 @@ impl Node {
                 | Protocol::Hysteria2
         ) || matches!(self.protocol, Protocol::Vless | Protocol::Vmess)
             && self.tls == Some(true);
+        if !self.alpn.is_empty() {
+            let required = if self.grpc_service.is_some() {
+                Some("h2")
+            } else if self.protocol == Protocol::Https
+                || self.ws_path.is_some()
+                || self.ws_host.is_some()
+                || self.http_upgrade == Some(true)
+            {
+                Some("http/1.1")
+            } else {
+                None
+            };
+            if !encrypted
+                || matches!(self.protocol, Protocol::Tuic | Protocol::Hysteria2)
+                || self.alpn.len() > 16
+                || self.alpn.iter().enumerate().any(|(i, p)| {
+                    p.is_empty()
+                        || p.len() > 255
+                        || !p.bytes().all(|b| b.is_ascii_graphic() && b != b',')
+                        || self.alpn[..i].contains(p)
+                        || required.is_some_and(|r| p != r)
+                })
+            {
+                return Err(invalid());
+            }
+        }
         if self.tls.is_some_and(|v| v != encrypted)
             || self.sni.as_ref().is_some_and(|s| {
                 !encrypted
@@ -830,6 +858,7 @@ mod tests {
                 ws_path: None,
                 http_upgrade: None,
                 grpc_service: None,
+                alpn: vec![],
                 account: None,
                 hops: vec![],
                 denied: Default::default(),
@@ -849,6 +878,30 @@ mod tests {
             },
             server,
         )
+    }
+    #[tokio::test]
+    async fn alpn_respects_transport() {
+        let (mut n, _server) = proxy(Protocol::Https).await;
+        n.alpn = vec!["http/1.1".into()];
+        n.validate().unwrap();
+        n.alpn.push("h2".into());
+        assert!(n.validate().is_err());
+        n.protocol = Protocol::Trojan;
+        n.username = None;
+        n.validate().unwrap();
+        n.grpc_service = Some("edge".into());
+        assert!(n.validate().is_err());
+        n.alpn = vec!["h2".into()];
+        n.validate().unwrap();
+        n.grpc_service = None;
+        n.ws_path = Some("/".into());
+        assert!(n.validate().is_err());
+        n.ws_path = None;
+        n.alpn.push("h2".into());
+        assert!(n.validate().is_err());
+        n.protocol = Protocol::Http;
+        n.alpn = vec!["http/1.1".into()];
+        assert!(n.validate().is_err());
     }
     #[tokio::test]
     async fn udp_chain_distinguishes_composition_from_hop_failure() {

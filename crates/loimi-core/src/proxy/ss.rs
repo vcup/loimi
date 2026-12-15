@@ -349,6 +349,7 @@ mod tests {
             ws_path: None,
             http_upgrade: None,
             grpc_service: None,
+            alpn: vec![],
             account: None,
             hops: vec![],
             denied: Default::default(),

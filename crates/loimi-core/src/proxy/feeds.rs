@@ -102,10 +102,9 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
     };
     let nodes = result.ok_or("invalid or unsupported subscription format")?;
     super::subscription::validate_count(nodes.len())?;
-    for node in nodes
-        .iter()
-        .filter(|node| node.protocol == Protocol::Vmess || node.grpc_service.is_some())
-    {
+    for node in nodes.iter().filter(|node| {
+        !node.alpn.is_empty() || node.protocol == Protocol::Vmess || node.grpc_service.is_some()
+    }) {
         node.validate().map_err(|_| "invalid subscription node")?;
     }
     Ok(nodes)
@@ -133,6 +132,7 @@ fn node(
         username: None,
         interface: None,
         resolver: None,
+        alpn: Vec::new(),
         grpc_service: None,
         http_upgrade: None,
         ws_host: None,
@@ -228,6 +228,7 @@ struct Proxy {
     #[serde(alias = "alterId")]
     alter_id: Option<Number>,
     version: Option<Number>,
+    #[serde(default, deserialize_with = "provided")]
     alpn: Option<Vec<String>>,
     udp_relay_mode: Option<String>,
     username: Option<String>,
@@ -273,11 +274,26 @@ struct WsHeaders {
     #[serde(alias = "Host")]
     host: Option<String>,
 }
+fn provided<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+fn alpn_list(value: String) -> Vec<String> {
+    value.split(',').map(str::to_owned).collect()
+}
 impl Proxy {
     fn into_node(mut self) -> Option<Node> {
+        if self
+            .alpn
+            .as_ref()
+            .is_some_and(|a| a.is_empty() || a.iter().any(String::is_empty))
+        {
+            return None;
+        }
         if matches!(self.r#type.as_str(), "hysteria2" | "hy2") {
             if self.version.is_some()
-                || self.alpn.is_some_and(|a| a != ["h3"])
+                || self.alpn.take().is_some_and(|a| a != ["h3"])
                 || self.udp_relay_mode.is_some()
                 || self.network.is_some()
                 || self.username.is_some()
@@ -291,7 +307,7 @@ impl Proxy {
             }
         } else if self.r#type == "tuic" {
             if self.version.is_some_and(|v| v.value() != Some(5))
-                || self.alpn.is_some_and(|a| a != ["h3"])
+                || self.alpn.take().is_some_and(|a| a != ["h3"])
                 || self.udp_relay_mode.is_some_and(|mode| mode != "native")
                 || self.network.is_some()
                 || self.username.is_some()
@@ -302,7 +318,10 @@ impl Proxy {
             }
             super::vless::uuid(self.uuid.as_deref()?)?;
             self.username = self.uuid.take();
-        } else if self.version.is_some() || self.alpn.is_some() || self.udp_relay_mode.is_some() {
+        } else if self.version.is_some()
+            || (self.r#type == "ss" && self.alpn.is_some())
+            || self.udp_relay_mode.is_some()
+        {
             return None;
         }
         let grpc = self.network.as_deref() == Some("grpc");
@@ -432,6 +451,7 @@ impl Proxy {
                 password,
                 interface: None,
                 resolver: None,
+                alpn: self.alpn.unwrap_or_default(),
                 grpc_service,
                 http_upgrade: upgrade.then_some(true),
                 ws_host: opts.headers.host,
@@ -527,6 +547,7 @@ struct VmessLink {
     host: Option<String>,
     path: Option<String>,
     fp: Option<String>,
+    #[serde(default, deserialize_with = "provided")]
     alpn: Option<String>,
     udp: Option<bool>,
 }
@@ -551,7 +572,7 @@ fn vmess(encoded: &str) -> Option<Node> {
         || v.aid.is_some_and(|n| n.value() != Some(0))
         || !(matches!(v.r#type.as_deref(), None | Some("" | "none"))
             || grpc && v.r#type.as_deref() == Some("gun"))
-        || [v.fp, v.alpn].into_iter().flatten().any(|s| !s.is_empty())
+        || v.fp.is_some_and(|s| !s.is_empty())
     {
         return None;
     }
@@ -610,7 +631,7 @@ fn vmess(encoded: &str) -> Option<Node> {
         cipher: v.scy,
         alter_id: None,
         version: None,
-        alpn: None,
+        alpn: v.alpn.map(alpn_list),
         udp_relay_mode: None,
         plugin: None,
         plugin_opts: None,
@@ -667,7 +688,7 @@ fn uri(line: &str) -> Option<Node> {
         }
     }
     let mut version = None;
-    let mut alpn = None;
+    let alpn = args.remove("alpn").map(alpn_list);
     let mut udp_relay_mode = None;
     if hy {
         let auth = username.take()?;
@@ -675,7 +696,6 @@ fn uri(line: &str) -> Option<Node> {
             Some(p) => format!("{auth}:{p}"),
             None => auth,
         });
-        alpn = args.remove("alpn").map(|s| vec![s]);
         if args
             .remove("insecure")
             .is_some_and(|s| s != "0" && s != "false")
@@ -685,7 +705,6 @@ fn uri(line: &str) -> Option<Node> {
     } else if url.scheme() == "tuic" {
         uuid = username.take();
         version = args.remove("version").map(Number::Text);
-        alpn = args.remove("alpn").map(|s| vec![s]);
         udp_relay_mode = args
             .remove("udp_relay_mode")
             .or_else(|| args.remove("udp-relay-mode"));
@@ -822,6 +841,49 @@ mod tests {
             }
             nodes[0].validate().unwrap();
         }
+    }
+    #[test]
+    fn ordered_alpn_and_transport_constraints() {
+        let yaml = "proxies: [{name: edge, type: trojan, server: h.test, port: 443, password: demo, alpn: [h2, http/1.1]}]";
+        let nodes = parse(yaml.as_bytes()).unwrap();
+        assert_eq!(nodes[0].alpn, ["h2", "http/1.1"]);
+        assert_eq!(
+            nodes,
+            parse(b"trojan://demo@h.test:443?alpn=h2%2Chttp%2F1.1#edge").unwrap()
+        );
+        for bad in ["[]", "null", "[h2, '']"] {
+            assert!(parse(yaml.replace("[h2, http/1.1]", bad).as_bytes()).is_err());
+        }
+        for args in [
+            "alpn=",
+            "alpn=h2,",
+            "type=ws&alpn=h2",
+            "type=httpupgrade&alpn=h2",
+            "type=grpc&serviceName=test&alpn=http/1.1",
+        ] {
+            assert!(parse(format!("trojan://demo@h.test:443?{args}").as_bytes()).is_err());
+        }
+        for args in [
+            "type=ws&alpn=http/1.1",
+            "type=httpupgrade&alpn=http/1.1",
+            "type=grpc&serviceName=test&alpn=h2",
+        ] {
+            assert!(parse(format!("trojan://demo@h.test:443?{args}").as_bytes()).is_ok());
+        }
+        assert!(parse(b"https://h.test:443?alpn=h2").is_err());
+        assert!(
+            parse(b"hy2://demo@h.test:443?alpn=h3").unwrap()[0]
+                .alpn
+                .is_empty()
+        );
+        let mut payload = serde_json::json!({"add":"h.test","port":443,"id":"c4ea0111-336e-4441-8cf0-314a45ac7b91","tls":"tls","alpn":"http/1.1,h2"});
+        let link = |p: &serde_json::Value| format!("vmess://{}", STANDARD.encode(p.to_string()));
+        assert_eq!(
+            parse(link(&payload).as_bytes()).unwrap()[0].alpn,
+            ["http/1.1", "h2"]
+        );
+        payload["alpn"] = serde_json::json!("");
+        assert!(parse(link(&payload).as_bytes()).is_err());
     }
     #[test]
     fn grpc_single_stream_links_and_clash() {

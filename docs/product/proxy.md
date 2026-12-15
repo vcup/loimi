@@ -55,6 +55,10 @@ subscription "remote" {
 
 `last_tcp_end.upload_bytes` 记录出口隧道接受的明文字节数。`flushed_upload_bytes` 记录最近一次成功刷新或写端关闭时的累计值，两者均不能证明远端应用已收到数据。UDP 首次应答计时从完整发包成功开始。
 
+## TLS 协商
+
+TLS 节点可重复填写 `alpn`，按配置顺序提供最多 16 个不重复的协议名。显式配置后，服务端必须选中其中一项。HTTPS、WebSocket 和 HTTPUpgrade 仅允许 `http/1.1`，gRPC 仅允许 `h2`。TUIC 和 Hysteria 2 自动协商 `h3`。
+
 ## gRPC 单流传输
 
 VLESS、VMess 和 Trojan 节点可以设置 `grpc-service "edge"` 使用 `/edge/Tun`。服务名使用字母、数字、点、下划线和短横线，最多 255 字节。与 WebSocket 和 HTTPUpgrade 互斥。启用 TLS 时必须协商 `h2`。接收单条消息上限 1 MiB，发送按 16 KiB 分块。独立模拟对端已验证 VLESS 明文和 Trojan TLS。

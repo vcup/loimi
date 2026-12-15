@@ -130,6 +130,7 @@ const FIELDS: &[Field] = &[
     Field::new("chain", "hop", "hops", Text, true, true),
     Field::new("proxy", "node", "nodes", Name, true, false),
     Field::new("node", "protocol", "protocol", Text, false, true),
+    Field::new("node", "alpn", "alpn", Text, true, false),
     Field::new("node", "sni", "sni", Text, false, false),
     Field::new("node", "cipher", "cipher", Text, false, false),
     Field::new("node", "tls", "tls", Bool, false, false),

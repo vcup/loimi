@@ -32,9 +32,24 @@ static PUBLIC: LazyLock<TlsConnector> = LazyLock::new(|| {
 });
 
 pub(super) async fn wrap(stream: Box<dyn Tunnel>, node: &Node) -> io::Result<Box<dyn Tunnel>> {
+    #[cfg(test)]
+    if let Ok(test) = TEST_CONNECTOR.try_with(Clone::clone) {
+        return handshake(&test, stream, node).await;
+    }
     handshake(&PUBLIC, stream, node).await
 }
 
+#[cfg(test)]
+tokio::task_local! {static TEST_CONNECTOR:TlsConnector;}
+#[cfg(test)]
+pub(super) async fn with_test_root<T>(
+    cert: tokio_rustls::rustls::pki_types::CertificateDer<'static>,
+    future: impl Future<Output = T>,
+) -> T {
+    let mut roots = RootCertStore::empty();
+    roots.add(cert).unwrap();
+    TEST_CONNECTOR.scope(connector(roots), future).await
+}
 async fn handshake(
     connector: &TlsConnector,
     stream: Box<dyn Tunnel>,

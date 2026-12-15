@@ -571,7 +571,16 @@ impl Catalog {
             pool.replace_filters(&authorized);
         }
         next.policy.inherit(&self.routes.policy, |name| {
-            next.nodes.get(name) == self.routes.nodes.get(name)
+            let (Some(new), Some(old)) = (next.nodes.get(name), self.routes.nodes.get(name)) else {
+                return false;
+            };
+            if new.account == old.account {
+                return new == old;
+            }
+            // Meter updates affect admission, but leave the dial path intact.
+            let mut comparable = new.clone();
+            comparable.account.clone_from(&old.account);
+            &comparable == old
         });
         let routes = Arc::new(next);
         self.feeds = feeds;
@@ -1360,7 +1369,34 @@ mod tests {
                 .is_err()
         );
         assert!(Arc::ptr_eq(&before, &catalog.routes));
-        assert!(matches!(route(&catalog).as_slice(), [Action::Node(_)]));
+        let [Action::Node(name)] = &route(&catalog)[..] else {
+            panic!()
+        };
+        let elapsed = Duration::from_millis(14);
+        before
+            .policy
+            .health(name, Network::Tcp, addr)
+            .record(true, Some(elapsed));
+        let mut changed = catalog.feeds[0][0].clone();
+        changed.account = Some(Default::default());
+        catalog
+            .update(&cfg, 0, Ok(vec![changed.clone()]), &Profile::default())
+            .unwrap();
+        assert_eq!(
+            catalog.routes.policy.latency(name, Network::Tcp, addr),
+            Some(elapsed)
+        );
+        let pending = catalog.routes.policy.health(name, Network::Tcp, addr);
+        changed.password = Some("rotated".into());
+        changed.username = Some("user".into());
+        catalog
+            .update(&cfg, 0, Ok(vec![changed]), &Profile::default())
+            .unwrap();
+        pending.record(true, Some(elapsed));
+        assert_eq!(
+            catalog.routes.policy.latency(name, Network::Tcp, addr),
+            None
+        );
     }
     #[tokio::test]
     async fn relay_preserves_half_close_and_response() {

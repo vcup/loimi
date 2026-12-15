@@ -42,4 +42,6 @@ pub mod transport;
 mod vless;
 mod vm_body;
 mod vm_header;
+#[cfg(test)]
+mod vm_interop;
 mod websocket;

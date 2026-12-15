@@ -1,6 +1,6 @@
 # VMess AEAD 请求与响应头
 
-依据 [V2Fly 协议](https://www.v2fly.org/developer/protocols/vmess.html) 和 [v2ray-core 固定版本](https://github.com/v2fly/v2ray-core/tree/1d5839f89560ae1fab46679f029f092511660d24)。以下向量由独立 Python 脚本计算，已核对官方 KDF 断言并逐段解密。未运行服务端互通，未覆盖业务数据分块。
+依据 [V2Fly 协议](https://www.v2fly.org/developer/protocols/vmess.html) 和 [v2ray-core 固定版本](https://github.com/v2fly/v2ray-core/tree/1d5839f89560ae1fab46679f029f092511660d24)。以下向量由独立 Python 脚本计算，已核对官方 KDF 断言并逐段解密。后续使用 v5.57.2 官方核心的 VMess 入站与 freedom 出站进行回环互通，IPv4 和 IPv6 目标均完成 64 KiB TCP 双向传输和连续 UDP 数据报往返。完整 CLI 下载可选依赖时超时，测试入口直接装配官方模块。使用相同版本的标准服务端可设置 `LOIMI_VMESS_SERVER` 后运行 `cargo test --locked -p loimi-core --lib vm_interop -- --ignored`。
 
 ## 适用范围
 

@@ -1,0 +1,85 @@
+//! Optional loopback interop with `go install github.com/v2fly/v2ray-core/v5/main@v5.57.2`.
+//! Set LOIMI_VMESS_SERVER to its absolute binary path, then run
+//! `cargo test -p loimi-core --lib vm_interop -- --ignored`.
+use super::transport::{Node, connect_tcp, connect_udp};
+use std::{
+    process::{Child, Command},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream, UdpSocket},
+    time::{sleep, timeout},
+};
+struct Server(Child);
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+#[tokio::test]
+#[ignore = "requires the official v2fly server"]
+async fn vmess_aead_loopback() {
+    let bin = std::env::var_os("LOIMI_VMESS_SERVER").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("server.json");
+    let addr = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let id = "c7a10c14-dc1f-4998-a3a9-bc97d8948b11";
+    let settings = serde_json::json!({"inbounds":[{"listen":"127.0.0.1","port":addr.port(),"protocol":"vmess","settings":{"clients":[{"id":id,"alterId":0}],"disableInsecureEncryption":true}}],"outbounds":[{"protocol":"freedom"}]});
+    std::fs::write(&config, settings.to_string()).unwrap();
+    let mut server = Server(
+        Command::new(bin)
+            .args(["run", "-c"])
+            .arg(config)
+            .spawn()
+            .unwrap(),
+    );
+    let node:Node=serde_json::from_value(serde_json::json!({"name":"official","protocol":"vmess","host":"127.0.0.1","port":addr.port(),"password":id,"cipher":"aes-128-gcm"})).unwrap();
+    let limit = Duration::from_secs(5);
+    timeout(Duration::from_secs(15), async {
+        loop {
+            assert!(server.0.try_wait().unwrap().is_none());
+            if TcpStream::connect(addr).await.is_ok() {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        for ip in ["127.0.0.1:0", "[::1]:0"] {
+            let listener = TcpListener::bind(ip).await.unwrap();
+            let mut client = connect_tcp(Some(&node), listener.local_addr().unwrap(), limit)
+                .await
+                .unwrap();
+            let mut data: Vec<_> = (0..65536).map(|i| (i % 251) as u8).collect();
+            client.write_all(&data).await.unwrap();
+            let (mut peer, source) = listener.accept().await.unwrap();
+            assert!(source.ip().is_loopback());
+            let mut buf = vec![0; data.len()];
+            peer.read_exact(&mut buf).await.unwrap();
+            assert_eq!(data, buf);
+            data.reverse();
+            peer.write_all(&data).await.unwrap();
+            client.read_exact(&mut buf).await.unwrap();
+            assert_eq!(data, buf);
+            let target = UdpSocket::bind(ip).await.unwrap();
+            let session = connect_udp(Some(&node), target.local_addr().unwrap(), limit)
+                .await
+                .unwrap();
+            for packet in [&b"one"[..], b"next\x00datagram"] {
+                assert_eq!(session.send(packet).await.unwrap(), packet.len());
+                let (n, source) = target.recv_from(&mut buf).await.unwrap();
+                assert!(source.ip().is_loopback());
+                assert_eq!(&buf[..n], packet);
+                target.send_to(&buf[..n], source).await.unwrap();
+                let n = session.recv(&mut buf).await.unwrap();
+                assert_eq!(&buf[..n], packet);
+            }
+        }
+    })
+    .await
+    .unwrap();
+}

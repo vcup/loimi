@@ -13,7 +13,7 @@
 |D-PATH-01|P0|直连、代理、拒绝、指定接口 → runtime、VM|补内核直通与用户态差分、fullcone、UDP 五元组重用和跨代迟到包归属|
 |D-MARK-01|P0|固定 mark、表与规则冲突检查 → capture|补冲突 mark 掩码、自身流量、跨版本 map ABI 和退役证据|
 |D-RULE-01|P1|有序首匹配、CIDR、端口、协议、域名通配符和获准规则集 → policy、providers|补进程、MAC、Geo 属性过滤、复杂组合和内核与用户态一致性|
-|D-SNIFF-01|P0|HTTP Host、跨记录 TLS SNI 和单报文 QUIC v1/v2 Initial → sniff、quic|补跨报文、ECH 降级和真实浏览器差分|
+|D-SNIFF-01|P0|HTTP Host、跨记录 TLS SNI 和跨数据报 QUIC v1/v2 Initial → sniff、quic、[分片客机](../../harness/product/quic_split.py)|最多四包、40 毫秒、16 KiB。补 ECH 降级和真实浏览器差分|
 |D-DNS-01|P1|LAN 解析与指定接口解析 → DNS、egress|补外部 DNS 截获与绕过、双栈、加密上游经代理的引导依赖和循环|
 |D-DNS-02|P1|上游故障切换 → 双 WAN|补请求和响应双向分流、固定 TTL、缓存隔离、bootstrap 环与过期恢复|
 |D-DNS-03|P0|按客户端和 DNS 服务代次记录 TTL 与同地址贡献，见后续验证|补跨视图撤销与共享 IP 贡献的客机验证，见 NET-V10|

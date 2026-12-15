@@ -482,6 +482,24 @@ async fn relay(
     Ok(())
 }
 
+async fn udp_domain(
+    first: &[u8],
+    queue: &mut mpsc::Receiver<Vec<u8>>,
+    pending: &mut std::collections::VecDeque<Vec<u8>>,
+    mut push: impl FnMut(&[u8]) -> Result<Option<String>, ()>,
+) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(40);
+    let mut result = push(first);
+    while matches!(result, Ok(None)) && pending.len() < 3 {
+        let Ok(Some(next)) = tokio::time::timeout_at(deadline, queue.recv()).await else {
+            break;
+        };
+        result = push(&next);
+        pending.push_back(next);
+    }
+    result.ok().flatten()
+}
+
 async fn udp(
     meter: Arc<super::meter::Meter>,
     capture: &Capture,
@@ -492,10 +510,12 @@ async fn udp(
     let Some(packet) = queue.recv().await else {
         return flow;
     };
+    let mut pending = std::collections::VecDeque::new();
     let domain = if routes.policy.needs_domain()
         || routes.imported.values().any(|r| r.rules.needs_domain())
     {
-        super::quic::domain(&packet)
+        let mut initial = super::quic::Initial::default();
+        udp_domain(&packet, &mut queue, &mut pending, |data| initial.push(data)).await
     } else {
         None
     };
@@ -536,7 +556,7 @@ async fn udp(
     drop(packet);
     loop {
         tokio::select! {
-            packet=queue.recv()=>{
+            packet=async {if let Some(next)=pending.pop_front(){Some(next)}else{queue.recv().await}}=>{
                 let Some(packet)=packet else {break};
                 match timeout(FIRST_REPLY,session.send(&packet)).await {Ok(Ok(n)) if n==packet.len()=>meter.udp_upload(n),_=>{if let Some(h)=&observer{h.report(false)}break;}}
                 if let Some(p)=&mut questions{
@@ -1322,8 +1342,37 @@ mod tests {
             1
         );
     }
+    #[tokio::test(start_paused = true)]
+    async fn udp_prefetch_is_bounded() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut pending = Default::default();
+        let start = tokio::time::Instant::now();
+        tx.send(vec![1]).await.unwrap();
+        assert_eq!(
+            udp_domain(&[0], &mut rx, &mut pending, |_| Err(())).await,
+            None
+        );
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert_eq!(rx.len(), 1);
+        assert_eq!(
+            udp_domain(&[0], &mut rx, &mut pending, |_| Ok(None)).await,
+            None
+        );
+        assert_eq!(start.elapsed(), Duration::from_millis(40));
+        assert_eq!(pending.pop_front(), Some(vec![1]));
+        for i in 1..=4 {
+            tx.send(vec![i]).await.unwrap();
+        }
+        udp_domain(&[0], &mut rx, &mut pending, |_| Ok(None)).await;
+        assert_eq!(
+            pending.into_iter().collect::<Vec<_>>(),
+            [vec![1], vec![2], vec![3]]
+        );
+        assert_eq!(rx.len(), 1);
+    }
     #[tokio::test]
     async fn deny_before_dial() {
+        // A policy denial must never run the transport.
         let mut cfg = config(Action::Direct);
         cfg.deny_target.push("192.0.2.0/24".into());
         let routes = Catalog::new(&cfg).unwrap().routes;

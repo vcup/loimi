@@ -190,6 +190,7 @@ mod controls {
     }
     #[derive(Clone, Deserialize)]
     struct Group {
+        revision: u64,
         subscription: String,
         group: String,
         members: Vec<String>,
@@ -290,6 +291,10 @@ mod controls {
                 }
                 match response {
                     Err(err) => {
+                        if err.status == Some(409) && path.ends_with("/select") {
+                            self.submit("/api/v1/proxy/groups", None);
+                            return;
+                        }
                         self.notice.set("操作失败，请重新读取状态后重试。");
                         crate::ui::handle_failure(self.app, err);
                     }
@@ -330,7 +335,7 @@ mod controls {
             let apply = move |member: Option<String>| {
                 self.submit(
                     "/api/v1/proxy/groups/select",
-                    Some(json!({"subscription":g.subscription,"group":g.group,"member":member})),
+                    Some(json!({"subscription":g.subscription,"group":g.group,"member":member,"expected_revision":g.revision})),
                 )
             };
             let reset = apply.clone();

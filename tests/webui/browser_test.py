@@ -672,7 +672,7 @@ class Api:
     @classmethod
     def groups(cls):
         return {"schema_version": 1, "groups": [{"subscription": "来源", "group": "线路",
-                "members": ["默认", "备用"], "selected": cls.selected or "默认",
+                "revision": 401, "members": ["默认", "备用"], "selected": cls.selected or "默认",
                 "invalid": False, "override": cls.selected is not None}]}
 
     mode = "ok"
@@ -1026,6 +1026,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v1/proxy/groups/select":
             body = json.loads(raw)
             assert body["subscription"] == "来源" and body["group"] == "线路"
+            assert body["expected_revision"] == 401
+            if getattr(Api, "conflict_once", False):
+                Api.conflict_once = False
+                self.reply(409, {"schema_version": 1, "error": "group revision changed"})
+                return
             Api.selected = body["member"]
             self.reply(200, Api.groups())
             return
@@ -3873,6 +3878,12 @@ def main():
                 driver.find_element(By.ID, "proxy-choices").click()
                 pick = (By.CSS_SELECTOR, "section[aria-labelledby=proxy-title] select")
                 Select(wait.until(EC.visibility_of_element_located(pick))).select_by_value("备用")
+                reads = Api.proxy_reads
+                Api.conflict_once = True
+                driver.find_element(By.CLASS_NAME, "proxy-apply").click()
+                wait.until(lambda d: Api.proxy_reads > reads and Select(d.find_element(*pick)).first_selected_option.text == "默认")
+                check("revision conflict rereads without retry", Api.selected is None)
+                Select(driver.find_element(*pick)).select_by_value("备用")
                 driver.find_element(By.CLASS_NAME, "proxy-apply").click()
                 wait.until(EC.text_to_be_present_in_element(proxy, "手动选择"))
                 check("select proxy member", Api.selected == "备用" and not overflow())

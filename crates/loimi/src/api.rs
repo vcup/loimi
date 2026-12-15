@@ -610,6 +610,7 @@ async fn proxy_groups() -> Json<Value> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProxySelect {
+    expected_revision: Option<usize>,
     subscription: String,
     group: String,
     member: Option<String>,
@@ -631,10 +632,12 @@ async fn proxy_select(
         ));
     }
     loimi_core::proxy::runtime::select_member(
-        &request.subscription,
-        &request.group,
-        request.member.as_deref(),
+        request.subscription,
+        request.group,
+        request.member,
+        request.expected_revision,
     )
+    .await
     .map_err(|message| ApiError::new(StatusCode::CONFLICT, "proxy_select", message))?;
     Ok(proxy_groups().await)
 }

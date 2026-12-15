@@ -653,6 +653,7 @@ impl FeedStatus {
 }
 #[derive(Default)]
 struct Status {
+    revision: AtomicUsize,
     meter: Arc<super::meter::Meter>,
     control: Option<mpsc::Sender<Command>>,
     generation: u64,
@@ -674,7 +675,9 @@ fn pick_key(feed: &Subscription) -> Vec<u8> {
 }
 impl Status {
     fn publish(&self, routes: &Routes) {
-        for f in self.feeds.lock().unwrap().iter_mut() {
+        let mut feeds = self.feeds.lock().unwrap();
+        self.revision.fetch_add(1, Ordering::Relaxed);
+        for f in feeds.iter_mut() {
             f.choices = routes.imported.get(&f.name).map(|r| r.groups.clone());
             if let Some(groups) = &f.choices {
                 for (group, member) in &f.picks {
@@ -687,20 +690,50 @@ impl Status {
 pub fn group_choices() -> Value {
     let mut groups = vec![];
     if let Some(status) = CURRENT.lock().unwrap().upgrade() {
-        for f in status.feeds.lock().unwrap().iter() {
+        let feeds = status.feeds.lock().unwrap();
+        let revision = status.revision.load(Ordering::Relaxed);
+        for f in feeds.iter() {
             if let Some(pool) = &f.choices {
                 for (group, members, selected) in pool.choices() {
                     let saved = f.picks.get(group);
-                    groups.push(json!({"subscription":f.name,"group":group,"members":members,"selected":selected,"override":saved.is_some_and(|s|s==selected),"invalid":saved.is_some_and(|s|s!=selected)}));
+                    groups.push(json!({"revision":revision,"subscription":f.name,"group":group,"members":members,"selected":selected,"override":saved.is_some_and(|s|s==selected),"invalid":saved.is_some_and(|s|s!=selected)}));
                 }
             }
         }
     }
     json!({"schema_version":1,"groups":groups})
 }
-pub fn select_member(name: &str, group: &str, member: Option<&str>) -> Result<(), String> {
-    let status = CURRENT.lock().unwrap().upgrade().ok_or("proxy offline")?;
+pub async fn select_member(
+    name: String,
+    group: String,
+    member: Option<String>,
+    expected: Option<usize>,
+) -> Result<(), String> {
+    enqueue(
+        "select",
+        Some(Selection {
+            name,
+            group,
+            member,
+            expected,
+        }),
+    )
+    .await
+}
+struct Selection {
+    name: String,
+    group: String,
+    member: Option<String>,
+    expected: Option<usize>,
+}
+fn select(status: &Status, s: Selection) -> Result<(), String> {
     let mut feeds = status.feeds.lock().unwrap();
+    if s.expected
+        .is_some_and(|v| v != status.revision.load(Ordering::Relaxed))
+    {
+        return Err("group revision changed".into());
+    }
+    let (name, group, member) = (s.name.as_str(), s.group.as_str(), s.member.as_deref());
     let f = feeds
         .iter_mut()
         .find(|f| f.name == name)
@@ -728,6 +761,7 @@ pub fn select_member(name: &str, group: &str, member: Option<&str>) -> Result<()
     .map_err(|_| "cannot persist group selection")?;
     pool.select(group, chosen)?;
     f.picks = picks;
+    status.revision.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
 pub fn request_refresh(name: &str) -> Result<(), String> {
@@ -810,10 +844,14 @@ pub fn set_config_path(path: std::path::PathBuf) {
     *CONFIG_PATH.lock().unwrap() = Some(path);
 }
 struct Command {
+    selection: Option<Selection>,
     action: String,
     answer: tokio::sync::oneshot::Sender<Result<(), String>>,
 }
 pub async fn control(action: &str) -> Result<(), String> {
+    enqueue(action, None).await
+}
+async fn enqueue(action: &str, selection: Option<Selection>) -> Result<(), String> {
     let status = CURRENT.lock().unwrap().upgrade().ok_or("proxy offline")?;
     let (answer, rx) = tokio::sync::oneshot::channel();
     status
@@ -822,6 +860,7 @@ pub async fn control(action: &str) -> Result<(), String> {
         .ok_or("proxy offline")?
         .try_send(Command {
             action: action.into(),
+            selection,
             answer,
         })
         .map_err(|_| "proxy busy")?;
@@ -883,7 +922,11 @@ impl Runtime {
         } else if let Some(pool) = &catalog.routes.pool {
             pool.protect(state.with_added_extension("fake-ip"))?;
         }
+        use std::hash::BuildHasher;
+        let seed = std::collections::hash_map::RandomState::new().hash_one(generation)
+            & ((1u64 << 52) - 1);
         let status = Arc::new(Status {
+            revision: AtomicUsize::new(seed as usize),
             control: Some(control),
             generation,
             paused: paused.into(),
@@ -970,6 +1013,7 @@ impl Runtime {
                 _=tick.tick(), if probes.is_empty() && (!self.cfg.probe_http.is_empty()||!self.cfg.probe_dns.is_empty())=>probes.push(probe_round(self.catalog.routes.clone(),self.cfg.probe_http.clone(),self.cfg.probe_dns.clone(),self.status.clone())),
                 Some(())=probes.next()=>{}
                 Some(command) = self.commands.recv(), if reloads.is_empty() => {
+                    if let Some(s)=command.selection{let _=command.answer.send(select(&self.status,s));continue;}
                     match command.action.as_str() {
                         "pause" | "resume" => {
                             self.status.paused.store(command.action == "pause", Ordering::Relaxed);
@@ -992,6 +1036,7 @@ impl Runtime {
                         probes.clear();
                         self.cfg = cfg;
                         self.catalog = catalog;
+                        status.revision.store(self.status.revision.load(Ordering::Relaxed)+1,Ordering::Relaxed);
                         self.status = status;
                         failures = vec![0; self.cfg.subscriptions.len()];
                         for (i, feed) in self.cfg.subscriptions.iter().enumerate() {
@@ -1025,12 +1070,15 @@ impl Runtime {
                 Some((index, result, resource_only)) = feeds.next(), if reloads.is_empty() => {
                     let feed=&self.cfg.subscriptions[index];
                     let failure=result.as_ref().err().map(|e|super::subscription::failure_kind(e)).unwrap_or("policy");
+                    let previous_routes = self.catalog.routes.clone();
                     let accepted=result.ok().filter(|c| self.catalog.update(&self.cfg,index,Ok(c.nodes.clone()),&c.profile).is_ok());
                     let mut delay=feed.interval_secs;
                     if let Some(candidate)=&accepted {
                         if feed.use_update_interval==Some(true){delay=candidate.source.metadata.suggested_interval(delay);}
                         failures[index]=0;
-                        self.status.publish(&self.catalog.routes);
+                        if !Arc::ptr_eq(&previous_routes, &self.catalog.routes) {
+                            self.status.publish(&self.catalog.routes);
+                        }
                         let cached=feed.persist(&self.directory,&candidate.source).is_ok();
                         if !cached {tracing::warn!(index,"subscription cache write failed");}
                         self.status.feeds.lock().unwrap()[index].apply(candidate,cached,"ready");

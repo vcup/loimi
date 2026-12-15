@@ -119,13 +119,13 @@ print("NO_REMOTE_LEAK", flush=True)
 PROBE = wan.MANAGEMENT.split("mime, html")[0] + r"""
 import socket, sys, time
 
-def post(path, data):
+def post(path, data, expected=200):
     conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=4)
     try:
         conn.request("POST", "/api/v1/proxy/" + path, json.dumps(data),
                      {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
         response = conn.getresponse()
-        assert response.status == 200, (path, response.status)
+        assert response.status == expected, (path, response.status)
         return json.loads(response.read())
     finally:
         conn.close()
@@ -155,7 +155,11 @@ if mode == "route":
 if mode in ("select", "refresh", "reset", "restored"):
     member = None if mode == "reset" else "backup"
     if mode in ("select", "reset"):
-        post("groups/select", {"subscription": "pool", "group": "edge", "member": member})
+        _, data = get("/api/v1/proxy/groups", 200, True)
+        row, = [g for g in json.loads(data)["groups"] if g["subscription"] == "pool" and g["group"] == "edge"]
+        change = dict(subscription="pool", group="edge", member=member, expected_revision=row["revision"])
+        post("groups/select", change)
+        post("groups/select", {**change, "member": None if member else "backup"}, 409)
     if mode == "refresh":
         assert post("subscriptions/refresh", {"name": "pool"})["status"] == "queued"
     for _ in range(60):

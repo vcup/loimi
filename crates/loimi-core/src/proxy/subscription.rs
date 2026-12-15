@@ -895,12 +895,20 @@ mod tests {
     #[test]
     fn parse_report_atomic() {
         let sub = source("https://example.invalid/");
-        for body in [format!("[{NODE},{{}}]"),format!("[{NODE},{NODE}]"),"socks5://localhost:1080#good
-bad".into(),"proxies: [{name: good, type: socks5, server: localhost, port: 1080}, {}]".into(),r#"{"version":1,"servers":[{"server":"localhost","server_port":1234,"method":"aes-128-gcm","password":"secret","remarks":"good"},{}]}"#.into()] {
-let mut report=ParseReport::default();
-assert!(sub.prepare_inner(Source{body,fetched_at:1,providers:Default::default(),node_sources:Default::default(),metadata:Default::default()},Some(&mut report)).is_err());
-assert_eq!(report,ParseReport::known(1,1));
-}
+        let clash = "proxies: [{name: good, type: socks5, server: localhost, port: 1080}, {}]";
+        for body in [
+            format!("[{NODE},{{}}]"),
+            format!("[{NODE},{NODE}]"),
+            "socks5://localhost:1080#good\nbad".into(),
+            clash.into(),
+            format!("global-client-fingerprint: chrome\n{clash}"),
+            r#"{"version":1,"servers":[{"server":"localhost","server_port":1234,"method":"aes-128-gcm","password":"secret","remarks":"good"},{}]}"#.into(),
+        ] {
+            let mut report = ParseReport::default();
+            let source = Source {body, fetched_at:1,providers:Default::default(),node_sources:Default::default(),metadata:Default::default()};
+            assert!(sub.prepare_inner(source,Some(&mut report)).is_err());
+            assert_eq!(report,ParseReport::known(1,1));
+        }
         assert_eq!(ParseReport::diagnose("[", &Default::default()), None);
         assert_eq!(
             ParseReport::diagnose(

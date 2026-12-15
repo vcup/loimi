@@ -168,12 +168,10 @@ pub(super) fn inspect_entries(
     if primary && !map.contains_key("proxies") {
         return Some(());
     }
-    if map
-        .get("global-client-fingerprint")
-        .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
-    {
-        return None;
-    }
+    let fingerprint = match map.get("global-client-fingerprint") {
+        None | Some(serde_yaml_ng::Value::Null) => false,
+        Some(value) => !value.as_str()?.is_empty(),
+    };
     let serde_yaml_ng::Value::Sequence(entries) = map.remove("proxies")? else {
         return None;
     };
@@ -181,6 +179,7 @@ pub(super) fn inspect_entries(
         record(
             serde_yaml_ng::from_value::<Proxy>(entry)
                 .ok()
+                .filter(|p| !fingerprint || !p.requires_fingerprint())
                 .and_then(Proxy::into_node),
         )?;
     }
@@ -346,13 +345,16 @@ struct Clash {
     #[serde(rename = "global-client-fingerprint")]
     fingerprint: Option<String>,
 }
+impl Proxy {
+    fn requires_fingerprint(&self) -> bool {
+        matches!(self.r#type.as_str(), "tuic" | "hysteria2" | "hy2")
+            || (self.r#type == "vmess" && self.tls == Some(true))
+    }
+}
 impl Clash {
     fn into_nodes(self) -> Option<Vec<Node>> {
         if self.fingerprint.is_some_and(|v| !v.is_empty())
-            && self.proxies.iter().any(|p| {
-                matches!(p.r#type.as_str(), "tuic" | "hysteria2" | "hy2")
-                    || (p.r#type == "vmess" && p.tls == Some(true))
-            })
+            && self.proxies.iter().any(Proxy::requires_fingerprint)
         {
             return None;
         }

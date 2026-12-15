@@ -147,9 +147,10 @@ impl Metadata {
             if self.used_bytes.is_none() {
                 self.remaining_bytes = bytes_remaining.filter(|&n| n <= total);
             }
-        } else if bytes_used == self.used_bytes {
+        } else if bytes_used.is_none() || bytes_used == self.used_bytes {
             self.remaining_bytes = bytes_remaining;
-            self.total_bytes = bytes_used
+            self.total_bytes = self
+                .used_bytes
                 .zip(bytes_remaining)
                 .and_then(|(a, b)| a.checked_add(b));
         }
@@ -439,6 +440,26 @@ mod tests {
         h.insert("subscription-userinfo", "total=100".parse().unwrap());
         let inconsistent = Metadata::parse(&h, br#"{"version":1,"bytes_remaining":101}"#);
         assert_eq!(inconsistent.remaining(), None);
+    }
+    #[test]
+    fn sip008_remaining_complements_header_usage() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            "subscription-userinfo",
+            "upload=2;download=3".parse().unwrap(),
+        );
+        let parse = |body: &[u8]| Metadata::parse(&h, body);
+        let m = parse(br#"{"version":1,"bytes_remaining":7}"#);
+        assert_eq!(m.total_bytes, Some(12));
+        assert_eq!(m.remaining(), Some(7));
+        assert!(parse(br#"{"version":1,"bytes_remaining":0}"#).blocked(0));
+        let conflict = parse(br#"{"version":1,"bytes_used":6,"bytes_remaining":0}"#);
+        assert_eq!(conflict.used_bytes, Some(5));
+        assert_eq!(conflict.remaining(), None);
+        assert!(!conflict.blocked(0));
+        let large = parse(br#"{"version":1,"bytes_remaining":18446744073709551615}"#);
+        assert_eq!(large.total_bytes, None);
+        assert_eq!(large.remaining(), Some(u64::MAX));
     }
     #[test]
     fn unknown_and_overflow() {

@@ -46,12 +46,25 @@ def publish():
                 if previous:
                     open("/tmp/served-" + previous, "w").close()
                 previous = "new" if os.path.exists("/tmp/rotate") else "old"
-                body = json.dumps([dict(name="same", protocol="http", host="192.0.2.1",
+                body = json.dumps([dict(name="same", protocol=protocol, host="192.0.2.1",
                                         port=3128, username="fixture", password=previous)]).encode()
                 conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
                              + str(len(body)).encode() + b"\r\n\r\n" + body)
 
 def tunnel(password):
+    if protocol == "socks5":
+        conn, addr = proxy.accept()
+        assert addr[0] == "192.0.2.2"
+        conn.settimeout(15)
+        def expect(data):
+            assert conn.recv(len(data), socket.MSG_WAITALL) == data
+        expect(bytes.fromhex("050102"))
+        conn.sendall(bytes.fromhex("0502"))
+        expect(b"\x01\x07fixture\x03" + password)
+        conn.sendall(bytes.fromhex("0100"))
+        expect(bytes.fromhex("050100010a0d00c82382"))
+        conn.sendall(bytes.fromhex("05000001000000000000"))
+        return conn
     conn, lines = request(proxy)
     assert lines[0] == b"CONNECT 10.13.0.200:9090 HTTP/1.1"
     auth = [line for line in lines if line.lower().startswith(b"proxy-authorization:")]
@@ -98,7 +111,8 @@ with connect("old") as old:
 
 
 if __name__ == "__main__":
-    lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
-    if not {"CREDENTIAL_ROTATION_OK", "LOIMI_VM_RESULT=0"}.issubset(lines):
-        raise SystemExit("\n".join(lines[-30:]))
-    print("CREDENTIAL_ROTATION_OK same node, new CONNECT credentials, old tunnel preserved")
+    for protocol in ("http", "socks5"):
+        lines = wan.run_vm(CONFIG, INIT, f"protocol = {protocol!r}\n" + PEER, PROBE)
+        if not {"CREDENTIAL_ROTATION_OK", "LOIMI_VM_RESULT=0"}.issubset(lines):
+            raise SystemExit("\n".join(lines[-30:]))
+        print("CREDENTIAL_ROTATION_OK", protocol, "same node, old tunnel preserved")

@@ -62,6 +62,7 @@
 
 - [V2Fly 互通](../../crates/loimi-core/src/proxy/vm_interop.rs)在 `09e9120` 验证两种加密和三种分块组合，覆盖双栈 TCP 和 UDP。HTTPUpgrade、gRPC 单流仅验证独立模拟端。
 - D-NODE-01、D-TRANS-01 的[官方 Go 服务端回环](../../crates/loimi-core/src/proxy/any_interop.rs)覆盖同一 TLS 会话内的 IPv4 和 IPv6 TCP、UDP 目标。两条 UoT v2 流并行，反序返回以核对隔离。测试服务端只调整证书加载，需设置 `LOIMI_ANYTLS_SERVER` 后运行 `cargo test -p loimi-core --lib any_interop -- --ignored`。普通测试默认跳过。回环结果不覆盖公网链路、跨 WAN 重连或长期负载。详见[产品指南](proxy.md)。
+- [Fake IP 冷启动客机](../../harness/product/fake_reboot.py)在同一 ext4 磁盘上分配 `198.18.0.1–3`，强制停止 QEMU 后重启分配 `198.18.0.4–6`，启动 ID 不同。两次均无外网，使用客机内合成 DNS 上游。
 - D-SUB-01 的 `node-provider-url` 只授权精确 URL。节点来源默认随主订阅刷新，设置非零 `interval` 后独立调度，最短 60 秒。[独立刷新客机](../../harness/product/node_interval.py)核对主订阅未到期时仅拉取节点来源并切换实际出口。[启动解析客机](../../harness/product/node_resolver_wan0.py)覆盖 WAN 启动期间的指定接口解析。
 - D-API-01 的订阅管理默认关闭。`fa15c51` 加入[管理授权客机](../../harness/product/manage_subscriptions.py)和 WebUI 编辑。启动时本地 `manage-subscriptions #true` 与有效令牌缺一不可。在线重载不能开启权限。磁盘撤销授权或更改令牌后，旧令牌无法继续编辑。客机检查 401、403 和文件版本冲突 409。CLI 本地编辑依赖文件权限。保存后需显式重载，整份配置的摘要与运行代次、组选择版本分开。
 

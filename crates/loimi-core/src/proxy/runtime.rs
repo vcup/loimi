@@ -182,7 +182,8 @@ impl Routes {
         }
         let targets = parse(&cfg.deny_target)?;
         let names = nodes.keys().cloned().collect::<Vec<_>>();
-        let policy = Policy::compile(&cfg.rules, &cfg.default, &groups, &names)?;
+        let mut policy = Policy::compile(&cfg.rules, &cfg.default, &groups, &names)?;
+        policy.borrow_dns_health = cfg.borrow_dns_health == Some(true);
         Ok(Self {
             targets,
             last_chain_failure: Default::default(),
@@ -693,6 +694,7 @@ struct Status {
     fixed: usize,
     directory: std::path::PathBuf,
     no_alive: Arc<AtomicUsize>,
+    borrowed_dns_routes: Arc<AtomicUsize>,
     probe_success: AtomicUsize,
     probe_failure: AtomicUsize,
 }
@@ -823,7 +825,7 @@ pub fn snapshot() -> Value {
         .lock()
         .unwrap()
         .map(|(hop, stage)| json!({"hop":hop,"stage":stage}));
-    json!({"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
+    json!({"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
 }
 async fn probe_round(
     routes: Arc<Routes>,
@@ -848,7 +850,7 @@ async fn probe_round(
     }
     futures::stream::iter(jobs)
         .for_each_concurrent(8, |(name, node, net, target)| {
-            let health = routes.policy.health(name, net, target);
+            let health = routes.policy.probe_health(name, net, target);
             let status = &status;
             async move {
                 if node.account.as_ref().is_some_and(|a| a.blocked(now())) {
@@ -965,6 +967,7 @@ impl Runtime {
             paused: paused.into(),
             last_chain_failure: catalog.routes.last_chain_failure.clone(),
             no_alive: catalog.routes.policy.no_alive.clone(),
+            borrowed_dns_routes: catalog.routes.policy.borrowed_dns_routes.clone(),
             pool: catalog.routes.pool.clone(),
             fixed: cfg.nodes.len(),
             directory: directory.clone(),
@@ -1152,6 +1155,7 @@ mod tests {
             geosite: None,
             probe_http: vec![],
             probe_dns: vec![],
+            borrow_dns_health: None,
             nodes: vec![],
             groups: vec![],
             rules: vec![],

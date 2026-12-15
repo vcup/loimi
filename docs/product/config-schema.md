@@ -23,6 +23,7 @@
 | `proxy/geosite` | 字符串 | 0..1 |
 | `proxy/probe-http` | IP:端口 | 0..n |
 | `proxy/probe-dns` | IP:端口 | 0..n |
+| `proxy/borrow-dns-health` | `#true` / `#false` | 0..1 |
 | `node/udp` | `#true` / `#false` | 0..1 |
 | `node/tfo` | `#true` / `#false` | 0..1 |
 | `proxy/chain` | 名称 + 子节点块 | 0..n |

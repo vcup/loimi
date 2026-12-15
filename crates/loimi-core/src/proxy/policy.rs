@@ -183,6 +183,8 @@ impl Health {
 #[derive(Debug)]
 pub struct Policy {
     pub(super) no_alive: Arc<AtomicUsize>,
+    pub(super) borrow_dns_health: bool,
+    pub(super) borrowed_dns_routes: Arc<AtomicUsize>,
     rules: Vec<Matcher>,
     default: Action,
     groups: HashMap<String, Pool>,
@@ -239,6 +241,8 @@ impl Policy {
                 .map(Matcher::compile)
                 .collect::<Result<_, _>>()?,
             no_alive: Default::default(),
+            borrow_dns_health: false,
+            borrowed_dns_routes: Default::default(),
             default: default.clone(),
             groups: pools,
             failed,
@@ -247,6 +251,8 @@ impl Policy {
     // Share live state so reports from in-flight connections survive a refresh.
     pub(super) fn inherit(&mut self, old: &Self, unchanged: impl Fn(&str) -> bool) {
         self.no_alive.clone_from(&old.no_alive);
+        self.borrowed_dns_routes
+            .clone_from(&old.borrowed_dns_routes);
         for (name, pool) in &mut self.groups {
             if let Some(previous) = old.groups.get(name)
                 && pool.group == previous.group
@@ -321,11 +327,34 @@ impl Policy {
             });
         }
         if ready.is_empty() && deferred.len() > 1 {
-            self.no_alive.fetch_add(1, Ordering::Relaxed);
-            return vec![Action::Reject];
+            return self.unavailable(
+                deferred.into_iter().map(String::as_str),
+                network,
+                destination,
+            );
         }
         ready.append(&mut deferred);
         ready.into_iter().cloned().map(Action::Node).collect()
+    }
+    fn unavailable<'a>(
+        &self,
+        names: impl Iterator<Item = &'a str>,
+        network: Network,
+        dst: SocketAddr,
+    ) -> Vec<Action> {
+        if self.borrow_dns_health && network == Network::Udp && dst.port() != 53 {
+            let dns = SocketAddr::new(dst.ip(), 53);
+            let borrowed: Vec<_> = names
+                .filter(|name| self.latency(name, Network::Udp, dns).is_some())
+                .map(|n| Action::Node(n.to_owned()))
+                .collect();
+            if !borrowed.is_empty() {
+                self.borrowed_dns_routes.fetch_add(1, Ordering::Relaxed);
+                return borrowed;
+            }
+        }
+        self.no_alive.fetch_add(1, Ordering::Relaxed);
+        vec![Action::Reject]
     }
     pub(super) fn rank_imported(
         &self,
@@ -351,8 +380,17 @@ impl Policy {
                 down
             });
             if failed == count {
-                self.no_alive.fetch_add(1, Ordering::Relaxed);
-                return vec![Action::Reject];
+                return self.unavailable(
+                    actions[..count].iter().filter_map(|a| {
+                        if let Action::Node(n) = a {
+                            Some(n.as_str())
+                        } else {
+                            None
+                        }
+                    }),
+                    net,
+                    dst,
+                );
             }
         }
         actions
@@ -364,6 +402,13 @@ impl Policy {
             .sample
             .filter(|(when, _)| when.elapsed() < Duration::from_secs(120))
             .map(|(_, d)| d)
+    }
+    // Every active UDP probe speaks DNS, including probes sent to custom ports.
+    pub(super) fn probe_health(&self, node: &str, net: Network, mut dst: SocketAddr) -> Health {
+        if net == Network::Udp {
+            dst.set_port(53);
+        }
+        self.health(node, net, dst)
     }
     pub(super) fn health(&self, node: &str, net: Network, dst: SocketAddr) -> Health {
         let state = self.failed[node][lane(net, dst)].clone();
@@ -410,6 +455,51 @@ mod tests {
         assert_eq!(route(Tcp, None), [Reject]);
         assert!(Prefix::parse("::/129").is_err());
         assert!(!Prefix::parse("0.0.0.0/0").unwrap().contains(addr().ip()));
+    }
+    #[test]
+    fn borrowed_dns_does_not_mark_data_healthy() {
+        let nodes = vec!["a".to_owned(), "b".to_owned()];
+        let mut p = Policy::compile(
+            &[],
+            &Group("g".into()),
+            &[super::Group {
+                name: "g".into(),
+                members: nodes.clone(),
+                strategy: Strategy::Fallback,
+            }],
+            &nodes,
+        )
+        .unwrap();
+        let route = |p: &Policy| p.route(Udp, addr(), addr(), None);
+        for n in &nodes {
+            p.health(n, Udp, addr()).report(false);
+        }
+        let sample = Duration::from_millis(10);
+        p.probe_health("a", Udp, "192.0.2.1:5353".parse().unwrap())
+            .record(true, Some(sample));
+        p.borrow_dns_health = true;
+        assert_eq!(route(&p), [Reject]);
+        p.probe_health("b", Udp, "[2001:db8::2]:5353".parse().unwrap())
+            .record(true, Some(sample));
+        p.borrow_dns_health = false;
+        assert_eq!(route(&p), [Reject]);
+        p.borrow_dns_health = true;
+        assert_eq!(route(&p), [Node("b".into())]);
+        assert_eq!(
+            p.rank_imported(
+                vec![Node("a".into()), Node("b".into()), Direct],
+                Udp,
+                addr()
+            ),
+            [Node("b".into())]
+        );
+        assert_eq!(p.borrowed_dns_routes.load(Ordering::Relaxed), 2);
+        assert_eq!(p.latency("b", Udp, addr()), None);
+        p.failed["b"][4].lock().unwrap().sample =
+            Some((Instant::now() - Duration::from_secs(121), sample));
+        assert_eq!(route(&p), [Reject]);
+        p.health("b", Udp, addr()).report(true);
+        assert_eq!(route(&p)[0], Node("b".into()));
     }
     #[test]
     fn pools() {

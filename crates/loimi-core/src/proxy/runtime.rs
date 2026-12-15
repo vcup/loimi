@@ -637,9 +637,9 @@ async fn refresh(
     feed: Subscription,
     delay: u64,
     wake: Arc<tokio::sync::Notify>,
-    previous: Option<Candidate>,
-) -> (usize, Result<Candidate, String>, bool) {
-    if let Some(mut old) = previous {
+    previous: Option<(Candidate, bool)>,
+) -> (usize, Result<Candidate, String>, Option<Candidate>) {
+    if let Some((old, retry)) = previous {
         let now = super::subscription::now();
         let remaining = delay.saturating_sub(now.saturating_sub(old.source.fetched_at));
         let resources = old
@@ -658,17 +658,20 @@ async fn refresh(
             .into_iter()
             .chain(nodes)
             .min()
+            .map(|d| if retry { d.max(60) } else { d })
             .filter(|d| *d < remaining);
         tokio::select! {
             _=sleep(Duration::from_secs(due.unwrap_or(remaining)))=>{
                 if due.is_some(){
                     let now=super::subscription::now();
                     let candidate=async {
-                        if resources==due {old.source.providers=old.profile.1.refresh_due(&feed,&old.profile,now).await?;}
-                        if nodes==due {old.source.node_sources=old.source.node_sources.refresh_due(&feed,&old.profile,now).await?;}
-                        feed.prepare(old.source)
+                        let (rules, nodes)=tokio::join!(
+                            old.profile.1.refresh_due(&feed,&old.profile,now),
+                            old.source.node_sources.refresh_due(&feed,&old.profile,now)
+                        );
+                        feed.prepare(old.source.with_resources(rules?, nodes?))
                     }.await;
-                    return (index,candidate,true);
+                    return (index,candidate,Some(old));
                 }
             }
             _=wake.notified()=>{}
@@ -676,7 +679,7 @@ async fn refresh(
     } else {
         tokio::select! { _=sleep(Duration::from_secs(delay))=>{}, _=wake.notified()=>{} }
     }
-    (index, feed.download().await, false)
+    (index, feed.download().await, None)
 }
 
 struct Catalog {
@@ -1397,7 +1400,7 @@ impl Runtime {
                     entry.state="ready";
                     if !cached {tracing::warn!(index,"subscription cache write failed");}
                 }
-                Some((index, result, resource_only)) = feeds.next(), if reloads.is_empty() && writes.is_empty() && selections.is_empty() => {
+                Some((index, result, previous)) = feeds.next(), if reloads.is_empty() && writes.is_empty() && selections.is_empty() => {
                     let feed=&self.cfg.subscriptions[index];
                     let failure=result.as_ref().err().map(|e|super::subscription::failure_kind(e)).unwrap_or("policy");
                     let mut view=DNS_VIEW.write().unwrap();
@@ -1430,14 +1433,16 @@ impl Runtime {
                             (index,matches!(result,Ok(Ok(()))))
                         });
                     }else{
-                        delay=delay.min(if resource_only {60}else{1u64<<failures[index]});
+                        if let Some(old)=&previous {
+                            if feed.use_update_interval==Some(true){delay=old.source.metadata.suggested_interval(delay);}
+                        } else {delay=delay.min(1u64<<failures[index]);}
                         failures[index]=(failures[index]+1).min(8);
                         let mut entries=self.status.feeds.lock().unwrap();
                         entries[index].last_error=Some(failure);
                         entries[index].state=if entries[index].count==0{"failed"}else{"stale"};
                         tracing::warn!(index,"proxy subscription refresh failed; retaining previous routes");
                     }
-                    feeds.push(refresh(index, feed.clone(), delay,self.status.feeds.lock().unwrap()[index].wake.clone(),accepted.filter(|_|!feed.provider_urls.is_empty()||!feed.node_provider_urls.is_empty())));
+                    feeds.push(refresh(index, feed.clone(), delay,self.status.feeds.lock().unwrap()[index].wake.clone(),accepted.filter(|_|!feed.provider_urls.is_empty()||!feed.node_provider_urls.is_empty()).map(|next|(next,false)).or_else(||previous.map(|old|(old,true)))));
                 }
             }
         }

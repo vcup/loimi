@@ -56,6 +56,21 @@ pub(super) struct Source {
     #[serde(default)]
     pub(super) node_sources: super::node_sources::NodeSources,
 }
+impl Source {
+    pub(super) fn with_resources(
+        &self,
+        providers: super::providers::Providers,
+        node_sources: super::node_sources::NodeSources,
+    ) -> Self {
+        Self {
+            fetched_at: self.fetched_at,
+            metadata: self.metadata.clone(),
+            body: self.body.clone(),
+            providers,
+            node_sources,
+        }
+    }
+}
 pub(super) struct Candidate {
     pub nodes: Vec<Node>,
     pub profile: Profile,

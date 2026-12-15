@@ -35,7 +35,7 @@ enabled = ENABLED
 done = Path("/tmp/client-done")
 """
 
-PEER = COMMON + r"""
+SOCKS = COMMON + r"""
 import select
 host = "192.0.2.1"
 a, b = [socket.create_server((host, port)) for port in (1080, 1081)]
@@ -56,6 +56,9 @@ def associate(listener, success):
     control.sendall(bytes.fromhex("05000001c00002010439" if success else "05010001000000000000"))
     return control
 
+"""
+
+PEER = SOCKS + r"""
 # Only b has a valid active sample. Neither node can open the first data flow.
 with associate(a, False):
     pass
@@ -126,6 +129,59 @@ def run(enabled):
             print(line, flush=True)
 
 
+DEPENDENCY = SOCKS + r"""
+for listener in (a, b):
+    with associate(listener, True) as control:
+        packet, source = relay.recvfrom(512)
+        assert packet[:10] == bytes.fromhex("000000010a0d00c80035")
+        relay.sendto(packet[:12] + bytes.fromhex("81820001000000000000 0000020001"), source)
+        assert control.recv(1) == b""
+with associate(a, True) as control:
+    packet, source = relay.recvfrom(512)
+    assert packet == bytes.fromhex("000000010a0d00c90035") + query
+    relay.sendto(packet[:10] + answer, source)
+    deadline = time.monotonic() + 5
+    while not done.exists():
+        assert time.monotonic() < deadline
+        time.sleep(.05)
+print("DNS_POOL_OK", flush=True)
+"""
+
+DNS_CLIENT = wan.MANAGEMENT.split("mime, html")[0] + COMMON + r"""
+if sys.argv[1] == "client":
+    with socket.socket(type=socket.SOCK_DGRAM) as client:
+        client.settimeout(3)
+        client.connect(("10.13.0.201", 53))
+        client.send(query)
+        assert client.recv(512) == answer
+    done.touch()
+    print("DNS_CLIENT_OK", flush=True)
+else:
+    deadline = time.monotonic() + 6
+    while True:
+        status = json.loads(get("/api/v1/proxy/status", 200, True)[1])
+        if status["probe_failure"] == 2:
+            break
+        assert time.monotonic() < deadline, status
+        time.sleep(.05)
+    assert status["probe_success"] == status["no_alive"] == status["borrowed_dns_routes"] == 0
+"""
+
+
+def dependency():
+    wire = """
+query = bytes.fromhex("142301000001000000000000 0000020001")
+answer = bytes.fromhex("142381800001000100000000 0000020001 00000200010000003c0004026e7300")
+"""
+    config = CONFIG.replace("ENABLED", "false").replace('port "9000"', 'port "53"')
+    lines = wan.run_vm(config, INIT, wire + DEPENDENCY.replace("ENABLED", "False"),
+                       wire + DNS_CLIENT.replace("ENABLED", "False"))
+    if {"DNS_POOL_OK", "DNS_CLIENT_OK", "LOIMI_VM_RESULT=0"}.difference(lines):
+        raise SystemExit("\n".join(lines[-35:]))
+    print("SHARED_SERVFAIL_OK", flush=True)
+
+
 if __name__ == "__main__":
+    dependency()
     run(False)
     run(True)

@@ -415,11 +415,26 @@ fn execute_command(
             "POST",
             "/api/v1/proxy/groups/select",
             Some({
-                let mut body = json!({"subscription":subscription,"group":group,"member":member});
-                if let Some(revision) = expected_revision {
-                    body["expected_revision"] = json!(revision);
-                }
-                body
+                let revision = match expected_revision {
+                    Some(r) => r,
+                    None => {
+                        let list =
+                            client::request(address, token, "GET", "/api/v1/proxy/groups", None)?;
+                        list["groups"]
+                            .as_array()
+                            .and_then(|rows| {
+                                rows.iter().find(|row| {
+                                    row["subscription"] == subscription && row["group"] == group
+                                })
+                            })
+                            .and_then(|row| row["revision"].as_u64())
+                            .and_then(|r| usize::try_from(r).ok())
+                            .ok_or_else(|| {
+                                Error::new("proxy_select", "group revision unavailable")
+                            })?
+                    }
+                };
+                json!({"subscription":subscription,"group":group,"member":member,"expected_revision":revision})
             }),
         ),
         Command::ProxyRefresh { name } => client::request(
@@ -796,7 +811,7 @@ mod tests {
                     .command,
                 "POST",
                 "/api/v1/proxy/groups/select",
-                Some(json!({"subscription":"remote","group":"组 A","member":"节点 / B"})),
+                Some(json!({"subscription":"remote","group":"组 A","expected_revision":73,"member":"节点 / B"})),
             ),
             (
                 Cli::try_parse_from(["loimi", "proxy-select", "remote", "组 A", "--reset"])
@@ -804,7 +819,7 @@ mod tests {
                     .command,
                 "POST",
                 "/api/v1/proxy/groups/select",
-                Some(json!({"subscription":"remote","group":"组 A","member":null})),
+                Some(json!({"subscription":"remote","group":"组 A","expected_revision":73,"member":null})),
             ),
             (
                 Command::ProxyRefresh {
@@ -817,7 +832,16 @@ mod tests {
         ]) {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
+            let fetch = matches!(command,Command::ProxySelect{expected_revision:None,..});
             let responder = std::thread::spawn(move || {
+                if fetch {
+                    let (mut lookup,_) = listener.accept().unwrap();
+                    let mut bytes=Vec::new();
+                    while !bytes.ends_with(b"\r\n\r\n") {let mut byte=[0];lookup.read_exact(&mut byte).unwrap();bytes.push(byte[0]);}
+                    assert!(bytes.starts_with(b"GET /api/v1/proxy/groups HTTP/1.1"));
+                    let response=r#"{"groups":[{"subscription":"other","group":"组 A","revision":2},{"subscription":"remote","group":"组 A","revision":73}]}"#;
+                    write!(lookup,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",response.len(),response).unwrap();
+                }
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut request = Vec::new();
                 let mut buffer = [0; 1024];

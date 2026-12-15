@@ -185,7 +185,7 @@ Clash 和 URI 可导入 `http`、`https`、`socks4`、`socks4a`、`socks5`、`vl
 
 在 `proxy` 块中使用 `geoip "/etc/loimi/geoip.dat"` 和 `geosite "/etc/loimi/geosite.dat"` 指定 V2Ray 格式的本地数据。单文件上限 64 MiB。更新文件后重启网关。
 
-使用 `loimi proxy-groups --config loimi.kdl` 查看已授权订阅的 select 组。`loimi proxy-select remote 香港 节点名 --config loimi.kdl` 固定成员，`loimi proxy-select remote 香港 --reset --config loimi.kdl` 恢复默认。选择和恢复时可加 `--expected-revision`，值取自 `proxy-groups` 返回的 `revision`。手选、刷新和控制命令的 409 错误保留操作阶段 `stage`。按 `kind` 处理，`revision_conflict` 表示版本冲突，需重新读取组状态。`proxy_busy` 表示稍后重试，`proxy_offline` 表示代理未运行，`proxy_storage` 表示缓存写入或清理失败，其他拒绝为 `proxy_rejected`。选择按订阅身份、组名和成员名写入私有缓存。成员缺失时按当前订阅的默认值选路，界面标出原选择失效。订阅刷新失败后从 1 秒开始加倍重试，间隔最多为 256 秒且不超过配置周期。
+使用 `loimi proxy-groups --config loimi.kdl` 查看已授权订阅的 select 组。`loimi proxy-select remote 香港 节点名 --config loimi.kdl` 固定成员，`loimi proxy-select remote 香港 --reset --config loimi.kdl` 恢复默认。选择和恢复时可加 `--expected-revision`，值取自 `proxy-groups` 返回的 `revision`。命令行省略时先读取当前组版本。直接调用 API 必须提供 `expected_revision`，缺少版本返回 400，过期版本返回 409。手选、刷新和控制命令的 409 错误保留操作阶段 `stage`。按 `kind` 处理，`revision_conflict` 表示版本冲突，需重新读取组状态。`proxy_busy` 表示稍后重试，`proxy_offline` 表示代理未运行，`proxy_storage` 表示缓存写入或清理失败，其他拒绝为 `proxy_rejected`。选择按订阅身份、组名和成员名写入私有缓存。成员缺失时按当前订阅的默认值选路，界面标出原选择失效。订阅刷新失败后从 1 秒开始加倍重试，间隔最多为 256 秒且不超过配置周期。
 
 原生 JSON 示例
 

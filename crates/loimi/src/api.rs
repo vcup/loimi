@@ -717,7 +717,7 @@ async fn proxy_groups() -> Json<Value> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProxySelect {
-    expected_revision: Option<usize>,
+    expected_revision: usize,
     subscription: String,
     group: String,
     member: Option<String>,
@@ -1817,11 +1817,21 @@ dns { upstream "192.0.2.1:53"; }
             (
                 true,
                 Some(json!({"subscription":"s","group":"g","member":null})),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                true,
+                Some(json!({"subscription":"s","group":"g","member":null,"expected_revision":1})),
                 StatusCode::CONFLICT,
             ),
             (
                 true,
                 Some(json!({"subscription":"s","group":"g","member":"n"})),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                true,
+                Some(json!({"subscription":"s","group":"g","member":"n","expected_revision":1})),
                 StatusCode::CONFLICT,
             ),
         ] {

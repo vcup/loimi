@@ -1050,7 +1050,7 @@ pub async fn select_member(
     name: String,
     group: String,
     member: Option<String>,
-    expected: Option<usize>,
+    expected: usize,
 ) -> Result<(), String> {
     enqueue(
         "select",
@@ -1067,13 +1067,11 @@ struct Selection {
     name: String,
     group: String,
     member: Option<String>,
-    expected: Option<usize>,
+    expected: usize,
 }
 fn select(status: &Status, s: Selection) -> Result<(), String> {
     let mut feeds = status.feeds.lock().unwrap();
-    if s.expected
-        .is_some_and(|v| v != status.revision.load(Ordering::Relaxed))
-    {
+    if s.expected != status.revision.load(Ordering::Relaxed) {
         return Err("group revision changed".into());
     }
     let (name, group, member) = (s.name.as_str(), s.group.as_str(), s.member.as_deref());
@@ -2325,7 +2323,7 @@ mod tests {
                 name: "feed".into(),
                 group: "edge".into(),
                 member: Some("blocked".into()),
-                expected: Some(status.revision.load(Ordering::Relaxed)),
+                expected: status.revision.load(Ordering::Relaxed),
             },
         )
         .unwrap();

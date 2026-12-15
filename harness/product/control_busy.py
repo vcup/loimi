@@ -14,7 +14,7 @@ import threading
 results = []
 def control():
     conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=9)
-    data = json.dumps(dict(subscription="feed",group="pick",member="node")) if action == "groups/select" else None
+    data = json.dumps(dict(subscription="feed",group="pick",member="node",expected_revision=revision)) if action == "groups/select" else None
     conn.request("POST", "/api/v1/proxy/" + action, data, {"Authorization":"Bearer " + TOKEN, "Content-Type":"application/json"})
     response = conn.getresponse()
     results.append(response.status)
@@ -27,6 +27,7 @@ with open("/proc/self/ns/net") as gateway, open("/var/run/netns/client") as clie
         os.setns(gateway.fileno())
         held.settimeout(1)
         echo(held, b"before")
+        revision = json.loads(get("/api/v1/proxy/groups", 200, True)[1])["groups"][0]["revision"]
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:

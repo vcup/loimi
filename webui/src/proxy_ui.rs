@@ -164,6 +164,9 @@ struct Subscription {
     state: String,
     cached: Option<bool>,
     fetched_at: Option<u64>,
+    refresh_attempts: Option<u64>,
+    content_revision: Option<u64>,
+    persisted_revision: Option<u64>,
     account: Option<Account>,
     profile: Option<Profile>,
     dns_declared: Option<DnsSummary>,
@@ -231,6 +234,15 @@ impl Subscription {
         }
         if let Some(interval) = self.interval_secs {
             rows.push(format!("刷新间隔 {interval} 秒"));
+        }
+        if let Some(attempts) = self.refresh_attempts {
+            rows.push(format!("本次配置已尝试刷新 {attempts} 次"));
+        }
+        if let Some(current) = self.content_revision.filter(|v| *v > 0) {
+            rows.push(match self.persisted_revision {
+                Some(saved) => format!("运行版本 {current}，已保存版本 {saved}"),
+                None => format!("运行版本 {current}，尚无已保存版本"),
+            });
         }
         if self.cached == Some(true) {
             rows.push(
@@ -759,6 +771,14 @@ fn selection_errors_are_safe_and_only_conflicts_reread() {
     assert!(!selection_failure(Some(500), Some("revision_conflict")).0);
 }
 
+#[test]
+fn subscription_revision_details() {
+    let feed: Subscription = serde_json::from_str(r#"{"name":"test","nodes":2,"state":"ready","cached":false,"refresh_attempts":4,"content_revision":2,"persisted_revision":1}"#).unwrap();
+    assert_eq!(
+        feed.details(|_| String::new()),
+        ["本次配置已尝试刷新 4 次", "运行版本 2，已保存版本 1"]
+    );
+}
 #[test]
 fn subscription_persistence_state() {
     let mut feed: Subscription =

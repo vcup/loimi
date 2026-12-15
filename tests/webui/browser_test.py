@@ -682,7 +682,9 @@ class Api:
                                      "account": {"used_bytes": 1024, "remaining_bytes": 0,
                                                  "total_bytes": 1024, "expired": True, "expires_at": 1704153600},
                                      "profile": {"rules": 5, "proxy_groups": 3, "rule_providers": 1,
-                                                 "dns": True, "secret": "DO_NOT_DISPLAY"}}]}
+                                                 "dns": True, "secret": "DO_NOT_DISPLAY"}},
+                                     {"name": "备用来源", "nodes": 1, "state": "ready", "cached": False,
+                                      "refresh_attempts": 4, "content_revision": 2, "persisted_revision": 1}]}
     selected = None
     updates = 0
     @classmethod
@@ -3908,7 +3910,8 @@ def main():
             details = driver.find_element(*proxy).text
             check(f"proxy traffic and admission render at {width}px",
                   all(text in details for text in ("代理流量 · 上传 0 B · 下载 2.00 KiB",
-                      "UDP 上行 7 包 · 下行 5 包", "账户受限，已停用此订阅节点", "刷新间隔 60 秒")))
+                      "UDP 上行 7 包 · 下行 5 包", "账户受限，已停用此订阅节点", "刷新间隔 60 秒",
+                      "本次配置已尝试刷新 4 次", "运行版本 2，已保存版本 1", "已生效，缓存写入失败")))
             check(f"proxy diagnostics at {width}px", not overflow() and all(text in details for text in (
                 "主动探测 · 成功 23 次 · 失败 2 次", "无可用节点 4 次", "DNS 健康超时 6 次",
                 "借用 DNS 样本选路 3 次", "正常关闭 · 上传 9 B · 已刷新上行 1 B · 下载 17 B", "第 2 跳握手失败",

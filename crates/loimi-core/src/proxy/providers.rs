@@ -39,10 +39,25 @@ struct Spec {
     #[serde(default)]
     interval: u64,
 }
-fn specs(profile: &Profile) -> Result<BTreeMap<String, Spec>, String> {
+fn authorized_specs(
+    profile: &Profile,
+    allowed: &[String],
+) -> Result<BTreeMap<String, Spec>, String> {
+    specs(profile, |_, url| allowed.iter().any(|item| item == url))
+}
+fn specs(
+    profile: &Profile,
+    include: impl Fn(Option<&str>, &str) -> bool,
+) -> Result<BTreeMap<String, Spec>, String> {
     let mut out = BTreeMap::new();
     if let Some(section) = profile.section("rule-providers") {
         for (name, value) in section.as_mapping().ok_or(INVALID)? {
+            let Some(url) = value.get("url").and_then(|url| url.as_str()) else {
+                continue;
+            };
+            if !include(name.as_str(), url) {
+                continue;
+            }
             let name = name.as_str().ok_or(INVALID)?;
             if out.len() >= 32 || name.is_empty() {
                 return Err(INVALID.into());
@@ -76,14 +91,14 @@ impl Providers {
         if self.0.is_empty() {
             return Ok(());
         }
-        let specs = specs(profile)?;
+        let specs = authorized_specs(profile, allowed)?;
         let mut total = 0;
         for (name, resource) in &self.0 {
             let body = &resource.body;
             let spec = specs.get(name).ok_or(INVALID)?;
             check(spec)?;
             total += body.len();
-            if !allowed.contains(&spec.url) || body.len() > LIMIT || total > TOTAL {
+            if body.len() > LIMIT || total > TOTAL {
                 return Err(INVALID.into());
             }
         }
@@ -96,7 +111,9 @@ impl Providers {
         if self.0.is_empty() {
             return Ok(vec![]);
         }
-        let specs = specs(profile)?;
+        let specs = specs(profile, |name, _| {
+            name.is_some_and(|name| self.0.contains_key(name))
+        })?;
         let mut out = Vec::new();
         for (name, resource) in &self.0 {
             let body = &resource.body;
@@ -158,10 +175,7 @@ impl Providers {
             return Ok(None);
         }
         let mut next = None;
-        for (name, spec) in specs(profile)? {
-            if !allowed.contains(&spec.url) {
-                continue;
-            }
+        for (name, spec) in authorized_specs(profile, allowed)? {
             check(&spec)?;
             if let Some(delay) = self.delay(&name, &spec, now) {
                 next = Some(next.map_or(delay, |d: u64| d.min(delay)));
@@ -191,10 +205,7 @@ impl Providers {
             return Ok(result);
         }
         let mut total = 0;
-        for (name, spec) in specs(profile)? {
-            if !allowed.contains(&spec.url) {
-                continue;
-            }
+        for (name, spec) in authorized_specs(profile, allowed)? {
             let url = check(&spec)?;
             if let Some(now) = now
                 && self.delay(&name, &spec, now) != Some(0)
@@ -242,6 +253,57 @@ mod tests {
     };
     fn profile(url: &str, behavior: &str) -> Profile {
         Profile::parse(format!("rule-providers:\n  test: {{type: http, url: '{url}', behavior: {behavior}}}\nrules: ['RULE-SET,test,DIRECT', 'MATCH,REJECT']").as_bytes()).unwrap()
+    }
+    #[test]
+    fn only_authorized_rules_count_toward_provider_limit() {
+        let url = "https://example.org/rules".to_owned();
+        let other = "https://example.org/other".to_owned();
+        let mut yaml = String::from("rule-providers:\n");
+        for i in 0..33 {
+            yaml.push_str(&format!(
+                "  p{i}: {{type: http, url: {other}, behavior: domain}}\n"
+            ));
+        }
+        let cached: Providers =
+            serde_json::from_str(r#"{"test":"payload: [example.org]"}"#).unwrap();
+        assert!(
+            cached
+                .validate(
+                    &Profile::parse(yaml.as_bytes()).unwrap(),
+                    std::slice::from_ref(&url)
+                )
+                .is_err()
+        );
+        yaml.push_str(&format!(
+            "  test: {{type: http, url: {url}, behavior: domain, interval: 60}}\n"
+        ));
+        let p = Profile::parse(yaml.as_bytes()).unwrap();
+        let allowed = std::slice::from_ref(&url);
+        assert_eq!(cached.next_delay(&p, allowed, 100).unwrap(), Some(0));
+        cached.validate(&p, allowed).unwrap();
+        assert_eq!(cached.entries(&p).unwrap().len(), 1);
+        assert!(cached.next_delay(&p, &[other], 100).is_err());
+    }
+    #[test]
+    fn only_authorized_rules_require_valid_fields() {
+        let url = "https://example.org/rules".to_owned();
+        let p = Profile::parse(
+            b"rule-providers:
+  bad: {type: http, url: https://example.org/bad, behavior: domain, interval: []}
+  test: {type: http, url: https://example.org/rules, behavior: domain, interval: 60}",
+        )
+        .unwrap();
+        let cached: Providers =
+            serde_json::from_str(r#"{"test":"payload: [example.org]"}"#).unwrap();
+        let allowed = &[url];
+        assert_eq!(cached.next_delay(&p, allowed, 100).unwrap(), Some(0));
+        cached.validate(&p, allowed).unwrap();
+        assert_eq!(cached.entries(&p).unwrap().len(), 1);
+        assert!(
+            cached
+                .next_delay(&p, &["https://example.org/bad".into()], 100)
+                .is_err()
+        );
     }
     #[test]
     fn undated_cache_is_due_and_requires_authorization() {

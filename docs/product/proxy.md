@@ -167,7 +167,7 @@ loimi proxy-subscription-delete extra --expected-revision "$rev" --config loimi.
 - `disable-udp: true` 限制已授权的订阅组。UDP 选到该组时拒绝连接，嵌套组和手选成员同样受限。TCP 继续使用组内策略。
 - `policy "group:香港"` 只使用该订阅内指定的组。`policy "rules"` 按订阅规则顺序选路。两者任选其一。缺少所选组或规则时拒绝本次更新。
 - `allow-direct #true` 允许上述策略返回直连。默认拒绝远端直连。无匹配规则时拒绝。LAN 客户端没有进程信息，遇到进程名规则后仍可匹配后续代理，但不再允许后续规则或组直连。普通域名规则在没有域名时不匹配，仍可继续到后续规则；逻辑表达式中无法确定的条件按上文处理。遇到依赖尚未加载的地理数据或规则集时拒绝。
-- `provider-url` 和 `node-provider-url` 必须是 HTTP(S) 地址，不得带用户凭据、片段、控制字符或零端口。配置检查不会访问这些地址。
+- `provider-url` 和 `node-provider-url` 必须是 HTTP(S) 地址，不得带用户凭据、片段、控制字符或零端口。配置检查不会访问这些地址。每类资源只对 URL 获得授权的声明校验字段和统计 32 项上限，订阅整体仍受原文大小和结构限制。
 - `provider-url "https://example.org/domain.yaml"` 按完整地址授权下载一个规则源，可重复。支持 domain、ipcidr、classical 的 YAML 和文本格式。最多 32 个源，每源最多 1 MiB、5 万项，合计最多 3 MiB。忽略远端文件路径。授权规则资源按 `interval` 独立刷新，最短 60 秒。缺省或零值随订阅更新。
 - `node-resolver "192.0.2.53:53"` 允许订阅的 `proxy-server-nameserver` 从本地指定的地址中选择 UDP 解析器，最多 16 个，需绑定 `interface`。按订阅顺序去重，发生超时、SERVFAIL 等错误时尝试下一获准地址。单个上游最多 2 秒，整次解析最多 4 秒。获得地址、可信 NXDOMAIN 或两族均确认无记录时停止。只有列表无匹配时才使用本地 `resolver`。此授权不改变订阅下载和 LAN 解析。
 - `node-provider-url` 按完整 URL 授权 `proxy-providers` 中的 HTTP(S) 节点来源。每份最多 1 MiB，最多 32 个来源，合计 3 MiB。组内 `use` 按名称选择已授权来源。`include-all-providers` 包含所有获准来源，`include-all-proxies` 包含主订阅的显式节点。合并后最多 1024 个节点，重名会拒绝整次更新。节点来源默认随主订阅刷新。设置非零 `interval` 后独立调度，最短 60 秒。

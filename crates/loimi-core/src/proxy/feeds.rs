@@ -1247,6 +1247,25 @@ mod tests {
         }
     }
     #[test]
+    fn uri_and_clash_proxy_credentials_match() {
+        for (scheme, port, auth, fields) in [
+            ("http", 80, "u:p%40ss", ", password: p@ss"),
+            ("https", 443, "u:p%40ss", ", password: p@ss"),
+            ("socks4", 1080, "u", ""),
+            ("socks4a", 1080, "u", ""),
+            ("socks5", 1080, "u:p%40ss", ", password: p@ss"),
+        ] {
+            let suffix = if port == 1080 { ":1080" } else { "" };
+            let uri = format!("{scheme}://{auth}@h.test{suffix}#edge");
+            let yaml = format!(
+                "proxies: [{{name: edge, type: {scheme}, server: h.test, port: {port}, username: u{fields}}}]"
+            );
+            let parsed = parse(uri.as_bytes()).unwrap();
+            parsed[0].validate().unwrap();
+            assert_eq!(parsed, parse(yaml.as_bytes()).unwrap(), "{scheme}");
+        }
+    }
+    #[test]
     fn protocol_lists() {
         let uri = "http://u:p@h.test#h
 https://h.test?sni=s.test

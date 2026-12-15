@@ -1088,15 +1088,15 @@ impl Runtime {
                     let feed=&self.cfg.subscriptions[index];
                     let failure=result.as_ref().err().map(|e|super::subscription::failure_kind(e)).unwrap_or("policy");
                     let previous_routes = self.catalog.routes.clone();
-                    let accepted=result.ok().filter(|c| self.catalog.update(&self.cfg,index,Ok(c.nodes.clone()),&c.profile).is_ok());
+                    let mut accepted=result.ok().filter(|c| self.catalog.update(&self.cfg,index,Ok(c.nodes.clone()),&c.profile).is_ok());
                     let mut delay=feed.interval_secs;
-                    if let Some(candidate)=&accepted {
+                    if let Some(candidate)=&mut accepted {
                         if feed.use_update_interval==Some(true){delay=candidate.source.metadata.suggested_interval(delay);}
                         failures[index]=0;
                         if !Arc::ptr_eq(&previous_routes, &self.catalog.routes) {
                             self.status.publish(&self.catalog.routes);
                         }
-                        let cached=feed.persist(&self.directory,&candidate.source).is_ok();
+                        let cached=feed.persist(&self.directory,&std::mem::take(&mut candidate.encoded)).is_ok();
                         if !cached {tracing::warn!(index,"subscription cache write failed");}
                         self.status.feeds.lock().unwrap()[index].apply(candidate,cached,"ready");
                     }else{

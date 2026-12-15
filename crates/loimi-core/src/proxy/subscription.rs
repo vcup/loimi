@@ -56,6 +56,7 @@ pub(super) struct Candidate {
     pub nodes: Vec<Node>,
     pub profile: Profile,
     pub source: Source,
+    pub encoded: Vec<u8>,
     pub dns: Option<std::sync::Arc<super::remote_dns::RemoteDns>>,
 }
 pub(super) fn now() -> u64 {
@@ -72,8 +73,8 @@ impl Subscription {
         let bytes = super::cache::load(dir, &self.identity()).ok()??;
         self.prepare(serde_json::from_slice(&bytes).ok()?).ok()
     }
-    pub(super) fn persist(&self, dir: &std::path::Path, source: &Source) -> std::io::Result<()> {
-        super::cache::store(dir, &self.identity(), &serde_json::to_vec(source)?)
+    pub(super) fn persist(&self, dir: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+        super::cache::store(dir, &self.identity(), bytes)
     }
     pub fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() || self.name.contains(char::is_control) {
@@ -235,6 +236,7 @@ impl Subscription {
             None
         };
         Ok(Candidate {
+            encoded: super::cache::encode(&source)?,
             nodes,
             dns,
             profile,

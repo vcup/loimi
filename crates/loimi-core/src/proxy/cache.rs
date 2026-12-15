@@ -12,6 +12,26 @@ use std::{
 };
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Default)]
+struct Snapshot(Vec<u8>);
+impl Write for Snapshot {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > MAX_BYTES - self.0.len() {
+            return Err(ErrorKind::FileTooLarge.into());
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+pub(super) fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, String> {
+    let mut sink = Snapshot::default();
+    serde_json::to_writer(&mut sink, value).map_err(|_| "subscription exceeds byte limit")?;
+    Ok(sink.0)
+}
 const MAGIC: &[u8] = b"LOIMI-SUB-1";
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -215,6 +235,17 @@ pub(super) fn store(dir: &Path, identity: &[u8], bytes: &[u8]) -> io::Result<()>
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+    #[test]
+    fn escaped_body_cannot_replace_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("feeds");
+        let key = b"fixture";
+        store(&dir, key, b"known").unwrap();
+        let escaped = "\"".repeat(MAX_BYTES / 2);
+        assert!(encode(&escaped).is_err());
+        assert_eq!(load(&dir, key).unwrap().unwrap(), b"known");
+        assert_eq!(encode(&"a").unwrap(), b"\"a\"");
+    }
     #[test]
     fn prune_only_revoked_snapshots() {
         let root = tempfile::tempdir().unwrap();

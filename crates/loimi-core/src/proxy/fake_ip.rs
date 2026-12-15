@@ -105,10 +105,32 @@ struct Key {
     domain: Arc<str>,
     real: Ipv4Addr,
 }
+pub(super) struct PendingPlan {
+    leases: Arc<Mutex<Leases>>,
+    index: usize,
+    deadline: Arc<tokio::sync::watch::Sender<Instant>>,
+}
+impl PendingPlan {
+    pub(super) fn subscribe(&self) -> tokio::sync::watch::Receiver<Instant> {
+        self.deadline.subscribe()
+    }
+}
+impl Drop for PendingPlan {
+    fn drop(&mut self) {
+        let mut leases = self.leases.lock().unwrap();
+        if let Some(plans) = leases.pending.get_mut(&self.index) {
+            plans.retain(|p| p.as_ptr() != Arc::as_ptr(&self.deadline));
+            if plans.is_empty() {
+                leases.pending.remove(&self.index);
+            }
+        }
+    }
+}
 #[derive(Default)]
 struct Leases {
     index: HashMap<Key, usize>,
     entries: HashMap<usize, (Key, Instant)>,
+    pending: HashMap<usize, Vec<std::sync::Weak<tokio::sync::watch::Sender<Instant>>>>,
     cursor: usize,
     #[cfg(test)]
     scans: usize,
@@ -252,6 +274,22 @@ impl Pool {
         let until = Instant::now() + Duration::from_secs(ttl.into());
         let i = if let Some(&i) = leases.index.get(&key) {
             leases.entries.get_mut(&i)?.1 = until;
+            if let Some(plans) = leases.pending.get_mut(&i) {
+                plans.retain(|weak| {
+                    let Some(plan) = weak.upgrade() else {
+                        return false;
+                    };
+                    plan.send_if_modified(|end| {
+                        if until < *end {
+                            *end = until;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    true
+                });
+            }
             i
         } else {
             let n = (self.end - self.base - 1) as usize;
@@ -302,6 +340,31 @@ impl Pool {
     pub fn lookup(&self, client: IpAddr, fake: Ipv4Addr) -> Option<(String, Ipv4Addr)> {
         self.lease(client, fake).map(|(name, ip, _)| (name, ip))
     }
+    pub(super) fn plan(
+        &self,
+        client: IpAddr,
+        fake: Ipv4Addr,
+    ) -> Option<(String, Ipv4Addr, PendingPlan)> {
+        let i = u32::from(fake).checked_sub(self.base + 1)? as usize;
+        let mut leases = self.leases.lock().unwrap();
+        let (key, until) = leases.entries.get(&i)?;
+        if key.client != client || Instant::now() >= *until || self.excluded(&key.domain) {
+            return None;
+        }
+        let (domain, real) = (key.domain.to_string(), key.real);
+        let plan = Arc::new(tokio::sync::watch::channel(*until).0);
+        let plans = leases.pending.entry(i).or_default();
+        plans.push(Arc::downgrade(&plan));
+        Some((
+            domain,
+            real,
+            PendingPlan {
+                leases: self.leases.clone(),
+                index: i,
+                deadline: plan,
+            },
+        ))
+    }
     pub(super) fn lease(
         &self,
         client: IpAddr,
@@ -320,6 +383,30 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn only_pending_plans_receive_lease_updates() {
+        let pool = Pool::new("198.18.0.0/24").unwrap();
+        let client = "192.0.2.1".parse().unwrap();
+        let fake = pool
+            .allocate(client, "edge.test", "192.0.2.2".parse().unwrap(), 10)
+            .unwrap();
+        let a = pool.plan(client, fake).unwrap();
+        let b = pool.plan(client, fake).unwrap();
+        drop(a);
+        assert_eq!(
+            pool.leases
+                .lock()
+                .unwrap()
+                .pending
+                .values()
+                .next()
+                .unwrap()
+                .len(),
+            1
+        );
+        drop(b);
+        assert!(pool.leases.lock().unwrap().pending.is_empty());
+    }
     #[tokio::test(start_paused = true)]
     async fn restart_quarantines_previous_addresses() {
         let root = tempfile::tempdir().unwrap();

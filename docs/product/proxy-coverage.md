@@ -40,7 +40,7 @@
 |EG-05|P1|[亲和状态机](../../crates/loimi-core/src/proxy/affinity.rs)验证签发方隔离与并发首绑。[客机](../../harness/product/strict_affinity.py)验证本地组固定期限、重载、节点删除及旧通道保留。跨进程绑定和远端组不在当前范围|
 |EG-06|P0|[轮换客机](../../harness/product/credential_proxy.py)验证原生 JSON 刷新为带内外 UTF-8 标记、分行且无填充的 URL 安全 Base64 后，HTTP CONNECT 和 SOCKS5 同节点换密码时新连接逐字节使用新凭据、旧连接继续双向收发。其他协议仍待验证|
 |EG-07|P0|[客机对照](../../harness/product/deny_fake.py)验证 Fake IP 还原后禁止目标的 TCP 和 UDP 零外发。[HTTP CONNECT](../../harness/product/target_proof.py) 验证允许时使用本地还原的数字地址，禁止时代理和目标均无连接。其余协议待核对|
-|EG-08|P0|[双栈回退](../../harness/product/deny_fallback.py)验证 IPv4 主节点返回 502 后，IPv4 和 IPv6 备用节点允许时均回显，禁止时目标 IP 零包。[暂停与重载](../../harness/product/revoke_pending.py)取消待握手请求。绑定接口的本地解析器仅返回 AAAA 时也验证了允许与禁止两种结果。同一域名第二次解析换到禁止地址时，目标零包，客户端从恢复的主节点取得不同回显。暂停时钟验证 Fake IP 租期限制 TCP 与 UDP 待拨号及回退，续租只延长新计划|
+|EG-08|P0|[双栈回退](../../harness/product/deny_fallback.py)验证 IPv4 主节点返回 502 后，IPv4 和 IPv6 备用节点允许时均回显，禁止时目标 IP 零包。[暂停与重载](../../harness/product/revoke_pending.py)取消待握手请求。绑定接口的本地解析器仅返回 AAAA 时也验证了允许与禁止两种结果。同一域名第二次解析换到禁止地址时，目标零包，客户端从恢复的主节点取得不同回显。暂停时钟验证 Fake IP 租期限制 TCP 与 UDP 待拨号及回退，续租只延长新计划，缩短租期及时取消待连接。[短租期客机](../../harness/product/fake_lease.py)验证过期后备用端零拨号|
 |EG-09|P0|[迟到 DNS 客机](../../harness/product/late_dns.py)验证错配和 22 秒后的回复均交付，超时计数一次，下一查询沿用原关联。[端口复用客机](../../harness/product/udp_reload.py)验证控制连接关闭后复用客户端五元组，旧中继迟到包不交付。已分别验证不同中继端口、复用同一中继套接字。强制网关侧端口复用已复现旧包串流。修复后，唯一可用端口受保护时关闭控制流，不向中继发送新包。端口范围恢复后新关联正常收发|
 |EG-10|P1|已有半关闭测试，需逐适配器覆盖迟到回复与能力拒绝|
 |EG-11|P1|缺同地址不同拨号器各自的缓存周期与失效证明|

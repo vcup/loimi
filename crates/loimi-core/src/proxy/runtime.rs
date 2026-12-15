@@ -320,7 +320,7 @@ impl Routes {
             let std::net::IpAddr::V4(fake) = target.ip() else {
                 return Err("invalid_mapping");
             };
-            let (name, real, until) = pool.lease(client.ip(), fake).ok_or("invalid_mapping")?;
+            let (name, real, until) = pool.plan(client.ip(), fake).ok_or("invalid_mapping")?;
             target.set_ip(real.into());
             Some((pool, fake, name, until))
         } else {
@@ -334,30 +334,28 @@ impl Routes {
             .as_ref()
             .map(|(_, _, name, _)| name.as_str())
             .or(domain);
-        let current = || {
-            if let Some((pool, fake, name, until)) = &mapping {
-                let (active, real, expires) =
-                    pool.lease(client.ip(), *fake).ok_or("invalid_mapping")?;
-                if &active != name || target.ip() != real || tokio::time::Instant::now() >= *until {
-                    return Err("invalid_mapping");
-                }
-                Ok(Some(expires.min(*until)))
-            } else {
-                Ok(None)
-            }
-        };
         let dial = async |node: Option<&Node>| {
-            let Some(until) = current()? else {
+            let Some((pool, fake, _, plan)) = &mapping else {
                 return Ok(connect(node, target, CONNECT).await);
             };
-            let result = tokio::time::timeout_at(until, connect(node, target, CONNECT))
-                .await
-                .map_err(|_| "invalid_mapping")?;
-            if tokio::time::Instant::now() >= until {
-                return Err("invalid_mapping");
+            let mut deadline = plan.subscribe();
+            let work = connect(node, target, CONNECT);
+            tokio::pin!(work);
+            loop {
+                let until = *deadline.borrow_and_update();
+                if tokio::time::Instant::now() >= until {
+                    return Err("invalid_mapping");
+                }
+                tokio::select! {
+                    biased;
+                    _=deadline.changed()=>continue,
+                    _=tokio::time::sleep_until(until)=>return Err("invalid_mapping"),
+                    result=&mut work=>{
+                        if tokio::time::Instant::now()>=*deadline.borrow() || pool.lease(client.ip(),*fake).is_none() {return Err("invalid_mapping");}
+                        return Ok(result);
+                    }
+                }
             }
-            current()?;
-            Ok(result)
         };
         for action in self.route(net, client, target, domain) {
             let name = match action {
@@ -1717,8 +1715,19 @@ mod tests {
                 .allocate(client.ip(), "edge.test", "192.0.2.2".parse().unwrap(), ttl)
                 .unwrap()
         };
-        let fake = allocate(1);
+        let fake = allocate(10);
         let flow = (client, SocketAddr::new(fake.into(), 443));
+        let started = tokio::time::Instant::now();
+        let shortened = routes
+            .dial_current(Network::Tcp, flow, None, async |_, _, _| {
+                assert_eq!(allocate(1), fake);
+                sleep(Duration::from_secs(3)).await;
+                Ok(())
+            })
+            .await;
+        assert!(matches!(shortened, Err("invalid_mapping")));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(allocate(1), fake);
         let result = routes
             .dial_current(Network::Tcp, flow, None, async |_, _, _| {
                 assert_eq!(allocate(10), fake);

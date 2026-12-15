@@ -48,7 +48,7 @@ threading.Thread(target=origin.serve_forever, daemon=True).start()
 socketserver.ThreadingTCPServer(("192.0.2.1", 3128), Echo).serve_forever()
 """
 
-PROBE = f"TOKEN = {wan.TOKEN!r}\n" + r"""
+API = f"TOKEN = {wan.TOKEN!r}\n" + r"""
 import http.client
 import json
 import os
@@ -70,8 +70,14 @@ def api(action, expected=200, authenticated=True, body=None):
         last_tcp = status["last_tcp_end"]
         assert status["running"] is True and type(status["generation"]) is int
         assert type(status["paused"]) is bool
-        assert status["traffic"] == expected_traffic, status["traffic"]
+        check_traffic(status["traffic"])
         return status["generation"], status["paused"]
+
+"""
+
+PROBE = API + r"""
+def check_traffic(actual):
+    assert actual == expected_traffic, actual
 
 def client():
     # Keep management requests on gateway loopback. Only LAN sockets change namespace.

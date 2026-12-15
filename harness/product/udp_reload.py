@@ -50,9 +50,11 @@ for i in range(256):
     threading.Thread(target=serve, args=(control, bytes([i])), daemon=True).start()
 """
 
-PROBE = reload_proxy.PROBE.split("def client():")[0].replace(
-    '        assert status["traffic"] == expected_traffic, status["traffic"]', ""
- ) + r"""
+PROBE = reload_proxy.API + r"""
+def check_traffic(actual):
+    assert actual["udp_capacity_rejections"] == 0, actual
+    assert actual["udp_queue_full_drops"] == 0, actual
+
 def client():
     with open("/proc/self/ns/net") as gateway, open("/var/run/netns/client") as lan:
         os.setns(lan.fileno())

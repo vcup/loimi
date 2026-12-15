@@ -45,7 +45,7 @@
 |EG-10|P1|已有半关闭测试，需逐适配器覆盖迟到回复与能力拒绝|
 |EG-11|P1|缺同地址不同拨号器各自的缓存周期与失效证明|
 |EG-12|P0|已按开始顺序过滤迟到观察，路由替换时取消旧探测。双 SOCKS5 回环及[隔离客机](../../harness/product/borrow_health.py)验证共享目标返回 SERVFAIL 后客户端仍能查询另一 DNS 目标。匹配查询的 SERVFAIL 计入探测失败并清除旧延迟样本，保留既有冷却状态。[静默客机](../../harness/product/dns_silence.py)验证不同端点的双 SOCKS5 查询同目标超时后其他 DNS 仍可用，回环验证同端点别名及另有成功时保留故障判定。跨协议依赖故障待验|
-|EG-13|P1|[UDP 链客机](../../harness/product/chain_udp.py)验证第二跳不支持时拒绝并记录位置，首跳零连接。各跳都支持时仍拒绝链式 UDP，记录首跳组合限制|
+|EG-13|P1|[UDP 链客机](../../harness/product/chain_udp.py)验证第二跳不支持时拒绝并记录位置，首跳零连接。[三跳客机](../../harness/product/chain_refusal.py)验证首跳、中间跳和组合拒绝，各跳与目标 TCP、UDP 零流量。各跳都支持时仍拒绝链式 UDP，记录首跳组合限制|
 |EG-14|P0|同订阅串行刷新。[同名资源隔离](../../harness/product/identity_binding.py)验证两订阅同名节点和资源的刷新、独立快照和离线出口。[迟到下载客机](../../harness/product/stale_refresh.py)逆序释放第三代规则源、第二代节点源和第一代主订阅响应，确认第四代出口不变、唯一快照逐字节不变且不含旧资源正文，离线重启仍使用第四代出口|
 |EG-15|P0|拒绝和断线防直连已有 VM，双栈 TCP/UDP 拒绝路径已断言不拨号、不生成节点健康观察。同一 DNS 目标的独立 SOCKS5 探测成功后，被拒客户端请求未改变观察次数、延迟样本或探测计数。SOCKS5 握手静默 5 秒后返回 `transport_failed`，可达的目标监听端零连接|
 |EG-16|P0|已发送后不自动重放。[重载客机](../../harness/product/reload_proxy.py)验证关闭原因和隧道刷新字节。远端应用收件没有通用回执|

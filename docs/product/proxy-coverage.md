@@ -18,7 +18,7 @@
 |D-DNS-02|P1|上游故障切换 → 双 WAN|补请求和响应双向分流、固定 TTL、缓存隔离、bootstrap 环与过期恢复|
 |D-DNS-03|P0|按客户端和 DNS 服务代次记录 TTL 与同地址贡献，见后续验证|[共享地址客机](../../harness/product/shared_dns.py)覆盖单客户端歧义、TTL 到期、重载撤销与重新解析。待补多客户端隔离|
 |D-NODE-01|P1|SOCKS4/4a/5、HTTP(S)、SS 三种传统 AEAD、SS2022、VMess AEAD、TUIC v5、Hysteria2、Trojan/VLESS TCP 和 UDP、WebSocket、AnyTLS 双栈 TCP 和 UDP 回环、TCP 链 → transport、any_interop|链式代理限 TCP。补真实网络、认证失败和各协议组合的双栈验证|
-|D-TRANS-01|P1|HTTP obfs、接口绑定、TLS、WebSocket、AnyTLS 多路复用及填充 → ss、egress、any_session、any_padding|补 uTLS、分片、MPTCP、UDP 跳端口、QUIC 拥塞及带宽。验证长期复用与异常退出|
+|D-TRANS-01|P1|HTTP obfs、接口绑定、TLS 与 ALPN、WebSocket、HTTPUpgrade、单流 gRPC、VMess 遮罩与填充、AnyTLS 多路复用及填充 → ss、egress、any_session、any_padding|补 uTLS、分片、MPTCP、UDP 跳端口、QUIC 拥塞及带宽。验证长期复用与异常退出|
 |D-SUB-01|P0|六格式、缓存、账户、规则和节点来源独立刷新、版本化保存 → feeds、providers、sub_store|补来源并发失败、磁盘耗尽及断电恢复。来源授权与订阅管理授权分开验证|
 |D-GROUP-01|P1|主备、轮询、测速、过滤、手选锁定、受限 DNS 样本借用和 NoAlive → policy、runtime|补亲和、并发选择、借用与恢复的客机验证|
 |D-OFFLOAD-01|P2|当前用户态转发 → runtime|可选 sockmap 加速需功能差分、回退与撤销测试|
@@ -60,6 +60,7 @@
 
 ## 后续验证
 
+- [V2Fly 互通](../../crates/loimi-core/src/proxy/vm_interop.rs)在 `09e9120` 验证两种加密和三种分块组合，覆盖双栈 TCP 和 UDP。HTTPUpgrade、gRPC 单流仅验证独立模拟端。
 - D-NODE-01、D-TRANS-01 的[官方 Go 服务端回环](../../crates/loimi-core/src/proxy/any_interop.rs)覆盖同一 TLS 会话内的 IPv4 和 IPv6 TCP、UDP 目标。两条 UoT v2 流并行，反序返回以核对隔离。测试服务端只调整证书加载，需设置 `LOIMI_ANYTLS_SERVER` 后运行 `cargo test -p loimi-core --lib any_interop -- --ignored`。普通测试默认跳过。回环结果不覆盖公网链路、跨 WAN 重连或长期负载。详见[产品指南](proxy.md)。
 - D-SUB-01 的 `node-provider-url` 只授权精确 URL。节点来源默认随主订阅刷新，设置非零 `interval` 后独立调度，最短 60 秒。[独立刷新客机](../../harness/product/node_interval.py)核对主订阅未到期时仅拉取节点来源并切换实际出口。[启动解析客机](../../harness/product/node_resolver_wan0.py)覆盖 WAN 启动期间的指定接口解析。
 - D-API-01 的订阅管理默认关闭。`fa15c51` 加入[管理授权客机](../../harness/product/manage_subscriptions.py)和 WebUI 编辑。启动时本地 `manage-subscriptions #true` 与有效令牌缺一不可。在线重载不能开启权限。磁盘撤销授权或更改令牌后，旧令牌无法继续编辑。客机检查 401、403 和文件版本冲突 409。CLI 本地编辑依赖文件权限。保存后需显式重载，整份配置的摘要与运行代次、组选择版本分开。

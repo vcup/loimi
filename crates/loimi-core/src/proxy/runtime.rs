@@ -1504,6 +1504,49 @@ mod tests {
             default,
         }
     }
+    #[tokio::test]
+    async fn explicit_node_respects_endpoint_denial_during_cooldown() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = config(Action::Node("edge".into()));
+        cfg.nodes.push(serde_json::from_value(json!({"name":"edge","protocol":"socks5","host":"127.0.0.1","port":listener.local_addr().unwrap().port()})).unwrap());
+        let flow = (
+            "192.0.2.1:2050".parse().unwrap(),
+            "198.51.100.1:443".parse().unwrap(),
+        );
+        for denied in [false, true] {
+            if denied {
+                cfg.deny_endpoint.push("127.0.0.1/32".into());
+            }
+            let routes = Catalog::new(&cfg).unwrap().routes;
+            routes
+                .policy
+                .health("edge", Network::Tcp, flow.1)
+                .report(false);
+            let attempt = routes.dial_current(Network::Tcp, flow, None, transport::connect_tcp);
+            if denied {
+                assert!(matches!(attempt.await, Err("endpoint_denied")));
+                assert!(
+                    timeout(Duration::from_millis(100), listener.accept())
+                        .await
+                        .is_err()
+                );
+            } else {
+                let refuse = async {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut greeting = [0; 3];
+                    socket.read_exact(&mut greeting).await.unwrap();
+                    assert_eq!(greeting, [5, 1, 0]);
+                    socket.write_all(&[5, 255]).await.unwrap();
+                };
+                let (result, ()) = timeout(Duration::from_secs(2), async {
+                    tokio::join!(attempt, refuse)
+                })
+                .await
+                .unwrap();
+                assert!(matches!(result, Err("transport_failed")));
+            }
+        }
+    }
     #[test]
     fn denied_routes_do_not_dial_or_record_failure() {
         let mut cfg = config(Action::Reject);

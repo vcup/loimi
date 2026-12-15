@@ -38,7 +38,7 @@
 |EG-03|P1|[双节点客机](../../harness/product/pool_recovery.py)验证两节点全部失败后，TCP 和 UDP 在 30 秒冷却期内拒绝并累计四次 `no_alive`，无额外拨号，期满恢复回显|
 |EG-04|P0|[四代客机](../../harness/product/stale_refresh.py)在第二至四代保持主订阅 URL 和正文不变，依次仅授权节点源、仅授权规则源、全部撤权。两源仅在各自获授权时请求一次|
 |EG-05|P1|[亲和状态机](../../crates/loimi-core/src/proxy/affinity.rs)验证签发方隔离与并发首绑。[客机](../../harness/product/strict_affinity.py)验证本地组固定期限、重载、节点删除及旧通道保留。跨进程绑定和远端组不在当前范围|
-|EG-06|P0|[轮换客机](../../harness/product/credential_proxy.py)验证原生 JSON 刷新为带内外 UTF-8 标记、分行且无填充的 URL 安全 Base64 后，HTTP CONNECT 和 SOCKS5 同节点换密码时新连接逐字节使用新凭据、旧连接继续双向收发。其他协议仍待验证|
+|EG-06|P0|[轮换客机](../../harness/product/credential_proxy.py)验证原生 JSON 刷新为带内外 UTF-8 标记、分行且无填充的 URL 安全 Base64 后，HTTP CONNECT 和 SOCKS5 同节点换密码时新连接逐字节使用新凭据、旧连接继续双向收发。[AnyTLS 回环](../../crates/loimi-core/src/proxy/mux_revision.rs)验证同凭据复用、换密后新握手及旧流存活。其他协议仍待验证|
 |EG-07|P0|[客机对照](../../harness/product/deny_fake.py)验证 Fake IP 还原后禁止目标的 TCP 和 UDP 零外发。[HTTP CONNECT](../../harness/product/target_proof.py) 验证允许时使用本地还原的数字地址，禁止时代理和目标均无连接。其余协议待核对|
 |EG-08|P0|[双栈回退](../../harness/product/deny_fallback.py)验证 IPv4 主节点返回 502 后，IPv4 和 IPv6 备用节点允许时均回显，禁止时目标 IP 零包。[暂停与重载](../../harness/product/revoke_pending.py)取消待握手请求。绑定接口的本地解析器仅返回 AAAA 时也验证了允许与禁止两种结果。同一域名第二次解析换到禁止地址时，目标零包，客户端从恢复的主节点取得不同回显。暂停时钟验证 Fake IP 租期限制 TCP 与 UDP 待拨号及回退，续租只延长新计划，缩短租期及时取消待连接。[短租期客机](../../harness/product/fake_lease.py)验证过期后备用端零拨号|
 |EG-09|P0|[迟到 DNS 客机](../../harness/product/late_dns.py)验证错配和 22 秒后的回复均交付，超时计数一次，下一查询沿用原关联。[端口复用客机](../../harness/product/udp_reload.py)验证控制连接关闭后复用客户端五元组，旧中继迟到包不交付。已分别验证不同中继端口、复用同一中继套接字。强制网关侧端口复用已复现旧包串流。修复后，唯一可用端口受保护时关闭控制流，不向中继发送新包。端口范围恢复后新关联正常收发|

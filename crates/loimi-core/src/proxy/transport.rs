@@ -981,6 +981,10 @@ impl UdpSession {
 }
 
 #[cfg(test)]
+#[path = "mux_revision.rs"]
+mod mux_revision;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use tokio::net::TcpListener;

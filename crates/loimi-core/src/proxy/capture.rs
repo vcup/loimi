@@ -237,7 +237,13 @@ impl Routes {
                     .args([family, "-N"])
                     .args(query)
                     .output()?;
-                if !out.status.success() || conflict(&String::from_utf8_lossy(&out.stdout)) {
+                let output = String::from_utf8_lossy(&out.stdout);
+                if query[0] == "rule" && output.lines().any(|line| shadows_mark(line, lan)) {
+                    return Err(io::Error::other(format!(
+                        "proxy {family} mark 0x4c50 overlaps an earlier routing rule"
+                    )));
+                }
+                if !out.status.success() || conflict(&output) {
                     return Err(io::Error::other(format!(
                         "proxy {family} {} table 19536 or priority 100 unavailable: {}",
                         query[0],
@@ -263,6 +269,73 @@ impl Routes {
         }
         Ok(child)
     }
+}
+fn shadows_mark(line: &str, lan: &str) -> bool {
+    fn number(s: &str) -> Option<u32> {
+        if let Some(hex) = s.strip_prefix("0x") {
+            u32::from_str_radix(hex, 16).ok()
+        } else {
+            s.parse().ok()
+        }
+    }
+    let mut fields = line.split_whitespace();
+    if !fields
+        .next()
+        .and_then(|s| s.strip_suffix(':'))
+        .and_then(number)
+        .is_some_and(|p| p < 100)
+    {
+        return false;
+    }
+    let mut terminal = false;
+    let mut excluded = false;
+    let mut inverted = false;
+    let mut other_device = false;
+    let mut extra_selector = false;
+    let mut matched = None;
+    while let Some(field) = fields.next() {
+        match field {
+            "not" => inverted = true,
+            "from" | "to" => extra_selector |= fields.next() != Some("all"),
+            "protocol" | "proto" | "lookup" | "table" => {
+                fields.next();
+            }
+            "6" | "7" | "8" | "blackhole" | "unreachable" | "prohibit" => terminal = true,
+            "ipproto" => {
+                extra_selector = true;
+                if let Some(proto) = fields.next() {
+                    excluded = number(proto.strip_prefix("ipproto-").unwrap_or(proto))
+                        .is_some_and(|p| !matches!(p, 0 | 6 | 17));
+                }
+            }
+            "uidrange" | "sport" | "dport" | "tos" | "dsfield" | "tun_id" | "oif" => {
+                fields.next();
+                extra_selector = true;
+            }
+            "l3mdev" => extra_selector = true,
+            "iif" => other_device = fields.next() != Some(lan),
+            "fwmark" => {
+                let value = fields.next().unwrap_or_default();
+                let (mark, mask) = value.split_once('/').unwrap_or((value, "0xffffffff"));
+                let Some((m, bits)) = number(mark).zip(number(mask)) else {
+                    return true;
+                };
+                matched = Some((m ^ 0x4c50) & bits == 0);
+            }
+            _ => {}
+        }
+    }
+    // Inversion applies to the entire selector. Extra selectors can make an inverted rule match.
+    if terminal {
+        matched.get_or_insert(true);
+    }
+    matched.is_some_and(|hit| {
+        if inverted {
+            !hit || other_device || extra_selector
+        } else {
+            hit && !other_device && !excluded
+        }
+    })
 }
 fn conflict(output: &str) -> bool {
     output.lines().any(|line| {
@@ -325,6 +398,24 @@ fn local_addresses(program: &mut Ebpf, known: &mut Addresses) -> io::Result<()> 
     }
 }
 
+#[test]
+fn masked_rule_precedence() {
+    for (rule, expected) in [
+        ("70: from all iif lan0 6", true),
+        ("70: from all fwmark 0x4c50 ipproto ipproto-1 6", false),
+        ("70: from all fwmark 0x4c50 ipproto ipproto-6 6", true),
+        ("0: from all lookup 255", false),
+        ("80: from all fwmark 0x4c00/0xff00 lookup 123", true),
+        ("90: not from all fwmark 0x4c00/0xff00 lookup 124", false),
+        ("80: from all iif wan0 fwmark 19536 lookup 123", false),
+        ("80: from all fwmark 0x1200/0xff00 lookup 123", false),
+        ("110: from all fwmark 19536 lookup 123", false),
+        ("80: not from all fwmark 19536 lookup 123 proto 5", false),
+        ("80: not from 10.0.0.0/8 fwmark 19536 lookup 123", true),
+    ] {
+        assert_eq!(shadows_mark(rule, "lan0"), expected, "{rule}");
+    }
+}
 #[test]
 fn protect_external_tables() {
     assert!(conflict("default dev lo table 19536 proto 3"));

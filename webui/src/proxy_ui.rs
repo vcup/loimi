@@ -10,7 +10,66 @@ struct Snapshot {
     tcp_sessions: u64,
     udp_sessions: u64,
     traffic: Option<Traffic>,
+    last_tcp_end: Option<TcpEnd>,
+    last_chain_failure: Option<ChainFailure>,
+    probe_success: Option<u64>,
+    probe_failure: Option<u64>,
+    no_alive: Option<u64>,
+    dns_health_timeouts: Option<u64>,
+    borrowed_dns_routes: Option<u64>,
     subscriptions: Vec<Subscription>,
+}
+#[derive(Clone, Deserialize)]
+struct TcpEnd {
+    reason: String,
+    upload_bytes: u64,
+    download_bytes: u64,
+}
+#[derive(Clone, Deserialize)]
+struct ChainFailure {
+    hop: u64,
+    stage: String,
+}
+impl Snapshot {
+    fn diagnostics(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if let (Some(ok), Some(err)) = (self.probe_success, self.probe_failure) {
+            lines.push(format!("主动探测 · 成功 {ok} 次 · 失败 {err} 次"));
+        }
+        if let (Some(dead), Some(timeouts), Some(borrowed)) = (
+            self.no_alive,
+            self.dns_health_timeouts,
+            self.borrowed_dns_routes,
+        ) {
+            lines.push(format!("无可用节点 {dead} 次 · DNS 健康超时 {timeouts} 次 · 借用 DNS 样本选路 {borrowed} 次"));
+        }
+        if let Some(end) = &self.last_tcp_end {
+            let reason = match end.reason.as_str() {
+                "completed" => "正常关闭",
+                "unexpected_eof" => "意外断开",
+                "reset" => "连接重置",
+                "cancelled" => "已取消",
+                "timeout" => "超时",
+                "broken_pipe" => "写入中断",
+                _ => "传输错误",
+            };
+            lines.push(format!(
+                "最近结束的 TCP 连接 · {reason} · 上传 {} · 下载 {}",
+                size(end.upload_bytes),
+                size(end.download_bytes)
+            ));
+        }
+        if let Some(f) = &self.last_chain_failure {
+            let stage = match f.stage.as_str() {
+                "resolve" => "地址解析",
+                "connect" => "连接",
+                "handshake" => "握手",
+                _ => "通信",
+            };
+            lines.push(format!("最近的代理链故障 · 第 {} 跳{stage}失败", f.hop));
+        }
+        lines
+    }
 }
 impl crate::api::Contract for Snapshot {
     fn schema_version(&self) -> u32 {
@@ -394,6 +453,7 @@ pub fn ProxyStatus(app: crate::ui::AppContext) -> impl IntoView {
     Some(Ok(data))=>view!{
     <p>{data.summary()}</p>
     {data.traffic.as_ref().map(|t|view!{<p>{t.summary()}</p>})}
+    {data.diagnostics().into_iter().map(|line|view!{<p>{line}</p>}).collect_view()}
     <div class="toolbar">
     <button id="proxy-reload" type="button" disabled=move||actions.busy.get()||!data.running on:click=move |_|actions.manage("reload",result)>"重载代理配置"</button>
     <button id="proxy-toggle" type="button" disabled=move||actions.busy.get()||!data.running on:click=move |_|actions.manage(if data.paused{"resume"}else{"pause"},result)>{if data.paused{"恢复代理"}else{"暂停代理"}}</button>
@@ -442,6 +502,19 @@ fn proxy_snapshot_contract() {
     let mut snapshot:Snapshot=serde_json::from_str(r#"{"schema_version":1,"running":true,"generation":1,"paused":false,"nodes":3,"tcp_sessions":4,"udp_sessions":5,"subscriptions":[{"name":"来源","nodes":2,"state":"stale"}]}"#).unwrap();
     assert!(crate::api::require_schema(&snapshot).is_ok());
     assert!(snapshot.traffic.is_none());
+    assert!(snapshot.diagnostics().is_empty());
+    snapshot.last_tcp_end = Some(TcpEnd {
+        reason: "secret".into(),
+        upload_bytes: 1,
+        download_bytes: 2,
+    });
+    snapshot.last_chain_failure = Some(ChainFailure {
+        hop: 3,
+        stage: "secret".into(),
+    });
+    let details = snapshot.diagnostics().join(" ");
+    assert!(!details.contains("secret"));
+    assert!(details.contains("传输错误") && details.contains("第 3 跳通信失败"));
     assert_eq!(
         snapshot.summary(),
         "运行中 · 3 个节点 · TCP 会话 4 · UDP 会话 5 · 配置代次 1"

@@ -15,6 +15,7 @@ enum Kind {
 }
 struct Group {
     kind: Kind,
+    disable_udp: bool,
     members: Vec<String>,
     cursor: AtomicUsize,
 }
@@ -156,6 +157,10 @@ impl RemoteGroups {
                 name.to_owned(),
                 Group {
                     kind,
+                    disable_udp: match row.get("disable-udp") {
+                        None => false,
+                        Some(v) => v.as_bool().ok_or_else(bad)?,
+                    },
                     members,
                     cursor: AtomicUsize::new(0),
                 },
@@ -245,13 +250,22 @@ impl RemoteGroups {
         name: &str,
         latency: impl Fn(&str) -> Option<Duration>,
     ) -> Vec<Action> {
+        self.resolve_for(name, super::policy::Network::Tcp, latency)
+    }
+    pub(super) fn resolve_for(
+        &self,
+        name: &str,
+        network: super::policy::Network,
+        latency: impl Fn(&str) -> Option<Duration>,
+    ) -> Vec<Action> {
         let mut actions = Vec::new();
-        self.visit(name, &latency, &mut HashSet::new(), &mut actions);
+        self.visit(name, network, &latency, &mut HashSet::new(), &mut actions);
         actions
     }
     fn visit<'a>(
         &'a self,
         name: &'a str,
+        network: super::policy::Network,
         latency: &impl Fn(&str) -> Option<Duration>,
         seen: &mut HashSet<&'a str>,
         actions: &mut Vec<Action>,
@@ -269,9 +283,14 @@ impl RemoteGroups {
             });
             return;
         };
+        if g.disable_udp && network == super::policy::Network::Udp {
+            actions.push(Action::Reject);
+            return;
+        }
         if g.kind == Kind::Select {
             self.visit(
                 &g.members[g.cursor.load(Ordering::Relaxed)],
+                network,
                 latency,
                 seen,
                 actions,
@@ -285,7 +304,7 @@ impl RemoteGroups {
         };
         let start = actions.len();
         for child in g.members[offset..].iter().chain(&g.members[..offset]) {
-            self.visit(child, latency, seen, actions);
+            self.visit(child, network, latency, seen, actions);
             if matches!(actions.last(), Some(Action::Reject | Action::Direct)) {
                 break;
             }
@@ -309,6 +328,20 @@ mod tests {
     fn compile(groups: &str) -> Result<RemoteGroups, String> {
         let profile = Profile::parse(format!("proxies: []\nproxy-groups:\n{groups}").as_bytes())?;
         RemoteGroups::build(&profile, ["a", "b"].into_iter())
+    }
+    #[test]
+    fn nested_udp_limit() {
+        use super::super::policy::Network::Udp;
+        let g=compile("- {name: inner, type: select, disable-udp: true, proxies: [a,DIRECT]}\n- {name: outer, type: fallback, proxies: [inner,b]}").unwrap();
+        assert_eq!(
+            g.resolve("outer"),
+            vec![Action::Node("a".into()), Action::Node("b".into())]
+        );
+        assert_eq!(g.resolve_for("outer", Udp, |_| None), vec![Action::Reject]);
+        g.select("inner", "DIRECT").unwrap();
+        assert_eq!(g.resolve_for("outer", Udp, |_| None), vec![Action::Reject]);
+        assert_eq!(g.resolve("outer"), vec![Action::Direct]);
+        assert!(compile("- {name: x, type: select, disable-udp: 1, proxies: [a]}").is_err());
     }
     #[test]
     fn nested() {

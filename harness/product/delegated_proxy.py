@@ -58,16 +58,21 @@ profile = b'''proxies:
   - {name: backup, type: http, server: 192.0.2.1, port: 3129}
 proxy-groups:
   - {name: edge, type: select, proxies: [relay, backup, DIRECT]}
+  - {name: tcp-only, type: select, disable-udp: true, proxies: [DIRECT]}
 rules:
   - DST-PORT,9101,REJECT
   - DST-PORT,9104,REJECT
   - AND,((DST-PORT,9105),(DOMAIN-REGEX,^edge[0-9]{1,3}[.]test$)),edge
   - AND,((DST-PORT,9106),(NOT,((DOMAIN,blocked.test)))),DIRECT
+  - DST-PORT,9107,tcp-only
   - MATCH,DIRECT
 '''
 
 # Any unauthorized connection to the live origin or incorrect relay fails.
 listeners = [socket.create_server(("10.13.0.200", p)) for p in range(9101, 9108)]
+udp = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+for sock, port in zip(udp, (9104, 9107)):
+    sock.bind(("10.13.0.200", port))
 listeners.extend(socket.create_server(("192.0.2.1", p)) for p in (3128, 3129, 3130))
 with socket.create_server(("192.0.2.1", 8088)) as server:
     open("/tmp/listening", "w").close()
@@ -92,6 +97,9 @@ with socket.create_server(("192.0.2.1", 8088)) as server:
     assert set(requests) == {b"/pool", b"/closed", b"/rules"}
     for step, (port, expected) in enumerate([(9101, 3128), (9104, 9104), (9105, 3128), (9107, 9107),
                                              (9101, 3129), (9101, 3130), (9101, 3130), (9101, 3128)]):
+        if step == 4:
+            assert select.select(udp, [], [], 4)[0] == [udp[0]]
+            assert udp[0].recv(64) == b"control"
         if step == 5:
             fetch(1)
             assert requests[-1] == b"/pool"
@@ -117,7 +125,7 @@ with socket.create_server(("192.0.2.1", 8088)) as server:
             else:
                 assert conn.recv(1) == b"?"
             conn.sendall(str(expected if step >= 4 else port).encode())
-assert not select.select(listeners, [], [], .5)[0]
+assert not select.select(listeners + udp, [], [], .5)[0]
 print("NO_REMOTE_LEAK", flush=True)
 """
 
@@ -191,6 +199,9 @@ for port in range(9101, 9108):
         else:
             conn.sendall(b"GET / HTTP/1.1\r\nHost: edge42.test\r\n\r\n" if port == 9105 else b"?")
             assert conn.makefile("rb").read(4) == str(port).encode(), port
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+    udp.sendto(b"blocked", ("10.13.0.200", 9107))
+    udp.sendto(b"control", ("10.13.0.200", 9104))
 print("DELEGATION_OK", flush=True)
 """
 

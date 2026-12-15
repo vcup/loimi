@@ -66,6 +66,7 @@ subscription "remote" {
 本地规则用 `group:remote` 选择上例的订阅后，可在该订阅块中启用以下选项。
 
 - 订阅规则支持 `AND`、`OR`、`NOT` 与 `DOMAIN-REGEX`。例如 `AND,((DST-PORT,443),(DOMAIN-REGEX,^edge[0-9]{1,3}[.]test$)),edge`。逻辑组合中缺失域名、进程或规则数据时，取反仍为未知。其他条件无法确定结果时拒绝连接。每条表达式最多 128 个条件节点，嵌套深度上限为 8。
+- `disable-udp: true` 限制已授权的订阅组。UDP 选到该组时拒绝连接，嵌套组和手选成员同样受限。TCP 继续使用组内策略。
 - `policy "group:香港"` 只使用该订阅内指定的组。`policy "rules"` 按订阅规则顺序选路。两者任选其一。缺少所选组或规则时拒绝本次更新。
 - `allow-direct #true` 允许上述策略返回直连。默认拒绝远端直连。无匹配规则时拒绝。LAN 客户端没有进程信息，跳过进程名规则。遇到依赖尚未加载的地理数据或规则集时拒绝。
 - `provider-url "https://example.org/domain.yaml"` 按完整地址授权下载一个规则源，可重复。支持 domain、ipcidr、classical 的 YAML 和文本格式。最多 32 个源，每源最多 1 MiB、5 万项，合计最多 3 MiB。忽略远端文件路径。授权规则资源按 `interval` 独立刷新，最短 60 秒。缺省或零值随订阅更新。

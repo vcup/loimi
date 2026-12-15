@@ -593,6 +593,9 @@ async fn udp(
         p.sent(&packet);
     }
     drop(packet);
+    // Health timeouts are observations, not traffic.
+    let idle = sleep(Duration::from_secs(60));
+    tokio::pin!(idle);
     loop {
         tokio::select! {
             packet=async {if let Some(next)=pending.pop_front(){Some(next)}else{queue.recv().await}}=>{
@@ -619,9 +622,12 @@ async fn udp(
                 if let Some(h)=health.take(){h.report(false)}
                 meter.dns_health_timeouts.fetch_add(1, Ordering::Relaxed);
                 questions=None;
+                continue;
             }
-            _=sleep(Duration::from_secs(60))=>break
+            _=&mut idle=>break
         }
+        idle.as_mut()
+            .reset(tokio::time::Instant::now() + Duration::from_secs(60));
     }
     flow
 }

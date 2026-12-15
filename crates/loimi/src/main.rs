@@ -12,7 +12,24 @@ use loimi::{
 use loimi_core::{Error, config::Config, network_config::Ipv4Address};
 use serde_json::{Value, json};
 use std::process::ExitCode;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{EnvFilter, prelude::*};
+
+// Apply this independently of RUST_LOG, including exact module directives.
+fn protocol_log_allowed(meta: &tracing::Metadata<'_>) -> bool {
+    *meta.level() <= tracing::Level::INFO
+        || !matches!(
+            meta.target().split("::").next(),
+            Some("tungstenite" | "tokio_tungstenite" | "shadowsocks" | "shadowsocks_crypto")
+        )
+}
+
+fn diagnostics(
+    filter: EnvFilter,
+) -> impl tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a> {
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::filter::filter_fn(protocol_log_allowed))
+}
 
 fn main() -> ExitCode {
     if let Some(result) = loimi_core::pppoe::weighted_hook() {
@@ -28,12 +45,12 @@ fn main() -> ExitCode {
 #[tokio::main]
 async fn run_cli() -> ExitCode {
     let cli = (std::env::args_os().len() > 1).then(Cli::parse);
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+    diagnostics(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_target(false)
+                .with_ansi(false),
         )
-        .with_target(false)
-        .with_ansi(false)
         .init();
     let result = match cli {
         Some(cli) => run(cli).await,
@@ -518,6 +535,28 @@ fn execute_command(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn protocol_log_cap_survives_precise_directives() {
+        for directives in [
+            "trace",
+            "trace,tungstenite::handshake::client=trace,shadowsocks::relay=trace",
+        ] {
+            let sub = diagnostics(EnvFilter::new(directives));
+            tracing::subscriber::with_default(sub, || {
+                assert!(
+                    !tracing::enabled!(target:"tungstenite::handshake::client", tracing::Level::TRACE)
+                );
+                assert!(!tracing::enabled!(target:"tokio_tungstenite",tracing::Level::DEBUG));
+                assert!(
+                    !tracing::enabled!(target:"shadowsocks::relay::tcprelay", tracing::Level::TRACE)
+                );
+                assert!(!tracing::enabled!(target:"shadowsocks_crypto",tracing::Level::DEBUG));
+                assert!(tracing::enabled!(target:"shadowsocks::relay",tracing::Level::WARN));
+                assert!(tracing::enabled!(target:"loimi_core::proxy",tracing::Level::TRACE));
+                assert!(tracing::enabled!(target:"shadowsocks_extra",tracing::Level::DEBUG));
+            });
+        }
+    }
     use super::*;
     use std::io::{Read, Write};
 

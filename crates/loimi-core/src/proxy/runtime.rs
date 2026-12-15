@@ -827,7 +827,7 @@ pub fn group_choices() -> Value {
             if let Some(pool) = &f.choices {
                 for (group, members, selected) in pool.choices() {
                     let saved = f.picks.get(group);
-                    groups.push(json!({"revision":revision,"subscription":f.name,"group":group,"members":members,"selected":selected,"override":saved.is_some_and(|s|s==selected),"invalid":saved.is_some_and(|s|s!=selected)}));
+                    groups.push(json!({"expansion":pool.expansion(group),"revision":revision,"subscription":f.name,"group":group,"members":members,"selected":selected,"override":saved.is_some_and(|s|s==selected),"invalid":saved.is_some_and(|s|s!=selected)}));
                 }
             }
         }

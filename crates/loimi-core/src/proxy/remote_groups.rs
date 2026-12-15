@@ -18,6 +18,8 @@ struct Group {
     kind: Kind,
     disable_udp: bool,
     members: Vec<String>,
+    explicit: usize,
+    expanded: usize,
     cursor: AtomicUsize,
     tolerance: Duration,
     stable: std::sync::Mutex<[Option<String>; 6]>,
@@ -122,6 +124,7 @@ impl RemoteGroups {
                     members.push(s.to_owned());
                 }
             }
+            let mut expanded = 0;
             if expand || !sources.is_empty() {
                 let filters = |key: &str| -> Result<_, String> {
                     let Some(value) = row.get(key) else {
@@ -149,9 +152,11 @@ impl RemoteGroups {
                 for s in explicit.chain(sources.into_iter().flatten().map(String::as_str)) {
                     if include.as_ref().is_none_or(|re| re.is_match(s))
                         && !exclude.as_ref().is_some_and(|re| re.is_match(s))
-                        && seen.insert(s)
                     {
-                        members.push(s.to_owned());
+                        expanded += 1;
+                        if seen.insert(s) {
+                            members.push(s.to_owned());
+                        }
                     }
                 }
             }
@@ -181,6 +186,8 @@ impl RemoteGroups {
                         Some(v) => v.as_bool().ok_or_else(bad)?,
                     },
                     members,
+                    explicit: values.len(),
+                    expanded,
                     cursor: AtomicUsize::new(0),
                 },
             );
@@ -237,6 +244,21 @@ impl RemoteGroups {
     }
     pub fn is_empty(&self) -> bool {
         self.groups.is_empty()
+    }
+    /// Filtered expansion candidates are counted before deduplication.
+    pub(super) fn expansion(&self, name: &str) -> Option<serde_json::Value> {
+        let g = self.groups.get(name)?;
+        let kind = match g.members.first()?.as_str() {
+            "DIRECT" => "direct",
+            "REJECT" => "reject",
+            s if self.groups.contains_key(s) => "group",
+            _ => "node",
+        };
+        Some(serde_json::json!({
+            "explicit":g.explicit,"expanded":g.expanded,
+            "duplicates":g.explicit+g.expanded-g.members.len(),
+            "members":g.members.len(),"default_kind":kind
+        }))
     }
     pub(super) fn choices(&self) -> impl Iterator<Item = (&str, &[String], &str)> {
         self.groups
@@ -387,6 +409,26 @@ mod tests {
     fn compile(groups: &str) -> Result<RemoteGroups, String> {
         let profile = Profile::parse(format!("proxies: []\nproxy-groups:\n{groups}").as_bytes())?;
         RemoteGroups::build(&profile, ["a", "b"].into_iter())
+    }
+    #[test]
+    fn expansion_preserves_nested_defaults() {
+        let groups=compile("- {name: outer, type: select, proxies: [inner, inner, b], include-all-proxies: true}\n- {name: inner, type: select, proxies: [b, a]}\n- {name: filtered, type: select, include-all-proxies: true, filter: ^b}\n- {name: deny, type: select, proxies: [REJECT]}\n- {name: plain, type: select, proxies: [DIRECT]}").unwrap();
+        let summary = groups.expansion("outer").unwrap();
+        assert_eq!(
+            summary,
+            serde_json::json!({"explicit":3,"expanded":2,"duplicates":2,"members":3,"default_kind":"group"})
+        );
+        assert_eq!(groups.groups["outer"].members, ["inner", "b", "a"]);
+        assert_eq!(groups.expansion("filtered").unwrap()["expanded"], 1);
+        for (group, kind) in [("inner", "node"), ("deny", "reject"), ("plain", "direct")] {
+            assert_eq!(groups.expansion(group).unwrap()["default_kind"], kind);
+        }
+        assert_eq!(groups.resolve("outer"), [Action::Node("b".into())]);
+        groups.select("inner", "a").unwrap();
+        assert_eq!(groups.resolve("outer"), [Action::Node("a".into())]);
+        groups.select("outer", "b").unwrap();
+        assert_eq!(groups.resolve("outer"), [Action::Node("b".into())]);
+        assert_eq!(groups.expansion("outer").unwrap(), summary);
     }
     #[test]
     fn tolerance() {

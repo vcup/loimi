@@ -1,4 +1,5 @@
 mod active;
+pub mod affinity;
 mod any_frame;
 #[cfg(test)]
 mod any_interop;

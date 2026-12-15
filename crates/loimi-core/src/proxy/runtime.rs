@@ -112,6 +112,9 @@ impl Imported {
 }
 type ChainFailure = Arc<Mutex<Option<(usize, &'static str)>>>;
 struct Routes {
+    bindings: Arc<super::affinity::Affinity>,
+    strict: Option<Duration>,
+    revisions: HashMap<String, u64>,
     last_chain_failure: ChainFailure,
     targets: Vec<policy::Prefix>,
     pool: Option<Arc<super::fake_ip::Pool>>,
@@ -184,7 +187,21 @@ impl Routes {
         let names = nodes.keys().cloned().collect::<Vec<_>>();
         let mut policy = Policy::compile(&cfg.rules, &cfg.default, &groups, &names)?;
         policy.borrow_dns_health = cfg.borrow_dns_health == Some(true);
+        let mut revisions = HashMap::new();
+        if cfg.strict_affinity_secs.is_some() {
+            use sha2::{Digest, Sha256};
+            for (name, node) in &nodes {
+                let bytes = serde_json::to_vec(&(node, &node.hops)).map_err(|_| "invalid path")?;
+                revisions.insert(
+                    name.clone(),
+                    u64::from_be_bytes(Sha256::digest(bytes)[..8].try_into().unwrap()),
+                );
+            }
+        }
         Ok(Self {
+            bindings: Arc::new(super::affinity::Affinity::new(4096)),
+            strict: cfg.strict_affinity_secs.map(Duration::from_secs),
+            revisions,
             targets,
             last_chain_failure: Default::default(),
             pool: None,
@@ -220,7 +237,45 @@ impl Routes {
                 target,
             );
         }
-        self.policy.expand(action, net, target)
+        let actions = self.policy.expand(action, net, target);
+        let (Some(ttl), Action::Group(group)) = (self.strict, action) else {
+            return actions;
+        };
+        use super::affinity::{Choice, Request, Ttl};
+        let choices = actions
+            .iter()
+            .filter_map(|a| {
+                let Action::Node(name) = a else {
+                    return None;
+                };
+                let node = self.nodes.get(name)?;
+                if node.account.as_ref().is_some_and(|a| a.blocked(now()))
+                    || (net == Network::Udp && !node.supports_udp())
+                {
+                    return None;
+                }
+                Some(Choice {
+                    node: name.clone(),
+                    path_revision: *self.revisions.get(name)?,
+                })
+            })
+            .collect::<Vec<_>>();
+        let key = format!(
+            "{}:{net:?}:{}:{group}",
+            client.ip().to_canonical(),
+            target.is_ipv6()
+        );
+        let request = Request {
+            issuer: "lan",
+            key: key.as_bytes(),
+            scope: b"group",
+            ttl: Ttl::Fixed(ttl),
+            expected_revision: None,
+        };
+        self.bindings
+            .bind(request, &choices)
+            .map(|b| vec![Action::Node(b.choice.node)])
+            .unwrap_or_default()
     }
     fn allowed(&self, target: SocketAddr) -> bool {
         !self
@@ -248,6 +303,9 @@ impl Routes {
         } else {
             None
         };
+        if !self.allowed(target) {
+            return None;
+        }
         for action in self.route(net, client, target, mapping.as_deref().or(domain)) {
             if !self.allowed(target) {
                 return None;
@@ -596,6 +654,7 @@ impl Catalog {
         let mut profiles = self.profiles.clone();
         profiles[index] = Arc::new(profile.clone());
         let mut next = Routes::compile(cfg, &feeds, &profiles, &self.geo)?;
+        next.bindings.clone_from(&self.routes.bindings);
         next.pool.clone_from(&self.routes.pool);
         next.last_chain_failure
             .clone_from(&self.routes.last_chain_failure);
@@ -1107,12 +1166,13 @@ impl Runtime {
                     }
                 }
                 Some((answer, result)) = reloads.next() => {
-                    let outcome = result.unwrap_or_else(|_| Err("proxy preparation failed".into())).and_then(|(cfg, catalog, status)| {
+                    let outcome = result.unwrap_or_else(|_| Err("proxy preparation failed".into())).and_then(|(cfg, mut catalog, status)| {
                         reconcile_cache(&self.state, Some(&cfg)).map_err(|_| "subscription storage unavailable".to_owned())?;
                         feeds.clear();
                         probes.clear();
                         self.cfg = cfg;
                         super::transport::clear_sessions();
+                        if catalog.routes.strict==self.catalog.routes.strict{Arc::get_mut(&mut catalog.routes).expect("unpublished routes").bindings.clone_from(&self.catalog.routes.bindings);}
                         self.catalog = catalog;
                         status.revision.store(self.status.revision.load(Ordering::Relaxed)+1,Ordering::Relaxed);
                         self.status = status;
@@ -1211,6 +1271,7 @@ mod tests {
             probe_http: vec![],
             probe_dns: vec![],
             borrow_dns_health: None,
+            strict_affinity_secs: None,
             manage_subscriptions: None,
             nodes: vec![],
             groups: vec![],
@@ -1218,6 +1279,39 @@ mod tests {
             subscriptions: vec![],
             default,
         }
+    }
+    #[test]
+    fn strict_affinity_preserves_node_and_rejects_path_replacement() {
+        let mut cfg = config(Action::Group("pool".into()));
+        cfg.strict_affinity_secs = Some(60);
+        for name in ["a", "b"] {
+            cfg.nodes.push(serde_json::from_value(serde_json::json!({"name":name,"protocol":"socks5","host":"127.0.0.1","port":1080})).unwrap());
+        }
+        cfg.groups.push(Group {
+            name: "pool".into(),
+            members: vec!["a".into(), "b".into()],
+            strategy: Strategy::RoundRobin,
+        });
+        let old = Catalog::new(&cfg).unwrap().routes;
+        let addr = "192.0.2.3:80".parse().unwrap();
+        let choose = |r: &Routes| r.route(Network::Tcp, addr, addr, None);
+        let first = choose(&old);
+        assert_eq!(first.len(), 1);
+        assert_eq!(choose(&old), first);
+        for n in &mut cfg.nodes {
+            n.port += 1;
+        }
+        let mut new = Catalog::new(&cfg).unwrap().routes;
+        Arc::get_mut(&mut new)
+            .unwrap()
+            .bindings
+            .clone_from(&old.bindings);
+        assert!(choose(&new).is_empty());
+        assert_eq!(
+            new.route(Network::Tcp, "192.0.2.4:80".parse().unwrap(), addr, None)
+                .len(),
+            1
+        );
     }
     #[test]
     fn endpoint_constraints_cover_mapped_addresses() {

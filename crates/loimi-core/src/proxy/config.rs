@@ -32,6 +32,8 @@ pub struct ProxyConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub borrow_dns_health: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict_affinity_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manage_subscriptions: Option<bool>,
     #[serde(default)]
     pub nodes: Vec<Node>,
@@ -52,6 +54,15 @@ pub struct Chain {
 }
 impl ProxyConfig {
     pub fn validate(&self) -> Result<(), Error> {
+        if self
+            .strict_affinity_secs
+            .is_some_and(|s| !(1..=86400).contains(&s))
+        {
+            return Err(Error::new(
+                "config_proxy",
+                "strict-affinity-secs requires 1..86400",
+            ));
+        }
         for cidr in self.deny_target.iter().chain(&self.deny_endpoint) {
             super::policy::Prefix::parse(cidr).map_err(|e| Error::new("config_proxy", e))?;
         }

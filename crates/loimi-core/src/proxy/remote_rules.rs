@@ -127,6 +127,37 @@ impl Budget {
         }
     }
 }
+// A shared rule set only compiles once, but each reference can scan every
+// entry. Bound the worst-case work per routing decision before publishing.
+#[derive(Default)]
+struct MatchBudget {
+    checks: usize,
+    regexes: usize,
+}
+impl MatchBudget {
+    fn charge(&mut self, condition: &Condition) -> Result<(), &'static str> {
+        self.checks += 1;
+        if self.checks > 262_144 {
+            return Err("expanded rule limit");
+        }
+        match condition {
+            Condition::Regex(_) => {
+                self.regexes += 1;
+                if self.regexes > 128 {
+                    return Err("expanded domain regex limit");
+                }
+            }
+            Condition::Logic { items, .. } => self.children(items)?,
+            Condition::Provider(items) => self.children(items)?,
+            Condition::Not(item) => self.charge(item)?,
+            _ => {}
+        }
+        Ok(())
+    }
+    fn children(&mut self, children: &[Condition]) -> Result<(), &'static str> {
+        children.iter().try_for_each(|item| self.charge(item))
+    }
+}
 enum Condition {
     Regex(regex::Regex),
     Logic {
@@ -365,6 +396,7 @@ impl RemoteRules {
             }
         }
         let mut compiled = Self::default();
+        let mut work = MatchBudget::default();
         let mut unknown_process = false;
         for (index, item) in rules.iter().enumerate() {
             let error = |reason: &str| format!("subscription rule {}: {reason}", index + 1);
@@ -404,6 +436,7 @@ impl RemoteRules {
                     })
                     .map_err(error)?,
             };
+            work.charge(&condition).map_err(error)?;
             if condition.unresolved() && !matches!(condition, Condition::Process) {
                 compiled.unresolved += 1;
             }
@@ -458,7 +491,10 @@ impl RemoteRules {
         self.entries.iter().enumerate().find_map(|(i, (c, a))| {
             let decision = if matches!(
                 c,
-                Condition::Logic { .. } | Condition::Not(_) | Condition::Provider(_)
+                Condition::Logic { .. }
+                    | Condition::Not(_)
+                    | Condition::Provider(_)
+                    | Condition::Regex(_)
             ) {
                 c.evaluate(network, source, destination, domain.as_deref())
             } else {
@@ -479,6 +515,50 @@ mod tests {
     fn compile(text: &str) -> Result<RemoteRules, String> {
         let profile = Profile::parse(text.as_bytes()).unwrap();
         RemoteRules::compile(&profile, &["node".into()], &["group".into()])
+    }
+    fn with_provider(rules: &[&str], body: &str) -> Result<RemoteRules, String> {
+        let text = format!(
+            "rule-providers:\n  local: {{type: http, behavior: classical, url: https://example.org/list, format: text}}\nrules: {}",
+            serde_json::to_string(rules).unwrap()
+        );
+        let profile = Profile::parse(text.as_bytes()).unwrap();
+        let providers = serde_json::from_value(serde_json::json!({"local":body})).unwrap();
+        RemoteRules::compile_with(&profile, &[], &[], &providers)
+    }
+    #[test]
+    fn provider_unknown_survives_negation() {
+        let rules = with_provider(
+            &["NOT,((RULE-SET,local)),DIRECT", "MATCH,DIRECT"],
+            r"AND,((NETWORK,TCP),(DOMAIN-REGEX,^foo[0-9]{1,3}.test$))",
+        )
+        .unwrap();
+        let a = "192.0.2.1:80".parse().unwrap();
+        assert!(rules.needs_domain());
+        assert_eq!(
+            rules.route_with_direct(Network::Tcp, a, a, None),
+            Some((&Action::Reject, false))
+        );
+        assert_eq!(rules.route(Network::Udp, a, a, None), Some(&Action::Direct));
+        assert_eq!(
+            rules.route(Network::Tcp, a, a, Some("other.test")),
+            Some(&Action::Direct)
+        );
+    }
+    #[test]
+    fn expanded_provider_work_is_bounded() {
+        let repeated = vec!["NOT,((RULE-SET,local)),DIRECT"; 129];
+        assert!(with_provider(&repeated, "DOMAIN-REGEX,example").is_err());
+        let body = "DOMAIN,example.org\n".repeat(4096);
+        assert!(with_provider(&repeated, &body).is_err());
+    }
+    #[test]
+    fn regex_without_domain_cannot_fall_through_to_direct() {
+        let rules = compile("rules: ['DOMAIN-REGEX,private,REJECT','MATCH,DIRECT']").unwrap();
+        let a = "192.0.2.1:80".parse().unwrap();
+        assert_eq!(
+            rules.route_with_direct(Network::Tcp, a, a, None),
+            Some((&Action::Reject, false))
+        );
     }
     #[test]
     fn nested_rules() {

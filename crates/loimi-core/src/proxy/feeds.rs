@@ -102,8 +102,11 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
     };
     let nodes = result.ok_or("invalid or unsupported subscription format")?;
     super::subscription::validate_count(nodes.len())?;
-    for node in nodes.iter().filter(|node| node.protocol == Protocol::Vmess) {
-        node.validate().map_err(|_| "invalid VMess node")?;
+    for node in nodes
+        .iter()
+        .filter(|node| node.protocol == Protocol::Vmess || node.grpc_service.is_some())
+    {
+        node.validate().map_err(|_| "invalid subscription node")?;
     }
     Ok(nodes)
 }
@@ -130,6 +133,7 @@ fn node(
         username: None,
         interface: None,
         resolver: None,
+        grpc_service: None,
         http_upgrade: None,
         ws_host: None,
         ws_path: None,
@@ -233,6 +237,7 @@ struct Proxy {
     sni: Option<String>,
     uuid: Option<String>,
     network: Option<String>,
+    grpc_opts: Option<GrpcOptions>,
     ws_opts: Option<WsOptions>,
     skip_cert_verify: Option<bool>,
     udp: Option<bool>,
@@ -246,6 +251,12 @@ struct Proxy {
 struct Options {
     mode: String,
     host: String,
+}
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrpcOptions {
+    #[serde(rename = "grpc-service-name")]
+    service: String,
 }
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -294,6 +305,20 @@ impl Proxy {
         } else if self.version.is_some() || self.alpn.is_some() || self.udp_relay_mode.is_some() {
             return None;
         }
+        let grpc = self.network.as_deref() == Some("grpc");
+        if grpc != self.grpc_opts.is_some()
+            || (grpc
+                && (self.ws_opts.is_some()
+                    || !matches!(self.r#type.as_str(), "vless" | "vmess" | "trojan")))
+        {
+            return None;
+        }
+        let grpc_service = self.grpc_opts.map(|o| o.service);
+        if grpc_service.as_ref().is_some_and(|s| {
+            s.trim().is_empty() || s.starts_with('/') || s.contains(char::is_control)
+        }) {
+            return None;
+        }
         let upgrade = self.network.as_deref() == Some("httpupgrade")
             || self
                 .ws_opts
@@ -325,7 +350,7 @@ impl Proxy {
             || self
                 .network
                 .as_deref()
-                .is_some_and(|s| !matches!(s, "tcp" | "ws" | "httpupgrade"))
+                .is_some_and(|s| !matches!(s, "tcp" | "ws" | "httpupgrade" | "grpc"))
         {
             return None;
         }
@@ -402,6 +427,7 @@ impl Proxy {
                 password,
                 interface: None,
                 resolver: None,
+                grpc_service,
                 http_upgrade: upgrade.then_some(true),
                 ws_host: opts.headers.host,
                 ws_path: ws.then(|| opts.path.unwrap_or_else(|| "/".into())),
@@ -515,9 +541,11 @@ impl Number {
 }
 fn vmess(encoded: &str) -> Option<Node> {
     let v: VmessLink = serde_json::from_str(&decode(encoded)?).ok()?;
+    let grpc = v.net.as_deref() == Some("grpc");
     if v.v.is_some_and(|n| n.value() != Some(2))
         || v.aid.is_some_and(|n| n.value() != Some(0))
-        || !matches!(v.r#type.as_deref(), None | Some("" | "none"))
+        || !(matches!(v.r#type.as_deref(), None | Some("" | "none"))
+            || grpc && v.r#type.as_deref() == Some("gun"))
         || [v.fp, v.alpn].into_iter().flatten().any(|s| !s.is_empty())
     {
         return None;
@@ -529,7 +557,14 @@ fn vmess(encoded: &str) -> Option<Node> {
         _ => return None,
     };
     let host = v.host.filter(|s| !s.is_empty());
-    let path = v.path.filter(|s| !s.is_empty());
+    let mut path = v.path.filter(|s| !s.is_empty());
+    let grpc_opts = if grpc {
+        Some(GrpcOptions {
+            service: path.take()?,
+        })
+    } else {
+        None
+    };
     let ws_opts = if matches!(v.net.as_deref(), Some("ws" | "httpupgrade")) {
         Some(WsOptions {
             upgrade: None,
@@ -561,6 +596,7 @@ fn vmess(encoded: &str) -> Option<Node> {
         tls: Some(tls),
         sni: v.sni.filter(|s| !s.is_empty()),
         network: v.net,
+        grpc_opts,
         ws_opts,
         skip_cert_verify: None,
         udp: v.udp,
@@ -655,7 +691,18 @@ fn uri(line: &str) -> Option<Node> {
             return None;
         }
     }
+    let grpc_opts = if args.get("type").is_some_and(|v| v == "grpc") {
+        if args.remove("mode").is_some_and(|s| s != "gun") {
+            return None;
+        }
+        Some(GrpcOptions {
+            service: args.remove("serviceName")?,
+        })
+    } else {
+        None
+    };
     let proxy = Proxy {
+        grpc_opts,
         version,
         alpn,
         udp_relay_mode,
@@ -769,6 +816,45 @@ mod tests {
                 );
             }
             nodes[0].validate().unwrap();
+        }
+    }
+    #[test]
+    fn grpc_single_stream_links_and_clash() {
+        let id = "c4ea0111-336e-4441-8cf0-314a45ac7b91";
+        for protocol in ["vless", "trojan", "vmess"] {
+            let field = if protocol == "trojan" {
+                "password"
+            } else {
+                "uuid"
+            };
+            let yaml = format!(
+                "proxies: [{{name: edge, type: {protocol}, {field}: {id}, server: h.test, port: 443, tls: true, network: grpc, grpc-opts: {{grpc-service-name: test.Service}}}}]"
+            );
+            let link = if protocol == "vmess" {
+                let p = serde_json::json!({"v":"2","ps":"edge","add":"h.test","port":"443","id":id,"aid":"0","net":"grpc","type":"gun","path":"test.Service","tls":"tls"});
+                format!("vmess://{}", STANDARD.encode(p.to_string()))
+            } else {
+                format!(
+                    "{protocol}://{id}@h.test:443?security=tls&type=grpc&mode=gun&serviceName=test.Service#edge"
+                )
+            };
+            let nodes = parse(yaml.as_bytes()).unwrap();
+            assert_eq!(nodes, parse(link.as_bytes()).unwrap());
+            assert_eq!(nodes[0].grpc_service.as_deref(), Some("test.Service"));
+            assert!(nodes[0].ws_path.is_none());
+            nodes[0].validate().unwrap();
+            for bad in ["/test", "''", "test, mode: multi"] {
+                assert!(parse(yaml.replace("test.Service", bad).as_bytes()).is_err());
+            }
+        }
+        for arg in [
+            "serviceName=x&mode=multi",
+            "serviceName=%2Ffoo",
+            "serviceName=test%2Fother",
+            "serviceName=x&authority=other.test",
+            "mode=gun",
+        ] {
+            assert!(parse(format!("trojan://demo@h.test:443?type=grpc&{arg}").as_bytes()).is_err());
         }
     }
     #[test]

@@ -134,6 +134,7 @@ const FIELDS: &[Field] = &[
     Field::new("node", "cipher", "cipher", Text, false, false),
     Field::new("node", "tls", "tls", Bool, false, false),
     Field::new("node", "http-upgrade", "http_upgrade", Bool, false, false),
+    Field::new("node", "grpc-service", "grpc_service", Text, false, false),
     Field::new("node", "ws-host", "ws_host", Text, false, false),
     Field::new("node", "ws-path", "ws_path", Text, false, false),
     Field::new("node", "host", "host", Text, false, true),

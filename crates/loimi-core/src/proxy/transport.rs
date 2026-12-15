@@ -64,6 +64,8 @@ pub struct Node {
     pub ws_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http_upgrade: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grpc_service: Option<String>,
 }
 impl fmt::Debug for Node {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -102,6 +104,21 @@ impl Node {
             self.host.parse::<IpAddr>().is_err(),
         )?;
         let valid = |s: &str| (1..=255).contains(&s.len());
+        if let Some(s) = &self.grpc_service
+            && (!matches!(
+                self.protocol,
+                Protocol::Vless | Protocol::Vmess | Protocol::Trojan
+            ) || self.ws_host.is_some()
+                || self.ws_path.is_some()
+                || self.http_upgrade.is_some()
+                || s.is_empty()
+                || s.len() > 255
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+        {
+            return Err(invalid());
+        }
         if self.http_upgrade.is_some() || self.ws_path.is_some() || self.ws_host.is_some() {
             if !matches!(
                 self.protocol,
@@ -449,6 +466,15 @@ async fn wrap_stream(n: &Node, mut tunnel: Box<dyn Tunnel>) -> io::Result<Box<dy
     {
         tunnel = super::tls::wrap(tunnel, n).await?;
     }
+    if let Some(service) = &n.grpc_service {
+        return super::grpc::connect(
+            tunnel,
+            n.sni.as_deref().unwrap_or(&n.host),
+            service,
+            n.protocol == Protocol::Trojan || n.tls == Some(true),
+        )
+        .await;
+    }
     if n.http_upgrade == Some(true) {
         tunnel = super::http_upgrade::connect(
             tunnel,
@@ -770,6 +796,7 @@ mod tests {
                 ws_host: None,
                 ws_path: None,
                 http_upgrade: None,
+                grpc_service: None,
                 account: None,
                 hops: vec![],
                 denied: Default::default(),

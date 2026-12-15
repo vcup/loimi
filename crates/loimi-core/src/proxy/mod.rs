@@ -18,6 +18,9 @@ mod egress;
 pub mod fake_ip;
 mod feeds;
 pub mod geo;
+mod grpc;
+#[cfg(test)]
+mod grpc_tests;
 mod http_upgrade;
 mod hy_auth;
 #[cfg(test)]

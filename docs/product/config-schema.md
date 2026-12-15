@@ -36,6 +36,7 @@
 | `node/cipher` | 字符串 | 0..1 |
 | `node/tls` | `#true` / `#false` | 0..1 |
 | `node/http-upgrade` | `#true` / `#false` | 0..1 |
+| `node/grpc-service` | 字符串 | 0..1 |
 | `node/ws-host` | 字符串 | 0..1 |
 | `node/ws-path` | 字符串 | 0..1 |
 | `node/host` | 字符串 | 1 |

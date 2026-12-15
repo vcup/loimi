@@ -53,6 +53,10 @@ subscription "remote" {
 
 `last_tcp_end.upload_bytes` 记录出口隧道接受的明文字节数。`flushed_upload_bytes` 记录最近一次成功刷新或写端关闭时的累计值，两者均不能证明远端应用已收到数据。UDP 首次应答计时从完整发包成功开始。
 
+## gRPC 单流传输
+
+VLESS、VMess 和 Trojan 节点可以设置 `grpc-service "edge"` 使用 `/edge/Tun`。服务名使用字母、数字、点、下划线和短横线，最多 255 字节。与 WebSocket 和 HTTPUpgrade 互斥。启用 TLS 时必须协商 `h2`。接收单条消息上限 1 MiB，发送按 16 KiB 分块。独立模拟对端已验证 VLESS 明文和 Trojan TLS。
+
 ## HTTPUpgrade
 
 VLESS、VMess 和 Trojan 节点可设置 `http-upgrade #true`，通过 `ws-host` 和 `ws-path` 指定 Host 与路径。启用 TLS 时先完成证书校验，收到合法的 HTTP 101 后再发送节点握手。响应头上限为 8 KiB，暂不支持提前数据。已使用独立模拟端验证三种协议。

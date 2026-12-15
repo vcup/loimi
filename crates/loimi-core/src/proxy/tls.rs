@@ -58,6 +58,17 @@ async fn handshake(
     let name = ServerName::try_from(node.sni.as_deref().unwrap_or(&node.host))
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid upstream TLS identity"))?
         .to_owned();
+    if node.grpc_service.is_some() {
+        let mut config = connector.config().as_ref().clone();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let tls = TlsConnector::from(Arc::new(config))
+            .connect(name, stream)
+            .await?;
+        if tls.get_ref().1.alpn_protocol() != Some(b"h2") {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        return Ok(Box::new(tls));
+    }
     Ok(Box::new(connector.connect(name, stream).await?))
 }
 

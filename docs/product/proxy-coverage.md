@@ -17,12 +17,12 @@
 |D-DNS-01|P1|LAN 解析与指定接口解析 → DNS、egress|补外部 DNS 截获与绕过、双栈、加密上游经代理的引导依赖和循环|
 |D-DNS-02|P1|上游故障切换 → 双 WAN|补请求和响应双向分流、固定 TTL、缓存隔离、bootstrap 环与过期恢复|
 |D-DNS-03|P0|域名规则消费首包嗅探 → policy|需实现或证明按视图维护 DNS 答案贡献，撤销同 IP 的贡献 A 时保留 B，见 NET-V10|
-|D-NODE-01|P1|SOCKS5、HTTP CONNECT、SS AES-128-GCM → transport、ss|逐协议扩展 URI、认证、加密、插件、节点链，分别验证 TCP/UDP × IPv4/IPv6 与失败分支|
+|D-NODE-01|P1|SOCKS4/4a/5、HTTP(S)、SS 三种 AEAD、Trojan/VLESS TCP 和 UDP、WebSocket、TCP 链 → transport、ss、remote_datagram、websocket|逐协议扩展 URI、认证、加密、插件、节点链，分别验证 TCP/UDP × IPv4/IPv6 与失败分支|
 |D-TRANS-01|P1|HTTP obfs 和接口绑定 → ss、egress|补 TLS/uTLS、分片、MPTCP、UDP 跳端口、QUIC 拥塞及带宽，分开验证身份和复用|
 |D-SUB-01|P0|HTTP(S)、原生 JSON、SIP002/008、Clash、Quantumult X、内存保留 → feeds、subscription、runtime|补冷启动缓存、撤销和原子提交，见下表|
 |D-GROUP-01|P1|主备、轮询、六类被动健康 → policy、runtime|补主动探测、过滤、最小时延、手选锁定、过期样本和亲和|
 |D-OFFLOAD-01|P2|当前用户态转发 → runtime|可选 sockmap 加速需功能差分、回退与撤销测试|
-|D-RELOAD-01|P0|订阅替换与健康继承 → runtime|补完整配置重载、暂停恢复、乱序候选废弃、老连接及内核资源退休|
+|D-RELOAD-01|P0|运行中代理配置重载、失败回退、暂停恢复、TCP 旧连接保留 → runtime、reload_proxy|补多代并发、UDP 会话退休及内核资源回收差分|
 |D-CFG-01|P1|KDL 校验及往返 → config|补默认值差分、引用与 include 范围、安全路径和冲突诊断|
 |D-API-01|P1|受认证保护的状态读取 → 管理|补增删改、手动刷新、选择覆盖、并发版本及授权负例|
 |D-OBS-01|P1|会话数、节点及订阅摘要 → 管理|补每次选择、DNS、流量、失败阶段、结束原因及脱敏导出|

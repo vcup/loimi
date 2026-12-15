@@ -45,6 +45,8 @@ subscription "remote" {
 
 外部 A 记录按客户端分配，TTL 最长 60 秒。AAAA、权威应答及 DNSSEC 相关查询保留原结果。使用 TCP 或 UDP 时按原客户端和合成地址查询目标。每个组合占用一个地址直到服务重启，池满返回 SERVFAIL。私有目录保留已用地址位图，重启后这些地址隔离 65 秒。
 
+在 `proxy` 内添加 `chain "path" { hop "first"; hop "last"; }` 后，用 `node:path` 选择代理链。各跳按声明顺序连接，只能引用不同的本地节点，长度为 2 至 8 跳。链当前只接受 TCP。
+
 ## 在线操作与出口限制
 
 `loimi proxy-pause` 保持已有连接，拒绝新连接。`loimi proxy-resume` 恢复接收新连接。`loimi proxy-reload` 读取启动时的配置文件，在后台加载代理配置。校验失败时继续使用原配置。成功时 `generation` 递增，原有会话可以继续使用各自的通道。更换 LAN 或网络状态路径需要重启。
@@ -66,11 +68,11 @@ subscription "remote" {
 - `policy "group:香港"` 只使用该订阅内指定的组。`policy "rules"` 按订阅规则顺序选路。两者任选其一。缺少所选组或规则时拒绝本次更新。
 - `allow-direct #true` 允许上述策略返回直连。默认拒绝远端直连。无匹配规则时拒绝。LAN 客户端没有进程信息，跳过进程名规则。遇到依赖尚未加载的地理数据或规则集时拒绝。
 - `provider-url "https://example.org/domain.yaml"` 按完整地址授权下载一个规则源，可重复。支持 domain、ipcidr、classical 的 YAML 和文本格式。最多 32 个源，每源最多 1 MiB、5 万项，合计最多 3 MiB。忽略远端文件路径。
-- `import-dns #true` 独立授权 LAN DNS 使用订阅 hosts 和 nameserver-policy。本地权威区和条件转发优先，策略只能选择本地已有的默认上游。这个选项作用于 LAN DNS 查询，范围不限于 `group:remote` 的流量。
+- `import-dns #true` 独立授权 LAN DNS 使用订阅 hosts 和 nameserver-policy。所有已授权订阅的域名策略优先于 nameserver 和 fallback。后两者按顺序参与失败重试。本地权威区和条件转发优先，策略只能选择本地已有的默认上游。这个选项作用于 LAN DNS 查询，范围不限于 `group:remote` 的流量。
 
 首包没有可识别域名时，Loimi 会查询当前 DNS 服务为该客户端保留的应答。仅使用目标 IP 唯一有效的域名，按 TTL 到期。
 
-Clash 和 URI 可导入 `http`、`https`、`socks4`、`socks4a`、`socks5`、`vless`、`trojan`。SOCKS4 和 SOCKS4a 仅支持 IPv4 TCP。HTTPS 和 Trojan 强制校验 TLS 证书。VLESS 以 `password` 配置 UUID，使用 `tls #true` 启用 TLS。可用 `sni` 指定证书名称。VLESS 和 Trojan 当前仅提供 TCP。Shadowsocks 的 `cipher` 可选 `aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`，可带 HTTP obfs。手动设置时使用 `protocol "shadowsocks"`、`password` 和可选的 `obfs-host`。HTTP obfs 仅作用于 TCP。订阅更新成功表示节点信息通过校验，实际连通性需另行验证。
+Clash 和 URI 可导入 `http`、`https`、`socks4`、`socks4a`、`socks5`、`vless`、`trojan`。SOCKS4 和 SOCKS4a 仅支持 IPv4 TCP。HTTPS 和 Trojan 强制校验 TLS 证书。VLESS 以 `password` 配置 UUID，使用 `tls #true` 启用 TLS。可用 `sni` 指定证书名称。VLESS 和 Trojan 支持 TCP 和按目标分帧的 UDP。设置 `ws-path` 和可选的 `ws-host` 启用 WebSocket。Clash 使用 `network: ws` 和 `ws-opts`，URI 使用 `type=ws`、`host` 和 `path`。Shadowsocks 的 `cipher` 可选 `aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`，可带 HTTP obfs。手动设置时使用 `protocol "shadowsocks"`、`password` 和可选的 `obfs-host`。HTTP obfs 仅作用于 TCP。订阅更新成功表示节点信息通过校验，实际连通性需另行验证。
 
 在 `proxy` 块中使用 `geoip "/etc/loimi/geoip.dat"` 和 `geosite "/etc/loimi/geosite.dat"` 指定 V2Ray 格式的本地数据。单文件上限 64 MiB。更新文件后重启网关。
 

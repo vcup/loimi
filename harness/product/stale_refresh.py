@@ -49,24 +49,32 @@ class Handler(socketserver.StreamRequestHandler):
             assert self.rfile.read(1) == b"?"
             self.wfile.write(b"new" if self.server.server_address[1] == 3128 else b"old")
             return
-        assert line[0] == b"GET" and line[1] in (b"/old", b"/new")
-        old = line[1] == b"/old"
+        assert line[0] == b"GET" and line[1] in (b"/old", b"/middle", b"/nodes")
+        held = {b"/old": "main", b"/nodes": "provider"}.get(line[1])
+        if held and Path("/tmp/revoked").exists():
+            Path("/tmp/unexpected-fetch").touch()
         if Path("/tmp/offline").exists():
             self.wfile.write(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
             Path("/tmp/refused").touch()
             return
         body = json.dumps([dict(name="edge", protocol="http", host="192.0.2.1",
-                                port=3129 if old else 3128)]).encode()
+                                port=3129 if held else 3128)]).encode()
+        if line[1] == b"/middle":
+            body = b"proxy-providers:\n  pool: {type: http, url: http://192.0.2.1:8088/nodes}\n"
+            if Path("/tmp/revoked").exists():
+                body += b"proxies:\n  - {name: edge, type: http, server: 192.0.2.1, port: 3128}\n"
+        elif line[1] == b"/nodes":
+            body = b"proxies:\n  - {name: retired, type: http, server: 192.0.2.1, port: 3129}\n"
         self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body[:1])
-        if old:
-            Path("/tmp/held").touch()
-            wait_for("release")
+        if held:
+            Path("/tmp/held-" + held).touch()
+            wait_for("release-" + held)
         try:
             self.wfile.write(body[1:])
         except (BrokenPipeError, ConnectionResetError):
-            assert old  # Cancelling the previous download is also safe.
-        if old:
-            Path("/tmp/released").touch()
+            assert held  # Cancelling the previous download is also safe.
+        if held:
+            Path("/tmp/released-" + held).touch()
 
 for port in (3128, 3129, 8088):
     server = socketserver.ThreadingTCPServer(("192.0.2.1", port), Handler)
@@ -111,22 +119,37 @@ mode = sys.argv[1]
 if mode == "listen":
     wait_for(mode)
 elif mode == "race":
-    wait_for("held")
+    wait_for("held-main")
     assert api()["nodes"] == 0
     config = Path("/wan.kdl")
-    config.write_text(config.read_text().replace("8088/old", "8088/new"))
+    original = config.read_text()
+    config.write_text(original.replace('8088/old"',
+        '8088/middle"; node-provider-url "http://192.0.2.1:8088/nodes"'))
     assert api("reload")["generation"] == 2
-    check(2, "ready")
-    Path("/tmp/release").touch()
-    wait_for("released")
+    wait_for("held-provider")
+    assert api()["nodes"] == 0
+    Path("/tmp/revoked").touch()
+    config.write_text(original.replace("8088/old", "8088/middle"))
+    assert api("reload")["generation"] == 3
+    check(3, "ready")
+    directory = Path("/tmp/network.toml.subscriptions")
+    snapshot, = directory.glob("*.snapshot")
+    baseline = snapshot.read_bytes()
+    for name in ("provider", "main"):
+        Path("/tmp/release-" + name).touch()
+        wait_for("released-" + name)
+        check(3, "ready")
     for _ in range(5):
         time.sleep(.1)
-        check(2, "ready")
+        check(3, "ready")
+        assert list(directory.glob("*.snapshot")) == [snapshot]
+        assert snapshot.read_bytes() == baseline
     Path("/tmp/offline").touch()
     print("OLD_REFRESH_DISCARDED", flush=True)
 else:
     wait_for("refused")
     check(1, "stale")
+    assert not Path("/tmp/unexpected-fetch").exists()
     print("NEW_CACHE_RESTORED", flush=True)
 """
 

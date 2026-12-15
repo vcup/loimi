@@ -386,6 +386,26 @@ dns:
         assert!(dns.permitted(None, &[], &Geo::default()).is_err());
     }
     #[test]
+    fn geosite_attribute_selects_only_authorized_resolvers() {
+        let d=parse("dns: {nameserver-policy: {'geosite:test@cn': 192.0.2.1, 'geosite:test@!cn': 192.0.2.2}}").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("site");
+        let bytes=b"\x0a\x20\x0a\x04TEST\x12\x0e\x08\x02\x12\x04test\x1a\x04\x0a\x02cn\x12\x08\x08\x02\x12\x04site";
+        std::fs::write(&path, bytes).unwrap();
+        let geo = Geo::load(None, Some(&path)).unwrap();
+        let allowed = [
+            "192.0.2.1:53".parse().unwrap(),
+            "192.0.2.2:53".parse().unwrap(),
+        ];
+        for (i, q) in ["www.test", "a.site"].into_iter().enumerate() {
+            assert_eq!(
+                d.permitted(Some(q), &allowed, &geo),
+                Ok(Some(vec![allowed[i]]))
+            );
+            assert!(d.permitted(Some(q), &[allowed[1 - i]], &geo).is_err());
+        }
+    }
+    #[test]
     fn geosite_requires_local_data_and_authorized_endpoint() {
         let dns=parse("dns: {nameserver: [192.0.2.1], nameserver-policy: {'geosite:cn': [192.0.2.2], exact.test: 192.0.2.1}}").unwrap();
         let allowed = [

@@ -24,10 +24,42 @@ pub(super) struct Ips {
 }
 #[derive(Default)]
 pub(super) struct Sites {
-    full: HashSet<String>,
-    suffix: HashSet<String>,
-    plain: Vec<String>,
-    patterns: Vec<regex::Regex>,
+    index: Arc<SiteIndex>,
+    filter: Option<(String, bool)>,
+}
+#[derive(Default)]
+struct SiteIndex {
+    full: HashMap<String, Attributes>,
+    suffix: HashMap<String, Attributes>,
+    plain: HashMap<String, Attributes>,
+    lengths: Vec<usize>,
+    patterns: Vec<(regex::Regex, Attributes)>,
+}
+
+// For duplicate rules, positive selectors match the union of keys and
+// negative selectors match keys missing from at least one occurrence.
+#[derive(Default)]
+struct Attributes {
+    rows: u32,
+    counts: HashMap<String, u32>,
+}
+impl Attributes {
+    fn add(&mut self, keys: HashSet<String>) {
+        self.rows += 1;
+        for key in keys {
+            *self.counts.entry(key).or_default() += 1;
+        }
+    }
+    fn matches(&self, filter: &Option<(String, bool)>) -> bool {
+        filter.as_ref().is_none_or(|(key, negative)| {
+            let count = self.counts.get(key).copied().unwrap_or_default();
+            if *negative {
+                count < self.rows
+            } else {
+                count > 0
+            }
+        })
+    }
 }
 impl Geo {
     pub fn load(geoip: Option<&Path>, geosite: Option<&Path>) -> std::result::Result<Self, String> {
@@ -40,7 +72,18 @@ impl Geo {
         self.ip.get(&name.to_ascii_uppercase()).cloned()
     }
     pub(super) fn site(&self, name: &str) -> Option<Arc<Sites>> {
-        self.site.get(&name.to_ascii_uppercase()).cloned()
+        let Some((tag, selector)) = name.split_once('@') else {
+            return self.site.get(&name.to_ascii_uppercase()).cloned();
+        };
+        let key = selector.strip_prefix('!').unwrap_or(selector);
+        if !valid_key(key) {
+            return None;
+        }
+        let base = self.site.get(&tag.to_ascii_uppercase())?;
+        Some(Arc::new(Sites {
+            index: base.index.clone(),
+            filter: Some((key.to_ascii_lowercase(), selector.starts_with('!'))),
+        }))
     }
 }
 fn load<T>(
@@ -228,9 +271,30 @@ impl Ips {
         self.reverse ^ (pos > 0 && ranges[pos - 1].1 >= x)
     }
 }
+
+fn valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 256
+        && !key.contains(['!', '@'])
+        && !key.chars().any(char::is_whitespace)
+}
+fn attribute(data: &[u8]) -> Result<String> {
+    let mut fields = Wire(data);
+    let mut key = None;
+    while let Some((tag, val)) = fields.next()? {
+        if tag == 10 {
+            let name = val.text()?;
+            if !valid_key(name) || key.is_some() {
+                return Err(BAD);
+            }
+            key = Some(name.to_ascii_lowercase());
+        }
+    }
+    key.ok_or(BAD)
+}
 impl Sites {
     fn parse(row: &[u8], budget: &mut Budget) -> Result<Self> {
-        let mut out = Self::default();
+        let mut out = SiteIndex::default();
         let before = budget.entries;
         let mut row = Wire(row);
         while let Some((tag, value)) = row.next()? {
@@ -241,25 +305,39 @@ impl Sites {
             let mut domain = Wire(value.bytes()?);
             let mut kind = 0;
             let mut text = None;
+            let mut attrs = HashSet::new();
             while let Some((tag, value)) = domain.next()? {
                 match tag {
                     8 => kind = value.number()?,
                     18 => text = Some(value.text()?),
+                    26 => {
+                        budget.entries = budget.entries.checked_sub(1).ok_or(BAD)?;
+                        attrs.insert(attribute(value.bytes()?)?);
+                    }
                     _ => {}
                 }
             }
             let s = text.ok_or(BAD)?;
             match kind {
-                0 => out.plain.push(s.to_ascii_lowercase()),
+                0 => {
+                    out.lengths.push(s.len());
+                    out.plain
+                        .entry(s.to_ascii_lowercase())
+                        .or_default()
+                        .add(attrs);
+                }
                 1 => {
                     budget.patterns = budget.patterns.checked_sub(1).ok_or(BAD)?;
-                    out.patterns.push(
+                    let mut labels = Attributes::default();
+                    labels.add(attrs);
+                    out.patterns.push((
                         regex::RegexBuilder::new(s)
                             .size_limit(128 * 1024)
                             .dfa_size_limit(32 * 1024)
                             .build()
                             .map_err(|_| BAD)?,
-                    );
+                        labels,
+                    ));
                 }
                 2 | 3 => {
                     let set = if kind == 2 {
@@ -267,7 +345,9 @@ impl Sites {
                     } else {
                         &mut out.full
                     };
-                    set.insert(s.trim_end_matches('.').to_ascii_lowercase());
+                    set.entry(s.trim_end_matches('.').to_ascii_lowercase())
+                        .or_default()
+                        .add(attrs);
                 }
                 _ => return Err(BAD),
             }
@@ -275,18 +355,41 @@ impl Sites {
         if budget.entries == before {
             return Err(BAD);
         }
-        Ok(out)
+
+        out.lengths.sort_unstable();
+        out.lengths.dedup();
+        Ok(Self {
+            index: Arc::new(out),
+            filter: None,
+        })
     }
     pub(super) fn contains(&self, domain: &str) -> bool {
-        if self.full.contains(domain)
-            || self.plain.iter().any(|p| domain.contains(p))
-            || self.patterns.iter().any(|p| p.is_match(domain))
+        let index = &self.index;
+        let allowed = |entry: &Attributes| entry.matches(&self.filter);
+        if index.full.get(domain).is_some_and(allowed)
+            || index
+                .patterns
+                .iter()
+                .any(|(pattern, attrs)| allowed(attrs) && pattern.is_match(domain))
         {
             return true;
         }
+        for &len in &index.lengths {
+            if len > domain.len() {
+                break;
+            }
+            if domain.as_bytes().windows(len).any(|part| {
+                std::str::from_utf8(part)
+                    .ok()
+                    .and_then(|s| index.plain.get(s))
+                    .is_some_and(allowed)
+            }) {
+                return true;
+            }
+        }
         let mut d = domain;
         loop {
-            if self.suffix.contains(d) {
+            if index.suffix.get(d).is_some_and(allowed) {
                 return true;
             }
             let Some((_, tail)) = d.split_once('.') else {
@@ -325,6 +428,47 @@ mod tests {
         let mut row = vec![8, kind];
         row.extend(field(18, name.as_bytes()));
         row
+    }
+    #[test]
+    fn site_attribute_views() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("site");
+        let marked = |kind, name| {
+            let mut row = domain(kind, name);
+            row.extend(field(26, &field(10, b"CN")));
+            row
+        };
+        std::fs::write(
+            &path,
+            database(vec![
+                marked(2, "x.test"),
+                domain(3, "z.test"),
+                marked(3, "both"),
+                domain(3, "both"),
+                marked(0, "word"),
+                marked(1, "^re$"),
+            ]),
+        )
+        .unwrap();
+        let geo = Geo::load(None, Some(&path)).unwrap();
+        let base = geo.site("xx").unwrap();
+        let yes = geo.site("XX@cn").unwrap();
+        let no = geo.site("xx@!CN").unwrap();
+        assert!(Arc::ptr_eq(&base.index, &yes.index));
+        for name in ["a.x.test", "word.test", "re"] {
+            assert!(yes.contains(name));
+            assert!(!no.contains(name));
+        }
+        assert!(no.contains("z.test") && !yes.contains("z.test"));
+        assert!(no.contains("both") && yes.contains("both"));
+        assert!(!no.contains("unrelated"));
+        for bad in ["xx@", "xx@!", "xx@cn@us"] {
+            assert!(geo.site(bad).is_none());
+        }
+        let mut malformed = domain(3, "x");
+        malformed.extend(field(26, &[]));
+        std::fs::write(&path, database(vec![malformed])).unwrap();
+        assert!(Geo::load(None, Some(&path)).is_err());
     }
     #[test]
     fn local_dat_matches_in_order() {

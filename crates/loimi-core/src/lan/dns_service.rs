@@ -482,7 +482,11 @@ impl DnsService {
                 }
             }
         }
+        let authorization = DnsAuthorization(projection.map(|_| view));
         for (upstream, device) in attempts {
+            if authorization.check().is_err() {
+                break;
+            }
             self.counters
                 .upstream_attempts
                 .fetch_add(1, Ordering::Relaxed);
@@ -494,7 +498,7 @@ impl DnsService {
                     query,
                     &question,
                     self.timeout,
-                    Arc::clone(&self.counters),
+                    (Arc::clone(&self.counters), authorization),
                 ),
                 _ => exchange(
                     upstream,
@@ -503,6 +507,7 @@ impl DnsService {
                     &question,
                     self.timeout,
                     &self.counters,
+                    authorization,
                 )
                 .map(|reply| (reply, false)),
             };
@@ -624,7 +629,7 @@ impl DnsService {
             query,
             &question,
             timeout,
-            Arc::default(),
+            (Arc::default(), DnsAuthorization(None)),
         )?;
         reply[3] &= !0x20;
         Ok(reply)
@@ -637,7 +642,7 @@ impl DnsService {
         query: &[u8],
         question: &Question,
         timeout: Duration,
-        counters: Arc<AtomicCounters>,
+        (counters, authorization): (Arc<AtomicCounters>, DnsAuthorization),
     ) -> Result<(Vec<u8>, bool), Error> {
         let deadline = Instant::now() + timeout;
         let result = validator.validate(query, deadline, move |packet| {
@@ -653,6 +658,7 @@ impl DnsService {
                 &question,
                 remaining,
                 &counters,
+                authorization,
             )
             .map_err(|err| std::io::Error::other(err.to_string()))
         });
@@ -1305,6 +1311,20 @@ fn is_servfail(reply: &[u8]) -> bool {
     reply[3] & 0x0f == RCODE_SERVFAIL && client_opt(reply).is_none_or(|opt| opt.extended_rcode == 0)
 }
 
+#[derive(Clone, Copy)]
+struct DnsAuthorization(Option<u64>);
+impl DnsAuthorization {
+    fn check(self) -> Result<(), Error> {
+        if self
+            .0
+            .is_some_and(|view| view != *crate::proxy::runtime::DNS_VIEW.read().unwrap())
+        {
+            return Err(refused("dns_view", "DNS policy changed"));
+        }
+        Ok(())
+    }
+}
+
 fn exchange(
     upstream: SocketAddr,
     device: Option<&str>,
@@ -1312,19 +1332,20 @@ fn exchange(
     question: &Question,
     timeout: Duration,
     counters: &AtomicCounters,
+    authorization: DnsAuthorization,
 ) -> Result<Vec<u8>, Error> {
     let deadline = Instant::now() + timeout;
     let xid = u16::from_be_bytes([query[0], query[1]]);
     // Large TCP client queries can exceed even the maximum UDP datagram.
     if query.len() <= RESPONDER_MAX_UDP_PAYLOAD {
-        let response = udp_exchange(upstream, device, query, timeout)?;
+        let response = udp_exchange(upstream, device, query, timeout, authorization)?;
         validate_response(&response, xid, question)?;
         if response[2] & 0x02 == 0 {
             return Ok(response);
         }
         counters.tcp_fallback.fetch_add(1, Ordering::Relaxed);
     }
-    let response = tcp_exchange(upstream, device, query, deadline)?;
+    let response = tcp_exchange(upstream, device, query, deadline, authorization)?;
     validate_response(&response, xid, question)?;
     if response[2] & 0x02 != 0 {
         return Err(refused("dns_response", "DNS TCP response is truncated"));
@@ -1337,6 +1358,7 @@ fn udp_exchange(
     device: Option<&str>,
     query: &[u8],
     timeout: Duration,
+    authorization: DnsAuthorization,
 ) -> Result<Vec<u8>, Error> {
     let bind = if upstream.is_ipv4() {
         "0.0.0.0:0"
@@ -1352,6 +1374,7 @@ fn udp_exchange(
     socket.set_read_timeout(Some(timeout)).map_err(transport)?;
     socket.set_write_timeout(Some(timeout)).map_err(transport)?;
     socket.connect(upstream).map_err(transport)?;
+    authorization.check()?;
     socket.send(query).map_err(transport)?;
     let mut datagram = vec![0u8; MAX_UDP_RESPONSE];
     let size = match socket.recv(&mut datagram) {
@@ -1407,6 +1430,7 @@ fn tcp_exchange(
     device: Option<&str>,
     query: &[u8],
     deadline: Instant,
+    authorization: DnsAuthorization,
 ) -> Result<Vec<u8>, Error> {
     fn remaining(deadline: Instant) -> std::io::Result<Duration> {
         deadline
@@ -1431,6 +1455,7 @@ fn tcp_exchange(
             .bind_device(Some(device.as_bytes()))
             .map_err(transport)?;
     }
+    authorization.check()?;
     socket
         .connect_timeout(&upstream.into(), remaining(deadline).map_err(transport)?)
         .map_err(transport)?;
@@ -1439,6 +1464,7 @@ fn tcp_exchange(
     stream
         .set_write_timeout(Some(remaining(deadline).map_err(transport)?))
         .map_err(transport)?;
+    authorization.check()?;
     stream.write_all(&tcp_message(query)).map_err(transport)?;
     match read_tcp_message(&mut TimedReader(stream, deadline)).map_err(transport)? {
         Some(response) => Ok(response),
@@ -1525,6 +1551,7 @@ lan {
             Some("missing/if"),
             &QUERY,
             Instant::now() + server.timeout,
+            DnsAuthorization(None),
         )
         .unwrap_err();
         socket.set_nonblocking(true).unwrap();

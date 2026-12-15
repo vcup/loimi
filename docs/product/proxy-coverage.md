@@ -15,7 +15,7 @@
 |D-RULE-01|P1|有序首匹配、CIDR、端口、协议、域名通配符和获准规则集 → policy、providers|补进程、MAC、复杂组合和内核与用户态一致性|
 |D-SNIFF-01|P0|HTTP Host、跨记录 TLS SNI 和跨数据报 QUIC v1/v2 Initial → sniff、quic、[分片客机](../../harness/product/quic_split.py)|最多四包、40 毫秒、16 KiB。补 ECH 降级和真实浏览器差分|
 |D-DNS-01|P1|LAN 解析与指定接口解析 → DNS、egress|补外部 DNS 截获与绕过、双栈、加密上游经代理的引导依赖和循环|
-|D-DNS-02|P1|上游故障切换 → 双 WAN、[节点解析客机](../../harness/product/node_dns_retry.py)验证 SERVFAIL 回退和权威 NXDOMAIN 停止|[本机引导客机](../../harness/product/dns_bootstrap.py)验证 LAN hosts 不改变网关自身节点拨号。补请求和响应双向分流、固定 TTL、缓存隔离、bootstrap 环与过期恢复|
+|D-DNS-02|P1|上游故障切换 → 双 WAN、[节点解析客机](../../harness/product/node_dns_retry.py)验证 SERVFAIL 回退和权威 NXDOMAIN 停止|[本机引导客机](../../harness/product/dns_bootstrap.py)验证 LAN hosts 不改变网关自身节点拨号。[撤权客机](../../harness/product/dns_revoke_retry.py)验证旧视图收到 SERVFAIL 或截断响应后不重试备用 DNS 或 TCP。补请求和响应双向分流、固定 TTL、缓存隔离、bootstrap 环与过期恢复|
 |D-DNS-03|P0|按客户端和 DNS 服务代次记录 TTL 与同地址贡献，见后续验证|[共享地址客机](../../harness/product/shared_dns.py)覆盖单客户端歧义、TTL 到期、重载撤销与重新解析。[双客户端客机](../../harness/product/client_dns.py)验证独立租约、同一目标和重载后角色交换|
 |D-NODE-01|P1|SOCKS4/4a/5、HTTP(S)、SS 三种传统 AEAD、SS2022、VMess AEAD、TUIC v5、Hysteria2、Trojan/VLESS TCP 和 UDP、WebSocket、AnyTLS 双栈 TCP 和 UDP 回环、TCP 链 → transport、any_interop|链式代理限 TCP。补真实网络、认证失败和各协议组合的双栈验证|
 |D-TRANS-01|P1|HTTP obfs、接口绑定、TLS 与 ALPN、WebSocket、HTTPUpgrade、单流 gRPC、VMess 遮罩与填充、AnyTLS 多路复用及填充 → ss、egress、any_session、any_padding|[MPTCP 客机](../../harness/product/mptcp.py)验证协商和授权。[双路径切换](../../harness/product/mptcp_failover.py)验证同一连接继续转发，[绑定限制](../../harness/product/mptcp_bound.py)阻止跨出口。补 uTLS、分片、UDP 跳端口、QUIC 拥塞及带宽。验证长期复用与异常退出|

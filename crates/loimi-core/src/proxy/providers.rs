@@ -204,34 +204,43 @@ impl Providers {
         if allowed.is_empty() {
             return Ok(result);
         }
-        let mut total = 0;
+        let mut remaining = TOTAL;
+        let mut pending = Vec::new();
+        // Reserve retained bytes before issuing requests, regardless of name order.
         for (name, spec) in authorized_specs(profile, allowed)? {
             let url = check(&spec)?;
             if let Some(now) = now
                 && self.delay(&name, &spec, now) != Some(0)
                 && let Some(resource) = self.0.get(&name)
             {
-                total += resource.body.len();
-                if total > TOTAL {
+                if resource.body.len() > LIMIT {
                     return Err(INVALID.into());
                 }
+                remaining = remaining.checked_sub(resource.body.len()).ok_or(INVALID)?;
                 result.0.insert(name, resource.clone());
-                continue;
+            } else {
+                pending.push((name, url));
+            }
+        }
+        for (name, url) in pending {
+            let limit = remaining.min(LIMIT);
+            if limit == 0 {
+                return Err(INVALID.into());
             }
             let mut response = sub.http_get(&url).await.map_err(|_| INVALID)?;
             if response.status() != reqwest::StatusCode::OK
-                || response.content_length().is_some_and(|n| n > LIMIT as u64)
+                || response.content_length().is_some_and(|n| n > limit as u64)
             {
                 return Err(INVALID.into());
             }
             let mut data = Vec::new();
             while let Some(part) = response.chunk().await.map_err(|_| INVALID)? {
-                total += part.len();
-                if total > TOTAL || part.len() > LIMIT - data.len() {
+                if part.len() > limit - data.len() {
                     return Err(INVALID.into());
                 }
                 data.extend_from_slice(&part);
             }
+            remaining -= data.len();
             result.0.insert(
                 name,
                 Resource {
@@ -253,6 +262,68 @@ mod tests {
     };
     fn profile(url: &str, behavior: &str) -> Profile {
         Profile::parse(format!("rule-providers:\n  test: {{type: http, url: '{url}', behavior: {behavior}}}\nrules: ['RULE-SET,test,DIRECT', 'MATCH,REJECT']").as_bytes()).unwrap()
+    }
+    #[tokio::test]
+    async fn retained_rules_reduce_download_budget_before_reading_body() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            time::{Duration, timeout},
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/rules", listener.local_addr().unwrap());
+        let sub: Subscription=serde_json::from_value(serde_json::json!({"name":"feed","url":"https://example.invalid/feed","interval_secs":3600,"provider_urls":[url]})).unwrap();
+        let mut yaml = String::from("rule-providers:\n");
+        let mut old = Providers::default();
+        for name in ["a", "b", "c", "d"] {
+            let interval = if name == "a" { 60 } else { 0 };
+            yaml.push_str(&format!("  {name}: {{type: http, url: {url}, behavior: domain, format: text, interval: {interval}}}\n"));
+            let len = match name {
+                "a" => 16,
+                "b" => LIMIT - 16,
+                _ => LIMIT,
+            };
+            old.0.insert(
+                name.into(),
+                Resource {
+                    body: format!("a.test{}", " ".repeat(len - 6)),
+                    fetched_at: 1,
+                },
+            );
+        }
+        let profile = Profile::parse(yaml.as_bytes()).unwrap();
+        old.validate(&profile, &sub.provider_urls).unwrap();
+        for (response, valid) in [
+            ("Content-Length: 17\r\n\r\n", false),
+            (
+                "Transfer-Encoding: chunked\r\n\r\n10\r\nabcdefghijklmnop\r\n1\r\nq\r\n",
+                false,
+            ),
+            ("Content-Length: 16\r\n\r\nabcdefghijklmnop", true),
+        ] {
+            let peer = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 1024];
+                assert!(socket.read(&mut buf).await.unwrap() > 0);
+                socket
+                    .write_all(format!("HTTP/1.1 200 OK\r\n{response}").as_bytes())
+                    .await
+                    .unwrap();
+                socket
+            };
+            let request = old.refresh_due(&sub, &profile, 61);
+            let (_socket, result) = timeout(Duration::from_secs(2), async {
+                tokio::join!(peer, request)
+            })
+            .await
+            .expect("must stop reading once the remaining budget is exceeded");
+            if valid {
+                assert_eq!(result.unwrap().0["a"].body, "abcdefghijklmnop");
+            } else {
+                assert_eq!(result.err().as_deref(), Some(INVALID));
+            }
+            assert_eq!(old.0["a"].fetched_at, 1);
+        }
     }
     #[test]
     fn only_authorized_rules_count_toward_provider_limit() {

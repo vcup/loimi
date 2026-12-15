@@ -69,3 +69,9 @@
 - [RFC 7617 §2](https://www.rfc-editor.org/rfc/rfc7617.html#section-2) 禁止 Basic 用户名和密码中的 ASCII 控制字符。基线校验只检查长度和用户名冒号，测试复现后已对 HTTP 和 HTTPS 拒绝 CTL，密码中的冒号仍允许。
 - [RFC 9112 §3.2.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.3) 的 IPv6 authority-form 已逐字节测试。成功响应同时携带 Content-Length、Transfer-Encoding 时仍直接交付首个隧道字节。SOCKS5 UDP 测试加入非零 FRAG，确认丢弃后仍可接收下一正常包。
 - [SOCKS4a 原始说明](https://www.openssh.org/txt/socks4a.protocol)旨在让代理解析目标名。Loimi 仅在 4a 名称字段发送原始 IPv4 数字字符串，不具备远端域名解析能力。不能直接用被动观察的 Host 或 SNI 替换原目标。
+
+## QUIC 与 TLS 顾问复核
+
+[RFC 9000 §§12.2、19.3](https://www.rfc-editor.org/rfc/rfc9000.html#section-19.3) 的合并 Initial、ACK 与 ACK_ECN 已补测试。缺失字段、区间下溢不产生提示。[RFC 6066 §3](https://www.rfc-editor.org/rfc/rfc6066.html#section-3) 的 HostName 不允许 IP 字面量或末尾点。三项测试均在修复前失败，修复后与官方向量、跨包客机一起通过。
+
+这是有界的被动提示提取：单个数据报最多检查四个连续 Initial，不跨 DCID 拼接，不重建截断包号，不跟踪 Retry 或 HRR。无法区分真实 ECH 与 GREASE 时均不采信外层 SNI，见 [RFC 9849](https://www.rfc-editor.org/rfc/rfc9849.html)。未验证真实 ECH 浏览器。

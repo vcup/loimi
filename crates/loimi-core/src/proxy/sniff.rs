@@ -98,7 +98,11 @@ fn parse_hello(bytes: &[u8]) -> Option<String> {
             if result.is_some() || !ext.is_empty() || list.split_off_first()? != &0 {
                 return None;
             }
-            result = Some(normalize(std::str::from_utf8(vector(&mut list, 2)?).ok()?)?);
+            let host = std::str::from_utf8(vector(&mut list, 2)?).ok()?;
+            if host.parse::<std::net::IpAddr>().is_ok() || host.ends_with('.') {
+                return None;
+            }
+            result = Some(normalize(host)?);
             if !list.is_empty() {
                 return None;
             }
@@ -123,6 +127,16 @@ mod tests {
         r.extend((h.len() as u16).to_be_bytes());
         r.extend(h);
         r
+    }
+    #[test]
+    fn reject_literal_sni() {
+        let mut h = hello();
+        h.truncate(56);
+        h.extend_from_slice(b"192.0.2.1");
+        for i in [3, 46, 50, 52, 55] {
+            h[i] += 6;
+        }
+        assert_eq!(sniff_domain(&record(&h)), None);
     }
     #[test]
     fn split_anywhere() {

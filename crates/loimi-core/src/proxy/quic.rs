@@ -61,6 +61,18 @@ impl Initial {
         if !(1200..=sniff::LIMIT).contains(&packet.len()) {
             return None;
         }
+        // The minimum size applies to the datagram, not each coalesced packet.
+        let mut remaining = packet;
+        for _ in 0..4 {
+            let (used, hint) = self.initial(remaining)?;
+            remaining = &remaining[used..];
+            if hint.is_some() || remaining.is_empty() || remaining[0] >> 4 != packet[0] >> 4 {
+                return Some(hint);
+            }
+        }
+        None
+    }
+    fn initial(&mut self, packet: &[u8]) -> Option<(usize, Option<String>)> {
         let mut rest = packet;
         let mut first = *rest.split_off_first()?;
         let version = match (first >> 4, rest.split_off(..4)?) {
@@ -102,7 +114,7 @@ impl Initial {
 
         self.identity
             .get_or_insert_with(|| (first >> 4, id.to_vec()));
-        self.crypto(frames)
+        Some((prefix + size, self.crypto(frames)?))
     }
 
     fn has(&self, i: usize) -> bool {
@@ -116,6 +128,24 @@ impl Initial {
         while !frames.is_empty() {
             match varint(&mut frames)? {
                 0 | 1 => {}
+                kind @ (2 | 3) => {
+                    // RFC 9000 §19.3: validate descending inclusive ACK ranges.
+                    let largest = varint(&mut frames)?;
+                    varint(&mut frames)?;
+                    let count = varint(&mut frames)?;
+                    let mut low = largest.checked_sub(varint(&mut frames)?)?;
+                    for _ in 0..count {
+                        low = low
+                            .checked_sub(2)?
+                            .checked_sub(varint(&mut frames)?)?
+                            .checked_sub(varint(&mut frames)?)?;
+                    }
+                    if kind == 3 {
+                        for _ in 0..3 {
+                            varint(&mut frames)?;
+                        }
+                    }
+                }
                 6 => {
                     let offset = varint(&mut frames)?;
                     let size = varint(&mut frames)?;
@@ -141,7 +171,7 @@ impl Initial {
             }
         }
         if !has_crypto {
-            return None;
+            return Some(None);
         }
         while self.has(self.contiguous) {
             self.contiguous += 1;
@@ -240,6 +270,34 @@ mod tests {
             assert_eq!(domain(&bytes).as_deref(), Some("example.com"));
             bytes[1199] ^= 1;
             assert_eq!(domain(&bytes), None);
+        }
+    }
+    #[test]
+    fn ack_and_coalesced_initials() {
+        let h = hello();
+        for v in [Version::V1, Version::V2] {
+            let mut packet = fragment(v, b"abcdefgh", 1, 0, &h[..30]);
+            packet.extend(fragment(v, b"abcdefgh", 2, 30, &h[30..]));
+            assert_eq!(domain(&packet).as_deref(), Some("a.b"));
+        }
+    }
+    #[test]
+    fn ack_ranges_and_ecn() {
+        let h = hello();
+        let mut frames = vec![6, 0, h.len() as u8];
+        frames.extend(h);
+        for ack in [&[2, 0, 0, 0, 0][..], &[3, 6, 0, 1, 1, 0, 2, 0, 0, 0]] {
+            assert_eq!(
+                crypto(&[frames.as_slice(), ack].concat()).as_deref(),
+                Some("a.b")
+            );
+        }
+        for bad in [
+            &[2, 0, 0, 0, 1][..],
+            &[2, 0, 0, 1, 0, 0, 0],
+            &[3, 0, 0, 0, 0],
+        ] {
+            assert!(crypto(&[frames.as_slice(), bad].concat()).is_none());
         }
     }
     #[test]

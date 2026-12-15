@@ -234,6 +234,9 @@ if mode in ("ready", "stale", "restored"):
                 assert feed["cached"] and feed["nodes"] == 1 and feed["fetched_at"] > 0
                 assert feed["account"]["used_bytes"] == 100
                 assert feed["account"]["remaining_bytes"] == 800
+            assert feeds["profile"]["dns_declared"]["enabled"] is True
+            assert feeds["profile"]["dns_authorized"] is False
+            assert feeds["profile"]["node_dns_authorized"] is False
             profile = feeds["profile"]["profile"]
             assert profile["rules"] == profile["proxy_groups"] == 1 and profile["dns"]
             if mode == "restored" and any(f["last_error"] is None for f in feeds.values()):

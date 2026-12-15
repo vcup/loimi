@@ -55,6 +55,10 @@ subscription "remote" {
 
 `last_tcp_end.upload_bytes` 记录出口隧道接受的明文字节数。`flushed_upload_bytes` 记录最近一次成功刷新或写端关闭时的累计值，两者均不能证明远端应用已收到数据。UDP 首次应答计时从完整发包成功开始。
 
+## 订阅 DNS 声明与授权
+
+订阅详情分别列出 DNS 声明数量、局域网 DNS 授权和节点解析授权。声明计数不代表可用上游数量。`use-system-hosts` 仅供查看，网关不会据此读取宿主文件。刷新失败时继续展示上次成功加载的声明。
+
 ## TLS 协商
 
 TLS 节点可重复填写 `alpn`，按配置顺序提供最多 16 个不重复的协议名。显式配置后，服务端必须选中其中一项。HTTPS、WebSocket 和 HTTPUpgrade 仅允许 `http/1.1`，gRPC 仅允许 `h2`。TUIC 和 Hysteria 2 自动协商 `h3`。

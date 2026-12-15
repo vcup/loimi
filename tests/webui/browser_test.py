@@ -675,6 +675,10 @@ class Api:
                                  "subscriptions": [{"name": "来源", "nodes": 2, "state": "stale",
                                      "cached": True, "fetched_at": 1704067200,
                                      "account_blocked": True, "interval_secs": 60,
+                                     "dns_authorized": True, "node_dns_authorized": False,
+                                     "dns_declared": {"hosts": 6, "policies": 4, "nameservers": 3,
+                                                      "bootstrap": 2, "proxy": 1, "unsupported": 5,
+                                                      "use_system_hosts": True, "secret": "DO_NOT_DISPLAY"},
                                      "account": {"used_bytes": 1024, "remaining_bytes": 0,
                                                  "total_bytes": 1024, "expired": True, "expires_at": 1704153600},
                                      "profile": {"rules": 5, "proxy_groups": 3, "rule_providers": 1,
@@ -3911,7 +3915,11 @@ def main():
             check(f"proxy feed metadata renders at {width}px",
                   all(text in details for text in ("正在使用缓存", "上次获取 2024-01-01 00:00:00 UTC",
                       "已用 1.00 KiB · 剩余 0 B · 总量 1.00 KiB", "账户到期 2024-01-02 00:00:00 UTC",
-                      "账户已过期", "5 条规则 · 3 个代理组 · 1 个规则源 · DNS 已配置"))
+                      "账户已过期", "5 条规则 · 3 个代理组 · 1 个规则源 · DNS 已声明",
+                      "DNS 声明 · 6 条主机映射 · 4 条策略 · 3 个上游",
+                      "引导解析 2 个 · 节点解析 1 个 · 不支持 5 项",
+                      "系统 hosts 未启用（订阅请求启用）",
+                      "本地授权 · 局域网 DNS 已授权 · 节点 DNS 未授权"))
                   and "DO_NOT_DISPLAY" not in details)
             if width == 320:
                 from selenium.webdriver.support.ui import Select

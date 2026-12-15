@@ -166,6 +166,19 @@ struct Subscription {
     fetched_at: Option<u64>,
     account: Option<Account>,
     profile: Option<Profile>,
+    dns_declared: Option<DnsSummary>,
+    dns_authorized: Option<bool>,
+    node_dns_authorized: Option<bool>,
+}
+#[derive(Clone, Deserialize)]
+struct DnsSummary {
+    hosts: u64,
+    policies: u64,
+    nameservers: u64,
+    bootstrap: u64,
+    proxy: u64,
+    unsupported: u64,
+    use_system_hosts: Option<bool>,
 }
 #[derive(Clone, Deserialize)]
 struct Account {
@@ -257,7 +270,35 @@ impl Subscription {
                 p.rules,
                 p.proxy_groups,
                 p.rule_providers,
-                if p.dns { "已配置" } else { "未配置" }
+                if p.dns { "已声明" } else { "未声明" }
+            ));
+        }
+        if let Some(d) = &self.dns_declared {
+            rows.push(format!(
+                "DNS 声明 · {} 条主机映射 · {} 条策略 · {} 个上游",
+                d.hosts, d.policies, d.nameservers
+            ));
+            rows.push(format!(
+                "引导解析 {} 个 · 节点解析 {} 个 · 不支持 {} 项",
+                d.bootstrap, d.proxy, d.unsupported
+            ));
+            let request = match d.use_system_hosts {
+                Some(true) => "订阅请求启用",
+                Some(false) => "订阅请求关闭",
+                None => "订阅未声明",
+            };
+            rows.push(format!("系统 hosts 未启用（{request}）"));
+        }
+        if self.dns_authorized.is_some() || self.node_dns_authorized.is_some() {
+            let status = |value| match value {
+                Some(true) => "已授权",
+                Some(false) => "未授权",
+                None => "未知",
+            };
+            rows.push(format!(
+                "本地授权 · 局域网 DNS {} · 节点 DNS {}",
+                status(self.dns_authorized),
+                status(self.node_dns_authorized)
             ));
         }
         rows
@@ -672,7 +713,7 @@ fn subscription_details_are_selective() {
             "上次获取 10",
             "剩余 0 B",
             "账户到期 2030-01-01",
-            "订阅内容 · 2 条规则 · 0 个代理组 · 0 个规则源 · DNS 已配置"
+            "订阅内容 · 2 条规则 · 0 个代理组 · 0 个规则源 · DNS 已声明"
         ]
     );
 }

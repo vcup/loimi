@@ -28,6 +28,7 @@ pub struct RemoteDns {
     direct: Vec<String>,
     enabled: Option<bool>,
     use_hosts: bool,
+    use_system_hosts: Option<bool>,
     ipv6: Option<bool>,
     unsupported: usize,
 }
@@ -43,7 +44,55 @@ pub struct DnsSummary {
     pub enabled: Option<bool>,
     pub ipv6: Option<bool>,
     pub use_hosts: bool,
+    pub use_system_hosts: Option<bool>,
     pub unsupported: usize,
+}
+impl DnsSummary {
+    /// Inspect only YAML structure. Never resolve names, load providers or read system hosts.
+    pub fn declared(profile: &Profile) -> Option<Self> {
+        let hosts = profile.section("hosts");
+        let dns = profile.section("dns");
+        if hosts.is_none() && dns.is_none() {
+            return None;
+        }
+        let mut summary = Self {
+            use_hosts: true,
+            ..Default::default()
+        };
+        if let Some(h) = hosts {
+            if let Some(map) = h.as_mapping() {
+                summary.hosts = map.len();
+            } else {
+                summary.unsupported += 1;
+            }
+        }
+        let Some(dns) = dns else { return Some(summary) };
+        let Some(fields) = dns.as_mapping() else {
+            summary.unsupported += 1;
+            return Some(summary);
+        };
+        for (key, value) in fields {
+            let count = || {
+                value
+                    .as_sequence()
+                    .map_or_else(|| usize::from(value.is_string()), Vec::len)
+            };
+            match key.as_str().unwrap_or_default() {
+                "enable" => summary.enabled = value.as_bool(),
+                "ipv6" => summary.ipv6 = value.as_bool(),
+                "use-hosts" => summary.use_hosts = value.as_bool().unwrap_or(true),
+                "use-system-hosts" => summary.use_system_hosts = value.as_bool(),
+                "nameserver" => summary.nameservers = count(),
+                "fallback" => summary.fallback = count(),
+                "default-nameserver" => summary.bootstrap = count(),
+                "proxy-server-nameserver" => summary.proxy = count(),
+                "direct-nameserver" => summary.direct = count(),
+                "nameserver-policy" => summary.policies = value.as_mapping().map_or(0, |m| m.len()),
+                _ => summary.unsupported += 1,
+            }
+        }
+        Some(summary)
+    }
 }
 impl fmt::Debug for RemoteDns {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -146,6 +195,7 @@ impl RemoteDns {
             match k.as_str().ok_or(INVALID)? {
                 "enable" => result.enabled = Some(v.as_bool().ok_or(INVALID)?),
                 "ipv6" => result.ipv6 = Some(v.as_bool().ok_or(INVALID)?),
+                "use-system-hosts" => result.use_system_hosts = v.as_bool(),
                 "use-hosts" => result.use_hosts = v.as_bool().ok_or(INVALID)?,
                 "nameserver" => result.default = strings(v)?,
                 "fallback" => result.fallback = strings(v)?,
@@ -211,6 +261,7 @@ impl RemoteDns {
             enabled: self.enabled,
             ipv6: self.ipv6,
             use_hosts: self.use_hosts,
+            use_system_hosts: self.use_system_hosts,
             unsupported: self.unsupported,
         }
     }
@@ -307,6 +358,34 @@ impl RemoteDns {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn declaration_is_structural_and_redacted() {
+        assert_eq!(DnsSummary::declared(&Profile::default()), None);
+        let p=Profile::parse(b"hosts: {private.example: [bad, invalid]}\ndns: {use-system-hosts: true, enable: false, nameserver: [private, invalid], nameserver-policy: {private.example: bad}, default-nameserver: private, proxy-server-nameserver: [private], unknown: secret}").unwrap();
+        let d = DnsSummary::declared(&p).unwrap();
+        assert_eq!(
+            (
+                d.hosts,
+                d.policies,
+                d.nameservers,
+                d.bootstrap,
+                d.proxy,
+                d.unsupported
+            ),
+            (1, 1, 2, 1, 1, 1)
+        );
+        assert_eq!(d.use_system_hosts, Some(true));
+        assert_eq!(d.enabled, Some(false));
+        assert!(RemoteDns::parse(&p).is_err());
+        let text = format!("{d:?} {}", serde_json::to_string(&d).unwrap());
+        for sensitive in ["private", "secret", "invalid"] {
+            assert!(!text.contains(sensitive));
+        }
+        let p = Profile::parse(b"dns: {use-system-hosts: false}").unwrap();
+        let declared = DnsSummary::declared(&p).unwrap();
+        assert_eq!(declared.use_system_hosts, Some(false));
+        assert_eq!(declared, RemoteDns::parse(&p).unwrap().summary());
+    }
     fn parse(text: &str) -> Result<RemoteDns, String> {
         RemoteDns::parse(&Profile::parse(text.as_bytes())?)
     }

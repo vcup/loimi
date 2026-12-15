@@ -776,6 +776,9 @@ pub(crate) fn dns_profiles() -> DnsProfiles {
     (feeds, status.geo.clone())
 }
 struct FeedStatus {
+    dns_authorized: bool,
+    node_dns_authorized: bool,
+    dns_declared: Option<super::remote_dns::DnsSummary>,
     enforce_account: bool,
     use_interval: bool,
     interval: u64,
@@ -796,6 +799,9 @@ struct FeedStatus {
 impl FeedStatus {
     fn pending(feed: &Subscription) -> Self {
         Self {
+            dns_authorized: feed.import_dns == Some(true),
+            node_dns_authorized: !feed.node_resolvers.is_empty(),
+            dns_declared: None,
             enforce_account: feed.enforce_account == Some(true),
             use_interval: feed.use_update_interval == Some(true),
             interval: feed.interval_secs,
@@ -821,7 +827,7 @@ impl FeedStatus {
             self.interval
         };
         let now = now();
-        json!({"name":self.name,"interval_secs":interval,"account_blocked":self.enforce_account&&self.metadata.blocked(now),"last_error":self.last_error,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now),"profile":self.profile})
+        json!({"name":self.name,"interval_secs":interval,"account_blocked":self.enforce_account&&self.metadata.blocked(now),"last_error":self.last_error,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now),"profile":self.profile,"dns_authorized":self.dns_authorized,"node_dns_authorized":self.node_dns_authorized,"dns_declared":self.dns_declared})
     }
     fn apply(&mut self, candidate: &Candidate, cached: bool, state: &'static str) {
         self.dns.clone_from(&candidate.dns);
@@ -832,6 +838,7 @@ impl FeedStatus {
         self.metadata = candidate.source.metadata.clone();
         self.fetched_at = Some(candidate.source.fetched_at);
         self.profile = candidate.profile.summary();
+        self.dns_declared = super::remote_dns::DnsSummary::declared(&candidate.profile);
     }
 }
 #[derive(Default)]
@@ -1331,6 +1338,31 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+    #[test]
+    fn declared_dns_does_not_grant_policy() {
+        let body = "proxies: [{name: edge, type: http, server: edge.invalid, port: 3128}]\ndns: {use-system-hosts: true, nameserver: [192.0.2.53], proxy-server-nameserver: [192.0.2.54]}";
+        for (lan, node) in [(false, false), (false, true), (true, false)] {
+            let mut feed:Subscription=serde_json::from_value(json!({"name":"sample","interval_secs":3600,"url":"https://private.invalid/feed","import_dns":lan})).unwrap();
+            if node {
+                feed.interface = Some("wan0".into());
+                feed.node_resolvers.push("192.0.2.54:53".parse().unwrap());
+            }
+            let source =
+                serde_json::from_value(json!({"fetched_at":1,"metadata":{},"body":body})).unwrap();
+            let candidate = feed.prepare(source).unwrap();
+            assert_eq!(candidate.dns.is_some(), lan);
+            assert_eq!(candidate.nodes[0].resolver.is_some(), node);
+            let mut status = FeedStatus::pending(&feed);
+            status.apply(&candidate, false, "ready");
+            let view = status.view();
+            assert_eq!(view["dns_authorized"], lan);
+            assert_eq!(view["node_dns_authorized"], node);
+            assert_eq!(view["dns_declared"]["nameservers"], 1);
+            assert_eq!(view["dns_declared"]["use_system_hosts"], true);
+            assert!(!view.to_string().contains("192.0.2."));
+            assert!(!view.to_string().contains("invalid"));
+        }
+    }
     fn config(default: Action) -> ProxyConfig {
         ProxyConfig {
             chains: vec![],

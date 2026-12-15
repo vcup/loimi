@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""KVM: lose the route guard and gateway together, restart without reboot."""
+import proxy_smoke as proxy
+import wan_smoke as wan
+
+CONFIG = wan.CONFIG + """proxy {
+    node "up" { protocol "http"; host "192.0.2.1"; port 3128; }
+    rule { network "tcp"; action "node:up"; }
+    default "reject"
+}
+"""
+
+INIT = proxy.INIT.split("# Another hop")[0] + r"""
+client
+python3 /probe.py kill "$pid"
+wait "$pid" || test "$?" = 137
+python3 /probe.py residual
+python3 /probe.py changed
+loimi serve --config /wan.kdl --start-lan &
+pid=$!
+python3 -c "import time; time.sleep(2)"
+kill -0 "$pid"
+python3 /tcx.py lan0 ingress 1
+client
+""" + proxy.INIT[proxy.INIT.index('wait "$observer"'):]
+
+COMMON = r"""
+import socket
+socket.setdefaulttimeout(10)
+hosts = ("10.13.0.200", "2001:db8:2::1")
+"""
+
+PEER = COMMON + r"""
+server = socket.create_server(("192.0.2.1", 3128))
+for host in hosts * 2:
+    with server.accept()[0] as conn, conn.makefile("rb") as stream:
+        authority = f"[{host}]" if ":" in host else host
+        assert stream.readline() == f"CONNECT {authority}:9090 HTTP/1.1\r\n".encode()
+        while (header := stream.readline()) != b"\r\n":
+            assert header
+        conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+        assert stream.readline() == host.encode() + b"\n"
+        conn.sendall(b"proxy:" + host.encode() + b"\n")
+"""
+
+PROBE = COMMON + r"""
+import glob, os, subprocess, sys, time
+if sys.argv[1:] and sys.argv[1] == "kill":
+    pid = int(sys.argv[2])
+    guards = []
+    for path in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            if b"proxy-routes" in open(path,"rb").read().split(b"\0"):
+                guards.append(int(path.split("/")[2]))
+        except FileNotFoundError:
+            pass
+    guard, = guards
+    print("KILL_PAIR", pid, guard, flush=True)
+    os.kill(guard, 9)
+    os.kill(pid, 9)
+elif sys.argv[1:] == ["changed"]:
+    def replace(old, new):
+        for op, proto in (("del", old), ("add", new)):
+            subprocess.run(f"ip -6 rule {op} priority 100 iif lan0 fwmark 0x4c50 lookup 19536 protocol {proto}".split(), check=True)
+    def snapshot():
+        return [subprocess.check_output(["ip", family, "-N", *cmd.split()])
+                for family in ("-4", "-6") for cmd in ("rule show", "route show table 19536")]
+    replace(196, 197)
+    changed = snapshot()
+    result = subprocess.run(["loimi", "serve", "--config", "/wan.kdl", "--start-lan"],
+                            capture_output=True, timeout=8)
+    assert result.returncode > 0 and b"unowned routes" in result.stdout + result.stderr, result
+    assert snapshot() == changed
+    replace(197, 196)
+    print("CHANGED_REFUSED", flush=True)
+elif sys.argv[1:]:
+    time.sleep(1)
+    for family in ("-4", "-6"):
+        rules = subprocess.check_output(["ip", family, "rule", "show"], text=True)
+        route = subprocess.check_output(["ip", family, "route", "show", "table", "19536"], text=True)
+        print(family, rules, route, flush=True)
+        assert "lookup 19536" in rules and "local" in route
+    print("RESIDUAL_DUAL_STACK", flush=True)
+else:
+    for host in hosts:
+        with socket.create_connection((host, 9090)) as conn:
+            conn.sendall(host.encode() + b"\n")
+            assert conn.makefile("rb").readline() == b"proxy:" + host.encode() + b"\n"
+            print("CONNECT_OK", host, flush=True)
+"""
+
+if __name__ == "__main__":
+    lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
+    required = {"CHANGED_REFUSED", "RESIDUAL_DUAL_STACK", "CLEAN_PROXY", "LOIMI_VM_RESULT=0"}
+    if required.difference(lines) or sum(line.startswith("CONNECT_OK ") for line in lines) != 4:
+        raise SystemExit("\n".join(lines[-50:]))
+    print("\n".join(lines))

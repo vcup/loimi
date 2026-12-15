@@ -236,7 +236,11 @@ fn recvmsg(s: &UdpSocket, buf: &mut [u8]) -> io::Result<Datagram> {
 
 // The pipe closes on normal shutdown and SIGKILL alike. The child owns
 // installation too, so a crash between two additions still rolls back.
-struct Routes(std::process::Child);
+mod ownership;
+struct Routes(
+    std::process::Child,
+    #[allow(dead_code)] Option<ownership::Lease>,
+);
 const GUARD: &str = r#"
 set -eu
 trap '' INT TERM HUP PIPE
@@ -244,8 +248,10 @@ route() { ip "$1" route "$2" local default dev lo table 19536 proto 196 metric 1
 rule() { ip "$1" rule "$2" priority 100 iif "$lan" fwmark 0x4c50 lookup 19536 protocol 196; }
 lan=$1
 done_count=0
+evidence=${3:-}
 cleanup() {
     status=$?
+    if [ -n "$evidence" ]; then : > "$evidence"; fi
     if [ "$done_count" -ge 4 ]; then rule -6 del || status=1; fi
     if [ "$done_count" -ge 3 ]; then route -6 del || status=1; fi
     if [ "$done_count" -ge 2 ]; then rule -4 del || status=1; fi
@@ -253,55 +259,49 @@ cleanup() {
     exit "$status"
 }
 trap cleanup EXIT
+if [ "$2" = true ]; then
+    done_count=4
+else
 for family in -4 -6; do
     route "$family" add
     done_count=$((done_count+1))
     rule "$family" add
     done_count=$((done_count+1))
 done
+fi
 echo ready
 read -r unused || :
 "#;
 impl Routes {
     fn install(lan: &str) -> io::Result<Self> {
-        for family in ["-4", "-6"] {
-            let mut defaults = std::collections::HashSet::new();
-            for query in [&["route", "show", "table", "all"][..], &["rule", "show"]] {
-                let out = Command::new("ip")
-                    .args([family, "-N"])
-                    .args(query)
-                    .output()?;
-                let output = String::from_utf8_lossy(&out.stdout);
-                if query[0] == "route" {
-                    defaults.extend(output.lines().filter_map(default_table));
-                }
-                if query[0] == "rule"
-                    && output
-                        .lines()
-                        .any(|line| shadows_mark(line, lan, &defaults))
-                {
-                    return Err(io::Error::other(format!(
-                        "proxy {family} mark 0x4c50 overlaps an earlier routing rule"
-                    )));
-                }
-                if !out.status.success() || conflict(&output) {
-                    return Err(io::Error::other(format!(
-                        "proxy {family} {} table 19536 or priority 100 unavailable: {}",
-                        query[0],
-                        String::from_utf8_lossy(&out.stderr)
-                    )));
-                }
-            }
+        let lease = ownership::Lease::acquire(lan)?;
+        let recover = lease.recover(lan)?;
+        let guard = Self::spawn(lan, Command::new("/bin/sh"), Some(lease), recover)?;
+        if !recover {
+            guard.1.as_ref().unwrap().commit(lan)?;
         }
-        Self::spawn(lan, Command::new("/bin/sh"))
+        Ok(guard)
     }
-    fn spawn(lan: &str, mut cmd: Command) -> io::Result<Self> {
+    fn spawn(
+        lan: &str,
+        mut cmd: Command,
+        lease: Option<ownership::Lease>,
+        recover: bool,
+    ) -> io::Result<Self> {
         use std::{io::BufRead, process::Stdio};
+        cmd.args([
+            "-c",
+            GUARD,
+            "proxy-routes",
+            lan,
+            if recover { "true" } else { "false" },
+        ]);
+        if let Some(l) = &lease {
+            l.inherit(&mut cmd);
+        }
         let mut child = Self(
-            cmd.args(["-c", GUARD, "proxy-routes", lan])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()?,
+            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?,
+            lease,
         );
         let mut ready = String::new();
         io::BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut ready)?;
@@ -523,7 +523,7 @@ fn rollback_only_successful_additions() {
         cmd.current_dir(dir.path())
             .env("PATH", dir.path())
             .env("FAIL", fail);
-        let guard = Routes::spawn("lan0", cmd);
+        let guard = Routes::spawn("lan0", cmd, None, false);
         assert_eq!(guard.is_ok(), fail.is_empty());
         drop(guard);
         let calls = dir.path().join("calls");

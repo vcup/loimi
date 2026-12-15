@@ -2,6 +2,9 @@ use serde::Deserialize;
 
 #[derive(Clone, Deserialize)]
 struct Snapshot {
+    recent_decisions: Option<Vec<Decision>>,
+    decisions_evicted: Option<u64>,
+    endpoint_cache: Option<EndpointCache>,
     schema_version: u32,
     running: bool,
     paused: bool,
@@ -37,28 +40,99 @@ struct DialFailure {
     network: String,
     reason: String,
 }
+#[derive(Clone, Deserialize)]
+struct EndpointCache {
+    hits: u64,
+    misses: u64,
+    expired: u64,
+    invalidated: u64,
+}
+impl EndpointCache {
+    fn summary(&self) -> String {
+        format!(
+            "节点地址缓存 · 命中 {} · 未命中 {} · 过期 {} · 失效 {}",
+            self.hits, self.misses, self.expired, self.invalidated
+        )
+    }
+}
+#[derive(Clone, Deserialize)]
+struct Decision {
+    sequence: u64,
+    network: String,
+    action: String,
+    result: String,
+    reason: Option<String>,
+    domain_source: String,
+    attempts: u64,
+}
+fn decision_lines(mut rows: Vec<Decision>) -> Vec<String> {
+    rows.sort_by_key(|d| std::cmp::Reverse(d.sequence));
+    rows.iter()
+        .take(16)
+        .map(|d| {
+            let action = match d.action.as_str() {
+                "proxy" => "代理",
+                "direct" => "直连",
+                "reject" => "拒绝",
+                _ => "未知动作",
+            };
+            let result = match d.result.as_str() {
+                "connected" => "已连接",
+                "rejected" => "已拒绝",
+                "failed" => "失败",
+                _ => "未知结果",
+            };
+            let source = match d.domain_source.as_str() {
+                "fake_ip" => "Fake IP",
+                "dns" => "唯一 DNS 记录",
+                "sniff" => "协议探测",
+                "none" => "无记录",
+                "ambiguous" => "共享地址歧义",
+                _ => "未知来源",
+            };
+            let reason = d
+                .reason
+                .as_deref()
+                .map(|r| format!(" · {}", dial_reason(r)))
+                .unwrap_or_default();
+            format!(
+                "#{} · {} · {action} · {result}{reason} · 域名来源：{source} · 尝试 {} 次",
+                d.sequence,
+                network_label(&d.network),
+                d.attempts
+            )
+        })
+        .collect()
+}
+fn network_label(value: &str) -> &'static str {
+    match value {
+        "tcp" => "TCP",
+        "udp" => "UDP",
+        _ => "未知协议",
+    }
+}
+fn dial_reason(value: &str) -> &'static str {
+    match value {
+        "interrupted" => "已中断",
+        "deadline" => "超时",
+        "route_retired" => "路由已替换",
+        "invalid_mapping" => "映射失效",
+        "target_denied" => "目标受限",
+        "no_eligible_node" => "无可用节点",
+        "direct_failed" => "直连失败",
+        "policy_denied" => "策略拒绝",
+        "unknown_node" => "节点不存在",
+        "account_blocked" => "账户受限",
+        "udp_unsupported" => "不支持 UDP",
+        "endpoint_denied" => "节点地址受限",
+        "transport_failed" => "传输失败",
+        _ => "其他原因",
+    }
+}
 impl DialFailure {
     fn summary(&self) -> String {
-        let network = match self.network.as_str() {
-            "tcp" => "TCP",
-            "udp" => "UDP",
-            _ => "未知协议",
-        };
-        let reason = match self.reason.as_str() {
-            "deadline" => "超时",
-            "route_retired" => "路由已替换",
-            "invalid_mapping" => "映射失效",
-            "target_denied" => "目标受限",
-            "no_eligible_node" => "无可用节点",
-            "direct_failed" => "直连失败",
-            "policy_denied" => "策略拒绝",
-            "unknown_node" => "节点不存在",
-            "account_blocked" => "账户受限",
-            "udp_unsupported" => "不支持 UDP",
-            "endpoint_denied" => "节点地址受限",
-            "transport_failed" => "传输失败",
-            _ => "其他原因",
-        };
+        let network = network_label(&self.network);
+        let reason = dial_reason(&self.reason);
         format!("最近拨号失败 · {network} · {reason}")
     }
 }
@@ -748,25 +822,35 @@ pub fn ProxyStatus(app: crate::ui::AppContext) -> impl IntoView {
         });
     });
     view! {
-    <section class="card" aria-labelledby="proxy-title">
-    <h2 id="proxy-title">"透明代理"</h2>
-    <button type="button" disabled=move||actions.busy.get() on:click=move |_|refresh.update(|n| *n+=1)>"刷新代理状态"</button>
-    <div role="status">{move || match result.get(){
-    None=>"正在读取代理状态…".into_view(),
-    Some(Err(_))=>"无法读取代理状态，请刷新重试。".into_view(),
-    Some(Ok(data))=>view!{
-    <p>{data.summary()}</p>
-    {data.traffic.as_ref().map(|t|view!{<p>{t.summary()}</p>})}
-    {data.diagnostics().into_iter().map(|line|view!{<p>{line}</p>}).collect_view()}
-    <div class="toolbar">
-    <button id="proxy-reload" type="button" disabled=move||actions.busy.get()||!data.running on:click=move |_|actions.manage("reload",result)>"重载代理配置"</button>
-    <button id="proxy-toggle" type="button" disabled=move||actions.busy.get()||!data.running on:click=move |_|actions.manage(if data.paused{"resume"}else{"pause"},result)>{if data.paused{"恢复代理"}else{"暂停代理"}}</button>
-    </div>
-    <h3>"订阅"</h3>
-    {if data.subscriptions.is_empty(){"暂无订阅".into_view()}else{view!{<ul>{data.subscriptions.iter().map(|s|view!{<li style="overflow-wrap:anywhere"><strong>{s.summary()}</strong>{actions.refresh(s.name.clone())}{s.details(timestamp).into_iter().map(|row|view!{<div>{row}</div>}).collect_view()}</li>}).collect_view()}</ul>}.into_view()}}
-    }.into_view(),
-    }}</div>{actions.panel()}{controls::editor(actions)}</section>
-    }
+        <section class="card" aria-labelledby="proxy-title">
+        <h2 id="proxy-title">"透明代理"</h2>
+        <button type="button" disabled=move||actions.busy.get() on:click=move |_|refresh.update(|n| *n+=1)>"刷新代理状态"</button>
+        <div role="status">{move || match result.get(){
+        None=>"正在读取代理状态…".into_view(),
+        Some(Err(_))=>"无法读取代理状态，请刷新重试。".into_view(),
+        Some(Ok(data))=>view!{
+        <p>{data.summary()}</p>
+        {data.traffic.as_ref().map(|t|view!{<p>{t.summary()}</p>})}
+        {data.diagnostics().into_iter().map(|line|view!{<p>{line}</p>}).collect_view()}
+    <details id="proxy-decisions">
+    <summary>"最近转发决策"</summary>
+    {data.endpoint_cache.as_ref().map(|c|view!{<p>{c.summary()}</p>})}
+    {data.decisions_evicted.map(|n|view!{<p>{format!("已淘汰 {n} 条")}</p>})}
+    {match data.recent_decisions.clone(){
+    None=>"当前版本未提供决策记录".into_view(),
+    Some(rows) if rows.is_empty()=>"暂无转发决策".into_view(),
+    Some(rows)=>view!{<ul>{decision_lines(rows).into_iter().map(|line|view!{<li>{line}</li>}).collect_view()}</ul>}.into_view(),
+    }}
+    </details>
+        <div class="toolbar">
+        <button id="proxy-reload" type="button" disabled=move||actions.busy.get()||!data.running on:click=move |_|actions.manage("reload",result)>"重载代理配置"</button>
+        <button id="proxy-toggle" type="button" disabled=move||actions.busy.get()||!data.running on:click=move |_|actions.manage(if data.paused{"resume"}else{"pause"},result)>{if data.paused{"恢复代理"}else{"暂停代理"}}</button>
+        </div>
+        <h3>"订阅"</h3>
+        {if data.subscriptions.is_empty(){"暂无订阅".into_view()}else{view!{<ul>{data.subscriptions.iter().map(|s|view!{<li style="overflow-wrap:anywhere"><strong>{s.summary()}</strong>{actions.refresh(s.name.clone())}{s.details(timestamp).into_iter().map(|row|view!{<div>{row}</div>}).collect_view()}</li>}).collect_view()}</ul>}.into_view()}}
+        }.into_view(),
+        }}</div>{actions.panel()}{controls::editor(actions)}</section>
+        }
 }
 
 #[test]
@@ -863,10 +947,41 @@ fn diagnostics_redact_unknown_values() {
     assert_eq!(failure.summary(), "最近拨号失败 · TCP · 超时");
 }
 #[test]
+fn recent_decisions_are_bounded_and_redacted() {
+    let mut row:Decision=serde_json::from_str(r#"{"network":"secret","action":"secret","result":"secret","domain_source":"secret","sequence":0,"reason":"secret","attempts":1}"#).unwrap();
+    let lines = decision_lines(
+        (1..=18)
+            .map(|i| {
+                row.sequence = i;
+                row.clone()
+            })
+            .collect(),
+    );
+    assert_eq!(lines.len(), 16);
+    assert!(lines[0].starts_with("#18 "));
+    assert!(lines[15].starts_with("#3 "));
+    assert!(!lines.join("").contains("secret"));
+    let cache = EndpointCache {
+        hits: 1,
+        misses: 2,
+        expired: 3,
+        invalidated: 4,
+    };
+    assert_eq!(
+        cache.summary(),
+        "节点地址缓存 · 命中 1 · 未命中 2 · 过期 3 · 失效 4"
+    );
+}
+#[test]
 fn proxy_snapshot_contract() {
     let mut snapshot:Snapshot=serde_json::from_str(r#"{"schema_version":1,"running":true,"generation":1,"paused":false,"nodes":3,"tcp_sessions":4,"udp_sessions":5,"subscriptions":[{"name":"来源","nodes":2,"state":"stale"}]}"#).unwrap();
     assert!(crate::api::require_schema(&snapshot).is_ok());
     assert!(snapshot.traffic.is_none());
+    assert!(
+        snapshot.recent_decisions.is_none()
+            && snapshot.decisions_evicted.is_none()
+            && snapshot.endpoint_cache.is_none()
+    );
     assert!(snapshot.diagnostics().is_empty());
     snapshot.last_dial_failure = Some(DialFailure {
         network: "secret".into(),

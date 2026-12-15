@@ -662,7 +662,17 @@ class Api:
 
     @staticmethod
     def proxy_status():
+        decisions = [
+            {"sequence": seq, "network": "tcp", "action": "proxy", "result": "failed",
+             "reason": "interrupted", "domain_source": source, "attempts": 1}
+            for seq, source in enumerate(("none", "ambiguous", "dns", "fake_ip", "sniff"), start=4)
+        ]
+        decisions.append({"sequence": 9, "attempts": 2, "network": "PRIVATE_NETWORK",
+                          "action": "PRIVATE_ACTION", "result": "PRIVATE_RESULT",
+                          "reason": "PRIVATE_REASON", "domain_source": "PRIVATE_SOURCE"})
         return {"schema_version": 1, "running": True, "paused": Api.paused, "generation": Api.generation, "nodes": 3,
+                                 "recent_decisions": decisions, "decisions_evicted": 3,
+                                 "endpoint_cache": {"hits": 1, "misses": 2, "expired": 3, "invalidated": 4},
                                  "tcp_sessions": 4, "udp_sessions": 5,
                                  "probe_success": 23, "probe_failure": 2, "no_alive": 4,
                                  "dns_health_timeouts": 6, "borrowed_dns_routes": 3,
@@ -3927,6 +3937,21 @@ def main():
                       "系统 hosts 未启用（订阅请求启用）",
                       "本地授权 · 局域网 DNS 已授权 · 节点 DNS 未授权"))
                   and "DO_NOT_DISPLAY" not in details)
+            panel = driver.find_element(By.ID, "proxy-decisions")
+            summary = panel.find_element(By.TAG_NAME, "summary")
+            check(f"proxy decisions start collapsed at {width}px",
+                  "最近转发决策" in summary.text and not panel.get_property("open"))
+            summary.click()
+            rows = panel.find_elements(By.TAG_NAME, "li")
+            sources = ("未知", "协议探测", "Fake IP", "唯一 DNS 记录", "共享地址歧义", "无记录")
+            check(f"proxy decision sources newest first at {width}px",
+                  len(rows) == len(sources) and all(label in row.text for label, row in zip(sources, rows)))
+            check(f"proxy decisions redact unknown values at {width}px",
+                  "PRIVATE_" not in panel.get_property("outerHTML"))
+            counters = panel.text
+            check(f"proxy decision counters at {width}px", not overflow() and all(
+                label in counters for label in ("已淘汰 3 条", "命中 1", "未命中 2", "过期 3", "失效 4")))
+            summary.click()
             if width == 320:
                 from selenium.webdriver.support.ui import Select
                 for message in ["已暂停 · 3 个节点", "运行中 · 3 个节点"]:

@@ -19,6 +19,13 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+EMBEDDED_INPUTS = [
+    "crates/loimi-core/build.rs", "crates/loimi/build.rs",
+    "bpf/ownct/Cargo.toml", "bpf/ownct/Cargo.lock", "bpf/ownct/src/main.rs",
+    "bpf/proxy/Cargo.toml", "bpf/proxy/Cargo.lock", "bpf/proxy/src/main.rs",
+    "webui/Cargo.toml", "webui/index.html", "webui/style.css",
+    "webui/design-tokens.css", "webui/src/proxy_ui.rs",
+]
 SPEC = importlib.util.spec_from_file_location(
     "product_vm_evidence_check", ROOT / "tests/product_vm/product_vm_evidence_check.py")
 evidence_check = importlib.util.module_from_spec(SPEC)
@@ -65,7 +72,7 @@ def scene_inputs(root):
 
 def build_worktree(root):
     """Materialize a miniature worktree with every required source present."""
-    files = ["crates/loimi-core/build.rs", "bpf/ownct/Cargo.toml", "bpf/ownct/Cargo.lock", "bpf/ownct/src/main.rs",
+    files = [*EMBEDDED_INPUTS,
              "Cargo.toml", "Cargo.lock", "Makefile", "mk/common.mk",
              "mk/product/vm.mk", "harness/vm/build_initramfs.py",
              "harness/vm/init.c", "harness/product/build_initramfs.py",
@@ -97,6 +104,7 @@ class BuilderSourceCollectionTests(unittest.TestCase):
         manifest_keys = {str(path.relative_to(ROOT)) for path in
                          self.builder.collect_sources("gateway")}
         missing = sorted(set(compiled_inputs(ROOT)) - manifest_keys)
+        self.assertFalse(set(EMBEDDED_INPUTS) - manifest_keys)
         self.assertEqual(missing, [],
                          "compiled crate sources missing from gateway manifest")
 
@@ -157,7 +165,7 @@ class ManifestSourceTests(unittest.TestCase):
         for role in ("gateway", "client", "upstream"):
             image = self.root / f"{role}.img"
             image.write_bytes(role.encode())
-            values = (compiled_inputs(self.root) + ["crates/loimi-core/build.rs", "bpf/ownct/Cargo.toml", "bpf/ownct/Cargo.lock", "bpf/ownct/src/main.rs"]
+            values = (compiled_inputs(self.root) + EMBEDDED_INPUTS
                       if role == "gateway" else [])
             values = sorted(set(values) | set(scene_inputs(self.root)))
             self.digests[role] = {relative: sha256((self.root / relative).read_bytes())
@@ -188,9 +196,9 @@ class ManifestSourceTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 1)
         return json.loads(stream.getvalue())["reason"]
 
-    def test_gateway_requires_ownct_sources(self):
+    def test_gateway_requires_embedded_sources(self):
         sources = self.manifests["gateway"][1]["sources"]
-        for name in ("crates/loimi-core/build.rs", "bpf/ownct/Cargo.toml", "bpf/ownct/Cargo.lock", "bpf/ownct/src/main.rs"):
+        for name in EMBEDDED_INPUTS:
             digest = sources.pop(name)
             self.write("gateway")
             self.assertIn(name, self.failure_reason())

@@ -91,7 +91,14 @@ def collect_sources(role):
     if role == "gateway":
         # Only the gateway initramfs embeds the loimi binary and its library
         # closure, so only that manifest binds the Rust crate sources.
-        sources += crate_sources() + [ROOT / "crates/loimi-core/build.rs", ROOT / "bpf/ownct/Cargo.toml", ROOT / "bpf/ownct/Cargo.lock", ROOT / "bpf/ownct/src/main.rs"]
+        sources += crate_sources() + [ROOT / "crates/loimi-core/build.rs", ROOT / "crates/loimi/build.rs"]
+        for module in ("ownct", "proxy"):
+            base = ROOT / "bpf" / module
+            sources += [base / "Cargo.toml", base / "Cargo.lock", base / "src/main.rs",
+                        *base.glob("src/**/*.rs")]
+        ui = ROOT / "webui"
+        sources += [ui / "Cargo.toml", ui / "index.html", ui / "style.css",
+                    ui / "design-tokens.css", *ui.glob("src/**/*.rs")]
     missing = [path for path in sources if not path.is_file()]
     if missing:
         raise SystemExit("manifest source missing: " + ", ".join(str(p) for p in missing))

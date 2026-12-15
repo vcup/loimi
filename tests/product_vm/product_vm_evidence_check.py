@@ -77,7 +77,13 @@ def required_scene_sources(role):
     required = {relative for relative in candidates if (root / relative).is_file()}
     if role == "gateway":
         required |= compiled_crate_sources()
-        required.update({"crates/loimi-core/build.rs", "bpf/ownct/Cargo.toml", "bpf/ownct/Cargo.lock", "bpf/ownct/src/main.rs"})
+        required.update({"crates/loimi-core/build.rs", "crates/loimi/build.rs",
+                         "webui/Cargo.toml", "webui/index.html", "webui/style.css",
+                         "webui/design-tokens.css"})
+        for module in ("bpf/ownct", "bpf/proxy"):
+            required.update(f"{module}/{name}" for name in ("Cargo.toml", "Cargo.lock", "src/main.rs"))
+        for source in ("bpf/ownct/src", "bpf/proxy/src", "webui/src"):
+            required.update(str(p.relative_to(root)) for p in (root / source).rglob("*.rs") if p.is_file())
     return required
 
 

@@ -224,6 +224,23 @@ proxy {
 }
 "#;
     #[test]
+    fn source_port_kdl() {
+        let text = INPUT
+            .replace(
+                r#"port "80-443""#,
+                r#"source-port "5000-5010"; port "80-443""#,
+            )
+            .replace(r#"port "53""#, r#"source-port "65535"; port "53""#);
+        let config = Config::parse(&text).unwrap();
+        let output = config.to_kdl().unwrap();
+        assert!(output.contains(r#"source-port "5000-5010""#));
+        assert!(output.contains(r#"source-port "65535""#));
+        assert_eq!(Config::parse(&output).unwrap(), config);
+        for invalid in ["0", "5010-5000", "65536", "1-2-3"] {
+            assert!(Config::parse(&text.replace("5000-5010", invalid)).is_err());
+        }
+    }
+    #[test]
     fn vmess_requires_uuid_and_aead() {
         let text = INPUT
             .replace("socks5", "vmess")

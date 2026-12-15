@@ -71,6 +71,7 @@
 | `rule/source` | 字符串 | 0..1 |
 | `rule/destination` | 字符串 | 0..1 |
 | `rule/network` | 字符串 | 0..1 |
+| `rule/source-port` | 字符串 | 0..1 |
 | `rule/port` | 字符串 | 0..1 |
 | `rule/domain` | 字符串 | 0..1 |
 | `rule/domain-suffix` | 字符串 | 0..1 |

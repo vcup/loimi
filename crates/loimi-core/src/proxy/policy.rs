@@ -42,6 +42,8 @@ pub struct Group {
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     pub source: Option<String>,
+    #[serde(default, with = "crate::proxy::config::port_range")]
+    pub source_port: Option<(u16, u16)>,
     pub destination: Option<String>,
     #[serde(default, with = "crate::proxy::config::port_range")]
     pub port: Option<(u16, u16)>,
@@ -98,8 +100,10 @@ struct Matcher {
 }
 impl Matcher {
     fn compile(mut rule: Rule) -> Result<Self, String> {
-        if rule.port.is_some_and(|(a, b)| a == 0 || a > b) {
-            return Err("invalid destination port range".into());
+        for (side, range) in [("source", rule.source_port), ("destination", rule.port)] {
+            if range.is_some_and(|(a, b)| a == 0 || a > b) {
+                return Err(format!("invalid {side} port range"));
+            }
         }
         if rule.domain.is_some() && rule.domain_suffix.is_some() {
             return Err("choose domain or domain_suffix".into());
@@ -125,6 +129,8 @@ impl Matcher {
     ) -> bool {
         let r = &self.rule;
         r.network.is_none_or(|n| n == net)
+            && r.source_port
+                .is_none_or(|(a, b)| (a..=b).contains(&src.port()))
             && r.port.is_none_or(|(a, b)| (a..=b).contains(&dst.port()))
             && self.src.as_ref().is_none_or(|p| p.contains(src.ip()))
             && self.dst.as_ref().is_none_or(|p| p.contains(dst.ip()))
@@ -448,6 +454,35 @@ mod tests {
     use Network::*;
     fn addr() -> SocketAddr {
         "[2001:db8::1]:443".parse().unwrap()
+    }
+    #[test]
+    fn source_port_ordered_rules() {
+        for network in [Tcp, Udp] {
+            let rule = Rule {
+                network: Some(network),
+                source_port: Some((5000, 5010)),
+                port: Some((443, 443)),
+                action: Direct,
+                ..Rule::default()
+            };
+            let policy = Policy::compile(&[rule, Rule::default()], &Direct, &[], &[]).unwrap();
+            for host in ["192.0.2.1", "2001:db8::1"] {
+                let ip: IpAddr = host.parse().unwrap();
+                let route = |src, dst| {
+                    policy.route(
+                        network,
+                        SocketAddr::new(ip, src),
+                        SocketAddr::new(ip, dst),
+                        None,
+                    )
+                };
+                assert_eq!(route(5000, 443), [Direct]);
+                assert_eq!(route(5010, 443), [Direct]);
+                assert_eq!(route(4999, 443), [Reject]);
+                assert_eq!(route(5011, 443), [Reject]);
+                assert_eq!(route(5005, 80), [Reject]);
+            }
+        }
     }
     #[test]
     fn ordered_rules() {

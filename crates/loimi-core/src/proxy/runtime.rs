@@ -638,7 +638,12 @@ async fn refresh(
     delay: u64,
     wake: Arc<tokio::sync::Notify>,
     previous: Option<(Candidate, bool)>,
-) -> (usize, Result<Candidate, String>, Option<Candidate>) {
+) -> (
+    usize,
+    Result<Candidate, String>,
+    Option<Candidate>,
+    super::subscription::ParseReport,
+) {
     if let Some((old, retry)) = previous {
         let now = super::subscription::now();
         let remaining = delay.saturating_sub(now.saturating_sub(old.source.fetched_at));
@@ -664,14 +669,15 @@ async fn refresh(
             _=sleep(Duration::from_secs(due.unwrap_or(remaining)))=>{
                 if due.is_some(){
                     let now=super::subscription::now();
+                    let mut report=Default::default();
                     let candidate=async {
                         let (rules, nodes)=tokio::join!(
                             old.profile.1.refresh_due(&feed,&old.profile,now),
                             old.source.node_sources.refresh_due(&feed,&old.profile,now)
                         );
-                        feed.prepare(old.source.with_resources(rules?, nodes?))
+                        feed.prepare_inner(old.source.with_resources(rules?, nodes?),Some(&mut report))
                     }.await;
-                    return (index,candidate,Some(old));
+                    return (index,candidate,Some(old),report);
                 }
             }
             _=wake.notified()=>{}
@@ -679,7 +685,8 @@ async fn refresh(
     } else {
         tokio::select! { _=sleep(Duration::from_secs(delay))=>{}, _=wake.notified()=>{} }
     }
-    (index, feed.download().await, None)
+    let (candidate, report) = feed.download_report().await;
+    (index, candidate, None, report)
 }
 
 struct Catalog {
@@ -791,6 +798,8 @@ pub(crate) fn dns_profiles() -> DnsProfiles {
 }
 #[derive(serde::Serialize)]
 struct RefreshOutcome {
+    parsed_nodes: Option<usize>,
+    rejected_nodes: Option<usize>,
     candidate_nodes: Option<usize>,
     published: bool,
     persisted: Option<bool>,
@@ -863,6 +872,8 @@ impl FeedStatus {
         if !cached {
             self.refresh_attempts += 1;
             self.last_refresh = Some(RefreshOutcome {
+                parsed_nodes: Some(candidate.nodes.len()),
+                rejected_nodes: Some(0),
                 candidate_nodes: Some(candidate.nodes.len()),
                 published: true,
                 persisted: None,
@@ -1447,7 +1458,7 @@ impl Runtime {
                     entry.state="ready";
                     if !cached {tracing::warn!(index,"subscription cache write failed");}
                 }
-                Some((index, result, previous)) = feeds.next(), if ready && reloads.is_empty() && writes.is_empty() && selections.is_empty() => {
+                Some((index, result, previous, report)) = feeds.next(), if ready && reloads.is_empty() && writes.is_empty() && selections.is_empty() => {
                     let feed=&self.cfg.subscriptions[index];
                     let candidate_nodes=result.as_ref().ok().map(|c|c.nodes.len());
                     let failure=result.as_ref().err().map(|e|super::subscription::failure_kind(e)).unwrap_or("policy");
@@ -1487,7 +1498,10 @@ impl Runtime {
                         failures[index]=(failures[index]+1).min(8);
                         let mut entries=self.status.feeds.lock().unwrap();
                         entries[index].refresh_attempts+=1;
-                        entries[index].last_refresh=Some(RefreshOutcome{candidate_nodes,published:false,persisted:None});
+                        entries[index].last_refresh=Some(RefreshOutcome{
+                            parsed_nodes:report.parsed,
+                            rejected_nodes:report.rejected,
+                            candidate_nodes,published:false,persisted:None});
                         entries[index].last_error=Some(failure);
                         entries[index].state=if entries[index].count==0{"failed"}else{"stale"};
                         tracing::warn!(index,"proxy subscription refresh failed; retaining previous routes");

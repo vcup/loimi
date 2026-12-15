@@ -89,6 +89,43 @@ impl Source {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ParseReport {
+    pub(super) parsed: Option<usize>,
+    pub(super) rejected: Option<usize>,
+}
+impl ParseReport {
+    fn known(parsed: usize, rejected: usize) -> Self {
+        Self {
+            parsed: Some(parsed),
+            rejected: Some(rejected),
+        }
+    }
+    fn diagnose(body: &str, sources: &super::node_sources::NodeSources) -> Option<Self> {
+        let mut names = HashSet::new();
+        let mut total = 0;
+        let mut record = |entry: Option<Node>| {
+            total += 1;
+            if total > MAX_NODES {
+                return None;
+            }
+            if let Some(node) = entry.filter(|n| n.validate().is_ok()) {
+                names.insert(node.name);
+            }
+            Some(())
+        };
+        super::feeds::inspect_entries(
+            body.as_bytes(),
+            sources.bodies().next().is_some(),
+            &mut record,
+        )?;
+        for (_, body) in sources.bodies() {
+            super::feeds::inspect_entries(body.as_bytes(), false, &mut record)?;
+        }
+        Some(Self::known(names.len(), total - names.len()))
+    }
+}
+
 pub(super) struct Candidate {
     pub nodes: Vec<Node>,
     pub profile: Profile,
@@ -261,6 +298,14 @@ impl Subscription {
         Err(FAILED.into())
     }
     pub(super) async fn download(&self) -> Result<Candidate, String> {
+        self.download_report().await.0
+    }
+    pub(super) async fn download_report(&self) -> (Result<Candidate, String>, ParseReport) {
+        let mut report = ParseReport::default();
+        let result = self.download_inner(&mut report).await;
+        (result, report)
+    }
+    async fn download_inner(&self, report: &mut ParseReport) -> Result<Candidate, String> {
         self.validate()?;
         let url = reqwest::Url::parse(&self.url).map_err(|_| "invalid subscription URL")?;
         let mut response = self.http_get(&url).await?;
@@ -302,40 +347,62 @@ impl Subscription {
                 .await
                 .map_err(|_| "invalid node provider")?
         };
-        self.prepare(Source {
-            node_sources,
-            providers,
-            fetched_at: now(),
-            metadata,
-            body,
-        })
+        self.prepare_inner(
+            Source {
+                node_sources,
+                providers,
+                fetched_at: now(),
+                metadata,
+                body,
+            },
+            Some(report),
+        )
     }
     pub(super) fn prepare(&self, source: Source) -> Result<Candidate, String> {
+        self.prepare_inner(source, None)
+    }
+    pub(super) fn prepare_inner(
+        &self,
+        source: Source,
+        report: Option<&mut ParseReport>,
+    ) -> Result<Candidate, String> {
         let body = source.body.as_bytes();
         if body.len() > MAX_BYTES {
             return Err("subscription exceeds byte limit".into());
         }
-        let mut profile = Profile::parse(body)?;
-        let resources = source
-            .node_sources
-            .nodes(self, &profile)
-            .map_err(|_| "invalid node provider")?;
-        let mut nodes = if resources.is_empty() {
-            parse_nodes(body)?
-        } else {
-            super::feeds::primary(body)?
-        };
-        for (key, entries) in resources {
-            profile
-                .2
-                .insert(key, entries.iter().map(|n| n.name.clone()).collect());
-            nodes.extend(entries);
+        let parsed = (|| -> Result<_, String> {
+            let mut profile = Profile::parse(body)?;
+            let resources = source
+                .node_sources
+                .nodes(self, &profile)
+                .map_err(|_| "invalid node provider")?;
+            let mut nodes = if resources.is_empty() {
+                parse_nodes(body)?
+            } else {
+                super::feeds::primary(body)?
+            };
+            for (key, entries) in resources {
+                profile
+                    .2
+                    .insert(key, entries.iter().map(|n| n.name.clone()).collect());
+                nodes.extend(entries);
+            }
+            validate_count(nodes.len())?;
+            let mut names = HashSet::new();
+            if nodes.iter().any(|n| !names.insert(n.name.as_str())) {
+                return Err("duplicate subscription node name".into());
+            }
+            Ok((profile, nodes))
+        })();
+        if let Some(report) = report {
+            *report = match &parsed {
+                Ok((_, nodes)) => ParseReport::known(nodes.len(), 0),
+                Err(_) => {
+                    ParseReport::diagnose(&source.body, &source.node_sources).unwrap_or_default()
+                }
+            };
         }
-        validate_count(nodes.len())?;
-        let mut names = HashSet::new();
-        if nodes.iter().any(|n| !names.insert(n.name.as_str())) {
-            return Err("duplicate subscription node name".into());
-        }
+        let (mut profile, mut nodes) = parsed?;
         source.providers.validate(&profile, &self.provider_urls)?;
         profile.1 = source.providers.clone();
         use super::remote_dns::RemoteDns;
@@ -772,6 +839,35 @@ mod tests {
         assert_eq!(failure_kind("subscription DNS failed"), "download");
         assert_eq!(failure_kind("url?secret=hidden"), "parse");
     }
+    #[test]
+    fn parse_report_sources() {
+        let sources=serde_json::from_value(serde_json::json!({"a":{"url":"https://example.invalid/a","body":format!("[{NODE},{}]", "{}")},"b":{"url":"https://example.invalid/b","body":format!("[{NODE}]")}})).unwrap();
+        assert_eq!(
+            ParseReport::diagnose("proxies: []", &sources),
+            Some(ParseReport::known(1, 2))
+        );
+        assert_eq!(ParseReport::diagnose("proxies: [", &sources), None);
+    }
+
+    #[test]
+    fn parse_report_atomic() {
+        let sub = source("https://example.invalid/");
+        for body in [format!("[{NODE},{{}}]"),format!("[{NODE},{NODE}]"),"socks5://localhost:1080#good
+bad".into(),"proxies: [{name: good, type: socks5, server: localhost, port: 1080}, {}]".into(),r#"{"version":1,"servers":[{"server":"localhost","server_port":1234,"method":"aes-128-gcm","password":"secret","remarks":"good"},{}]}"#.into()] {
+let mut report=ParseReport::default();
+assert!(sub.prepare_inner(Source{body,fetched_at:1,providers:Default::default(),node_sources:Default::default(),metadata:Default::default()},Some(&mut report)).is_err());
+assert_eq!(report,ParseReport::known(1,1));
+}
+        assert_eq!(ParseReport::diagnose("[", &Default::default()), None);
+        assert_eq!(
+            ParseReport::diagnose(
+                &format!("[{}]", vec![NODE; MAX_NODES + 1].join(",")),
+                &Default::default()
+            ),
+            None
+        );
+    }
+
     #[test]
     fn rejects_entire_invalid_feed() {
         for text in [

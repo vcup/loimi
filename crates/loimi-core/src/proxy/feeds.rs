@@ -62,31 +62,97 @@ pub(super) fn primary(bytes: &[u8]) -> Result<Vec<Node>, String> {
 fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
     parse_text(content(&text(bytes)?))
 }
+// Diagnostics only. Never construct a candidate from recovered entries.
+pub(super) fn inspect_entries(
+    bytes: &[u8],
+    primary: bool,
+    mut record: impl FnMut(Option<Node>) -> Option<()>,
+) -> Option<()> {
+    let raw = text(bytes).ok()?;
+    let text = content(&raw);
+    if node_list(text) {
+        return links(text).try_for_each(record);
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry<T> {
+        Valid(T),
+        Invalid(serde::de::IgnoredAny),
+    }
+    if text.starts_with('[') {
+        for entry in serde_json::from_str::<Vec<Entry<Box<Node>>>>(text).ok()? {
+            record(match entry {
+                Entry::Valid(node) => Some(*node),
+                Entry::Invalid(_) => None,
+            })?;
+        }
+        return Some(());
+    }
+    let mut map: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(text).ok()?;
+    if map.contains_key("servers") {
+        if map.contains_key("proxies") || map.get("version")?.as_u64()? != 1 {
+            return None;
+        }
+        #[derive(Deserialize)]
+        struct Sip {
+            servers: Vec<Entry<Server>>,
+        }
+        for entry in serde_json::from_str::<Sip>(text).ok()?.servers {
+            record(match entry {
+                Entry::Valid(server) => server.into_node(),
+                Entry::Invalid(_) => None,
+            })?;
+        }
+        return Some(());
+    }
+    if primary && !map.contains_key("proxies") {
+        return Some(());
+    }
+    if map
+        .get("global-client-fingerprint")
+        .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+    {
+        return None;
+    }
+    let serde_yaml_ng::Value::Sequence(entries) = map.remove("proxies")? else {
+        return None;
+    };
+    for entry in entries {
+        record(
+            serde_yaml_ng::from_value::<Proxy>(entry)
+                .ok()
+                .and_then(Proxy::into_node),
+        )?;
+    }
+    Some(())
+}
+
+fn links(text: &str) -> impl Iterator<Item = Option<Node>> + '_ {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .peekable();
+    lines.next_if(|s| s.starts_with("STATUS="));
+    lines.take(1025).map(|line| {
+        if line.starts_with("ss://") {
+            sip(line)
+        } else if let Some(encoded) = line.strip_prefix("vmess://") {
+            vmess(encoded)
+        } else if line.starts_with("shadowsocks=") {
+            quantumult(line)
+        } else {
+            uri(line)
+        }
+    })
+}
+
 pub(super) fn parse_text(text: &str) -> Result<Vec<Node>, String> {
     if text.is_empty() {
         return Err("empty subscription".into());
     }
     let result: Option<Vec<Node>> = if node_list(text) {
-        let mut lines = text
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .peekable();
-        lines.next_if(|s| s.starts_with("STATUS="));
-        lines
-            .take(1025)
-            .map(|line| {
-                if line.starts_with("ss://") {
-                    sip(line)
-                } else if let Some(encoded) = line.strip_prefix("vmess://") {
-                    vmess(encoded)
-                } else if line.starts_with("shadowsocks=") {
-                    quantumult(line)
-                } else {
-                    uri(line)
-                }
-            })
-            .collect()
+        links(text).collect()
     } else if text.starts_with('{') && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok() {
         serde_json::from_str::<ObjectFeed>(text)
             .ok()

@@ -351,7 +351,11 @@ impl Routes {
                     _=deadline.changed()=>continue,
                     _=tokio::time::sleep_until(until)=>return Err("invalid_mapping"),
                     result=&mut work=>{
-                        if tokio::time::Instant::now()>=*deadline.borrow() || pool.lease(client.ip(),*fake).is_none() {return Err("invalid_mapping");}
+                        // Lease updates hold the pool lock while notifying this plan.
+                        let expires = *deadline.borrow();
+                        if tokio::time::Instant::now() >= expires || pool.lease(client.ip(), *fake).is_none() {
+                            return Err("invalid_mapping");
+                        }
                         return Ok(result);
                     }
                 }

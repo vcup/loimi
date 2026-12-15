@@ -1160,90 +1160,116 @@ pub fn snapshot() -> Value {
     }
     view
 }
+fn probe_group(index: usize, total: usize) -> usize {
+    index * total.div_ceil(8) / total
+}
+#[test]
+fn dns_groups_never_isolate_tail_nodes() {
+    for count in 2usize..=1024 {
+        let mut sizes = vec![0; count.div_ceil(8usize)];
+        for i in 0..count {
+            sizes[probe_group(i, count)] += 1;
+        }
+        assert!(
+            sizes.iter().all(|n| (2..=8).contains(n)),
+            "{count}: {sizes:?}"
+        );
+    }
+}
 async fn probe_round(
     routes: Arc<Routes>,
     http: Vec<SocketAddr>,
     dns: Vec<SocketAddr>,
     status: Arc<Status>,
 ) {
-    let nodes = routes.nodes.iter().collect::<Vec<_>>();
-    // Balance batches so nine nodes do not leave one isolated observer.
-    let batch_size = nodes.len().div_ceil(nodes.len().div_ceil(8).max(1)).max(1);
-    for batch in nodes.chunks(batch_size) {
-        let mut jobs = Vec::new();
-        for &(name, node) in batch {
-            for &target in &http {
+    #[derive(Default)]
+    struct Observers<'a> {
+        remaining: usize,
+        answered: bool,
+        silent: Vec<((&'a str, u16), policy::Health)>,
+    }
+    let mut groups = HashMap::new();
+    let mut jobs = Vec::new();
+    let udp_count = routes.nodes.values().filter(|n| n.supports_udp()).count();
+    let mut udp_index = 0;
+    for (name, node) in &routes.nodes {
+        for &target in &http {
+            if routes.allowed(target) {
+                jobs.push((name, node, Network::Tcp, target, None));
+            }
+        }
+        if node.supports_udp() {
+            let group = probe_group(udp_index, udp_count);
+            udp_index += 1;
+            for &target in &dns {
                 if routes.allowed(target) {
-                    jobs.push((name, node, Network::Tcp, target));
-                }
-            }
-            if node.supports_udp() {
-                for &target in &dns {
-                    if routes.allowed(target) {
-                        jobs.push((name, node, Network::Udp, target));
-                    }
+                    groups
+                        .entry((target, group))
+                        .or_insert_with(Observers::default)
+                        .remaining += 1;
+                    jobs.push((name, node, Network::Udp, target, Some((target, group))));
                 }
             }
         }
-        // A single silent route is still a node failure. Correlate only post-send
-        // timeouts through distinct endpoints in this bounded batch.
-        let mut silent = HashMap::<SocketAddr, Vec<_>>::new();
-        let mut answered = std::collections::HashSet::new();
-        let probes = futures::stream::iter(jobs)
-            .map(|(name, node, net, target)| {
-                let health = routes.policy.probe_health(name, net, target);
-                async move {
-                    let work = async {
-                        match net {
-                            Network::Tcp => super::active::http(node, target, CONNECT).await,
-                            Network::Udp => super::active::dns(node, target, CONNECT).await,
-                        }
-                    };
-                    let result = if let Some(account) = &node.account {
-                        account.while_valid(work).await?
-                    } else {
-                        work.await
-                    };
-                    Some((node, net, target, health, result))
+    }
+    // Correlation groups never block admission of unrelated work.
+    let probes = futures::stream::iter(jobs)
+        .map(|(name, node, net, target, key)| {
+            let health = routes.policy.probe_health(name, net, target);
+            async move {
+                let work = async {
+                    match net {
+                        Network::Tcp => super::active::http(node, target, CONNECT).await,
+                        Network::Udp => super::active::dns(node, target, CONNECT).await,
+                    }
+                };
+                let result = if let Some(account) = &node.account {
+                    account.while_valid(work).await
+                } else {
+                    Some(work.await)
+                };
+                (key, node, health, result)
+            }
+        })
+        .buffer_unordered(8);
+    tokio::pin!(probes);
+    while let Some((key, node, health, result)) = probes.next().await {
+        let mut group = key.and_then(|id| groups.get_mut(&id));
+        match result {
+            None | Some(Err("endpoint-denied")) => {}
+            Some(Err("dns-silence")) => {
+                health.invalidate_sample();
+                group
+                    .as_mut()
+                    .expect("DNS observation")
+                    .silent
+                    .push(((&node.host, node.port), health));
+            }
+            Some(Ok(rtt)) => {
+                if let Some(g) = group.as_mut() {
+                    g.answered = true;
                 }
-            })
-            .buffer_unordered(8);
-        tokio::pin!(probes);
-        while let Some(observation) = probes.next().await {
-            let Some((node, net, target, health, result)) = observation else {
-                continue;
-            };
-            match result {
-                Err("endpoint-denied") => continue,
-                Err("dns-silence") => {
+                health.record(true, Some(rtt));
+                status.probe_success.fetch_add(1, Ordering::Relaxed);
+            }
+            Some(Err(reason)) => {
+                if reason == "dns-servfail" {
                     health.invalidate_sample();
-                    silent
-                        .entry(target)
-                        .or_default()
-                        .push(((&node.host, node.port), health));
-                    continue;
+                } else {
+                    health.record(false, None);
                 }
-                Err("dns-servfail") => health.invalidate_sample(),
-                _ => {
-                    if net == Network::Udp && result.is_ok() {
-                        answered.insert(target);
-                    }
-                    health.record(result.is_ok(), result.ok());
-                }
+                status.probe_failure.fetch_add(1, Ordering::Relaxed);
             }
-            let count = if result.is_ok() {
-                &status.probe_success
-            } else {
-                &status.probe_failure
-            };
-            count.fetch_add(1, Ordering::Relaxed);
         }
-        for (target, observations) in silent {
-            let shared = !answered.contains(&target)
-                && observations
+        let Some(group) = group else { continue };
+        group.remaining -= 1;
+        if group.remaining == 0 {
+            let shared = !group.answered
+                && group
+                    .silent
                     .iter()
-                    .any(|(endpoint, _)| endpoint != &observations[0].0);
-            for (_, health) in observations {
+                    .any(|(endpoint, _)| endpoint != &group.silent[0].0);
+            for (_, health) in group.silent.drain(..) {
                 if !shared {
                     health.record(false, None);
                 }

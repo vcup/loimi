@@ -164,7 +164,8 @@ impl Node {
             return Err(invalid());
         }
         if self.mptcp == Some(true)
-            && (self.tfo == Some(true)
+            && (self.interface.is_some()
+                || self.tfo == Some(true)
                 || matches!(self.protocol, Protocol::Tuic | Protocol::Hysteria2))
         {
             return Err(invalid());
@@ -286,6 +287,13 @@ impl Node {
             .await
     }
     async fn dial(&self, addresses: Vec<SocketAddr>) -> io::Result<TcpStream> {
+        // Linux may add peer-advertised subflows outside the filtered address set.
+        if self.mptcp == Some(true) && !self.denied.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                EndpointDenied,
+            ));
+        }
         // CONNECT can carry credentials. Never send it as replayable early data.
         let fast_open = self.tfo == Some(true)
             && matches!(self.protocol, Protocol::Socks5 | Protocol::Shadowsocks);
@@ -910,6 +918,18 @@ mod tests {
             },
             server,
         )
+    }
+    #[tokio::test]
+    async fn mptcp_rejects_bound_egress() {
+        let (mut node, _) = proxy(Protocol::Http).await;
+        node.mptcp = Some(true);
+        node.validate().unwrap();
+        node.denied = vec![super::super::policy::Prefix::parse("198.51.100.0/24").unwrap()].into();
+        assert!(endpoint_denied(&node.open().await.unwrap_err()));
+        node.interface = Some("wan0".into());
+        assert!(node.validate().is_err());
+        node.mptcp = None;
+        node.validate().unwrap();
     }
     #[tokio::test]
     async fn vmess_padding_requires_masking() {

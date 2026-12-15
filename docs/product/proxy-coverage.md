@@ -18,7 +18,7 @@
 |D-DNS-02|P1|上游故障切换 → 双 WAN|补请求和响应双向分流、固定 TTL、缓存隔离、bootstrap 环与过期恢复|
 |D-DNS-03|P0|按客户端和 DNS 服务代次记录 TTL 与同地址贡献，见后续验证|[共享地址客机](../../harness/product/shared_dns.py)覆盖单客户端歧义、TTL 到期、重载撤销与重新解析。待补多客户端隔离|
 |D-NODE-01|P1|SOCKS4/4a/5、HTTP(S)、SS 三种传统 AEAD、SS2022、VMess AEAD、TUIC v5、Hysteria2、Trojan/VLESS TCP 和 UDP、WebSocket、AnyTLS 双栈 TCP 和 UDP 回环、TCP 链 → transport、any_interop|链式代理限 TCP。补真实网络、认证失败和各协议组合的双栈验证|
-|D-TRANS-01|P1|HTTP obfs、接口绑定、TLS 与 ALPN、WebSocket、HTTPUpgrade、单流 gRPC、VMess 遮罩与填充、AnyTLS 多路复用及填充 → ss、egress、any_session、any_padding|[MPTCP 客机](../../harness/product/mptcp.py)验证协商和授权。补 uTLS、分片、MPTCP 多路径切换、UDP 跳端口、QUIC 拥塞及带宽。验证长期复用与异常退出|
+|D-TRANS-01|P1|HTTP obfs、接口绑定、TLS 与 ALPN、WebSocket、HTTPUpgrade、单流 gRPC、VMess 遮罩与填充、AnyTLS 多路复用及填充 → ss、egress、any_session、any_padding|[MPTCP 客机](../../harness/product/mptcp.py)验证协商和授权。[双路径切换](../../harness/product/mptcp_failover.py)验证同一连接继续转发，[绑定限制](../../harness/product/mptcp_bound.py)阻止跨出口。补 uTLS、分片、UDP 跳端口、QUIC 拥塞及带宽。验证长期复用与异常退出|
 |D-SUB-01|P0|六格式、缓存、账户、规则和节点来源独立刷新、版本化保存 → feeds、providers、sub_store|补来源并发失败、磁盘耗尽及断电恢复。来源授权与订阅管理授权分开验证|
 |D-GROUP-01|P1|主备、轮询、测速、过滤、手选锁定、受限 DNS 样本借用和 NoAlive → policy、runtime|补亲和、并发选择、借用与恢复的客机验证|
 |D-OFFLOAD-01|P2|当前用户态转发 → runtime|可选 sockmap 加速需功能差分、回退与撤销测试|

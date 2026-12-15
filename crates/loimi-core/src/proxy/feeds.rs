@@ -62,6 +62,32 @@ pub(super) fn primary(bytes: &[u8]) -> Result<Vec<Node>, String> {
 fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
     parse_text(content(&text(bytes)?))
 }
+// Stop before decoding any entries beyond the per-subscription budget.
+pub(super) fn bounded_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct List<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for List<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a bounded node list")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut items = Vec::new();
+            while let Some(item) = seq.next_element()? {
+                items.push(item);
+                if items.len() > super::subscription::MAX_NODES {
+                    return Err(serde::de::Error::custom("subscription exceeds node limit"));
+                }
+            }
+            Ok(items)
+        }
+    }
+    deserializer.deserialize_seq(List(std::marker::PhantomData))
+}
+
 // Diagnostics only. Never construct a candidate from recovered entries.
 pub(super) fn inspect_entries(
     bytes: &[u8],
@@ -80,12 +106,14 @@ pub(super) fn inspect_entries(
         Invalid(serde::de::IgnoredAny),
     }
     if text.starts_with('[') {
-        for entry in serde_json::from_str::<Vec<Entry<Box<Node>>>>(text).ok()? {
+        let mut input = serde_json::Deserializer::from_str(text);
+        for entry in bounded_list::<_, Entry<Box<Node>>>(&mut input).ok()? {
             record(match entry {
                 Entry::Valid(node) => Some(*node),
                 Entry::Invalid(_) => None,
             })?;
         }
+        input.end().ok()?;
         return Some(());
     }
     let mut map: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(text).ok()?;
@@ -95,6 +123,7 @@ pub(super) fn inspect_entries(
         }
         #[derive(Deserialize)]
         struct Sip {
+            #[serde(deserialize_with = "bounded_list")]
             servers: Vec<Entry<Server>>,
         }
         for entry in serde_json::from_str::<Sip>(text).ok()?.servers {
@@ -224,7 +253,11 @@ fn node(
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ObjectFeed {
-    Sip008 { version: u32, servers: Vec<Server> },
+    Sip008 {
+        version: u32,
+        #[serde(deserialize_with = "bounded_list")]
+        servers: Vec<Server>,
+    },
     Clash(Clash),
 }
 #[derive(Deserialize)]
@@ -274,6 +307,7 @@ fn plugin_host(plugin: &str, opts: &str) -> Option<String> {
 }
 #[derive(Deserialize)]
 struct Clash {
+    #[serde(deserialize_with = "bounded_list")]
     proxies: Vec<Proxy>,
     #[serde(rename = "global-client-fingerprint")]
     fingerprint: Option<String>,

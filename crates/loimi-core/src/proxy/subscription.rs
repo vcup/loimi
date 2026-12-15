@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{metadata::Metadata, profile::Profile, transport::Node};
 
 const MAX_BYTES: usize = 1024 * 1024;
-const MAX_NODES: usize = 1024;
+pub(super) const MAX_NODES: usize = 1024;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -469,13 +469,18 @@ pub(super) fn parse_nodes(body: &[u8]) -> Result<Vec<Node>, String> {
     let text = super::feeds::content(&raw);
     let body = text.as_bytes();
     let nodes: Vec<Node> = if body.starts_with(b"[") {
-        serde_json::from_slice(body).map_err(|e| {
-            if e.is_data() {
+        let mut input = serde_json::Deserializer::from_slice(body);
+        let entries = super::feeds::bounded_list(&mut input).map_err(|e| {
+            if e.to_string().starts_with("subscription exceeds node limit") {
+                "subscription exceeds node limit"
+            } else if e.is_data() {
                 "invalid subscription node"
             } else {
                 "invalid subscription JSON"
             }
-        })?
+        })?;
+        input.end().map_err(|_| "invalid subscription JSON")?;
+        entries
     } else {
         super::feeds::parse_text(text)?
     };
@@ -830,6 +835,11 @@ mod tests {
             assert_eq!(failure_kind(&error), expected);
         }
         let excessive = format!("[{}]", vec![NODE; MAX_NODES + 1].join(","));
+        let trailing = format!("{},null]", &excessive[..excessive.len() - 1]);
+        assert_eq!(
+            failure_kind(&parse_nodes(trailing.as_bytes()).unwrap_err()),
+            "limit"
+        );
         assert_eq!(
             failure_kind(&parse_nodes(excessive.as_bytes()).unwrap_err()),
             "limit"

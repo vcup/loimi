@@ -1056,7 +1056,7 @@ fn select(status: &Status, s: Selection) -> Result<(), String> {
     status.revision.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
-/// Release the first probe round only after the gateway installed its routes.
+/// Release online refreshes and the first probe round only after the gateway installed its routes.
 pub fn gateway_ready() {
     if let Some(status) = CURRENT.lock().unwrap().upgrade() {
         status.gateway_ready.notify_one();
@@ -1427,7 +1427,7 @@ impl Runtime {
                     entry.state="ready";
                     if !cached {tracing::warn!(index,"subscription cache write failed");}
                 }
-                Some((index, result, previous)) = feeds.next(), if reloads.is_empty() && writes.is_empty() && selections.is_empty() => {
+                Some((index, result, previous)) = feeds.next(), if ready && reloads.is_empty() && writes.is_empty() && selections.is_empty() => {
                     let feed=&self.cfg.subscriptions[index];
                     let failure=result.as_ref().err().map(|e|super::subscription::failure_kind(e)).unwrap_or("policy");
                     let mut view=DNS_VIEW.write().unwrap();

@@ -128,10 +128,8 @@ if sys.argv[1] == "status":
         assert response.status == 200
         feed, = json.load(response)["subscriptions"]
         conn.close()
-        if phase == 0 and feed["state"] == "ready":
-            Path("/tmp/initial-attempt").write_text(str(feed["refresh_attempts"]))
         if (feed["state"] == ("stale" if phase in (1, 2) else "ready")
-                and feed["refresh_attempts"] == int(Path("/tmp/initial-attempt").read_text()) + phase):
+                and feed["refresh_attempts"] == 1 + phase):
             assert feed["content_revision"] == (2 if phase == 3 else 1)
             print("PAIR_REVISION", phase, feed["refresh_attempts"], feed["content_revision"], flush=True)
             assert feed["name"] == "remote" and feed["cached"] and feed["nodes"] == 1

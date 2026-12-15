@@ -792,6 +792,7 @@ pub(crate) fn dns_profiles() -> DnsProfiles {
 struct FeedStatus {
     refresh_attempts: u64,
     content_revision: u64,
+    persisted_revision: Option<u64>,
     content_id: Option<[u8; 32]>,
     dns_authorized: bool,
     node_dns_authorized: bool,
@@ -818,6 +819,7 @@ impl FeedStatus {
         Self {
             refresh_attempts: 0,
             content_revision: 0,
+            persisted_revision: None,
             content_id: None,
             dns_authorized: feed.import_dns == Some(true),
             node_dns_authorized: !feed.node_resolvers.is_empty(),
@@ -847,7 +849,7 @@ impl FeedStatus {
             self.interval
         };
         let now = now();
-        json!({"name":self.name,"refresh_attempts":self.refresh_attempts,"content_revision":self.content_revision,"interval_secs":interval,"account_blocked":self.enforce_account&&self.metadata.blocked(now),"last_error":self.last_error,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now),"profile":self.profile,"dns_authorized":self.dns_authorized,"node_dns_authorized":self.node_dns_authorized,"dns_declared":self.dns_declared})
+        json!({"name":self.name,"refresh_attempts":self.refresh_attempts,"content_revision":self.content_revision,"persisted_revision":self.persisted_revision,"interval_secs":interval,"account_blocked":self.enforce_account&&self.metadata.blocked(now),"last_error":self.last_error,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now),"profile":self.profile,"dns_authorized":self.dns_authorized,"node_dns_authorized":self.node_dns_authorized,"dns_declared":self.dns_declared})
     }
     fn apply(&mut self, candidate: &Candidate, cached: bool, state: &'static str) {
         if !cached {
@@ -862,6 +864,9 @@ impl FeedStatus {
         self.last_error = None;
         self.state = state;
         self.cached = cached;
+        if cached {
+            self.persisted_revision = Some(self.content_revision);
+        }
         self.metadata = candidate.source.metadata.clone();
         self.fetched_at = Some(candidate.source.fetched_at);
         self.profile = candidate.profile.summary();
@@ -1424,6 +1429,7 @@ impl Runtime {
                     let mut entries=self.status.feeds.lock().unwrap();
                     let entry:&mut FeedStatus=&mut entries[index];
                     entry.cached=cached;
+                    if cached { entry.persisted_revision=Some(entry.content_revision); }
                     entry.state="ready";
                     if !cached {tracing::warn!(index,"subscription cache write failed");}
                 }
@@ -1503,6 +1509,7 @@ mod tests {
             );
             let view = status.view();
             assert_eq!(view["content_revision"], rev);
+            assert_eq!(view["persisted_revision"], 1);
             assert_eq!(view["refresh_attempts"], time - 1);
             assert!(!view.to_string().contains(rule));
         }

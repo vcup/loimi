@@ -138,7 +138,7 @@ loimi proxy-subscription-delete extra --expected-revision "$rev" --config loimi.
 
 `loimi proxy-pause` 保持已有连接，拒绝新连接。`loimi proxy-resume` 恢复接收新连接。`loimi proxy-reload` 读取启动时的配置文件，在后台加载代理配置。校验失败时继续使用原配置。成功时 `generation` 递增，原有会话可以继续使用各自的通道。更换 LAN 或网络状态路径需要重启。
 
-`proxy` 块内的 `deny-target "192.0.2.0/24"` 限制实际目的地址，`deny-endpoint "127.0.0.0/8"` 限制代理节点与 UDP 中继。两个字段均可重复。`no_alive` 记录多节点自动组因全部降级而拒绝的次数。`last_error` 提供最近一次订阅失败分类。启动时先恢复可用快照，网关就绪后再开始在线刷新和主动探测。`refresh_attempts` 统计当前配置代已完成的在线刷新批次，包含失败和独立资源刷新。`content_revision` 从 0 开始，首次发布或离线恢复后为 1，主订阅或授权资源正文变化并发布后递增。仅抓取时间或响应头变化不会递增。
+`proxy` 块内的 `deny-target "192.0.2.0/24"` 限制实际目的地址，`deny-endpoint "127.0.0.0/8"` 限制代理节点与 UDP 中继。两个字段均可重复。`no_alive` 记录多节点自动组因全部降级而拒绝的次数。`last_error` 提供最近一次订阅失败分类。启动时先恢复可用快照，网关就绪后再开始在线刷新和主动探测。`refresh_attempts` 统计当前配置代已完成的在线刷新批次，包含失败和独立资源刷新。`content_revision` 从 0 开始，首次发布或离线恢复后为 1，主订阅或授权资源正文变化并发布后递增。仅抓取时间或响应头变化不会递增。`persisted_revision` 是当前配置代最近一次成功恢复或写入的内容版本，尚无记录时为 `null`。写入失败保留上次确认值，`cached` 表示当前快照是否确认已保存。
 
 ## 探测和传输设置
 

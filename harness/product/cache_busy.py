@@ -56,7 +56,8 @@ def blocked():
     try:
         _, raw = get("/api/v1/proxy/status", 200, True)
         feed, = json.loads(raw)["subscriptions"]
-        return feed["state"] == "persisting" and not feed["cached"] and feed["nodes"] == 2
+        return (feed["state"] == "persisting" and not feed["cached"] and feed["nodes"] == 2
+                and feed["content_revision"] == 2 and feed["persisted_revision"] == 1)
     finally:
         os.setns(client.fileno())
 

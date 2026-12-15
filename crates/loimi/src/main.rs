@@ -19,7 +19,15 @@ fn protocol_log_allowed(meta: &tracing::Metadata<'_>) -> bool {
     *meta.level() <= tracing::Level::INFO
         || !matches!(
             meta.target().split("::").next(),
-            Some("tungstenite" | "tokio_tungstenite" | "shadowsocks" | "shadowsocks_crypto")
+            Some(
+                "tungstenite"
+                    | "tokio_tungstenite"
+                    | "shadowsocks"
+                    | "shadowsocks_crypto"
+                    | "reqwest"
+                    | "hyper"
+                    | "hyper_util"
+            )
         )
 }
 
@@ -539,7 +547,7 @@ mod tests {
     fn protocol_log_cap_survives_precise_directives() {
         for directives in [
             "trace",
-            "trace,tungstenite::handshake::client=trace,shadowsocks::relay=trace",
+            "trace,tungstenite::handshake::client=trace,shadowsocks::relay=trace,hyper_util::client::legacy::pool=trace,reqwest::connect=debug",
         ] {
             let sub = diagnostics(EnvFilter::new(directives));
             tracing::subscriber::with_default(sub, || {
@@ -552,6 +560,10 @@ mod tests {
                 );
                 assert!(!tracing::enabled!(target:"shadowsocks_crypto",tracing::Level::DEBUG));
                 assert!(tracing::enabled!(target:"shadowsocks::relay",tracing::Level::WARN));
+                assert!(
+                    !tracing::enabled!(target:"hyper_util::client::legacy::pool",tracing::Level::TRACE)
+                );
+                assert!(!tracing::enabled!(target:"reqwest::connect",tracing::Level::DEBUG));
                 assert!(tracing::enabled!(target:"loimi_core::proxy",tracing::Level::TRACE));
                 assert!(tracing::enabled!(target:"shadowsocks_extra",tracing::Level::DEBUG));
             });

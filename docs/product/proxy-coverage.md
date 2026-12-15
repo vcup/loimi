@@ -22,7 +22,7 @@
 |D-SUB-01|P0|六格式、缓存、账户、规则和节点来源独立刷新、版本化保存 → feeds、providers、sub_store|补来源并发失败及断电恢复。来源授权与订阅管理授权分开验证|
 |D-GROUP-01|P1|主备、轮询、测速、过滤、手选锁定、受限 DNS 样本借用和 NoAlive → policy、runtime|补亲和、并发选择、借用与恢复的客机验证|
 |D-OFFLOAD-01|P2|当前用户态转发 → runtime|可选 sockmap 加速需功能差分、回退与撤销测试|
-|D-RELOAD-01|P0|运行中代理配置重载、失败回退、暂停恢复、TCP 旧连接保留 → runtime、reload_proxy|补多代并发、UDP 会话退休及内核资源回收差分|
+|D-RELOAD-01|P0|运行中代理配置重载、失败回退、暂停恢复、TCP 旧连接保留 → runtime、reload_proxy|[UDP 旧关联跨暂停和两次重载](../../harness/product/udp_reload.py)通过，补多代并发及内核资源回收差分|
 |D-CFG-01|P1|KDL 校验及往返 → config|补默认值差分、引用与 include 范围、安全路径和冲突诊断|
 |D-API-01|P1|鉴权读取、刷新、选择、重载、暂停恢复、本地授权的订阅增删改查与版本冲突拒绝 → 管理|[控制慢盘客机](../../harness/product/control_busy.py)验证手选和重载等待目录锁时转发存活。补多客户端与外部文件编辑并发、授权撤销和写入竞争|
 |D-OBS-01|P1|会话、流量、健康、最近 TCP 结束原因、链路失败与订阅错误摘要 → 管理|补逐次决策、DNS 归属和脱敏导出|
@@ -69,7 +69,7 @@
 - [探测撤销客机](../../harness/product/probe_revoke.py)在 8 个连接等待握手、4 个排队时替换订阅节点。旧连接关闭，旧端点未收到排队请求。
 - [代理链客机](../../harness/product/chain_proxy.py)核对两跳各自的 407、失败跳数和阶段，以及管理响应的凭据隔离。
 
-- D-SUB-01、D-API-01 已在隔离客机验证有效订阅、错误刷新、离线重启、选择成员、刷新后沿用名称和撤销。见[订阅恢复测试](../../harness/product/proxy_smoke.py)和[授权测试](../../harness/product/delegated_proxy.py)。[目录锁客机](../../harness/product/cache_busy.py)验证快照写入等待时新旧连接转发、超时保留和下次恢复。[空间不足客机](../../harness/product/cache_enospc.py)仅留一个可用页，确认 ENOSPC 后旧快照逐字节不变、临时文件回收、释放空间后更新成功。[损坏快照客机](../../harness/product/cache_corrupt.py)验证正文仍可解析但校验不符时，离线重启不发布节点，联网后恢复。仍需验证实际断电。
+- D-SUB-01、D-API-01 已在隔离客机验证有效订阅、错误刷新、离线重启、选择成员、刷新后沿用名称和撤销。见[订阅恢复测试](../../harness/product/proxy_smoke.py)和[授权测试](../../harness/product/delegated_proxy.py)。[目录锁客机](../../harness/product/cache_busy.py)验证快照写入等待时新旧连接转发、超时保留和下次恢复。[空间不足客机](../../harness/product/cache_enospc.py)仅留一个可用页，确认 ENOSPC 后旧快照逐字节不变、临时文件回收、释放空间后更新成功。[损坏快照客机](../../harness/product/cache_corrupt.py)验证正文仍可解析但校验不符时，离线重启不发布节点，联网后恢复。[客机异常停机](../../harness/product/cache_cold_boot.py)后离线重启可恢复已落盘缓存。仍需验证写入期间中断与物理掉电。
 - D-DNS-03 已按客户地址和 DNS 服务代次记录 TTL 与同 IP 多个贡献。单元测试覆盖撤销、迟到应答、冲突 CNAME 和跨客户端满表回收。额外保留最多 4096 个键的摘要和序号，超出时保守抑制不确定提示。
 - EG-12 已按拨号开始顺序分配健康观察序号。HTTP 和 DNS 探测通过回环测试。仍需核对[上游曾出现的风险](../research/proxy-health-risks.md)。
 - D-RULE-01 已支持本地授权的规则源和地理数据。Geo 数据仅验证合成样本。[属性客机](../../harness/product/geo_attr.py)验证获准直连和其他属性拒绝，DNS 单测覆盖正反属性与上游授权交集。已支持本地授权的 Fake IP 子网和订阅域名例外。[客机测试](../../harness/product/fake_proxy.py)覆盖 IPv4 合成、例外、TCP 和 UDP。重建隔离用模拟时钟验证，仍需真实重启验证。字段来源见[六格式统计](../research/subscription-fields.md)。

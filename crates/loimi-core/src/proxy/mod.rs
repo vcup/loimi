@@ -13,7 +13,7 @@ pub mod capture;
 #[cfg(test)]
 mod combo_tests;
 pub mod config;
-mod dns_alias;
+pub(crate) mod dns_alias;
 mod dns_evidence;
 mod egress;
 pub mod fake_ip;

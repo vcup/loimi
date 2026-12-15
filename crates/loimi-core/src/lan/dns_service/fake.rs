@@ -38,43 +38,35 @@ pub(super) fn answer(
         return None;
     }
     let message = Message::from_vec(real).ok()?;
-    let mut name = &message.queries.first()?.name;
-    let mut ttl = 60;
-    for _ in 0..16 {
-        let record = message.answers.iter().find(|r| {
-            r.dns_class == DNSClass::IN
-                && &r.name == name
-                && matches!(r.data, RData::CNAME(_) | RData::A(_))
-        })?;
-        // A zero TTL permits no reusable mapping, even for an alias.
-        if record.ttl == 0 {
-            return None;
-        }
-        ttl = ttl.min(record.ttl);
-        match &record.data {
-            RData::CNAME(alias) => name = &alias.0,
-            RData::A(ip) => {
-                let Some(fake) = pool.allocate(client, &domain, ip.0, ttl) else {
-                    return Some(DnsService::local_reply(
-                        query,
-                        super::RCODE_SERVFAIL,
-                        Some(q),
-                        "fake address unavailable",
-                    ));
-                };
-                let mut reply = DnsService::local_reply(query, 0, Some(q), "fake address");
-                let offset = reply.len() - usize::from(reply[11]) * OPT_RECORD_LEN;
-                let mut answer = [0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0];
-                answer[6..10].copy_from_slice(&ttl.to_be_bytes());
-                answer[12..].copy_from_slice(&fake.octets());
-                reply.splice(offset..offset, answer);
-                reply[7] = 1;
-                return Some(reply);
-            }
-            _ => return None,
-        }
+    let (name, ceiling) =
+        crate::proxy::dns_alias::terminal(&message, message.queries.first()?.name.clone())?;
+    let record = message
+        .answers
+        .iter()
+        .find(|r| r.dns_class == DNSClass::IN && r.name == name && matches!(r.data, RData::A(_)))?;
+    let RData::A(ip) = &record.data else {
+        return None;
+    };
+    let ttl = 60.min(ceiling).min(record.ttl);
+    if ttl == 0 {
+        return None;
     }
-    None
+    let Some(fake) = pool.allocate(client, &domain, ip.0, ttl) else {
+        return Some(DnsService::local_reply(
+            query,
+            super::RCODE_SERVFAIL,
+            Some(q),
+            "fake address unavailable",
+        ));
+    };
+    let mut reply = DnsService::local_reply(query, 0, Some(q), "fake address");
+    let offset = reply.len() - usize::from(reply[11]) * OPT_RECORD_LEN;
+    let mut answer = [0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0];
+    answer[6..10].copy_from_slice(&ttl.to_be_bytes());
+    answer[12..].copy_from_slice(&fake.octets());
+    reply.splice(offset..offset, answer);
+    reply[7] = 1;
+    Some(reply)
 }
 
 #[cfg(test)]
@@ -89,6 +81,14 @@ mod tests {
         real.extend([192, 12, 0, 5, 0, 1, 0, 0, 0, 12, 0, 3, 1, 98, 0]);
         real.extend([1, 98, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 4, 192, 0, 2, 1]);
         (query, q, real)
+    }
+    #[test]
+    fn conflicting_aliases_do_not_issue_a_lease() {
+        let pool = Pool::new("198.18.0.0/30").unwrap();
+        let (query, q, mut real) = fixture();
+        real[7] = 3;
+        real.extend([192, 12, 0, 5, 0, 1, 0, 0, 0, 12, 0, 3, 1, 99, 0]);
+        assert!(answer(&pool, IpAddr::from([10, 0, 0, 1]), &query, &q, &real).is_none());
     }
     #[test]
     fn alias_ttl_and_client_isolation() {

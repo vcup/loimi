@@ -4,7 +4,7 @@ use hickory_net::proto::{
     rr::{DNSClass, Name, RData},
 };
 
-pub(super) fn terminal(msg: &Message, mut owner: Name) -> Option<(Name, u32)> {
+pub(crate) fn terminal(msg: &Message, mut owner: Name) -> Option<(Name, u32)> {
     let mut ceiling = u32::MAX;
     for depth in 0..=16 {
         let mut next = None;

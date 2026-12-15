@@ -76,12 +76,15 @@ impl Imported {
                 .and_then(|key| policy.latency(key, network, destination))
         };
         let (selected, direct) = if let Some(group) = &self.group {
-            (self.groups.resolve_with(group, latency),true)
+            (self.groups.resolve_with(group, latency), true)
         } else {
-            match self.rules.route_with_direct(network, source, destination, domain) {
-                Some((Action::Group(g),ok)) => (self.groups.resolve_with(g, latency),ok),
-                Some((a,ok)) => (vec![a.clone()],ok),
-                None => (vec![Action::Reject],false),
+            match self
+                .rules
+                .route_with_direct(network, source, destination, domain)
+            {
+                Some((Action::Group(g), ok)) => (self.groups.resolve_with(g, latency), ok),
+                Some((a, ok)) => (vec![a.clone()], ok),
+                None => (vec![Action::Reject], false),
             }
         };
         selected
@@ -434,9 +437,32 @@ async fn refresh(
     feed: Subscription,
     delay: u64,
     wake: Arc<tokio::sync::Notify>,
-) -> (usize, Result<Candidate, String>) {
-    tokio::select! { _=sleep(Duration::from_secs(delay))=>{}, _=wake.notified()=>{} }
-    (index, feed.download().await)
+    previous: Option<Candidate>,
+) -> (usize, Result<Candidate, String>, bool) {
+    if let Some(mut old) = previous {
+        let now = super::subscription::now();
+        let remaining = delay.saturating_sub(now.saturating_sub(old.source.fetched_at));
+        let resources = old
+            .profile
+            .1
+            .next_delay(&old.profile, &feed.provider_urls, now)
+            .ok()
+            .flatten();
+        let due = resources.filter(|d| *d < remaining);
+        tokio::select! {
+            _=sleep(Duration::from_secs(due.unwrap_or(remaining)))=>{
+                if due.is_some(){
+                    let updated=old.profile.1.refresh_due(&feed,&old.profile,super::subscription::now()).await;
+                    let candidate=updated.and_then(|resources|{old.source.providers=resources;feed.prepare(old.source)});
+                    return (index,candidate,true);
+                }
+            }
+            _=wake.notified()=>{}
+        }
+    } else {
+        tokio::select! { _=sleep(Duration::from_secs(delay))=>{}, _=wake.notified()=>{} }
+    }
+    (index, feed.download().await, false)
 }
 
 struct Catalog {
@@ -870,6 +896,7 @@ impl Runtime {
                 feed.clone(),
                 0,
                 self.status.feeds.lock().unwrap()[index].wake.clone(),
+                None,
             ));
         }
         let mut streams = FuturesUnordered::new();
@@ -913,7 +940,7 @@ impl Runtime {
                         self.status = status;
                         failures = vec![0; self.cfg.subscriptions.len()];
                         for (i, feed) in self.cfg.subscriptions.iter().enumerate() {
-                            feeds.push(refresh(i, feed.clone(), 0, self.status.feeds.lock().unwrap()[i].wake.clone()));
+                            feeds.push(refresh(i, feed.clone(), 0, self.status.feeds.lock().unwrap()[i].wake.clone(),None));
                         }
                         *CURRENT.lock().unwrap() = Arc::downgrade(&self.status);
                         Ok(())
@@ -940,26 +967,26 @@ impl Runtime {
                     }
                 }
                 Some(flow) = sessions.next() => { queues.remove(&flow); }
-                Some((index, result)) = feeds.next(), if reloads.is_empty() => {
+                Some((index, result, resource_only)) = feeds.next(), if reloads.is_empty() => {
                     let feed=&self.cfg.subscriptions[index];
                     let failure=result.as_ref().err().map(|e|super::subscription::failure_kind(e)).unwrap_or("policy");
                     let accepted=result.ok().filter(|c| self.catalog.update(&self.cfg,index,Ok(c.nodes.clone()),&c.profile).is_ok());
                     let mut delay=feed.interval_secs;
-                    if let Some(candidate)=accepted {
+                    if let Some(candidate)=&accepted {
                         failures[index]=0;
                         self.status.publish(&self.catalog.routes);
                         let cached=feed.persist(&self.directory,&candidate.source).is_ok();
                         if !cached {tracing::warn!(index,"subscription cache write failed");}
-                        self.status.feeds.lock().unwrap()[index].apply(&candidate,cached,"ready");
+                        self.status.feeds.lock().unwrap()[index].apply(candidate,cached,"ready");
                     }else{
-                        delay=delay.min(1u64<<failures[index]);
+                        delay=delay.min(if resource_only {60}else{1u64<<failures[index]});
                         failures[index]=(failures[index]+1).min(8);
                         let mut entries=self.status.feeds.lock().unwrap();
                         entries[index].last_error=Some(failure);
                         entries[index].state=if entries[index].count==0{"failed"}else{"stale"};
                         tracing::warn!(index,"proxy subscription refresh failed; retaining previous routes");
                     }
-                    feeds.push(refresh(index, feed.clone(), delay,self.status.feeds.lock().unwrap()[index].wake.clone()));
+                    feeds.push(refresh(index, feed.clone(), delay,self.status.feeds.lock().unwrap()[index].wake.clone(),accepted.filter(|_|!feed.provider_urls.is_empty())));
                 }
             }
         }

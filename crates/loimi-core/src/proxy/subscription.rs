@@ -42,7 +42,7 @@ pub(super) struct Source {
     pub metadata: Metadata,
     body: String,
     #[serde(default)]
-    providers: super::providers::Providers,
+    pub(super) providers: super::providers::Providers,
 }
 pub(super) struct Candidate {
     pub nodes: Vec<Node>,

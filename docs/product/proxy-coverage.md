@@ -17,7 +17,7 @@
 |D-DNS-01|P1|LAN 解析与指定接口解析 → DNS、egress|补外部 DNS 截获与绕过、双栈、加密上游经代理的引导依赖和循环|
 |D-DNS-02|P1|上游故障切换 → 双 WAN|补请求和响应双向分流、固定 TTL、缓存隔离、bootstrap 环与过期恢复|
 |D-DNS-03|P0|按客户端和 DNS 服务代次记录 TTL 与同地址贡献，见后续验证|补跨视图撤销与共享 IP 贡献的客机验证，见 NET-V10|
-|D-NODE-01|P1|SOCKS4/4a/5、HTTP(S)、SS 三种 AEAD、Trojan/VLESS TCP 和 UDP、WebSocket、AnyTLS 双栈 TCP 和 UDP 回环、TCP 链 → transport、any_interop|链式代理限 TCP。补真实网络、认证失败和各协议组合的双栈验证|
+|D-NODE-01|P1|SOCKS4/4a/5、HTTP(S)、SS 三种传统 AEAD、SS2022、VMess AEAD、TUIC v5、Hysteria2、Trojan/VLESS TCP 和 UDP、WebSocket、AnyTLS 双栈 TCP 和 UDP 回环、TCP 链 → transport、any_interop|链式代理限 TCP。补真实网络、认证失败和各协议组合的双栈验证|
 |D-TRANS-01|P1|HTTP obfs、接口绑定、TLS、WebSocket、AnyTLS 多路复用及填充 → ss、egress、any_session、any_padding|补 uTLS、分片、MPTCP、UDP 跳端口、QUIC 拥塞及带宽。验证长期复用与异常退出|
 |D-SUB-01|P0|六格式、缓存、账户、规则和节点来源独立刷新、版本化保存 → feeds、providers、sub_store|补来源并发失败、磁盘耗尽及断电恢复。来源授权与订阅管理授权分开验证|
 |D-GROUP-01|P1|主备、轮询、测速、过滤、手选锁定、受限 DNS 样本借用和 NoAlive → policy、runtime|补亲和、并发选择、借用与恢复的客机验证|
@@ -49,6 +49,14 @@
 |EG-14|P0|同订阅串行刷新。[迟到下载客机](../../harness/product/stale_refresh.py)核对旧代下载不会覆盖重载后的订阅和缓存，仍需多代并发退役验证|
 |EG-15|P0|拒绝和断线防直连已有 VM，补拒绝不计节点失败与无探测断言|
 |EG-16|P0|已发送后不自动重放，缺传输关闭和已发送字节证据|
+
+## 协议回环与互通证据
+
+以下增量核对至 `7456ab6`。六份真实订阅均为传统 SS 节点，另见[新增协议的导入字段](../research/subscription-fields.md)。
+
+- [VMess AEAD](../../crates/loimi-core/src/proxy/vm_interop.rs) 的 V2Fly 互通测试使用 IPv4 回环入口，目标覆盖 IPv4、IPv6 的 TCP 和 UDP。设置 `LOIMI_VMESS_SERVER` 后运行 `cargo test -p loimi-core --lib vm_interop -- --ignored`。该用例未覆盖 TLS 与 WebSocket 组合。
+- [SS2022 回环](../../crates/loimi-core/src/proxy/ss2022_tests.rs)覆盖 TCP 收发、UDP 重放和会话错配，尚需独立服务端互通及长时密钥变更验证。
+- [TUIC v5](../../crates/loimi-core/src/proxy/tuic_tests.rs) 和 [Hysteria2](../../crates/loimi-core/src/proxy/hy_tests.rs) 使用本地模拟服务端验证 QUIC 上的 TCP 半关闭和 UDP 收发。前者检查错误关联和来源，后者检查 HTTP/3 认证状态 233、UDP 授权及乱序回复。每次拨号独占连接，暂不支持代理链。另以 sing-quic v0.5.3 验证 TUIC 的 IPv4 回环，以官方 Go 核心验证 Hysteria2 的双栈目标、2000 字节 UDP 和错误凭据。仍需双栈外网、丢包与跨 WAN 验证。
 
 ## 后续验证
 

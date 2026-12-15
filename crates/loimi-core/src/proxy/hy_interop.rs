@@ -1,0 +1,121 @@
+//! Optional interop with apernet/hysteria 503144aae7d52c82f4ae5e765b9c9a36bfdc9523.
+//! Build the following main.go in its core directory with GOWORK=off go build -o hy-server main.go.
+//! Set LOIMI_HY_SERVER to its absolute path and run cargo test -p loimi-core --lib hy_interop -- --ignored.
+//! package main
+//! import ("crypto/tls";"log";"net";"os";"github.com/apernet/hysteria/core/v2/server")
+//! type auth struct{}
+//! func (auth) Authenticate(_ net.Addr, password string, _ uint64)(bool,string){return password=="fixture","local"}
+//! func main(){
+//! cert,e:=tls.LoadX509KeyPair(os.Args[1],os.Args[2]);if e!=nil{log.Fatal(e)}
+//! sock,e:=net.ListenPacket("udp4",os.Args[3]);if e!=nil{log.Fatal(e)}
+//! s,e:=server.NewServer(&server.Config{Conn:sock,TLSConfig:server.TLSConfig{Certificates:[]tls.Certificate{cert}},Authenticator:auth{}});if e!=nil{log.Fatal(e)}
+//! if e=os.WriteFile(os.Args[4],[]byte(sock.LocalAddr().String()),0600);e!=nil{log.Fatal(e)}
+//! log.Fatal(s.Serve())
+//! }
+use super::{
+    quic_client,
+    transport::{Node, connect_tcp, connect_udp},
+};
+use std::{
+    process::{Child, Command},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, UdpSocket},
+    time::{sleep, timeout},
+};
+struct Server(Child);
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+#[tokio::test]
+#[ignore = "requires the official Hysteria Go core with test certificate inputs"]
+async fn official_go_tcp_udp() {
+    let bin = std::path::PathBuf::from(std::env::var_os("LOIMI_HY_SERVER").unwrap());
+    let dir = tempfile::tempdir_in(bin.parent().unwrap()).unwrap();
+    let cert = rcgen::generate_simple_self_signed(vec!["proxy.invalid".into()]).unwrap();
+    let pem = dir.path().join("cert.pem");
+    let key = dir.path().join("key.pem");
+    let encode = |name: &str, der: &[u8]| {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        format!(
+            "-----BEGIN {name}-----\n{}\n-----END {name}-----\n",
+            STANDARD.encode(der)
+        )
+    };
+    std::fs::write(&pem, encode("CERTIFICATE", cert.cert.der())).unwrap();
+    std::fs::write(
+        &key,
+        encode("PRIVATE KEY", &cert.signing_key.serialize_der()),
+    )
+    .unwrap();
+    let ready = dir.path().join("addr");
+    let mut server = Server(
+        Command::new(bin)
+            .arg(pem)
+            .arg(key)
+            .arg("127.0.0.1:0")
+            .arg(&ready)
+            .spawn()
+            .unwrap(),
+    );
+    let limit = Duration::from_secs(4);
+    timeout(
+        Duration::from_secs(15),
+        quic_client::with_test_root(cert.cert.der().clone(), async {
+            let addr = loop {
+                assert!(server.0.try_wait().unwrap().is_none());
+                if let Some(addr) = std::fs::read_to_string(&ready)
+                    .ok()
+                    .and_then(|s| s.parse::<std::net::SocketAddr>().ok())
+                {
+                    break addr;
+                }
+                sleep(Duration::from_millis(10)).await;
+            };
+            let mut node: Node = serde_json::from_value(serde_json::json!({
+"protocol":"hysteria2","name":"fixture","host":"127.0.0.1","port":addr.port(),
+"password":"fixture","sni":"proxy.invalid"}))
+            .unwrap();
+            for ip in ["127.0.0.1:0", "[::1]:0"] {
+                let listener = TcpListener::bind(ip).await.unwrap();
+                let mut stream = connect_tcp(Some(&node), listener.local_addr().unwrap(), limit)
+                    .await
+                    .unwrap();
+                stream.write_all(b"hello").await.unwrap();
+                let (mut peer, source) = listener.accept().await.unwrap();
+                assert!(source.ip().is_loopback());
+                let mut data = [0; 4096];
+                peer.read_exact(&mut data[..5]).await.unwrap();
+                assert_eq!(&data[..5], b"hello");
+                peer.write_all(b"world").await.unwrap();
+                stream.read_exact(&mut data[..5]).await.unwrap();
+                assert_eq!(&data[..5], b"world");
+                let socket = UdpSocket::bind(ip).await.unwrap();
+                let session = connect_udp(Some(&node), socket.local_addr().unwrap(), limit)
+                    .await
+                    .unwrap();
+                for payload in [&b"packet"[..], &[42; 2000]] {
+                    session.send(payload).await.unwrap();
+                    let (n, source) = socket.recv_from(&mut data).await.unwrap();
+                    assert!(source.ip().is_loopback());
+                    assert_eq!(&data[..n], payload);
+                    data[0] ^= 1;
+                    socket.send_to(&data[..n], source).await.unwrap();
+                    let mut reply = [0; 4096];
+                    let len = session.recv(&mut reply).await.unwrap();
+                    assert_eq!(&reply[..len], &data[..n]);
+                }
+            }
+            node.password = Some("wrong".into());
+            let denied = connect_udp(Some(&node), "127.0.0.1:53".parse().unwrap(), limit).await;
+            assert!(matches!(denied,Err(e) if e.kind()==std::io::ErrorKind::PermissionDenied));
+        }),
+    )
+    .await
+    .unwrap();
+}

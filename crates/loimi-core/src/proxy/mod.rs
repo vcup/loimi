@@ -18,6 +18,8 @@ pub mod fake_ip;
 mod feeds;
 pub mod geo;
 mod hy_auth;
+#[cfg(test)]
+mod hy_interop;
 mod hy_tcp;
 #[cfg(test)]
 mod hy_tests;
@@ -49,6 +51,8 @@ pub mod subscription;
 mod tls;
 pub mod transport;
 mod tuic;
+#[cfg(test)]
+mod tuic_interop;
 #[cfg(test)]
 mod tuic_tests;
 mod tuic_udp;

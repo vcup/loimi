@@ -13,6 +13,15 @@
 - 三份 YAML 均含 14 个 select 组和 30 条 hosts。Clash Meta 有 4110 条规则和空的规则提供者映射，Stash 有 4111 条规则，OpenClash 有 28 条规则及 25 个 HTTP 规则提供者。提供者声明使用 YAML，16 个 classical 和 9 个 domain。未下载这些提供者的规则内容。
 - 下表记录订阅提供的字段。产品解析、保存、应用和回程测试需要分别验收。节点数一致无法说明附带策略等价。
 
+## 新增协议导入范围
+
+以下依据 `7456ab6` 的[导入器与合成用例](../../crates/loimi-core/src/proxy/feeds.rs)，四类协议均未出现在这次六份真实样本中。实际传输的证据边界见[代理覆盖矩阵](../product/proxy-coverage.md)。
+
+- VMess AEAD 支持 Clash 的 `uuid` 和 `vmess://` Base64 JSON 的 `id`。旧式额外身份数量必须为零或省略。缺省和 `auto` 选用 AES-128-GCM，可使用 TLS 和 WebSocket。
+- SS2022 支持 `2022-blake3-aes-128-gcm`、`2022-blake3-aes-256-gcm`、`2022-blake3-chacha20-poly1305`。`password` 使用 Base64，解码后依次为 16、32、32 字节。禁用 HTTP obfs。
+- TUIC 支持 Clash 与 `tuic://` 的 v5 UUID 和密码认证。UDP 中继模式限 `native`，ALPN 为 `h3`。
+- Hysteria2 支持 Clash 的 `password` 及 `hy2://`、`hysteria2://`。可指定 `sni` 和 `udp`。不接受关闭证书校验、Salamander 混淆和端口跳跃。
+
 ## 按格式统计
 
 数字为字段出现次数。`[]` 展开序列，`*` 归并动态或未知键，`=` 单列允许公开的枚举及布尔分布，`—` 表示未观察到。响应头按字段名计数。类型为解码后的 Python 类型，SIP002 凭据已拆分，节点和组的引用计数包含重复项。

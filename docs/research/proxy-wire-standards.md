@@ -81,3 +81,9 @@
 [SIP022 §§3.2.2、3.2.4](https://shadowsocks.org/doc/sip022.html) 描述从零开始的客户端包计数和头部校验后的滑动窗口。基线首包解码为 1，改为 0 后断言前两包为 0、1。固定目标关联曾先处理其他来源的报文，再检查地址，导致合法包超时。将地址检查前移后，[回环测试](../../crates/loimi-core/src/proxy/ss2022_tests.rs)在 AES-128、AES-256 和 ChaCha20 三种配置均通过。地址一致性是本地固定目标约束，不是 SIP022 对所有 UDP 实现的通用要求。
 
 [SIP003](https://shadowsocks.org/doc/sip003.html) 只定义 TCP 插件转发。HTTP obfs 不处理 UDP，UDP 仍走 Shadowsocks 自身的加密数据报。未验证 [SIP023](https://shadowsocks.org/doc/sip023.html) 多用户扩展、超过八个服务器会话的轮换或第三方 simple-obfs 服务端。
+
+## 核验结果与复现边界
+
+六位顾问各自分派两位同模型复核员，均为 DeepSeek Flash。起点 `7b8a462`，协议变更截至 `11eafab`，其后 `8433246` 统一 DNS 别名判定。`cargo test --offline --locked --workspace` 与严格 Clippy 通过，核心库 404 项常规测试通过。11 项需额外环境的测试已在协议变更完成后独立运行通过。
+
+独立服务端所需环境变量为 `LOIMI_ANYTLS_SERVER`、`LOIMI_HY_SERVER`、`LOIMI_TUIC_SERVER` 和 `LOIMI_VMESS_SERVER`，运行 `cargo test --offline --locked -p loimi-core --lib -- --ignored`。自建回环、官方向量、第三方服务端与透明转发客机是不同等级的证据。未验证的组合不能从相邻协议的成功推断。

@@ -52,6 +52,10 @@
 
 ## 后续验证
 
+- [节点来源客机](../../harness/product/source_proxy.py)验证精确地址授权、离线重启、撤销和重新授权。离线重新授权时旧节点不会恢复。
+- [探测撤销客机](../../harness/product/probe_revoke.py)在 8 个连接等待握手、4 个排队时替换订阅节点。旧连接关闭，旧端点未收到排队请求。
+- [代理链客机](../../harness/product/chain_proxy.py)核对两跳各自的 407、失败跳数和阶段，以及管理响应的凭据隔离。
+
 - D-SUB-01、D-API-01 已在隔离客机验证有效订阅、错误刷新、离线重启、选择成员、刷新后沿用名称和撤销。见[订阅恢复测试](../../harness/product/proxy_smoke.py)和[授权测试](../../harness/product/delegated_proxy.py)。仍需验证磁盘耗尽、缓存损坏和实际断电。
 - D-DNS-03 已按客户地址和 DNS 服务代次记录 TTL 与同 IP 多个贡献。单元测试覆盖撤销和迟到应答。还需跨视图的客机端到端验证。
 - EG-12 已按拨号开始顺序分配健康观察序号。HTTP 和 DNS 探测通过回环测试。仍需核对[上游曾出现的风险](../research/proxy-health-risks.md)。

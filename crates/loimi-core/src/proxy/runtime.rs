@@ -1103,6 +1103,8 @@ impl Runtime {
                         if feed.use_update_interval==Some(true){delay=candidate.source.metadata.suggested_interval(delay);}
                         failures[index]=0;
                         if !Arc::ptr_eq(&previous_routes, &self.catalog.routes) {
+                            // The pending round owns the previous endpoints and admission policy.
+                            probes.clear();
                             self.status.publish(&self.catalog.routes);
                         }
                         let cached=feed.persist(&self.directory,&std::mem::take(&mut candidate.encoded)).is_ok();

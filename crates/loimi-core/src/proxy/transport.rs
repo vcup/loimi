@@ -97,6 +97,15 @@ impl Node {
             )
             && self.udp != Some(false)
     }
+    pub(super) fn udp_chain_failure(&self) -> Option<(usize, &'static str)> {
+        if self.hops.is_empty() {
+            return None;
+        }
+        Some(match self.hops.iter().position(|hop| !hop.supports_udp()) {
+            Some(index) => (index + 1, "udp_unsupported"),
+            None => (1, "udp_chain_unsupported"),
+        })
+    }
     pub fn validate(&self) -> io::Result<()> {
         super::egress::validate(
             self.interface.as_deref(),
@@ -823,6 +832,18 @@ mod tests {
             },
             server,
         )
+    }
+    #[tokio::test]
+    async fn udp_chain_distinguishes_composition_from_hop_failure() {
+        let (mut chain, _server) = proxy(Protocol::Socks5).await;
+        assert_eq!(chain.udp_chain_failure(), None);
+        chain.hops = vec![chain.clone(), chain.clone()];
+        assert_eq!(
+            chain.udp_chain_failure(),
+            Some((1, "udp_chain_unsupported"))
+        );
+        chain.hops[1].udp = Some(false);
+        assert_eq!(chain.udp_chain_failure(), Some((2, "udp_unsupported")));
     }
     #[tokio::test]
     async fn chain_respects_family_after_endpoint_filter() {

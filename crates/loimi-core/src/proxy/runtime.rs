@@ -342,6 +342,9 @@ impl Routes {
                 continue;
             }
             if net == Network::Udp && !node.supports_udp() {
+                if let Some(failure) = node.udp_chain_failure() {
+                    *self.last_chain_failure.lock().unwrap() = Some(failure);
+                }
                 reason = "udp_unsupported";
                 continue;
             }

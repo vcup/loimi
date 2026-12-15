@@ -266,6 +266,27 @@ impl RemoteDns {
         }
     }
     /// A remote rule can narrow the LAN resolver pool, never create a new endpoint.
+    pub(super) fn node_only(
+        profile: &Profile,
+        allowed: &[std::net::SocketAddr],
+    ) -> Result<Vec<std::net::SocketAddr>, String> {
+        if allowed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(section) = profile.section("dns") else {
+            return Ok(Vec::new());
+        };
+        let dns = section.as_mapping().ok_or(INVALID)?;
+        if let Some(enable) = dns.get("enable")
+            && !enable.as_bool().ok_or(INVALID)?
+        {
+            return Ok(Vec::new());
+        }
+        let Some(values) = dns.get("proxy-server-nameserver") else {
+            return Ok(Vec::new());
+        };
+        Ok(Self::authorized_udp(strings(values)?.iter(), allowed))
+    }
     pub(super) fn node_resolvers(
         &self,
         allowed: &[std::net::SocketAddr],

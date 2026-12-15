@@ -285,18 +285,15 @@ impl Subscription {
         }
         source.providers.validate(&profile, &self.provider_urls)?;
         profile.1 = source.providers.clone();
-        let remote = if self.import_dns == Some(true) || !self.node_resolvers.is_empty() {
-            Some(std::sync::Arc::new(super::remote_dns::RemoteDns::parse(
-                &profile,
-            )?))
-        } else {
-            None
-        };
-        let mut resolvers = remote
-            .as_ref()
-            .map(|d| d.node_resolvers(&self.node_resolvers))
-            .unwrap_or_default()
-            .into_iter();
+        use super::remote_dns::RemoteDns;
+        let dns = (self.import_dns == Some(true))
+            .then(|| RemoteDns::parse(&profile).map(std::sync::Arc::new))
+            .transpose()?;
+        let mut resolvers = match &dns {
+            Some(policy) => policy.node_resolvers(&self.node_resolvers),
+            None => RemoteDns::node_only(&profile, &self.node_resolvers)?,
+        }
+        .into_iter();
         let resolver = resolvers.next().or(self.resolver);
         let account = (self.enforce_account == Some(true))
             .then(|| std::sync::Arc::new(source.metadata.clone()));
@@ -311,7 +308,6 @@ impl Subscription {
             node.validate()
                 .map_err(|_| "invalid bound subscription node")?;
         }
-        let dns = remote.filter(|_| self.import_dns == Some(true));
         Ok(Candidate {
             encoded: super::cache::encode(&source)?,
             nodes,
@@ -525,6 +521,21 @@ mod tests {
             feed.resolver
         );
         feed.node_resolvers.push("192.0.2.2:53".parse().unwrap());
+        let mut unrelated = snapshot(true);
+        unrelated
+            .body
+            .push_str("\nhosts: {bad.test: [invalid, invalid]}\n");
+        let isolated = feed
+            .prepare(Source {
+                body: unrelated.body.clone(),
+                ..snapshot(true)
+            })
+            .unwrap();
+        assert!(isolated.dns.is_none());
+        assert_eq!(isolated.nodes[0].resolver, Some(feed.node_resolvers[0]));
+        let mut importing = feed.clone();
+        importing.import_dns = Some(true);
+        assert!(importing.prepare(unrelated).is_err());
         let candidate = feed.prepare(snapshot(true)).unwrap();
         assert_eq!(candidate.nodes[0].resolver, Some(feed.node_resolvers[0]));
         assert!(candidate.dns.is_none());

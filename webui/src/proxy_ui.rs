@@ -306,6 +306,8 @@ impl Subscription {
     fn summary(&self) -> String {
         let state = match self.state.as_str() {
             "pending" => "等待更新",
+            "persisting" => "已生效，正在写入缓存",
+            "ready" if self.cached == Some(false) => "已生效，缓存写入失败",
             "ready" => "就绪",
             "failed" => "更新失败",
             "stale" => "数据已过期",
@@ -703,6 +705,17 @@ pub fn ProxyStatus(app: crate::ui::AppContext) -> impl IntoView {
     }
 }
 
+#[test]
+fn subscription_persistence_state() {
+    let mut feed: Subscription =
+        serde_json::from_str(r#"{"name":"test","nodes":1,"state":"persisting","cached":false}"#)
+            .unwrap();
+    assert!(feed.summary().contains("正在写入缓存"));
+    feed.state = "ready".into();
+    assert!(feed.summary().contains("缓存写入失败"));
+    feed.cached = Some(true);
+    assert!(feed.summary().ends_with("就绪"));
+}
 #[test]
 fn subscription_details_are_selective() {
     let s: Subscription=serde_json::from_str(r#"{"name":"test","nodes":2,"state":"ready","cached":true,"fetched_at":10,"account":{"remaining_bytes":0,"expires_date":"2030-01-01","expired":false,"secret":"private"},"profile":{"rules":2,"dns":true,"secret":"private"}}"#).unwrap();

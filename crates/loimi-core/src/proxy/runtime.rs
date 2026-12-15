@@ -1229,6 +1229,9 @@ impl Runtime {
         let mut sessions = FuturesUnordered::new();
         let mut queues = HashMap::<Flow, mpsc::Sender<Vec<u8>>>::new();
         let mut buf = vec![0; 65536];
+        // Serialize snapshot commits with refresh publication and cache reconciliation,
+        // never with packet forwarding or session progress.
+        let mut writes = FuturesUnordered::new();
         let mut reloads = FuturesUnordered::new();
         let mut probes = FuturesUnordered::new();
         let mut tick = tokio::time::interval(Duration::from_secs(30));
@@ -1241,6 +1244,10 @@ impl Runtime {
                 _=tick.tick(), if probes.is_empty() && (!self.cfg.probe_http.is_empty()||!self.cfg.probe_dns.is_empty())=>probes.push(probe_round(self.catalog.routes.clone(),self.cfg.probe_http.clone(),self.cfg.probe_dns.clone(),self.status.clone())),
                 Some(())=probes.next()=>{}
                 Some(command) = self.commands.recv(), if reloads.is_empty() => {
+                    if !writes.is_empty() && (command.selection.is_some() || command.action=="reload") {
+                        let _=command.answer.send(Err("proxy busy".into()));
+                        continue;
+                    }
                     if let Some(s)=command.selection{let _=command.answer.send(select(&self.status,s));continue;}
                     match command.action.as_str() {
                         "pause" | "resume" => {
@@ -1302,7 +1309,14 @@ impl Runtime {
                     }
                 }
                 Some(flow) = sessions.next() => { queues.remove(&flow); }
-                Some((index, result, resource_only)) = feeds.next(), if reloads.is_empty() => {
+                Some((index,cached))=writes.next()=>{
+                    let mut entries=self.status.feeds.lock().unwrap();
+                    let entry:&mut FeedStatus=&mut entries[index];
+                    entry.cached=cached;
+                    entry.state="ready";
+                    if !cached {tracing::warn!(index,"subscription cache write failed");}
+                }
+                Some((index, result, resource_only)) = feeds.next(), if reloads.is_empty() && writes.is_empty() => {
                     let feed=&self.cfg.subscriptions[index];
                     let failure=result.as_ref().err().map(|e|super::subscription::failure_kind(e)).unwrap_or("policy");
                     let mut view=DNS_VIEW.write().unwrap();
@@ -1324,12 +1338,16 @@ impl Runtime {
                                 *view+=1;
                                 super::projection::invalidate();
                             }
-                            entries[index].apply(candidate,false,"ready");
+                            entries[index].apply(candidate,false,"persisting");
                         }
                         drop(view);
-                        let cached=feed.persist(&self.directory,&std::mem::take(&mut candidate.encoded)).is_ok();
-                        self.status.feeds.lock().unwrap()[index].cached=cached;
-                        if !cached {tracing::warn!(index,"subscription cache write failed");}
+                        let bytes=std::mem::take(&mut candidate.encoded);
+                        let directory=self.directory.clone();
+                        let subscription=feed.clone();
+                        writes.push(async move {
+                            let result=tokio::task::spawn_blocking(move ||subscription.persist(&directory,&bytes)).await;
+                            (index,matches!(result,Ok(Ok(()))))
+                        });
                     }else{
                         delay=delay.min(if resource_only {60}else{1u64<<failures[index]});
                         failures[index]=(failures[index]+1).min(8);

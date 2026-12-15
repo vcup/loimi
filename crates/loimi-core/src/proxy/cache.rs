@@ -190,11 +190,42 @@ pub(super) fn retain(dir: &Path, identities: &[Vec<u8>]) -> io::Result<()> {
 }
 
 pub(super) fn store(dir: &Path, identity: &[u8], bytes: &[u8]) -> io::Result<()> {
+    store_with_lock(dir, identity, bytes, File::lock)
+}
+
+pub(super) fn store_subscription(dir: &Path, identity: &[u8], bytes: &[u8]) -> io::Result<()> {
+    store_with_lock(dir, identity, bytes, |file| {
+        use std::{
+            fs::TryLockError,
+            time::{Duration, Instant},
+        };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(()),
+                Err(TryLockError::Error(e)) => return Err(e),
+                Err(TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        return Err(ErrorKind::TimedOut.into());
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+    })
+}
+
+fn store_with_lock(
+    dir: &Path,
+    identity: &[u8],
+    bytes: &[u8],
+    lock: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<()> {
     if bytes.len() > MAX_BYTES {
         return Err(ErrorKind::InvalidInput.into());
     }
     let root = directory(dir, true)?;
-    root.lock()?;
+    lock(&root)?;
     let base = pinned(&root);
     let dst = base.join(filename(identity));
     match fs::symlink_metadata(&dst) {

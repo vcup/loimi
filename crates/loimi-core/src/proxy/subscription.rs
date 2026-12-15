@@ -78,7 +78,7 @@ impl Subscription {
         self.prepare(serde_json::from_slice(&bytes).ok()?).ok()
     }
     pub(super) fn persist(&self, dir: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-        super::cache::store(dir, &self.identity(), bytes)
+        super::cache::store_subscription(dir, &self.identity(), bytes)
     }
     pub fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() || self.name.contains(char::is_control) {

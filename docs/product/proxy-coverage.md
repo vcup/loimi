@@ -69,7 +69,7 @@
 - [探测撤销客机](../../harness/product/probe_revoke.py)在 8 个连接等待握手、4 个排队时替换订阅节点。旧连接关闭，旧端点未收到排队请求。
 - [代理链客机](../../harness/product/chain_proxy.py)核对两跳各自的 407、失败跳数和阶段，以及管理响应的凭据隔离。
 
-- D-SUB-01、D-API-01 已在隔离客机验证有效订阅、错误刷新、离线重启、选择成员、刷新后沿用名称和撤销。见[订阅恢复测试](../../harness/product/proxy_smoke.py)和[授权测试](../../harness/product/delegated_proxy.py)。仍需验证磁盘耗尽、缓存损坏和实际断电。
+- D-SUB-01、D-API-01 已在隔离客机验证有效订阅、错误刷新、离线重启、选择成员、刷新后沿用名称和撤销。见[订阅恢复测试](../../harness/product/proxy_smoke.py)和[授权测试](../../harness/product/delegated_proxy.py)。[目录锁客机](../../harness/product/cache_busy.py)验证快照写入等待时新旧连接转发、超时保留和下次恢复。仍需验证磁盘耗尽、缓存损坏和实际断电。
 - D-DNS-03 已按客户地址和 DNS 服务代次记录 TTL 与同 IP 多个贡献。单元测试覆盖撤销、迟到应答、冲突 CNAME 和跨客户端满表回收。额外保留最多 4096 个键的摘要和序号，超出时保守抑制不确定提示。
 - EG-12 已按拨号开始顺序分配健康观察序号。HTTP 和 DNS 探测通过回环测试。仍需核对[上游曾出现的风险](../research/proxy-health-risks.md)。
 - D-RULE-01 已支持本地授权的规则源和地理数据。Geo 数据仅验证合成样本。[属性客机](../../harness/product/geo_attr.py)验证获准直连和其他属性拒绝，DNS 单测覆盖正反属性与上游授权交集。已支持本地授权的 Fake IP 子网和订阅域名例外。[客机测试](../../harness/product/fake_proxy.py)覆盖 IPv4 合成、例外、TCP 和 UDP。重建隔离用模拟时钟验证，仍需真实重启验证。字段来源见[六格式统计](../research/subscription-fields.md)。

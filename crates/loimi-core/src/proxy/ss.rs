@@ -267,7 +267,7 @@ pub(super) async fn udp_candidates(
         std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
         Some(Association {
             client: u64::from_be_bytes(bytes),
-            sequence: 1.into(),
+            sequence: 0.into(),
             replay: Default::default(),
         })
     } else {
@@ -301,6 +301,10 @@ impl Datagrams {
         let mut packet = vec![0; 65536];
         loop {
             let (len, addr, _, control) = self.socket.recv_with_ctrl(&mut packet).await?;
+            // This association represents a single transparent destination.
+            if addr != self.target {
+                continue;
+            }
             if let Some(a) = &self.association {
                 let Some(c) = control else {
                     continue;
@@ -315,11 +319,9 @@ impl Datagrams {
                     continue;
                 }
             }
-            if addr == self.target {
-                let size = len.min(data.len());
-                data[..size].copy_from_slice(&packet[..size]);
-                return Ok(size);
-            }
+            let size = len.min(data.len());
+            data[..size].copy_from_slice(&packet[..size]);
+            return Ok(size);
         }
     }
 }

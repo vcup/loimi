@@ -75,3 +75,9 @@
 [RFC 9000 §§12.2、19.3](https://www.rfc-editor.org/rfc/rfc9000.html#section-19.3) 的合并 Initial、ACK 与 ACK_ECN 已补测试。缺失字段、区间下溢不产生提示。[RFC 6066 §3](https://www.rfc-editor.org/rfc/rfc6066.html#section-3) 的 HostName 不允许 IP 字面量或末尾点。三项测试均在修复前失败，修复后与官方向量、跨包客机一起通过。
 
 这是有界的被动提示提取：单个数据报最多检查四个连续 Initial，不跨 DCID 拼接，不重建截断包号，不跟踪 Retry 或 HRR。无法区分真实 ECH 与 GREASE 时均不采信外层 SNI，见 [RFC 9849](https://www.rfc-editor.org/rfc/rfc9849.html)。未验证真实 ECH 浏览器。
+
+## Shadowsocks 顾问复核
+
+[SIP022 §§3.2.2、3.2.4](https://shadowsocks.org/doc/sip022.html) 描述从零开始的客户端包计数和头部校验后的滑动窗口。基线首包解码为 1，改为 0 后断言前两包为 0、1。固定目标关联曾先处理其他来源的报文，再检查地址，导致合法包超时。将地址检查前移后，[回环测试](../../crates/loimi-core/src/proxy/ss2022_tests.rs)在 AES-128、AES-256 和 ChaCha20 三种配置均通过。地址一致性是本地固定目标约束，不是 SIP022 对所有 UDP 实现的通用要求。
+
+[SIP003](https://shadowsocks.org/doc/sip003.html) 只定义 TCP 插件转发。HTTP obfs 不处理 UDP，UDP 仍走 Shadowsocks 自身的加密数据报。未验证 [SIP023](https://shadowsocks.org/doc/sip023.html) 多用户扩展、超过八个服务器会话的轮换或第三方 simple-obfs 服务端。

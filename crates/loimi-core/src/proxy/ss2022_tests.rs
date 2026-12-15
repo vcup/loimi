@@ -76,13 +76,20 @@ async fn udp_filters_replay_and_wrong_session() {
             let mut ctrl = ctrl.unwrap();
             let id = ctrl.client_session_id;
             let first = ctrl.packet_id;
+            assert_eq!(first, 0);
             client.send(b"two").await.unwrap();
             let (len, _, _, _, next) = server.recv_from_with_ctrl(&mut buf).await.unwrap();
             assert_eq!(&buf[..len], b"two");
             let next = next.unwrap();
             assert_eq!(next.client_session_id, id);
-            assert!(next.packet_id > first);
+            assert_eq!(next.packet_id, first + 1);
             ctrl.server_session_id = 17;
+            ctrl.packet_id = 1000;
+            let unrelated = Address::SocketAddress("192.0.2.2:53".parse().unwrap());
+            server
+                .send_to_with_ctrl(peer, &unrelated, &ctrl, b"unrelated")
+                .await
+                .unwrap();
             for (client_id, packet_id, payload) in [
                 (id, 1, "first"),
                 (id, 1, "first"),

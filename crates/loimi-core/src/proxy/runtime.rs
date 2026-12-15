@@ -102,7 +102,9 @@ impl Imported {
             .collect()
     }
 }
+type ChainFailure = Arc<Mutex<Option<(usize, &'static str)>>>;
 struct Routes {
+    last_chain_failure: ChainFailure,
     targets: Vec<policy::Prefix>,
     pool: Option<Arc<super::fake_ip::Pool>>,
     imported: HashMap<String, Imported>,
@@ -175,6 +177,7 @@ impl Routes {
         let policy = Policy::compile(&cfg.rules, &cfg.default, &groups, &names)?;
         Ok(Self {
             targets,
+            last_chain_failure: Default::default(),
             pool: None,
             policy,
             nodes,
@@ -256,6 +259,11 @@ impl Routes {
             }
             let health = self.policy.health(&name, net, target);
             let result = connect(Some(node), target, CONNECT).await;
+            if let Err(error) = &result
+                && let Some(failure) = transport::chain_failure(error)
+            {
+                *self.last_chain_failure.lock().unwrap() = Some(failure);
+            }
             if result.as_ref().is_err_and(transport::endpoint_denied) {
                 continue;
             }
@@ -551,6 +559,8 @@ impl Catalog {
         profiles[index] = Arc::new(profile.clone());
         let mut next = Routes::compile(cfg, &feeds, &profiles, &self.geo)?;
         next.pool.clone_from(&self.routes.pool);
+        next.last_chain_failure
+            .clone_from(&self.routes.last_chain_failure);
         if let Some(pool) = &next.pool {
             let authorized: Vec<_> = profiles
                 .iter()
@@ -653,6 +663,7 @@ impl FeedStatus {
 }
 #[derive(Default)]
 struct Status {
+    last_chain_failure: ChainFailure,
     revision: AtomicUsize,
     meter: Arc<super::meter::Meter>,
     control: Option<mpsc::Sender<Command>>,
@@ -790,7 +801,12 @@ pub fn snapshot() -> Value {
             .iter()
             .filter_map(|f| f["nodes"].as_u64())
             .sum::<u64>();
-    json!({"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
+    let failure = status
+        .last_chain_failure
+        .lock()
+        .unwrap()
+        .map(|(hop, stage)| json!({"hop":hop,"stage":stage}));
+    json!({"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
 }
 async fn probe_round(
     routes: Arc<Routes>,
@@ -930,6 +946,7 @@ impl Runtime {
             control: Some(control),
             generation,
             paused: paused.into(),
+            last_chain_failure: catalog.routes.last_chain_failure.clone(),
             no_alive: catalog.routes.policy.no_alive.clone(),
             pool: catalog.routes.pool.clone(),
             fixed: cfg.nodes.len(),

@@ -16,7 +16,11 @@ observer=$!
 loimi serve --config /wan.kdl --start-lan &
 pid=$!
 ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
-ip netns exec client python3 /probe.py
+for hop in 0 2 1; do
+    ip netns exec client python3 /probe.py client "$hop"
+    python3 /probe.py status "$hop"
+done
+echo CHAIN_STATUS_OK
 wait "$observer"
 kill "$pid"
 wait "$pid"
@@ -87,10 +91,21 @@ assert not select.select([first, last, target], [], [], 0.5)[0]
 print("CHAIN_AUTH_NO_LEAK", flush=True)
 """
 
-PROBE = r"""
-import socket
+PROBE = wan.MANAGEMENT.split("mime, html")[0] + r"""
+import base64, json, socket, sys
 
-for success in (True, False, False):
+hop = int(sys.argv[2])
+if sys.argv[1] == "status":
+    path = "/api/v1/proxy/status"
+    get(path, 401)
+    _, raw = get(path, 200, True)
+    for pair in (b"one:first-key", b"two:last-key"):
+        assert pair.split(b":")[1] not in raw and base64.b64encode(pair) not in raw
+    assert TOKEN.encode() not in raw
+    expected = {"hop": hop, "stage": "handshake"} if hop else None
+    assert json.loads(raw)["last_chain_failure"] == expected, hop
+else:
+    success = hop == 0
     with socket.create_connection(("10.13.0.200", 9090), timeout=6) as conn:
         try:
             conn.sendall(b"q")
@@ -102,6 +117,6 @@ for success in (True, False, False):
 
 if __name__ == "__main__":
     lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
-    if not {"CHAIN_AUTH_NO_LEAK", "CHAIN_PROXY_OK", "LOIMI_VM_RESULT=0"}.issubset(lines):
+    if not {"CHAIN_AUTH_NO_LEAK", "CHAIN_STATUS_OK", "CHAIN_PROXY_OK", "LOIMI_VM_RESULT=0"}.issubset(lines):
         raise SystemExit("\n".join(lines[-35:]))
-    print("CHAIN_PROXY_OK two CONNECT hops, separate auth, 407 at either hop fails closed")
+    print("CHAIN_PROXY_OK two CONNECT hops, separate auth, 407 fails closed, authenticated hop diagnostics")

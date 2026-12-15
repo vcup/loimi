@@ -152,11 +152,15 @@ impl Node {
     }
     async fn open(&self) -> io::Result<TcpStream> {
         self.validate()?;
+        self.dial(self.endpoints(&self.host, self.port).await?)
+            .await
+    }
+    async fn dial(&self, addresses: Vec<SocketAddr>) -> io::Result<TcpStream> {
         // CONNECT can carry credentials. Never send it as replayable early data.
         let fast_open = self.tfo == Some(true)
             && matches!(self.protocol, Protocol::Socks5 | Protocol::Shadowsocks);
         let mut error = invalid();
-        for addr in self.endpoints(&self.host, self.port).await? {
+        for addr in addresses {
             match super::egress::dial(addr, self.interface.as_deref(), fast_open).await {
                 Ok(s) => return Ok(s),
                 Err(e) => error = e,
@@ -203,7 +207,27 @@ impl fmt::Display for EndpointDenied {
 }
 impl std::error::Error for EndpointDenied {}
 pub(super) fn endpoint_denied(error: &io::Error) -> bool {
-    error.get_ref().is_some_and(|e| e.is::<EndpointDenied>())
+    error.get_ref().is_some_and(|e| {
+        e.is::<EndpointDenied>() || e.downcast_ref::<ChainFailure>().is_some_and(|f| f.denied)
+    })
+}
+
+// Keep only classification: upstream error strings may contain credentials.
+#[derive(Debug)]
+struct ChainFailure {
+    hop: usize,
+    stage: &'static str,
+    denied: bool,
+}
+impl fmt::Display for ChainFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "proxy hop {} {} failed", self.hop, self.stage)
+    }
+}
+impl std::error::Error for ChainFailure {}
+pub(super) fn chain_failure(error: &io::Error) -> Option<(usize, &'static str)> {
+    let failure = error.get_ref()?.downcast_ref::<ChainFailure>()?;
+    Some((failure.hop, failure.stage))
 }
 fn denied() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "proxy request rejected")
@@ -221,27 +245,49 @@ pub async fn connect_tcp(
     target: SocketAddr,
     limit: Duration,
 ) -> io::Result<Box<dyn Tunnel>> {
-    timeout(limit, async {
-        let Some(n) = node else {
-            return Ok(Box::new(TcpStream::connect(target).await?) as Box<dyn Tunnel>);
-        };
-        let hops = if n.hops.is_empty() {
-            std::slice::from_ref(n)
-        } else {
-            &n.hops
-        };
-        let mut tunnel: Box<dyn Tunnel> = Box::new(hops[0].open().await?);
-        for (i, hop) in hops.iter().enumerate() {
-            let dest = if let Some(next) = hops.get(i + 1) {
+    let Some(n) = node else {
+        return Ok(Box::new(timeout(limit, TcpStream::connect(target)).await??));
+    };
+    if n.hops.is_empty() {
+        return timeout(limit, async {
+            handshake(n, Box::new(n.open().await?), target).await
+        })
+        .await?;
+    }
+    let (mut hop, mut stage) = (1, "resolve");
+    let result = timeout(limit, async {
+        let first = &n.hops[0];
+        first.validate()?;
+        let addresses = first.endpoints(&first.host, first.port).await?;
+        stage = "connect";
+        let mut tunnel: Box<dyn Tunnel> = Box::new(first.dial(addresses).await?);
+        for (i, node) in n.hops.iter().enumerate() {
+            let dest = if let Some(next) = n.hops.get(i + 1) {
+                hop = i + 2;
+                stage = "resolve";
                 next.endpoints(&next.host, next.port).await?[0]
             } else {
                 target
             };
-            tunnel = handshake(hop, tunnel, dest).await?;
+            hop = i + 1;
+            stage = "handshake";
+            tunnel = handshake(node, tunnel, dest).await?;
         }
         Ok(tunnel)
     })
-    .await?
+    .await
+    .map_err(io::Error::from)
+    .and_then(|r| r);
+    result.map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            ChainFailure {
+                hop,
+                stage,
+                denied: endpoint_denied(&error),
+            },
+        )
+    })
 }
 async fn wrap_stream(n: &Node, mut tunnel: Box<dyn Tunnel>) -> io::Result<Box<dyn Tunnel>> {
     if matches!(n.protocol, Protocol::Https | Protocol::Trojan) || n.tls == Some(true) {
@@ -669,6 +715,37 @@ mod tests {
                 .unwrap()
                 .is_err()
         );
+    }
+    #[tokio::test]
+    async fn chain_errors_preserve_classification_without_secrets() {
+        let (mut first, listener) = proxy(Protocol::Socks5).await;
+        first.password = Some("secret-password".into());
+        first.name = "secret-name".into();
+        let mut second = first.clone();
+        second.denied = vec![super::super::policy::Prefix::parse("127.0.0.0/8").unwrap()].into();
+        let mut chain = first.clone();
+        chain.hops = vec![first.clone(), second];
+        let target = "192.0.2.1:443".parse().unwrap();
+        let err = connect_tcp(Some(&chain), target, LIMIT).await.unwrap_err();
+        assert_eq!(chain_failure(&err), Some((2, "resolve")));
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(endpoint_denied(&err));
+        let log = format!("{err:?} {err}");
+        for sensitive in ["secret-password", "secret-name", "127.0.0.1", "192.0.2.1"] {
+            assert!(!log.contains(sensitive));
+        }
+        chain.hops[1] = first;
+        let err = connect_tcp(Some(&chain), target, Duration::from_millis(100))
+            .await
+            .unwrap_err();
+        assert_eq!(chain_failure(&err), Some((1, "handshake")));
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(!endpoint_denied(&err));
+        drop(listener);
+        let err = connect_tcp(Some(&chain), target, LIMIT).await.unwrap_err();
+        assert_eq!(chain_failure(&err), Some((1, "connect")));
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionRefused);
+        assert_eq!(chain_failure(&denied()), None);
     }
     #[tokio::test]
     async fn fails_closed() {

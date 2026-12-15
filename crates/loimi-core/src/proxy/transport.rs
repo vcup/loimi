@@ -240,6 +240,13 @@ impl Node {
         }
         Err(error)
     }
+    fn chain_target(&self, candidates: Vec<SocketAddr>) -> io::Result<SocketAddr> {
+        let v4_only = matches!(self.protocol, Protocol::Socks4 | Protocol::Socks4a);
+        candidates
+            .into_iter()
+            .find(|addr| !v4_only || addr.is_ipv4())
+            .ok_or_else(|| io::ErrorKind::Unsupported.into())
+    }
     fn allowed(&self, ip: IpAddr) -> bool {
         !self
             .denied
@@ -436,7 +443,7 @@ pub async fn connect_tcp(
             let dest = if let Some(next) = n.hops.get(i + 1) {
                 hop = i + 2;
                 stage = "resolve";
-                next.endpoints(&next.host, next.port).await?[0]
+                node.chain_target(next.endpoints(&next.host, next.port).await?)?
             } else {
                 target
             };
@@ -816,6 +823,23 @@ mod tests {
             },
             server,
         )
+    }
+    #[tokio::test]
+    async fn chain_respects_family_after_endpoint_filter() {
+        let (mut node, _server) = proxy(Protocol::Socks5).await;
+        let v4 = "192.0.2.1:443".parse().unwrap();
+        let v6 = "[2001:db8::1]:443".parse().unwrap();
+        assert_eq!(node.chain_target(vec![v6, v4]).unwrap(), v6);
+        node.denied = vec![super::super::policy::Prefix::parse("192.0.2.0/24").unwrap()].into();
+        for protocol in [Protocol::Socks4, Protocol::Socks4a] {
+            node.protocol = protocol;
+            assert_eq!(node.chain_target(vec![v6, v4]).unwrap(), v4);
+            let allowed = node.filter_candidates(vec![v6, v4]).unwrap();
+            assert_eq!(
+                node.chain_target(allowed).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
     }
     #[tokio::test]
     async fn denied_endpoints_are_not_dialed() {

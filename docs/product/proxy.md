@@ -164,7 +164,7 @@ loimi proxy-subscription-delete extra --expected-revision "$rev" --config loimi.
 
 首包没有可识别域名时，Loimi 会查询当前 DNS 服务为该客户端保留的应答。仅使用目标 IP 唯一有效的域名，按 TTL 到期。
 
-Clash 和 URI 可导入 `http`、`https`、`socks4`、`socks4a`、`socks5`、`vless`、`trojan`。SOCKS4 和 SOCKS4a 仅支持 IPv4 TCP。HTTPS 和 Trojan 强制校验 TLS 证书。VLESS 以 `password` 配置 UUID，使用 `tls #true` 启用 TLS。可用 `sni` 指定证书名称。VLESS 和 Trojan 支持 TCP 和按目标分帧的 UDP。设置 `ws-path` 和可选的 `ws-host` 启用 WebSocket。Clash 使用 `network: ws` 和 `ws-opts`，URI 使用 `type=ws`、`host` 和 `path`。Shadowsocks 的 `cipher` 可选 `aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`，可带 HTTP obfs。手动设置时使用 `protocol "shadowsocks"`、`password` 和可选的 `obfs-host`。HTTP obfs 仅作用于 TCP。订阅更新成功表示节点信息通过校验，实际连通性需另行验证。
+Clash 和 URI 可导入 `http`、`https`、`socks4`、`socks4a`、`socks5`、`vless`、`trojan`。SOCKS4 和 SOCKS4a 仅支持 IPv4 TCP。在代理链中，它们会从通过本地地址过滤的下一跳候选中选择第一个 IPv4 地址。HTTPS 和 Trojan 强制校验 TLS 证书。VLESS 以 `password` 配置 UUID，使用 `tls #true` 启用 TLS。可用 `sni` 指定证书名称。VLESS 和 Trojan 支持 TCP 和按目标分帧的 UDP。设置 `ws-path` 和可选的 `ws-host` 启用 WebSocket。Clash 使用 `network: ws` 和 `ws-opts`，URI 使用 `type=ws`、`host` 和 `path`。Shadowsocks 的 `cipher` 可选 `aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`，可带 HTTP obfs。手动设置时使用 `protocol "shadowsocks"`、`password` 和可选的 `obfs-host`。HTTP obfs 仅作用于 TCP。订阅更新成功表示节点信息通过校验，实际连通性需另行验证。
 
 在 `proxy` 块中使用 `geoip "/etc/loimi/geoip.dat"` 和 `geosite "/etc/loimi/geosite.dat"` 指定 V2Ray 格式的本地数据。单文件上限 64 MiB。更新文件后重启网关。
 

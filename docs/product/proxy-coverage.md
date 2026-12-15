@@ -22,7 +22,7 @@
 |D-SUB-01|P0|六格式、缓存、账户、规则和节点来源独立刷新、版本化保存 → feeds、providers、sub_store|[双订阅客机](../../harness/product/parallel_feeds.py)验证一个来源下载阻塞及返回 503 时另一来源可切换出口，失败来源保留旧出口。物理掉电验证仍待补充|
 |D-GROUP-01|P1|主备、轮询、测速、过滤、手选锁定、受限 DNS 样本借用和 NoAlive → policy、runtime|补亲和、并发选择、借用与恢复的客机验证|
 |D-OFFLOAD-01|P2|当前用户态转发 → runtime|可选 sockmap 加速需功能差分、回退与撤销测试|
-|D-RELOAD-01|P0|运行中代理配置重载、失败回退、暂停恢复、TCP 旧连接保留 → runtime、reload_proxy|[UDP 旧关联跨暂停和两次重载](../../harness/product/udp_reload.py)通过，补多代并发及内核资源回收差分|
+|D-RELOAD-01|P0|运行中代理配置重载、失败回退、暂停恢复、TCP 旧连接保留 → runtime、reload_proxy|[UDP 旧关联跨暂停和两次重载](../../harness/product/udp_reload.py)通过，[三代客机](../../harness/product/retire_flow.py)核对两次重载后各代独立回显、逐代关闭及网关持有的上游 TCP/UDP 套接字归零。未覆盖自然超时|
 |D-CFG-01|P1|KDL 校验及往返 → config|补默认值差分、引用与 include 范围、安全路径和冲突诊断|
 |D-API-01|P1|鉴权读取、刷新、选择、重载、暂停恢复、本地授权的订阅增删改查与版本冲突拒绝 → 管理|[控制慢盘客机](../../harness/product/control_busy.py)验证手选和重载等待目录锁时转发存活。补多客户端与外部文件编辑并发、授权撤销和写入竞争|
 |D-OBS-01|P1|会话、流量、健康、最近 TCP 结束原因、链路失败与订阅错误摘要 → 管理|补逐次决策、DNS 归属和脱敏导出|

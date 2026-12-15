@@ -33,15 +33,15 @@ fn authorized(sub: &Subscription, profile: &Profile) -> Result<BTreeMap<String, 
         return Ok(out);
     };
     let specs = section.as_mapping().ok_or(INVALID)?;
-    if specs.len() > 32 {
-        return Err(INVALID.into());
-    }
     for (name, spec) in specs {
         let Some(url) = spec.get("url").and_then(|s| s.as_str()) else {
             continue;
         };
         if !sub.node_provider_urls.iter().any(|a| a == url) {
             continue;
+        }
+        if out.len() >= 32 {
+            return Err(INVALID.into());
         }
         let name = name.as_str().ok_or(INVALID)?;
         if name.trim().is_empty()
@@ -229,6 +229,45 @@ mod tests {
         .await
         .unwrap()?;
         Ok((result, sub, profile))
+    }
+    #[test]
+    fn only_authorized_providers_count_toward_refresh_limit() {
+        let url = "https://example.org/pool";
+        let (sub, _) = setup(url);
+        let sources = NodeSources::default();
+        let profile = |other: &str, count: usize| {
+            let mut yaml = String::from("proxy-providers:\n");
+            for i in 0..count {
+                yaml.push_str(&format!("  p{i}: {{type: http, url: {other}}}\n"));
+            }
+            yaml.push_str(&format!("  pool: {{type: http, url: {url}, interval: 60}}"));
+            Profile::parse(yaml.as_bytes()).unwrap()
+        };
+        let mixed = profile("https://example.org/ignored", 33);
+        assert_eq!(sources.next_delay(&mixed, &sub, 0).unwrap(), Some(0));
+        assert!(sources.nodes(&sub, &mixed).is_err());
+        assert_eq!(
+            sources.next_delay(&profile(url, 31), &sub, 0).unwrap(),
+            Some(0)
+        );
+        assert!(sources.next_delay(&profile(url, 32), &sub, 0).is_err());
+    }
+    #[test]
+    fn provider_fields_are_strict_only_for_authorized_urls() {
+        let url = "https://example.org/pool";
+        let (mut sub, _) = setup(url);
+        let other = "https://example.org/other";
+        for fields in ["type: file", "type: http, interval: bad"] {
+            let yaml = format!(
+                "proxy-providers:\n  other: {{{fields}, url: {other}}}\n  pool: {{type: http, url: {url}, interval: 60}}"
+            );
+            let profile = Profile::parse(yaml.as_bytes()).unwrap();
+            let sources = NodeSources::default();
+            assert_eq!(sources.next_delay(&profile, &sub, 0).unwrap(), Some(0));
+            sub.node_provider_urls.push(other.into());
+            assert!(sources.next_delay(&profile, &sub, 0).is_err());
+            sub.node_provider_urls.pop();
+        }
     }
     #[tokio::test]
     async fn cache_requires_current_authorization_and_valid_payload() {

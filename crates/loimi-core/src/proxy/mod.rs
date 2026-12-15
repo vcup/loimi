@@ -26,6 +26,8 @@ mod sniff;
 mod socks4;
 mod ss;
 mod stable;
+mod sub_edit;
+pub mod sub_store;
 pub mod subscription;
 mod tls;
 pub mod transport;

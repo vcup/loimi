@@ -19,7 +19,7 @@
 |D-DNS-03|P0|域名规则消费首包嗅探 → policy|需实现或证明按视图维护 DNS 答案贡献，撤销同 IP 的贡献 A 时保留 B，见 NET-V10|
 |D-NODE-01|P1|SOCKS4/4a/5、HTTP(S)、SS 三种 AEAD、Trojan/VLESS TCP 和 UDP、WebSocket、TCP 链 → transport、ss、remote_datagram、websocket|逐协议扩展 URI、认证、加密、插件、节点链，分别验证 TCP/UDP × IPv4/IPv6 与失败分支|
 |D-TRANS-01|P1|HTTP obfs 和接口绑定 → ss、egress|补 TLS/uTLS、分片、MPTCP、UDP 跳端口、QUIC 拥塞及带宽，分开验证身份和复用|
-|D-SUB-01|P0|六格式、缓存、账户、规则资源定时更新 → feeds、providers|补订阅撤销联动与运行中增删改|
+|D-SUB-01|P0|六格式、缓存、账户、规则资源定时更新 → feeds、providers|本地 CLI 支持带版本编辑并重载，已验证撤销与离线恢复。待补管理接口和 WebUI 编辑|
 |D-GROUP-01|P1|主备、轮询、测速、过滤、手选锁定、超时与 NoAlive → policy、runtime|补亲和、证据借用、并发选择与恢复|
 |D-OFFLOAD-01|P2|当前用户态转发 → runtime|可选 sockmap 加速需功能差分、回退与撤销测试|
 |D-RELOAD-01|P0|运行中代理配置重载、失败回退、暂停恢复、TCP 旧连接保留 → runtime、reload_proxy|补多代并发、UDP 会话退休及内核资源回收差分|

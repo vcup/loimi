@@ -108,8 +108,29 @@ if mode == "revoke":
     original = path.read_text()
     revoked = "\n".join(line for line in original.splitlines() if "node-provider-url" not in line) + "\n"
     assert revoked != original
-    for generation, text in enumerate((revoked, original), 2):
-        path.write_text(text)
+    import subprocess
+    def cli(*args, conflict=False):
+        p = subprocess.run(["loimi", "--config", str(path), *args], capture_output=True, timeout=5)
+        assert b"8088" not in p.stdout + p.stderr and TOKEN.encode() not in p.stdout + p.stderr
+        if conflict:
+            assert p.returncode and b"revision changed" in p.stderr + p.stdout
+            return
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+    current = cli("proxy-subscriptions")
+    fragment = Path("/tmp/sub.kdl")
+    for generation, text in enumerate((revoked, original, None, None), 2):
+        rev = current["revision"]
+        if generation == 5:
+            current = cli("proxy-subscription-delete", "extra", "--expected-revision", rev)
+        else:
+            node = (text or revoked).split("proxy {",1)[1].split("    default",1)[0]
+            name = "extra" if generation == 4 else "remote"
+            fragment.write_text(node.replace("remote", name))
+            args = ("proxy-subscription-put", name, "--file", str(fragment), "--expected-revision", rev)
+            current = cli(*args)
+            cli(*args, conflict=True)
+        assert current == cli("proxy-subscriptions")
         conn = http.client.HTTPConnection("127.0.0.1",8443,timeout=5)
         conn.request("POST", "/api/v1/proxy/reload", headers={"Authorization":"Bearer " + TOKEN})
         response = conn.getresponse()
@@ -117,6 +138,7 @@ if mode == "revoke":
         data = json.loads(response.read())
         conn.close()
         assert data["generation"] == generation and data["nodes"] == 0, generation
+        assert [s["name"] for s in data["subscriptions"]] == current["subscriptions"]
         assert not data["subscriptions"][0]["cached"]
         with open("/proc/self/ns/net") as gateway, open("/var/run/netns/client") as lan:
             os.setns(lan.fileno())

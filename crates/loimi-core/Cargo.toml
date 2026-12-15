@@ -33,7 +33,8 @@ tracing.workspace = true
 toml.workspace = true
 kdl = "=6.5.0"
 
+tempfile.workspace = true
+
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
-tempfile.workspace = true
 tokio = { version = "=1.54.1", features = ["test-util"] }

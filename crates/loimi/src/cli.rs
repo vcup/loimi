@@ -64,6 +64,22 @@ pub enum Command {
     ProxyResume,
     /// Show available subscription groups and the current choices.
     ProxyGroups,
+    /// List subscription names and the local config revision.
+    ProxySubscriptions,
+    /// Add or replace one subscription in the local configuration.
+    ProxySubscriptionPut {
+        name: String,
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        expected_revision: String,
+    },
+    /// Remove one subscription from the local configuration.
+    ProxySubscriptionDelete {
+        name: String,
+        #[arg(long)]
+        expected_revision: String,
+    },
     /// Choose a group member, or reset the group to automatic selection.
     ProxySelect {
         subscription: String,

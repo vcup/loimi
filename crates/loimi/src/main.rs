@@ -217,6 +217,26 @@ async fn run(cli: Cli) -> Result<Outcome, Error> {
         println!("{}", local::execute(*action, state_dir)?);
         return Ok(Outcome::Success);
     }
+    use loimi_core::proxy::sub_store;
+    let path = &cli.config.config;
+    let local = match &cli.command {
+        Command::ProxySubscriptions => Some(sub_store::list(path)),
+        Command::ProxySubscriptionPut {
+            name,
+            file,
+            expected_revision,
+        } => Some(sub_store::update(path, name, expected_revision, Some(file))),
+        Command::ProxySubscriptionDelete {
+            name,
+            expected_revision,
+        } => Some(sub_store::update(path, name, expected_revision, None)),
+        _ => None,
+    };
+    if let Some(result) = local {
+        let value = result.map_err(|e| Error::new("subscription_config", e))?;
+        println!("{value}");
+        return Ok(Outcome::Success);
+    }
     let mut config = Config::load(&cli.config.config)?;
     if matches!(cli.command, Command::WanStatus | Command::CheckConfig) {
         loimi::wan_api::load_override(&mut config)?;
@@ -486,6 +506,9 @@ fn execute_command(
         Command::Local { .. }
         | Command::WatchRoute { .. }
         | Command::Serve { .. }
+        | Command::ProxySubscriptions
+        | Command::ProxySubscriptionPut { .. }
+        | Command::ProxySubscriptionDelete { .. }
         | Command::CheckConfig
         | Command::WanStatus => {
             unreachable!("handled before command execution")

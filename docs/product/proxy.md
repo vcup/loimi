@@ -47,6 +47,39 @@ subscription "remote" {
 
 在 `proxy` 内添加 `chain "path" { hop "first"; hop "last"; }` 后，用 `node:path` 选择代理链。各跳按声明顺序连接，只能引用不同的本地节点，长度为 2 至 8 跳。链当前只接受 TCP。
 
+## 在本机管理订阅
+
+以下三个命令直接读写 `--config` 指定的本地 KDL 文件，无需启动守护进程。配置中须已有 `proxy` 块。请用配置文件所有者的身份操作，并确保父目录可写。先列出订阅名和文件版本。
+
+```sh
+loimi proxy-subscriptions --config loimi.kdl
+```
+
+将输出中的 `revision` 赋给变量 `rev`。它是整个配置文件原始内容的 SHA-256 十六进制摘要，修改注释也会使它变化。`proxy-groups` 返回的组版本和运行时 `generation` 各自独立。
+
+新增或完整替换 `extra` 时，将以下内容保存为权限 `0600` 的 `extra.kdl`，换成自有地址。片段只能包含一个同名 `subscription` 节点。
+
+```kdl
+subscription "extra" {
+    url "https://example.com/nodes"
+    interval-secs 600
+}
+```
+
+```sh
+loimi proxy-subscription-put extra --file extra.kdl --expected-revision "$rev" --config loimi.kdl
+```
+
+删除前先解除对该订阅的引用，并从最新的查询或保存结果更新 `rev`。
+
+```sh
+loimi proxy-subscription-delete extra --expected-revision "$rev" --config loimi.kdl
+```
+
+主配置和输入片段均须是当前用户拥有的 UTF-8 普通文件，每份最多 8 MiB。文件只能有一个硬链接，路径各级均不能使用符号链接。主配置所在目录须归当前用户所有，目录和两个文件都不能允许组或其他用户写入。保存后主配置权限为 `0600`。目录锁协调 Loimi 编辑命令，使用其他编辑器时请避免并发保存。写入前校验整份配置，通过后在同目录原子替换主文件。遇到版本冲突时重新读取并核对变更。若提示文件已保存但目录同步失败，先检查磁盘内容再决定是否重试。
+
+保存只更新磁盘。要让运行中的代理应用变更，确认守护进程启动时使用同一路径，再执行 `loimi proxy-reload --config loimi.kdl`，通过 `loimi proxy-status --config loimi.kdl` 核对 `generation` 和订阅状态。重载失败时原运行配置继续生效，磁盘变更仍保留。
+
 ## 在线操作与出口限制
 
 `loimi proxy-pause` 保持已有连接，拒绝新连接。`loimi proxy-resume` 恢复接收新连接。`loimi proxy-reload` 读取启动时的配置文件，在后台加载代理配置。校验失败时继续使用原配置。成功时 `generation` 递增，原有会话可以继续使用各自的通道。更换 LAN 或网络状态路径需要重启。

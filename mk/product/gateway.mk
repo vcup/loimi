@@ -32,6 +32,8 @@ product-vm-proxy-test: loimi-single
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dns_proxy.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/chain_proxy.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/reload_proxy.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
+	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/udp_reload.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
+	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/cache_cold_boot.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/credential_proxy.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/fake_proxy.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/delegated_proxy.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"

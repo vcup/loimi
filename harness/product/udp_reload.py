@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""KVM: distinguish surviving UDP associations from new flows across reloads."""
+import reload_proxy
+import wan_smoke as wan
+
+CONFIG = wan.CONFIG + '''proxy {
+    node "edge" { protocol "socks5"; host "192.0.2.1"; port 1080; }
+    default "node:edge"
+}
+'''
+
+PEER = r"""
+import socket, threading
+address = ("192.0.2.1", 1080)
+listener = socket.create_server(address)
+def serve(control, tag):
+    with control, socket.socket(type=socket.SOCK_DGRAM) as relay:
+        relay.bind((address[0], 0))
+        assert control.recv(3, socket.MSG_WAITALL) == bytes.fromhex("050100")
+        control.sendall(bytes.fromhex("0500"))
+        assert control.recv(10, socket.MSG_WAITALL) == bytes.fromhex("05030001000000000000")
+        control.sendall(bytes.fromhex("05000001c0000201") + relay.getsockname()[1].to_bytes(2,"big"))
+        while True:
+            packet, peer = relay.recvfrom(512)
+            assert packet.startswith(bytes.fromhex("000000010a0d00c82382"))
+            relay.sendto(packet[:10] + tag + packet[10:], peer)
+for i in range(256):
+    control, source = listener.accept()
+    assert source[0] == "192.0.2.2"
+    threading.Thread(target=serve, args=(control, bytes([i])), daemon=True).start()
+"""
+
+PROBE = reload_proxy.PROBE.split("def client():")[0].replace(
+    '        assert status["traffic"] == expected_traffic, status["traffic"]', ""
+ ) + r"""
+def client():
+    with open("/proc/self/ns/net") as gateway, open("/var/run/netns/client") as lan:
+        os.setns(lan.fileno())
+        try:
+            s = socket.socket(type=socket.SOCK_DGRAM)
+            s.connect(("10.13.0.200", 9090))
+            s.settimeout(1)
+            return s
+        finally:
+            os.setns(gateway.fileno())
+
+def echo(sock, tag, data):
+    sock.send(data)
+    assert sock.recv(512) == bytes([tag]) + data
+
+def denied(sock):
+    sock.send(b"deny")
+    try:
+        raise AssertionError(sock.recv(512))
+    except socket.timeout:
+        pass
+
+config = Path("/wan.kdl")
+original = config.read_text()
+with client() as held, client() as second, client() as third:
+    echo(held, 0, b"first")
+    assert api("pause")[1]
+    denied(second)
+    echo(held, 0, b"paused")
+    assert not api("resume")[1]
+    echo(second, 1, b"resumed")
+    before = api("status")[0]
+    config.write_text(original.replace('default "node:edge"', 'default "reject"'))
+    assert api("reload") == (before + 1, False)
+    denied(third)
+    echo(held, 0, b"old")
+    echo(second, 1, b"second")
+    config.write_text(original)
+    assert api("reload") == (before + 2, False)
+    echo(third, 2, b"restored")
+    echo(held, 0, b"survived")
+    print("UDP_GENERATIONS_OK", flush=True)
+"""
+
+if __name__ == "__main__":
+    lines = wan.run_vm(CONFIG, reload_proxy.INIT, PEER, PROBE)
+    if {"UDP_GENERATIONS_OK", "LOIMI_VM_RESULT=0"}.difference(lines):
+        raise SystemExit("\n".join(lines[-30:]))
+    print("UDP_GENERATIONS_OK")

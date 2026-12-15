@@ -111,6 +111,10 @@ def check(generation, state):
         assert data["generation"] == generation
         feed, = data["subscriptions"]
         if feed["state"] == state and feed["cached"] and data["nodes"] == 1:
+            assert feed["content_revision"] == feed["persisted_revision"] == 1
+            if generation == 4:
+                assert feed["refresh_attempts"] == 1
+                assert feed["last_refresh"] == dict(candidate_nodes=1, published=True, persisted=True)
             break
         assert time.monotonic() < end, feed["state"]
         time.sleep(.05)

@@ -1,6 +1,8 @@
 mod active;
 mod cache;
 pub mod capture;
+#[cfg(test)]
+mod combo_tests;
 pub mod config;
 mod egress;
 pub mod fake_ip;

@@ -182,6 +182,32 @@ proxy { default "reject"; /* 留存 */ }
     const FRAGMENT: &str =
         r#"subscription "feed" { url "https://example.org/private"; interval-secs 60; }"#;
     #[test]
+    fn external_save_after_initial_check_aborts_publication() {
+        for replace in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config");
+            fs::write(&path, BASE).unwrap();
+            let external = if replace {
+                BASE.to_owned()
+            } else {
+                format!("// saved locally\n{BASE}")
+            };
+            let result = transaction(&path, "feed", &revision(BASE), None, || {
+                if replace {
+                    let other = dir.path().join("external");
+                    fs::write(&other, &external).unwrap();
+                    fs::rename(other, &path).unwrap();
+                } else {
+                    fs::write(&path, &external).unwrap();
+                }
+                Ok(Some(FRAGMENT.to_owned()))
+            });
+            assert_eq!(result, Err(CONFLICT));
+            assert_eq!(fs::read_to_string(&path).unwrap(), external);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+    #[test]
     fn managed_requires_current_local_permission_before_cas() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config");

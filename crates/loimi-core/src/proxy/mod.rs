@@ -8,6 +8,7 @@ mod feeds;
 pub mod geo;
 mod metadata;
 mod meter;
+mod node_sources;
 pub mod policy;
 pub mod profile;
 pub mod projection;

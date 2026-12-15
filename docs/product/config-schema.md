@@ -44,6 +44,7 @@
 | `proxy/subscription` | 名称 + 子节点块 | 0..n |
 | `subscription/url` | 敏感字符串 | 1 |
 | `subscription/policy` | 字符串 | 0..1 |
+| `subscription/node-provider-url` | 字符串 | 0..n |
 | `subscription/enforce-account` | `#true` / `#false` | 0..1 |
 | `subscription/use-update-interval` | `#true` / `#false` | 0..1 |
 | `subscription/import-dns` | `#true` / `#false` | 0..1 |

@@ -29,6 +29,8 @@ pub struct Subscription {
     pub import_dns: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provider_urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_provider_urls: Vec<String>,
 }
 
 impl fmt::Debug for Subscription {
@@ -47,6 +49,8 @@ pub(super) struct Source {
     body: String,
     #[serde(default)]
     pub(super) providers: super::providers::Providers,
+    #[serde(default)]
+    node_sources: super::node_sources::NodeSources,
 }
 pub(super) struct Candidate {
     pub nodes: Vec<Node>,
@@ -171,7 +175,15 @@ impl Subscription {
             super::providers::fetch(self, &Profile::parse(body.as_bytes())?, &self.provider_urls)
                 .await?
         };
+        let node_sources = if self.node_provider_urls.is_empty() {
+            Default::default()
+        } else {
+            super::node_sources::NodeSources::fetch(self, &Profile::parse(body.as_bytes())?)
+                .await
+                .map_err(|_| "invalid node provider")?
+        };
         self.prepare(Source {
+            node_sources,
             providers,
             fetched_at: now(),
             metadata,
@@ -183,7 +195,27 @@ impl Subscription {
         if body.len() > MAX_BYTES {
             return Err("subscription exceeds byte limit".into());
         }
-        let mut nodes = parse_nodes(body)?;
+        let mut profile = Profile::parse(body)?;
+        let resources = source
+            .node_sources
+            .nodes(self, &profile)
+            .map_err(|_| "invalid node provider")?;
+        let mut nodes = if resources.is_empty() {
+            parse_nodes(body)?
+        } else {
+            super::feeds::primary(body)?
+        };
+        for (key, entries) in resources {
+            profile
+                .2
+                .insert(key, entries.iter().map(|n| n.name.clone()).collect());
+            nodes.extend(entries);
+        }
+        validate_count(nodes.len())?;
+        let mut names = HashSet::new();
+        if nodes.iter().any(|n| !names.insert(n.name.as_str())) {
+            return Err("duplicate subscription node name".into());
+        }
         let account = (self.enforce_account == Some(true))
             .then(|| std::sync::Arc::new(source.metadata.clone()));
         for node in &mut nodes {
@@ -193,7 +225,6 @@ impl Subscription {
             node.validate()
                 .map_err(|_| "invalid bound subscription node")?;
         }
-        let mut profile = Profile::parse(body)?;
         source.providers.validate(&profile, &self.provider_urls)?;
         profile.1 = source.providers.clone();
         let dns = if self.import_dns == Some(true) {
@@ -225,7 +256,7 @@ pub(super) fn failure_kind(error: &str) -> &'static str {
         | "duplicate subscription node name"
         | "invalid bound subscription node" => "invalid_node",
         "subscription exceeds byte limit" | "subscription exceeds node limit" => "limit",
-        "invalid rule provider" => "provider",
+        "invalid rule provider" | "invalid node provider" => "provider",
         _ => "parse",
     }
 }
@@ -237,7 +268,7 @@ pub(super) fn validate_count(count: usize) -> Result<(), String> {
     }
 }
 
-fn parse_nodes(body: &[u8]) -> Result<Vec<Node>, String> {
+pub(super) fn parse_nodes(body: &[u8]) -> Result<Vec<Node>, String> {
     let body = body
         .strip_prefix(&[0xef, 0xbb, 0xbf])
         .unwrap_or(body)
@@ -282,6 +313,7 @@ mod tests {
             use_update_interval: None,
             import_dns: None,
             provider_urls: Vec::new(),
+            node_provider_urls: Vec::new(),
             interface: None,
             resolver: None,
             url: url.into(),

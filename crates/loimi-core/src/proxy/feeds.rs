@@ -27,6 +27,23 @@ pub(super) fn node_list(text: &str) -> bool {
     .iter()
     .any(|prefix| text.starts_with(prefix))
 }
+pub(super) fn primary(bytes: &[u8]) -> Result<Vec<Node>, String> {
+    let raw = std::str::from_utf8(bytes)
+        .map_err(|_| "invalid feed encoding")?
+        .trim();
+    let decoded = if !raw.contains(':') {
+        decode(&raw.split_ascii_whitespace().collect::<String>())
+    } else {
+        None
+    };
+    let value: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(decoded.as_deref().unwrap_or(raw))
+        .map_err(|_| "invalid subscription profile")?;
+    match value.get("proxies") {
+        None => Ok(vec![]),
+        Some(serde_yaml_ng::Value::Sequence(seq)) if seq.is_empty() => Ok(vec![]),
+        _ => parse(bytes),
+    }
+}
 pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
     let raw = std::str::from_utf8(bytes)
         .map_err(|_| "invalid feed encoding")?

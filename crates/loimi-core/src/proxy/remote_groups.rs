@@ -41,6 +41,15 @@ impl RemoteGroups {
                 return Err("ambiguous subscription node".into());
             }
         }
+        let provided = profile
+            .2
+            .values()
+            .flatten()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        if provided.iter().any(|name| !out.nodes.contains(*name)) {
+            return Err("missing provider node".into());
+        }
         let Some(groups) = profile.section("proxy-groups") else {
             return Ok(out);
         };
@@ -51,7 +60,7 @@ impl RemoteGroups {
         for (index, row) in groups.iter().enumerate() {
             let bad = || format!("invalid subscription group {}", index + 1);
             let name = row.get("name").and_then(Value::as_str).ok_or_else(bad)?;
-            if name.trim().is_empty() || out.contains(name) || row.get("use").is_some() {
+            if name.trim().is_empty() || out.contains(name) {
                 return Err(bad());
             }
             let kind = match row.get("type").and_then(Value::as_str) {
@@ -65,8 +74,29 @@ impl RemoteGroups {
                 None => false,
                 Some(v) => v.as_bool().ok_or_else(bad)?,
             };
+            let all = match row.get("include-all-providers") {
+                None => false,
+                Some(v) => v.as_bool().ok_or_else(bad)?,
+            };
+            let mut sources = Vec::new();
+            let mut selected = HashSet::new();
+            if let Some(names) = row.get("use") {
+                for value in names.as_sequence().ok_or_else(bad)? {
+                    let source = value.as_str().ok_or_else(bad)?;
+                    if selected.insert(source) {
+                        sources.push(profile.2.get(source).ok_or_else(bad)?);
+                    }
+                }
+            }
+            if all {
+                for (source, names) in &profile.2 {
+                    if selected.insert(source.as_str()) {
+                        sources.push(names);
+                    }
+                }
+            }
             let values = match row.get("proxies") {
-                None if expand => &[][..],
+                None if expand || !sources.is_empty() => &[][..],
                 Some(v) => v.as_sequence().ok_or_else(bad)?.as_slice(),
                 None => return Err(bad()),
             };
@@ -81,7 +111,7 @@ impl RemoteGroups {
                     members.push(s.to_owned());
                 }
             }
-            if expand {
+            if expand || !sources.is_empty() {
                 let filters = |key: &str| -> Result<_, String> {
                     let Some(value) = row.get(key) else {
                         return Ok(None);
@@ -101,7 +131,11 @@ impl RemoteGroups {
                 };
                 let include = filters("filter")?;
                 let exclude = filters("exclude-filter")?;
-                for &s in &ordered {
+                let explicit = ordered
+                    .iter()
+                    .copied()
+                    .filter(|s| expand && !provided.contains(*s));
+                for s in explicit.chain(sources.into_iter().flatten().map(String::as_str)) {
                     if include.as_ref().is_none_or(|re| re.is_match(s))
                         && !exclude.as_ref().is_some_and(|re| re.is_match(s))
                         && seen.insert(s)
@@ -309,6 +343,30 @@ mod tests {
         assert_eq!(
             auto.resolve("auto"),
             [Action::Node("a".into()), Action::Node("b".into())]
+        );
+    }
+    #[test]
+    fn provider_members() {
+        let mut profile = Profile::parse(br#"proxies: []
+proxy-groups:
+- {name: fixed, type: select, include-all-proxies: true}
+- {name: subset, type: select, use: [z,z], exclude-filter: slow}
+- {name: all, type: select, proxies: [base,hk], use: [z], include-all-providers: true, filter: 'hk|jp', exclude-filter: slow}
+- {name: providers, type: select, include-all-providers: true}
+"#).unwrap();
+        profile.2.insert("a".into(), vec!["hk".into(), "us".into()]);
+        profile
+            .2
+            .insert("z".into(), vec!["jp".into(), "jp-slow".into()]);
+        let groups =
+            RemoteGroups::build(&profile, ["base", "hk", "jp", "us", "jp-slow"].into_iter())
+                .unwrap();
+        assert_eq!(groups.groups["fixed"].members, ["base"]);
+        assert_eq!(groups.groups["subset"].members, ["jp"]);
+        assert_eq!(groups.groups["all"].members, ["base", "hk", "jp"]);
+        assert_eq!(
+            groups.groups["providers"].members,
+            ["hk", "us", "jp", "jp-slow"]
         );
     }
     #[test]

@@ -123,6 +123,14 @@ const FIELDS: &[Field] = &[
     Field::new("subscription", "policy", "policy", Text, false, false),
     Field::new(
         "subscription",
+        "node-provider-url",
+        "node_provider_urls",
+        Text,
+        true,
+        false,
+    ),
+    Field::new(
+        "subscription",
         "enforce-account",
         "enforce_account",
         Bool,

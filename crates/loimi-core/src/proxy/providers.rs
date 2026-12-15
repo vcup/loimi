@@ -8,9 +8,27 @@ const INVALID: &str = "invalid rule provider";
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Providers(BTreeMap<String, Resource>);
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredResource")]
 struct Resource {
     body: String,
     fetched_at: u64,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredResource {
+    Timed { body: String, fetched_at: u64 },
+    Body(String),
+}
+impl From<StoredResource> for Resource {
+    fn from(value: StoredResource) -> Self {
+        match value {
+            StoredResource::Timed { body, fetched_at } => Self { body, fetched_at },
+            StoredResource::Body(body) => Self {
+                body,
+                fetched_at: 0,
+            },
+        }
+    }
 }
 #[derive(Deserialize)]
 struct Spec {
@@ -249,6 +267,16 @@ mod tests {
     };
     fn profile(url: &str, behavior: &str) -> Profile {
         Profile::parse(format!("rule-providers:\n  test: {{type: http, url: '{url}', behavior: {behavior}}}\nrules: ['RULE-SET,test,DIRECT', 'MATCH,REJECT']").as_bytes()).unwrap()
+    }
+    #[test]
+    fn undated_cache_is_due_and_requires_authorization() {
+        let url = "https://example.org/rules".to_owned();
+        let p = profile(&url, "domain");
+        let cached: Providers =
+            serde_json::from_str(r#"{"test":"payload: [example.org]"}"#).unwrap();
+        assert_eq!(cached.0["test"].fetched_at, 0);
+        assert!(cached.validate(&p, &[]).is_err());
+        cached.validate(&p, &[url]).unwrap();
     }
     #[test]
     fn cache_authorization_and_match() {

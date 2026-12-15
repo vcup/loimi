@@ -6,7 +6,7 @@ use hickory_net::proto::{
 };
 use std::{net::SocketAddr, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     time::{Instant, timeout},
 };
 
@@ -42,17 +42,9 @@ pub(super) async fn http(node: &Node, target: SocketAddr, limit: Duration) -> Sa
             .write_all(request.as_bytes())
             .await
             .map_err(|_| "write")?;
-        let mut head = Vec::new();
-        while head.len() < 16384 {
-            head.push(tunnel.read_u8().await.map_err(|_| "read")?);
-            if head.ends_with(b"\r\n\r\n") {
-                let valid = (head.starts_with(b"HTTP/1.1 2") || head.starts_with(b"HTTP/1.0 2"))
-                    && head[10..12].iter().all(u8::is_ascii_digit)
-                    && matches!(head[12], b' ' | b'\r');
-                return valid.then_some(()).ok_or("invalid-response");
-            }
-        }
-        Err("invalid-response")
+        super::transport::read_http_success(&mut tunnel)
+            .await
+            .map_err(|_| "invalid-response")
     })
     .await
 }
@@ -95,6 +87,7 @@ pub(super) async fn dns(node: &Node, target: SocketAddr, limit: Duration) -> Sam
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
     use tokio::net::{TcpListener, UdpSocket};
     const LIMIT: Duration = Duration::from_secs(2);
     pub(in crate::proxy) async fn dns_peer(server: &TcpListener, wrong_id: bool, servfail: bool) {
@@ -134,7 +127,12 @@ pub(super) mod tests {
     }
     #[tokio::test]
     async fn http_requires_response_after_connect() {
-        for code in [204, 503] {
+        for (prefix, code) in [
+            ("", 204),
+            ("", 503),
+            ("HTTP/1.1 103 Early Hints\r\n\r\n", 204),
+            ("HTTP/1.1 103 Early Hints\r\n\r\n", 503),
+        ] {
             let (server, node) = proxy("http").await;
             let target = "127.0.0.1:8080".parse().unwrap();
             let peer = async {
@@ -144,7 +142,10 @@ pub(super) mod tests {
                         "CONNECT 127.0.0.1:8080 HTTP/1.1",
                         "HTTP/1.1 200 OK\r\n\r\n".to_owned(),
                     ),
-                    ("GET / HTTP/1.1", format!("HTTP/1.1 {code} Status\r\n\r\n")),
+                    (
+                        "GET / HTTP/1.1",
+                        format!("{prefix}HTTP/1.1 {code} Status\r\n\r\n"),
+                    ),
                 ] {
                     let mut data = Vec::new();
                     while !data.ends_with(b"\r\n\r\n") {

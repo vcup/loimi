@@ -643,6 +643,10 @@ async fn http(s: &mut impl Tunnel, n: &Node, target: SocketAddr) -> io::Result<(
     }
     req.push_str("\r\n");
     s.write_all(req.as_bytes()).await?;
+    read_http_success(s).await
+}
+
+pub(super) async fn read_http_success(s: &mut impl Tunnel) -> io::Result<()> {
     // Never consume bytes belonging to the tunnel.
     let mut headers = Vec::new();
     // RFC 9112 §9.2: interim responses precede the final response. Keep

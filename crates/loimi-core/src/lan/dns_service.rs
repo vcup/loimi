@@ -319,7 +319,9 @@ impl DnsService {
         // bootstrap queries independent of subscription routes and fake addresses.
         let gateway = peer.is_some_and(|ip| {
             let ip = ip.to_canonical();
-            ip.is_loopback() || ip == self.listen.ip().to_canonical()
+            ip.is_loopback()
+                || ip == self.listen.ip().to_canonical()
+                || crate::proxy::capture::local_source(ip)
         });
         let projection = self.projection.as_ref().filter(|_| !gateway);
         let ticket = projection.map(|p| p.begin(peer));

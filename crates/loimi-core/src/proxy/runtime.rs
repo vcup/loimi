@@ -1525,7 +1525,7 @@ impl Runtime {
             self.status.tcp.store(streams.len(), Ordering::Relaxed);
             self.status.udp.store(sessions.len(), Ordering::Relaxed);
             tokio::select! {
-                _=self.status.gateway_ready.notified(), if !ready => {ready=true;tick.reset_immediately();}
+                _=self.status.gateway_ready.notified(), if !ready => {self.capture.refresh()?;ready=true;tick.reset_immediately();}
                 _=tick.tick(), if ready && probes.is_empty() && (!self.cfg.probe_http.is_empty()||!self.cfg.probe_dns.is_empty())=>probes.push(probe_round(&probe_cursor,self.catalog.routes.clone(),self.cfg.probe_http.clone(),self.cfg.probe_dns.clone(),self.status.clone())),
                 Some(())=probes.next()=>{}
                 Some(())=selections.next()=>{}

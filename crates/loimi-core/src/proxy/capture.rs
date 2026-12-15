@@ -21,6 +21,7 @@ pub struct Capture {
     _link: aya::programs::links::FdLink,
     identity: aya::programs::links::LinkInfo,
     state: std::sync::Mutex<(Ebpf, Addresses)>,
+    local: std::sync::Arc<std::sync::RwLock<Addresses>>,
     _routes: Routes,
     tcp: [TcpListener; 2],
     udp: [UdpSocket; 2],
@@ -78,7 +79,10 @@ impl Capture {
             .try_into()
             .map_err(io::Error::other)?;
         let identity = link.info().map_err(io::Error::other)?;
+        let local = std::sync::Arc::new(std::sync::RwLock::new(addresses.clone()));
+        *LOCAL_ADDRESSES.write().unwrap() = std::sync::Arc::downgrade(&local);
         Ok(Self {
+            local,
             lan: lan.into(),
             _link: link,
             identity,
@@ -101,7 +105,11 @@ impl Capture {
         }
         let mut state = self.state.lock().unwrap();
         let (program, addresses) = &mut *state;
-        local_addresses(program, addresses)
+        local_addresses(program, addresses)?;
+        if *self.local.read().unwrap() != *addresses {
+            self.local.write().unwrap().clone_from(addresses);
+        }
+        Ok(())
     }
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr, SocketAddr)> {
         let (stream, client) =
@@ -410,6 +418,19 @@ impl Drop for Routes {
     }
 }
 type Addresses = std::collections::HashSet<[u8; 16]>;
+type LocalView = std::sync::Weak<std::sync::RwLock<Addresses>>;
+static LOCAL_ADDRESSES: std::sync::RwLock<LocalView> = std::sync::RwLock::new(LocalView::new());
+pub(crate) fn local_source(ip: std::net::IpAddr) -> bool {
+    let key = match ip {
+        std::net::IpAddr::V4(ip) => ip.to_ipv6_mapped(),
+        std::net::IpAddr::V6(ip) => ip,
+    };
+    LOCAL_ADDRESSES
+        .read()
+        .unwrap()
+        .upgrade()
+        .is_some_and(|local| local.read().unwrap().contains(&key.octets()))
+}
 fn local_addresses(program: &mut Ebpf, known: &mut Addresses) -> io::Result<()> {
     let mut local =
         aya::maps::HashMap::<_, [u8; 16], u8>::try_from(program.map_mut("LOCAL").unwrap())

@@ -96,6 +96,24 @@ impl ProxyConfig {
                     "chain requires 2 to 8 distinct local nodes",
                 ));
             }
+            if self.rules.iter().any(|rule| {
+                rule.network == Some(super::policy::Network::Udp)
+                    && rule.action == Action::Node(chain.name.clone())
+            }) {
+                let reason = chain
+                    .hops
+                    .iter()
+                    .position(|hop| {
+                        self.nodes
+                            .iter()
+                            .any(|n| n.name == *hop && !n.supports_udp())
+                    })
+                    .map_or_else(
+                        || "UDP chain composition unavailable".to_owned(),
+                        |i| format!("UDP unsupported at chain hop {}", i + 1),
+                    );
+                return Err(Error::new("config_proxy", reason));
+            }
             names.push(chain.name.clone());
         }
         // Before the first successful refresh each subscription is a closed group.
@@ -177,6 +195,29 @@ proxy {
     default "group:feed"
 }
 "#;
+    #[test]
+    fn udp_chain_reports_failed_hop() {
+        let input = INPUT
+            .replace(
+                "proxy {",
+                r#"proxy {
+ node "last" { protocol "http"; host "127.0.0.2"; port 3128; }
+ chain "path" { hop "n"; hop "last"; }"#,
+            )
+            .replace("node:n", "node:path");
+        assert!(
+            Config::parse(&input)
+                .unwrap_err()
+                .message()
+                .contains("hop 2")
+        );
+        assert!(
+            Config::parse(&input.replace("http\"; host", "socks5\"; host"))
+                .unwrap_err()
+                .message()
+                .contains("composition")
+        );
+    }
     #[test]
     fn proxy_round_trip() {
         let config = Config::parse(INPUT).unwrap();

@@ -68,6 +68,7 @@ def api(action, expected=200, authenticated=True, body=None):
         status = json.loads(data)
         assert status["running"] is True and type(status["generation"]) is int
         assert type(status["paused"]) is bool
+        assert status["traffic"] == expected_traffic, status["traffic"]
         return status["generation"], status["paused"]
 
 def client():
@@ -79,7 +80,11 @@ def client():
         finally:
             os.setns(gateway.fileno())
 
+expected_traffic = dict(upload_bytes=0, download_bytes=0, udp_upload_packets=0, udp_download_packets=0)
+
 def echo(sock, message):
+    expected_traffic["upload_bytes"] += len(message) + 1
+    expected_traffic["download_bytes"] += len(b"proxied:") + len(message) + 1
     sock.sendall(message + b"\n")
     assert sock.makefile("rb").readline() == b"proxied:" + message + b"\n"
 
@@ -125,6 +130,7 @@ with client() as held:
     assert api("reload") == (before[0] + 2, False)
     with client() as fresh:
         echo(fresh, b"restored")
+    api("status")
     print("RELOAD_SWITCH_OK", flush=True)
 """
 

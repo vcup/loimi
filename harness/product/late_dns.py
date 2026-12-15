@@ -57,6 +57,12 @@ packet, second = relay.recvfrom(512)
 assert second == source and packet == header + query(2)
 assert not select.select([control, listener], [], [], 0)[0]
 relay.sendto(header + reply(2), source)
+# Keep the control stream alive until the LAN client received the last datagram.
+from pathlib import Path
+deadline = time.monotonic() + 6
+while not Path("/tmp/second-received").exists():
+    assert time.monotonic() < deadline
+    time.sleep(.02)
 print("ASSOCIATION_HELD", flush=True)
 """
 
@@ -80,6 +86,8 @@ assert time.monotonic() - start > 20
 client.settimeout(5)
 client.send(query(2))
 assert client.recv(512) == reply(2)
+from pathlib import Path
+Path("/tmp/second-received").touch()
 print("LATE_DNS_OK", flush=True)
 """
 

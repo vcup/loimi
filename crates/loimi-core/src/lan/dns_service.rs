@@ -1487,12 +1487,23 @@ lan {
         Config::parse(text).unwrap()
     }
 
+    fn dns_socket_pair() -> (UdpSocket, std::net::TcpListener) {
+        for _ in 0..32 {
+            let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+            match std::net::TcpListener::bind(udp.local_addr().unwrap()) {
+                Ok(tcp) => return (udp, tcp),
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
+                Err(e) => panic!("DNS test listener: {e}"),
+            }
+        }
+        panic!("no shared TCP/UDP loopback port available");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn missing_device_never_sends_to_default_route() {
-        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (socket, listener) = dns_socket_pair();
         let addr = socket.local_addr().unwrap();
-        let listener = std::net::TcpListener::bind(addr).unwrap();
         let mut config = fixture();
         config.dns.learned_devices.push((addr, "missing/if".into()));
         let plan = LanPlan::from_config(&config).unwrap().unwrap();
@@ -1713,9 +1724,8 @@ lan {
     #[test]
     fn tcp_client_gets_complete_retry_or_servfail_if_tcp_is_also_truncated() {
         for truncated in [false, true] {
-            let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let (udp, tcp) = dns_socket_pair();
             let address = udp.local_addr().unwrap();
-            let tcp = std::net::TcpListener::bind(address).unwrap();
             let forwarder = DnsService {
                 projection: None,
                 validator: None,

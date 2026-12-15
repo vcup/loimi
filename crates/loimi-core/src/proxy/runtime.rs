@@ -1176,7 +1176,62 @@ fn dns_groups_never_isolate_tail_nodes() {
         );
     }
 }
+type ProbeCursor = std::sync::Mutex<Option<(String, bool, SocketAddr)>>;
+type ProbeJob<'a, T> = (
+    &'a String,
+    T,
+    Network,
+    SocketAddr,
+    Option<(SocketAddr, usize)>,
+);
+
+fn probe_queue<'a, T: 'a>(
+    mut jobs: Vec<ProbeJob<'a, T>>,
+    cursor: &'a ProbeCursor,
+) -> impl Iterator<Item = ProbeJob<'a, T>> {
+    let key = |job: &ProbeJob<'a, T>| (job.0, matches!(job.2, Network::Udp), job.3);
+    jobs.sort_unstable_by_key(key);
+    if let Some((name, udp, target)) = cursor.lock().unwrap().as_ref() {
+        let start = jobs.partition_point(|job| key(job) <= (name, *udp, *target));
+        jobs.rotate_left(start);
+    }
+    // Advance on admission: a reload can cancel every in-flight future.
+    jobs.into_iter().inspect(move |job| {
+        let (name, udp, target) = key(job);
+        *cursor.lock().unwrap() = Some((name.clone(), udp, target));
+    })
+}
+
+#[tokio::test]
+async fn cancelled_probe_rounds_reach_every_node() {
+    let cursor = ProbeCursor::default();
+    let names: Vec<_> = (0..1024).map(|i| format!("node-{i:04}")).collect();
+    let target = "192.0.2.1:80".parse().unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for round in 0..128 {
+        let mut jobs: Vec<_> = names
+            .iter()
+            .map(|name| (name, (), Network::Tcp, target, None))
+            .collect();
+        jobs.rotate_left(round);
+        let mut admitted = 0;
+        {
+            let mut stream = futures::stream::iter(probe_queue(jobs, &cursor))
+                .map(|job| {
+                    admitted += 1;
+                    seen.insert(job.0);
+                    std::future::pending::<()>()
+                })
+                .buffer_unordered(8);
+            assert!(futures::poll!(stream.next()).is_pending());
+        }
+        assert_eq!(admitted, 8);
+    }
+    assert_eq!(seen.len(), names.len());
+}
+
 async fn probe_round(
+    cursor: &ProbeCursor,
     routes: Arc<Routes>,
     http: Vec<SocketAddr>,
     dns: Vec<SocketAddr>,
@@ -1213,7 +1268,7 @@ async fn probe_round(
         }
     }
     // Correlation groups never block admission of unrelated work.
-    let probes = futures::stream::iter(jobs)
+    let probes = futures::stream::iter(probe_queue(jobs, cursor))
         .map(|(name, node, net, target, key)| {
             let health = routes.policy.probe_health(name, net, target);
             async move {
@@ -1460,6 +1515,7 @@ impl Runtime {
         let mut selections = FuturesUnordered::new();
         let mut writes = FuturesUnordered::new();
         let mut reloads = FuturesUnordered::new();
+        let probe_cursor = ProbeCursor::default();
         let mut probes = FuturesUnordered::new();
         let mut ready = false;
         let mut tick = tokio::time::interval(Duration::from_secs(30));
@@ -1470,7 +1526,7 @@ impl Runtime {
             self.status.udp.store(sessions.len(), Ordering::Relaxed);
             tokio::select! {
                 _=self.status.gateway_ready.notified(), if !ready => {ready=true;tick.reset_immediately();}
-                _=tick.tick(), if ready && probes.is_empty() && (!self.cfg.probe_http.is_empty()||!self.cfg.probe_dns.is_empty())=>probes.push(probe_round(self.catalog.routes.clone(),self.cfg.probe_http.clone(),self.cfg.probe_dns.clone(),self.status.clone())),
+                _=tick.tick(), if ready && probes.is_empty() && (!self.cfg.probe_http.is_empty()||!self.cfg.probe_dns.is_empty())=>probes.push(probe_round(&probe_cursor,self.catalog.routes.clone(),self.cfg.probe_http.clone(),self.cfg.probe_dns.clone(),self.status.clone())),
                 Some(())=probes.next()=>{}
                 Some(())=selections.next()=>{}
                 Some(command) = self.commands.recv(), if reloads.is_empty() && selections.is_empty() => {
@@ -1742,8 +1798,15 @@ mod tests {
         let routes = Catalog::new(&cfg).unwrap().routes;
         let status = Arc::new(Status::default());
         timeout(Duration::from_secs(3), async {
+            let cursor = ProbeCursor::default();
             tokio::join!(
-                probe_round(routes.clone(), vec![], cfg.probe_dns, status.clone()),
+                probe_round(
+                    &cursor,
+                    routes.clone(),
+                    vec![],
+                    cfg.probe_dns,
+                    status.clone()
+                ),
                 super::super::active::tests::dns_peer(&server, false, false)
             )
         })
@@ -2319,8 +2382,9 @@ mod tests {
             let status = Arc::new(Status::default());
             let dns = "127.0.0.1:53".parse().unwrap();
             timeout(Duration::from_secs(9), async {
+                let cursor = ProbeCursor::default();
                 tokio::join!(
-                    probe_round(routes.clone(), vec![], vec![dns], status.clone()),
+                    probe_round(&cursor, routes.clone(), vec![], vec![dns], status.clone()),
                     dns_response(&a, None),
                     dns_response(second, None),
                     async {
@@ -2366,8 +2430,9 @@ mod tests {
         let status = Arc::new(Status::default());
         let dns = "127.0.0.1:53".parse().unwrap();
         timeout(Duration::from_secs(3), async {
+            let cursor = ProbeCursor::default();
             tokio::join!(
-                probe_round(routes.clone(), vec![], vec![dns], status.clone()),
+                probe_round(&cursor, routes.clone(), vec![], vec![dns], status.clone()),
                 dns_peer(&a, false, true),
                 dns_peer(&b, false, true)
             )

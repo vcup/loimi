@@ -99,6 +99,14 @@ async fn official_go_tcp_udp() {
                 let session = connect_udp(Some(&node), socket.local_addr().unwrap(), limit)
                     .await
                     .unwrap();
+                // The pinned Go parser requires a nonempty payload. Verify
+                // that the next valid datagram still reaches this same session.
+                assert_eq!(session.send(&[]).await.unwrap(), 0);
+                assert!(
+                    timeout(Duration::from_millis(250), socket.recv_from(&mut data))
+                        .await
+                        .is_err()
+                );
                 for payload in [&b"packet"[..], &[42; 2000]] {
                     session.send(payload).await.unwrap();
                     let (n, source) = socket.recv_from(&mut data).await.unwrap();

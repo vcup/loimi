@@ -56,3 +56,10 @@
 - [V2Fly KDF 官方测试](https://github.com/v2fly/v2ray-core/blob/master/proxy/vmess/aead/kdf_test.go)的三段路径已加入[本地已知答案测试](../../crates/loimi-core/src/proxy/vm_header.rs)，32 字节派生结果逐字节一致。VMess 仅检查 AEAD 子集，不声称支持旧认证、动态端口或实验认证长度。
 - [VLESS 文档](https://xtls.github.io/en/development/protocols/vless.html) 与 [Xray 编码实现](https://github.com/XTLS/Xray-core/blob/ea4ba94/proxy/vless/encoding/encoding.go) 对版本号的描述存在差异。以已部署实现的版本 0 为互通目标。只接受标准 UUID，不支持短字符串映射、Vision、Mux 或 XUDP。
 - 不采纳直接放宽 Trojan UDP 回复源地址的建议。[透明转发](../../crates/loimi-core/src/proxy/runtime.rs)使用固定目标地址回送，只接收长度和载荷，不能表示源地址改变。允许任意源会把其他来源错标为原目标。官方协议的地址字段并不要求这种限制，这是网关自己的兼容边界。VLESS 和 Trojan 暂无外部服务端矩阵证据。
+
+## 多路与 QUIC 出口顾问复核
+
+- [sing UoT v2](https://github.com/SagerNet/sing/blob/v0.5.1/common/uot/protocol.go) 为专有协议。[实现](../../crates/loimi-core/src/proxy/any_udp.rs)使用 `sp.v2.udp-over-tcp.arpa:0` 和逐包地址模式，丢弃与固定目标不符的回包。AnyTLS 只接受有界的远端填充策略，过大或非法的策略不生效。
+- TUIC 仅验证 v5、`h3`、原生 UDP 和数值 IP 目标，不把这些产品限制说成协议强制要求。
+- [Hysteria Go 解析器](https://github.com/apernet/hysteria/blob/503144aae7d52c82f4ae5e765b9c9a36bfdc9523/core/internal/protocol/proxy.go)要求地址后至少一字节。实测 IPv4、IPv6 空数据报在 250 ms 内均未交付，随后同一会话的正常包和 2000 字节包双向成功。这是参考实现限制，不能据此推断所有服务端都会拒绝。
+- 已显式执行 11 项默认忽略测试，包含 anytls-go、sing-quic TUIC、Hysteria Go 和 V2Fly 六组 VMess 回环，另有两项隔离网络测试。未验证其他 TUIC ALPN、固定速率或未来版本 AnyTLS。

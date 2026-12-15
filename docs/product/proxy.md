@@ -65,7 +65,7 @@ subscription "remote" {
 
 ## TLS 协商
 
-TLS 节点可重复填写 `alpn`，按配置顺序提供最多 16 个不重复的协议名。显式配置后，服务端必须选中其中一项。HTTPS、WebSocket 和 HTTPUpgrade 仅允许 `http/1.1`，gRPC 仅允许 `h2`。TUIC 和 Hysteria 2 自动协商 `h3`。
+TLS 节点可重复填写 `alpn`，按配置顺序提供最多 16 个不重复的协议名。显式配置后，服务端必须选中其中一项。HTTPS、WebSocket 和 HTTPUpgrade 仅允许 `http/1.1`，gRPC 仅允许 `h2`。TUIC 和 Hysteria 2 自动协商 `h3`。TUIC 仅支持 v5 和原生 UDP 数据报。AnyTLS 的 UoT v2 仅交付与原目标地址、端口匹配的回包。Hysteria 2 官方 Go 服务端会丢弃空 UDP 载荷，不能依赖空包探测连通性。
 
 ## gRPC 单流传输
 

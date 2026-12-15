@@ -1882,6 +1882,22 @@ mod tests {
         assert_eq!(first.len(), 1);
         assert_eq!(choose(&old), first);
         let mut changed = cfg.clone();
+        for node in &mut changed.nodes {
+            node.username = Some("user".into());
+            node.password = Some("first".into());
+        }
+        let authenticated = Catalog::new(&changed).unwrap().routes;
+        assert_eq!(choose(&authenticated).len(), 1);
+        for node in &mut changed.nodes {
+            node.password = Some("rotated".into());
+        }
+        let mut rotated = Catalog::new(&changed).unwrap().routes;
+        Arc::get_mut(&mut rotated)
+            .unwrap()
+            .bindings
+            .clone_from(&authenticated.bindings);
+        assert!(choose(&rotated).is_empty());
+        let mut changed = cfg.clone();
         for n in &mut changed.nodes {
             n.alternate_resolvers.push("192.0.2.53:53".parse().unwrap());
         }

@@ -4,7 +4,7 @@ import reload_proxy
 import wan_smoke as wan
 
 CONFIG = wan.CONFIG + '''proxy {
-    node "edge" { protocol "socks5"; host "192.0.2.1"; port 1080; }
+    node "edge" { protocol "socks5"; host "192.0.2.1"; port 1080; username "user"; password "old"; }
     default "node:edge"
 }
 '''
@@ -21,8 +21,11 @@ def serve(control, tag):
         relay = shared if tag in (bytes([0]), bytes([3]), bytes([4])) else socket.socket(type=socket.SOCK_DGRAM)
         if relay is not shared:
             relay.bind((address[0], 0))
-        assert control.recv(3, socket.MSG_WAITALL) == bytes.fromhex("050100")
-        control.sendall(bytes.fromhex("0500"))
+        assert control.recv(3, socket.MSG_WAITALL) == bytes.fromhex("050102")
+        control.sendall(bytes.fromhex("0502"))
+        password = b"old" if tag[0] < 2 else b"new"
+        assert control.recv(10, socket.MSG_WAITALL) == b"\x01\x04user\x03" + password
+        control.sendall(bytes.fromhex("0100"))
         assert control.recv(10, socket.MSG_WAITALL) == bytes.fromhex("05030001000000000000")
         control.sendall(bytes.fromhex("05000001c0000201") + relay.getsockname()[1].to_bytes(2,"big"))
         if tag == bytes([3]):
@@ -100,7 +103,7 @@ with client() as held, client() as second, client() as third:
     denied(third)
     echo(held, 0, b"old")
     echo(second, 1, b"second")
-    config.write_text(original)
+    config.write_text(original.replace('password "old"', 'password "new"'))
     assert api("reload") == (before + 2, False)
     echo(third, 2, b"restored")
     echo(held, 0, b"survived")

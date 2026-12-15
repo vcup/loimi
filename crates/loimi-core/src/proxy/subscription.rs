@@ -572,8 +572,18 @@ mod tests {
         };
         use tokio::net::UdpSocket;
         let dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let backup = TcpListener::bind("[::1]:0").await.unwrap();
-        let port = backup.local_addr().unwrap().port();
+        let mut attempts = 0;
+        let (backup, ipv4, port) = loop {
+            let backup = TcpListener::bind("[::1]:0").await.unwrap();
+            let port = backup.local_addr().unwrap().port();
+            let ipv4 = tokio::net::TcpSocket::new_v4().unwrap();
+            attempts += 1;
+            match ipv4.bind(([127, 0, 0, 1], port).into()) {
+                Ok(()) => break (backup, ipv4, port),
+                Err(e) if attempts < 32 && e.kind() == std::io::ErrorKind::AddrInUse => continue,
+                Err(e) => panic!("binding shared loopback port: {e}"),
+            }
+        };
         let mut sub = source(&format!("http://feed.test:{port}/private"));
         sub.interface = Some("lo".into());
         sub.resolver = Some(dns.local_addr().unwrap());
@@ -597,8 +607,6 @@ mod tests {
             }
         };
         tokio::time::timeout(Duration::from_secs(4), async {
-            let ipv4 = tokio::net::TcpSocket::new_v4().unwrap();
-            ipv4.bind(([127, 0, 0, 1], port).into()).unwrap();
             let mut ipv4 = Some(ipv4);
             let mut primary = None;
             for phase in 0..3 {

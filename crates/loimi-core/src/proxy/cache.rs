@@ -134,7 +134,7 @@ pub(super) fn retain(dir: &Path, identities: &[Vec<u8>]) -> io::Result<()> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         result => result?,
     };
-    root.lock()?;
+    lock_subscription(&root)?;
     let keep: std::collections::HashSet<_> = identities.iter().map(|id| filename(id)).collect();
     let mut changed = false;
     for entry in fs::read_dir(pinned(&root))? {
@@ -194,25 +194,27 @@ pub(super) fn store(dir: &Path, identity: &[u8], bytes: &[u8]) -> io::Result<()>
 }
 
 pub(super) fn store_subscription(dir: &Path, identity: &[u8], bytes: &[u8]) -> io::Result<()> {
-    store_with_lock(dir, identity, bytes, |file| {
-        use std::{
-            fs::TryLockError,
-            time::{Duration, Instant},
-        };
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(()),
-                Err(TryLockError::Error(e)) => return Err(e),
-                Err(TryLockError::WouldBlock) => {
-                    if Instant::now() >= deadline {
-                        return Err(ErrorKind::TimedOut.into());
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
+    store_with_lock(dir, identity, bytes, lock_subscription)
+}
+
+fn lock_subscription(file: &File) -> io::Result<()> {
+    use std::{
+        fs::TryLockError,
+        time::{Duration, Instant},
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::Error(e)) => return Err(e),
+            Err(TryLockError::WouldBlock) => {
+                if Instant::now() >= deadline {
+                    return Err(ErrorKind::TimedOut.into());
                 }
+                std::thread::sleep(Duration::from_millis(20));
             }
         }
-    })
+    }
 }
 
 fn store_with_lock(

@@ -952,13 +952,22 @@ fn select(status: &Status, s: Selection) -> Result<(), String> {
     } else {
         picks.remove(group);
     }
-    super::cache::store(
+    let key = f.key.clone();
+    let pool = pool.clone();
+    let chosen = chosen.to_owned();
+    drop(feeds);
+    super::cache::store_subscription(
         &status.directory,
-        &f.key,
+        &key,
         &serde_json::to_vec(&picks).map_err(|_| "invalid choice")?,
     )
     .map_err(|_| "cannot persist group selection")?;
-    pool.select(group, chosen)?;
+    let mut feeds = status.feeds.lock().unwrap();
+    let f = feeds
+        .iter_mut()
+        .find(|f| f.name == name)
+        .ok_or("unknown subscription")?;
+    pool.select(group, &chosen)?;
     f.picks = picks;
     status.revision.fetch_add(1, Ordering::Relaxed);
     Ok(())
@@ -1211,6 +1220,8 @@ impl Runtime {
         Arc::get_mut(&mut status)
             .ok_or("candidate status shared")?
             .meter = old.meter.clone();
+        reconcile_cache(&state, Some(&cfg))
+            .map_err(|_| "subscription storage unavailable".to_owned())?;
         Ok((cfg, catalog, status))
     }
     pub async fn run(&mut self) -> io::Result<()> {
@@ -1231,6 +1242,7 @@ impl Runtime {
         let mut buf = vec![0; 65536];
         // Serialize snapshot commits with refresh publication and cache reconciliation,
         // never with packet forwarding or session progress.
+        let mut selections = FuturesUnordered::new();
         let mut writes = FuturesUnordered::new();
         let mut reloads = FuturesUnordered::new();
         let mut probes = FuturesUnordered::new();
@@ -1243,12 +1255,21 @@ impl Runtime {
             tokio::select! {
                 _=tick.tick(), if probes.is_empty() && (!self.cfg.probe_http.is_empty()||!self.cfg.probe_dns.is_empty())=>probes.push(probe_round(self.catalog.routes.clone(),self.cfg.probe_http.clone(),self.cfg.probe_dns.clone(),self.status.clone())),
                 Some(())=probes.next()=>{}
-                Some(command) = self.commands.recv(), if reloads.is_empty() => {
+                Some(())=selections.next()=>{}
+                Some(command) = self.commands.recv(), if reloads.is_empty() && selections.is_empty() => {
                     if !writes.is_empty() && (command.selection.is_some() || command.action=="reload") {
                         let _=command.answer.send(Err("proxy busy".into()));
                         continue;
                     }
-                    if let Some(s)=command.selection{let _=command.answer.send(select(&self.status,s));continue;}
+                    if let Some(s)=command.selection{
+                        let status=self.status.clone();
+                        selections.push(async move {
+                            let result=tokio::task::spawn_blocking(move || select(&status,s)).await
+                                .unwrap_or_else(|_|Err("group selection failed".into()));
+                            let _=command.answer.send(result);
+                        });
+                        continue;
+                    }
                     match command.action.as_str() {
                         "pause" | "resume" => {
                             if command.action=="pause" {self.catalog.routes.retired.send_replace(true);}
@@ -1266,8 +1287,7 @@ impl Runtime {
                     }
                 }
                 Some((answer, result)) = reloads.next() => {
-                    let outcome = result.unwrap_or_else(|_| Err("proxy preparation failed".into())).and_then(|(cfg, mut catalog, status)| {
-                        reconcile_cache(&self.state, Some(&cfg)).map_err(|_| "subscription storage unavailable".to_owned())?;
+                    let outcome = result.unwrap_or_else(|_| Err("proxy preparation failed".into())).map(|(cfg, mut catalog, status)| {
                         feeds.clear();
                         probes.clear();
                         self.cfg = cfg;
@@ -1285,7 +1305,6 @@ impl Runtime {
                         let mut current=CURRENT.lock().unwrap();
                         *current=Arc::downgrade(&self.status);
                         super::projection::invalidate();
-                        Ok(())
                     });
                     let _ = answer.send(outcome);
                 }
@@ -1316,7 +1335,7 @@ impl Runtime {
                     entry.state="ready";
                     if !cached {tracing::warn!(index,"subscription cache write failed");}
                 }
-                Some((index, result, resource_only)) = feeds.next(), if reloads.is_empty() && writes.is_empty() => {
+                Some((index, result, resource_only)) = feeds.next(), if reloads.is_empty() && writes.is_empty() && selections.is_empty() => {
                     let feed=&self.cfg.subscriptions[index];
                     let failure=result.as_ref().err().map(|e|super::subscription::failure_kind(e)).unwrap_or("policy");
                     let mut view=DNS_VIEW.write().unwrap();

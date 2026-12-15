@@ -243,6 +243,9 @@ if mode in ("ready", "stale", "restored"):
                 continue
             for f in feeds.values():
                 assert f.pop("last_error") == {"ready": None, "stale": "parse", "restored": "download"}[mode]
+                attempts = f.pop("refresh_attempts")
+                assert attempts >= (2 if mode == "stale" else 1)
+                assert f["content_revision"] == f["persisted_revision"] == 1
             if mode == "stale":
                 with open("/tmp/stale.json", "w") as saved:
                     json.dump(feeds, saved)

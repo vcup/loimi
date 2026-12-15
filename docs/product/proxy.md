@@ -41,7 +41,7 @@ subscription "remote" {
 
 ## 合成 IPv4 地址
 
-在 `proxy` 中设置 `fake-ip-range "198.18.0.0/24"` 启用。选择与本地网络无冲突的 `198.18.0.0/15` 子网，前缀长度 15 到 30。使用可重复的 `fake-ip-filter "bypass.example"` 排除域名。启用 `import-dns` 的订阅可增加域名例外。只有本地配置能启用或指定地址池。
+在 `proxy` 中设置 `fake-ip-range "198.18.0.0/24"` 启用。选择与本地网络无冲突的 `198.18.0.0/15` 子网，前缀长度 15 到 30。使用可重复的 `fake-ip-filter "bypass.example"` 排除域名。使用 `fake-ip-filter-mode "whitelist"` 时只为匹配项签发。启用 `import-dns` 的订阅可增加域名例外。多个远端白名单取并集，再与本地白名单取交集，黑名单优先。只有本地配置能启用或指定地址池。
 
 外部 A 记录按客户端分配，TTL 最长 60 秒。AAAA、权威应答及 DNSSEC 相关查询保留原结果。使用 TCP 或 UDP 时按原客户端和合成地址查询目标。每个组合占用一个地址直到服务重启，池满返回 SERVFAIL。私有目录保留已用地址位图，重启后这些地址隔离 65 秒。
 
@@ -67,7 +67,9 @@ subscription "remote" {
 
 - `policy "group:香港"` 只使用该订阅内指定的组。`policy "rules"` 按订阅规则顺序选路。两者任选其一。缺少所选组或规则时拒绝本次更新。
 - `allow-direct #true` 允许上述策略返回直连。默认拒绝远端直连。无匹配规则时拒绝。LAN 客户端没有进程信息，跳过进程名规则。遇到依赖尚未加载的地理数据或规则集时拒绝。
-- `provider-url "https://example.org/domain.yaml"` 按完整地址授权下载一个规则源，可重复。支持 domain、ipcidr、classical 的 YAML 和文本格式。最多 32 个源，每源最多 1 MiB、5 万项，合计最多 3 MiB。忽略远端文件路径。
+- `provider-url "https://example.org/domain.yaml"` 按完整地址授权下载一个规则源，可重复。支持 domain、ipcidr、classical 的 YAML 和文本格式。最多 32 个源，每源最多 1 MiB、5 万项，合计最多 3 MiB。忽略远端文件路径。授权规则资源按 `interval` 独立刷新，最短 60 秒。缺省或零值随订阅更新。
+- `enforce-account #true` 在明确过期或额度耗尽时停止使用该订阅节点建立新连接和主动探测。账户信息缺失时仍可使用。订阅更新继续运行。
+- `use-update-interval #true` 允许响应头建议缩短本地刷新周期。远端建议的下限为 60 秒。两个选项默认关闭。
 - `import-dns #true` 独立授权 LAN DNS 使用订阅 hosts 和 nameserver-policy。所有已授权订阅的域名策略优先于 nameserver 和 fallback。后两者按顺序参与失败重试。本地权威区和条件转发优先，策略只能选择本地已有的默认上游。这个选项作用于 LAN DNS 查询，范围不限于 `group:remote` 的流量。
 
 首包没有可识别域名时，Loimi 会查询当前 DNS 服务为该客户端保留的应答。仅使用目标 IP 唯一有效的域名，按 TTL 到期。

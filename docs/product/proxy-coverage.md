@@ -13,20 +13,20 @@
 |D-PATH-01|P0|直连、代理、拒绝、指定接口 → runtime、VM|补内核直通与用户态差分、fullcone、UDP 五元组重用和跨代迟到包归属|
 |D-MARK-01|P0|固定 mark、表与规则冲突检查 → capture|补冲突 mark 掩码、自身流量、跨版本 map ABI 和退役证据|
 |D-RULE-01|P1|有序首匹配、CIDR、端口、协议和域名 → policy|补逻辑组合、进程、MAC、Geo、规则集、内核与用户态一致性|
-|D-SNIFF-01|P0|HTTP Host 与 TLS SNI → policy、runtime|补 QUIC、跨记录、ECH 不可见时的降级，以及域名改写后的终点约束|
+|D-SNIFF-01|P0|HTTP Host、跨记录 TLS SNI 和单报文 QUIC v1/v2 Initial → sniff、quic|补跨报文、ECH 降级和真实浏览器差分|
 |D-DNS-01|P1|LAN 解析与指定接口解析 → DNS、egress|补外部 DNS 截获与绕过、双栈、加密上游经代理的引导依赖和循环|
 |D-DNS-02|P1|上游故障切换 → 双 WAN|补请求和响应双向分流、固定 TTL、缓存隔离、bootstrap 环与过期恢复|
 |D-DNS-03|P0|域名规则消费首包嗅探 → policy|需实现或证明按视图维护 DNS 答案贡献，撤销同 IP 的贡献 A 时保留 B，见 NET-V10|
 |D-NODE-01|P1|SOCKS4/4a/5、HTTP(S)、SS 三种 AEAD、Trojan/VLESS TCP 和 UDP、WebSocket、TCP 链 → transport、ss、remote_datagram、websocket|逐协议扩展 URI、认证、加密、插件、节点链，分别验证 TCP/UDP × IPv4/IPv6 与失败分支|
 |D-TRANS-01|P1|HTTP obfs 和接口绑定 → ss、egress|补 TLS/uTLS、分片、MPTCP、UDP 跳端口、QUIC 拥塞及带宽，分开验证身份和复用|
-|D-SUB-01|P0|HTTP(S)、原生 JSON、SIP002/008、Clash、Quantumult X、内存保留 → feeds、subscription、runtime|补冷启动缓存、撤销和原子提交，见下表|
-|D-GROUP-01|P1|主备、轮询、六类被动健康 → policy、runtime|补主动探测、过滤、最小时延、手选锁定、过期样本和亲和|
+|D-SUB-01|P0|六格式、缓存、账户、规则资源定时更新 → feeds、providers|补订阅撤销联动与运行中增删改|
+|D-GROUP-01|P1|主备、轮询、测速、过滤、手选锁定、超时与 NoAlive → policy、runtime|补亲和、证据借用、并发选择与恢复|
 |D-OFFLOAD-01|P2|当前用户态转发 → runtime|可选 sockmap 加速需功能差分、回退与撤销测试|
 |D-RELOAD-01|P0|运行中代理配置重载、失败回退、暂停恢复、TCP 旧连接保留 → runtime、reload_proxy|补多代并发、UDP 会话退休及内核资源回收差分|
 |D-CFG-01|P1|KDL 校验及往返 → config|补默认值差分、引用与 include 范围、安全路径和冲突诊断|
-|D-API-01|P1|受认证保护的状态读取 → 管理|补增删改、手动刷新、选择覆盖、并发版本及授权负例|
-|D-OBS-01|P1|会话数、节点及订阅摘要 → 管理|补每次选择、DNS、流量、失败阶段、结束原因及脱敏导出|
-|D-CLI-01|P1|proxy-status、check-config → 管理|补重载、暂停、恢复、单节点检查与可脚本化错误码|
+|D-API-01|P1|鉴权读取、刷新、选择、重载、暂停恢复 → 管理|补增删改和并发版本|
+|D-OBS-01|P1|会话、流量、节点和订阅错误摘要 → 管理|补逐次决策、DNS、结束原因及脱敏导出|
+|D-CLI-01|P1|状态、配置校验、选择与运行时控制 → 管理|补单节点检查与脚本化错误码|
 |D-UNSUP-01|P1|未知方法和插件拒绝 → feeds|逐个前缀验收，区分未支持、参数无效和运行失败，不静默忽略|
 
 ## 出口模型 §6 的逐项判据
@@ -35,10 +35,10 @@
 |---|---|---|
 |EG-01|P1|六类状态分离，缺借用 DNS 健康证据及其来源|
 |EG-02|P0|显式节点可尝试，缺硬约束禁止及理由|
-|EG-03|P1|空组拒绝，全部降级仍尝试，缺 NoAlive 与单节点例外判定|
-|EG-04|P0|无效刷新保留内存，缺持久恢复、候选失败分层|
+|EG-03|P1|多节点全部不可用时拒绝并计数，需核验跨协议和恢复窗口|
+|EG-04|P0|订阅持久恢复和失败分类已有客机证据，需补资源跨代并发|
 |EG-05|P1|缺签发方隔离、并发首绑、TTL 与老通道测试|
-|EG-06|P0|凭据变化需验证旧通道延续和新连接不复用旧凭据|
+|EG-06|P0|HTTP CONNECT 凭据变化保留原通道且新连接改用新凭据，缺其他协议差分|
 |EG-07|P0|缺改写后禁止 IP 与远端解析不可证明时的拒绝|
 |EG-08|P0|缺每次回退前重校地址族、约束有效期和重新规划|
 |EG-09|P0|关联固定，缺迟到包、旧 socket 与新关联的证据分级|

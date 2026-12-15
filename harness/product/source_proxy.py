@@ -28,6 +28,7 @@ loimi serve --config /wan.kdl --start-lan &
 pid=$!
 python3 /probe.py offline
 ip netns exec client python3 /probe.py restored
+python3 /probe.py revoke
 wait "$observer"
 kill -TERM "$pid"
 wait "$pid"
@@ -75,11 +76,17 @@ for path in (b"/main", b"/nodes", None, b"/main", None):
             assert request.read(1) == b"?"
             conn.sendall(b"restored" if online else b"online")
             online = True
-assert not select.select([http, relay], [], [], 1)[0]
+http.close()
+import os, time
+end = time.monotonic() + 10
+while not os.path.exists("/tmp/checked-revoke"):
+    assert time.monotonic() < end
+    assert not select.select([relay], [], [], .1)[0]
+assert not select.select([relay], [], [], .5)[0]
 print("SOURCE_AUTHORIZED_ONLY", flush=True)
 """
 
-PROBE = r"""
+PROBE = wan.MANAGEMENT.split("mime, html")[0] + r"""
 import os, socket, sys, time
 
 def wait(name, timeout):
@@ -88,6 +95,36 @@ def wait(name, timeout):
         assert time.monotonic() < end, name
         time.sleep(.05)
 mode = sys.argv[1]
+if mode == "revoke":
+    from pathlib import Path
+    path = Path("/wan.kdl")
+    original = path.read_text()
+    revoked = "\n".join(line for line in original.splitlines() if "node-provider-url" not in line) + "\n"
+    assert revoked != original
+    for generation, text in enumerate((revoked, original), 2):
+        path.write_text(text)
+        conn = http.client.HTTPConnection("127.0.0.1",8443,timeout=5)
+        conn.request("POST", "/api/v1/proxy/reload", headers={"Authorization":"Bearer " + TOKEN})
+        response = conn.getresponse()
+        assert response.status == 200, response.status
+        data = json.loads(response.read())
+        conn.close()
+        assert data["generation"] == generation and data["nodes"] == 0, generation
+        assert not data["subscriptions"][0]["cached"]
+        with open("/proc/self/ns/net") as gateway, open("/var/run/netns/client") as lan:
+            os.setns(lan.fileno())
+            try:
+                with socket.create_connection(("10.13.0.200", 9101), timeout=3) as client:
+                    try:
+                        client.sendall(b"?")
+                        assert not client.recv(1)
+                    except ConnectionResetError:
+                        pass
+            finally:
+                os.setns(gateway.fileno())
+    Path("/tmp/checked-revoke").touch()
+    print("SOURCE_REVOKED", flush=True)
+    sys.exit(0)
 if mode != "restored":
     wait(mode, 10)
 if mode in ("listening", "offline"):
@@ -108,7 +145,7 @@ print("SOURCE_ROUTE", mode, flush=True)
 
 if __name__ == "__main__":
     lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
-    expected = {"SOURCE_AUTHORIZED_ONLY", "SOURCE_ROUTE online", "SOURCE_ROUTE restored",
+    expected = {"SOURCE_REVOKED", "SOURCE_AUTHORIZED_ONLY", "SOURCE_ROUTE online", "SOURCE_ROUTE restored",
                 "SOURCE_CLEAN", "LOIMI_VM_RESULT=0"}
     if expected.difference(lines):
         raise SystemExit("\n".join(lines[-35:]))

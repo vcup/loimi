@@ -487,6 +487,7 @@ async fn udp(
             // Ordinary UDP may be unidirectional. Silence is only evidence for DNS.
             _=&mut first, if questions.as_ref().is_some_and(|p|p.waiting())=>{
                 if let Some(h)=health.take(){h.report(false)}
+                meter.dns_health_timeouts.fetch_add(1, Ordering::Relaxed);
                 questions=None;
             }
             _=sleep(Duration::from_secs(60))=>break
@@ -835,7 +836,7 @@ pub fn snapshot() -> Value {
         .lock()
         .unwrap()
         .map(|(hop, stage)| json!({"hop":hop,"stage":stage}));
-    json!({"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
+    json!({"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
 }
 async fn probe_round(
     routes: Arc<Routes>,

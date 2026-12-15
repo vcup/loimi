@@ -17,6 +17,7 @@ pub(super) struct Meter {
     download: AtomicU64,
     udp_up: AtomicU64,
     udp_down: AtomicU64,
+    pub(super) dns_health_timeouts: AtomicU64,
 }
 impl Meter {
     pub(super) fn wrap<T>(self: &Arc<Self>, inner: T) -> Metered<T> {

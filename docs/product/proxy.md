@@ -55,6 +55,8 @@ subscription "remote" {
 
 ## 探测和传输设置
 
+被动 DNS 健康检查记录最多 16 个待匹配问题，按事务 ID、操作码和问题核对回复。首个有效查询等待 20 秒后仍无匹配回复时，`dns_health_timeouts` 加一。关联仍可接收迟到回复。
+
 `borrow-dns-health #true` 允许多节点自动组在全部节点暂时失败时，借用同地址族 120 秒内的主动 DNS 成功样本尝试普通 UDP。默认关闭。`borrowed_dns_routes` 统计借用选路次数。探测使用自定义端口时仍计入 DNS 样本。
 
 在 `proxy` 中添加 `probe-http "192.0.2.8:80"` 或 `probe-dns "192.0.2.53:53"`，用可访问的测试目标替换文档地址。每类可分别指定一个 IPv4 和 IPv6 目标。未配置时不发起主动探测。HTTP 探测通过节点访问 `/` 并要求 2xx。DNS 探测查询根域 NS 并校验应答。每 30 秒调度一轮，最多同时执行 8 个请求。代理状态的 `probe_success` 和 `probe_failure` 为本次运行的累计值。

@@ -214,6 +214,7 @@ mod tests {
             name: "fixture".into(),
             ws_host: None,
             ws_path: None,
+            account: None,
             hops: vec![],
             denied: Default::default(),
             host: "127.0.0.1".into(),

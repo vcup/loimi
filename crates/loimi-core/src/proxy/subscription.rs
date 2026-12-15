@@ -22,6 +22,10 @@ pub struct Subscription {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_direct: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enforce_account: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_update_interval: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_dns: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provider_urls: Vec<String>,
@@ -180,7 +184,10 @@ impl Subscription {
             return Err("subscription exceeds byte limit".into());
         }
         let mut nodes = parse_nodes(body)?;
+        let account = (self.enforce_account == Some(true))
+            .then(|| std::sync::Arc::new(source.metadata.clone()));
         for node in &mut nodes {
+            node.account.clone_from(&account);
             node.interface.clone_from(&self.interface);
             node.resolver = self.resolver;
             node.validate()
@@ -271,6 +278,8 @@ mod tests {
             name: "feed".into(),
             policy: None,
             allow_direct: None,
+            enforce_account: None,
+            use_update_interval: None,
             import_dns: None,
             provider_urls: Vec::new(),
             interface: None,

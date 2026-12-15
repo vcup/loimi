@@ -30,6 +30,8 @@ pub struct Node {
     #[serde(skip)]
     pub(super) hops: Vec<Node>,
     #[serde(skip)]
+    pub(super) account: Option<std::sync::Arc<super::metadata::Metadata>>,
+    #[serde(skip)]
     pub(super) denied: std::sync::Arc<Vec<super::policy::Prefix>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
@@ -510,6 +512,7 @@ mod tests {
                 name: "test".into(),
                 ws_host: None,
                 ws_path: None,
+                account: None,
                 hops: vec![],
                 denied: Default::default(),
                 protocol,

@@ -150,24 +150,34 @@ impl Metadata {
         }
     }
 
+    pub(super) fn suggested_interval(&self, local: u64) -> u64 {
+        self.update_interval_secs
+            .map_or(local, |v| v.max(60).min(local))
+    }
+    fn remaining(&self) -> Option<u64> {
+        self.total_bytes
+            .zip(self.used_bytes)
+            .map(|(t, u)| t.saturating_sub(u))
+            .or(self.remaining_bytes)
+    }
+    fn expired(&self, now: u64) -> Option<bool> {
+        self.expires_at.map(|end| end <= now).or_else(|| {
+            Some(
+                time::OffsetDateTime::from_unix_timestamp(now.try_into().ok()?)
+                    .ok()?
+                    .date()
+                    > self.expires_date?,
+            )
+        })
+    }
+    pub(super) fn blocked(&self, now: u64) -> bool {
+        self.expired(now) == Some(true) || self.remaining() == Some(0)
+    }
     pub fn status(&self, now_unix: u64) -> Value {
         let mut status = json!(self);
-        status["remaining_bytes"] = json!(
-            self.total_bytes
-                .zip(self.used_bytes)
-                .map(|(total, used)| total.saturating_sub(used))
-                .or(self.remaining_bytes)
-        );
+        status["remaining_bytes"] = json!(self.remaining());
         status["expires_date"] = json!(self.expires_date.map(|d| d.to_string()));
-        // A date with no timezone is treated as valid through that UTC day.
-        let expired = self
-            .expires_at
-            .map(|expiry| expiry <= now_unix)
-            .or_else(|| {
-                let now =
-                    time::OffsetDateTime::from_unix_timestamp(now_unix.try_into().ok()?).ok()?;
-                Some(now.date() > self.expires_date?)
-            });
+        let expired = self.expired(now_unix);
         status["expired"] = json!(expired);
         status
     }
@@ -225,6 +235,22 @@ fn quantity(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_account_admission() {
+        let mut m = Metadata::default();
+        assert!(!m.blocked(100));
+        m.expires_at = Some(101);
+        assert!(!m.blocked(100));
+        assert!(m.blocked(101));
+        m.expires_at = None;
+        m.remaining_bytes = Some(0);
+        assert!(m.blocked(102));
+        m.remaining_bytes = Some(10);
+        assert!(!m.blocked(102));
+        m.update_interval_secs = Some(2);
+        assert_eq!(m.suggested_interval(3600), 60);
+        assert_eq!(m.suggested_interval(30), 30);
+    }
     #[test]
     fn precedence_and_redaction() {
         let mut headers = HeaderMap::new();

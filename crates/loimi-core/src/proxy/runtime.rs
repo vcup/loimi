@@ -248,6 +248,9 @@ impl Routes {
                 _ => return None,
             };
             let node = self.nodes.get(&name)?;
+            if node.account.as_ref().is_some_and(|a| a.blocked(now())) {
+                continue;
+            }
             if net == Network::Udp && !node.supports_udp() {
                 continue;
             }
@@ -590,6 +593,9 @@ pub fn dns_profiles() -> Vec<Arc<super::remote_dns::RemoteDns>> {
         .collect()
 }
 struct FeedStatus {
+    enforce_account: bool,
+    use_interval: bool,
+    interval: u64,
     last_error: Option<&'static str>,
     choices: Option<Arc<RemoteGroups>>,
     key: Vec<u8>,
@@ -607,6 +613,9 @@ struct FeedStatus {
 impl FeedStatus {
     fn pending(feed: &Subscription) -> Self {
         Self {
+            enforce_account: feed.enforce_account == Some(true),
+            use_interval: feed.use_update_interval == Some(true),
+            interval: feed.interval_secs,
             name: feed.name.clone(),
             last_error: None,
             count: 0,
@@ -623,7 +632,13 @@ impl FeedStatus {
         }
     }
     fn view(&self) -> Value {
-        json!({"name":self.name,"last_error":self.last_error,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now()),"profile":self.profile})
+        let interval = if self.use_interval {
+            self.metadata.suggested_interval(self.interval)
+        } else {
+            self.interval
+        };
+        let now = now();
+        json!({"name":self.name,"interval_secs":interval,"account_blocked":self.enforce_account&&self.metadata.blocked(now),"last_error":self.last_error,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now),"profile":self.profile})
     }
     fn apply(&mut self, candidate: &Candidate, cached: bool, state: &'static str) {
         self.dns.clone_from(&candidate.dns);
@@ -769,6 +784,9 @@ async fn probe_round(
             let health = routes.policy.health(name, net, target);
             let status = &status;
             async move {
+                if node.account.as_ref().is_some_and(|a| a.blocked(now())) {
+                    return;
+                }
                 let result = match net {
                     Network::Tcp => super::active::http(node, target, CONNECT).await,
                     Network::Udp => super::active::dns(node, target, CONNECT).await,
@@ -1010,6 +1028,7 @@ impl Runtime {
                     let accepted=result.ok().filter(|c| self.catalog.update(&self.cfg,index,Ok(c.nodes.clone()),&c.profile).is_ok());
                     let mut delay=feed.interval_secs;
                     if let Some(candidate)=&accepted {
+                        if feed.use_update_interval==Some(true){delay=candidate.source.metadata.suggested_interval(delay);}
                         failures[index]=0;
                         self.status.publish(&self.catalog.routes);
                         let cached=feed.persist(&self.directory,&candidate.source).is_ok();
@@ -1082,6 +1101,7 @@ mod tests {
             tls: None,
             ws_host: None,
             ws_path: None,
+            account: None,
             hops: vec![],
             denied: Default::default(),
             udp: None,
@@ -1100,6 +1120,8 @@ mod tests {
             name: "feed".into(),
             policy: None,
             allow_direct: None,
+            enforce_account: None,
+            use_update_interval: None,
             import_dns: None,
             provider_urls: Vec::new(),
             url: "https://example.org/".into(),
@@ -1143,6 +1165,7 @@ mod tests {
                 tls: None,
                 ws_host: None,
                 ws_path: None,
+                account: None,
                 hops: vec![],
                 denied: Default::default(),
                 udp: None,
@@ -1224,6 +1247,8 @@ mod tests {
             name: "feed".into(),
             policy: None,
             allow_direct: None,
+            enforce_account: None,
+            use_update_interval: None,
             import_dns: None,
             provider_urls: Vec::new(),
             url: "https://example.org/".into(),
@@ -1248,6 +1273,7 @@ mod tests {
             tls: None,
             ws_host: None,
             ws_path: None,
+            account: None,
             hops: vec![],
             denied: Default::default(),
             udp: None,

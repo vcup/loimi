@@ -8,7 +8,6 @@ use std::{
         unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     },
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -33,7 +32,6 @@ pub(super) fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, String> {
     Ok(sink.0)
 }
 const MAGIC: &[u8] = b"LOIMI-SUB-1";
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 // Resolve every component relative to a pinned directory. O_NOFOLLOW only
 // protects the final component of each open.
@@ -237,33 +235,71 @@ fn store_with_lock(
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    let (tmp, mut file) = loop {
-        let tmp = base.join(format!(
-            ".tmp-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        match OpenOptions::new()
-            .write(true)
-            .mode(0o600)
-            .create_new(true)
-            .open(&tmp)
-        {
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-            result => break (tmp, result?),
-        }
-    };
+    // The directory lock excludes live writers. Skip any unverified staging file.
+    let prefix = format!(".tmp-{}-", filename(identity));
+    let (tmp, mut file) = (0..8)
+        .find_map(|index| {
+            let path = base.join(format!("{prefix}{index}"));
+            let create = || {
+                OpenOptions::new()
+                    .write(true)
+                    .mode(0o600)
+                    .create_new(true)
+                    .open(&path)
+            };
+            let result = match create() {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    let staged = OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                        .open(&path)
+                        .ok()?;
+                    verified(&staged, &Sha256::digest(identity).into()).ok()?;
+                    let current = fs::symlink_metadata(&path).ok()?;
+                    let original = staged.metadata().ok()?;
+                    if current.ino() != original.ino()
+                        || current.dev() != original.dev()
+                        || check(&current).is_err()
+                    {
+                        return None;
+                    }
+                    fs::remove_file(&path).and_then(|_| create())
+                }
+                result => result,
+            };
+            Some(result.map(|file| (path, file)))
+        })
+        .unwrap_or_else(|| {
+            let staged = tempfile::Builder::new()
+                .prefix(&prefix)
+                .tempfile_in(&base)?;
+            let (file, path) = staged.keep().map_err(|e| e.error)?;
+            Ok((path, file))
+        })?;
     let publish = || {
         file.write_all(&checksum(identity, bytes))?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        #[cfg(test)]
+        if interrupt_before_publish() {
+            std::process::exit(77);
+        }
         fs::rename(&tmp, dst)
     };
     if let Err(e) = publish() {
         let _ = fs::remove_file(tmp);
         return Err(e);
     }
-    root.sync_all()
+    root.sync_all()?;
+    // A concurrent fork can keep the open file description alive until exec.
+    root.unlock()
+}
+
+#[cfg(test)]
+std::thread_local! { static INTERRUPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+#[cfg(test)]
+fn interrupt_before_publish() -> bool {
+    INTERRUPT.get()
 }
 
 #[cfg(test)]
@@ -311,6 +347,47 @@ mod tests {
             fs::read(dir.join("other.snapshot")).unwrap(),
             b"third party"
         );
+    }
+    #[test]
+    fn staging_skips_truncated_and_linked_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("private");
+        store_subscription(&dir, b"id", b"old").unwrap();
+        let prefix = format!(".tmp-{}-", filename(b"id"));
+        let partial = dir.join(format!("{prefix}0"));
+        fs::write(&partial, b"partial").unwrap();
+        fs::set_permissions(&partial, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.join(format!("{prefix}1"));
+        symlink(&partial, &link).unwrap();
+        for i in 2..8 {
+            fs::write(dir.join(format!("{prefix}{i}")), b"other").unwrap();
+        }
+        store_subscription(&dir, b"id", b"new").unwrap();
+        assert_eq!(load(&dir, b"id").unwrap().unwrap(), b"new");
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(partial).unwrap(), b"partial");
+    }
+    #[test]
+    fn interrupted_before_rename() {
+        const KEY: &str = "LOIMI_CACHE_INTERRUPT_TEST_DIR";
+        if let Some(dir) = std::env::var_os(KEY) {
+            INTERRUPT.set(true);
+            store_subscription(Path::new(&dir), b"id", b"unpublished").unwrap();
+            panic!("publication unexpectedly completed");
+        }
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("private");
+        store_subscription(&dir, b"id", b"old").unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("interrupted_before_rename")
+            .env(KEY, &dir)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(77));
+        assert_eq!(load(&dir, b"id").unwrap().unwrap(), b"old");
+        store_subscription(&dir, b"id", b"next").unwrap();
+        assert_eq!(load(&dir, b"id").unwrap().unwrap(), b"next");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     }
     #[test]
     fn restore_in_fresh_process() {

@@ -51,6 +51,8 @@ subscription "remote" {
 
 ## DNS 分类和传输计量
 
+`dns { max-reply-ttl 7; }` 将普通正答中超过 7 秒的 TTL 缩短到 7 秒。省略时保留原值。设为 0 时客户端收到零 TTL，网关仍按原记录寿命缓存。地址投影和 Fake IP 租期独立计算。DNSSEC 验证、带 DO 或 CD 的查询、负缓存和 Fake IP 合成答复不应用这一上限。
+
 网关系统解析器若指回本机 LAN DNS，来自监听地址、回环地址或捕获模块已识别的本机地址的查询仍使用本地区域和本地转发规则，不导入订阅 hosts、分流或 Fake IP。网关就绪后每 250 毫秒调度本机地址刷新。地址增删至刷新完成期间可能使用旧分类。该判断依据来源地址，不能识别经其他转发器改写来源的查询。
 
 授权 `import-dns` 后，`nameserver-policy` 可以使用本地 `geosite` 数据（`test@cn` 选择带 `cn` 属性的记录，`test@!cn` 选择不带该属性的记录）和 `rule-set:名称` 引用的 `domain` 资源。资源必须通过本地 `provider-url` 授权。默认 `nameserver` 和 `fallback` 已配置但均不在本地允许范围内时返回 SERVFAIL。缺少所需标签或命中策略却没有本地允许的上游时，查询返回 SERVFAIL。完整数据未命中时继续匹配。显式本地转发规则优先。

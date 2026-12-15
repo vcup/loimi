@@ -253,6 +253,7 @@ const FIELDS: &[Field] = &[
     Field::new("dns", "upstream", "upstreams", Socket, true, false),
     Field::new("dns", "timeout-ms", "timeout_ms", U64, false, false),
     Field::new("dns", "cache-entries", "cache_entries", U64, false, false),
+    Field::new("dns", "max-reply-ttl", "max_reply_ttl", U32, false, false),
     Field::new(
         "dns",
         "dnssec-trust-anchor",

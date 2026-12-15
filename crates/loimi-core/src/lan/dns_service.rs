@@ -173,6 +173,7 @@ pub struct DnsCounters {
 pub struct DnsService {
     projection: Option<crate::proxy::projection::Producer>,
     validator: Option<validator::Validator>,
+    max_reply_ttl: Option<u32>,
     routes: routes::Routes,
     zones: zone::Zones,
     cache: Mutex<cache::DnsCache>,
@@ -243,6 +244,7 @@ impl DnsService {
         }
         Ok(Self {
             validator: load_validator(config)?,
+            max_reply_ttl: config.dns.max_reply_ttl,
             routes: routes::Routes::new(config),
             zones: zone::Zones::new(&config.dns.zones)?,
             projection: config.proxy.as_ref().map(|_| Default::default()),
@@ -341,16 +343,18 @@ impl DnsService {
                     ),
                 });
             }
-            let reply = if !gateway
+            let fake_reply = if !gateway
                 && matches!(outcome, "cached" | "forwarded")
                 && let Some(client) = peer
                 && let Some(pool) = crate::proxy::runtime::fake_pool()
             {
-                fake::answer(&pool, client, query, &question, &reply).unwrap_or(reply)
+                fake::answer(&pool, client, query, &question, &reply)
             } else {
-                reply
+                None
             };
-            let reply = match transport {
+            let synthetic = fake_reply.is_some();
+            let reply = fake_reply.unwrap_or(reply);
+            let mut reply = match transport {
                 DnsTransport::Udp => fit_to_client(query, reply),
                 DnsTransport::Tcp => reply,
             };
@@ -360,6 +364,15 @@ impl DnsService {
                 } else {
                     t.record(&reply);
                 }
+            }
+            // Preserve cache, projection and synthetic mapping lifetimes.
+            if let Some(cap) = self.max_reply_ttl
+                && !synthetic
+                && self.validator.is_none()
+                && query[3] & 0x10 == 0
+                && !client_opt(query).is_some_and(|opt| opt.do_bit)
+            {
+                cap_reply(&mut reply, cap);
             }
             Ok(DnsOutcome {
                 outcome,
@@ -964,6 +977,45 @@ fn skip_name(packet: &[u8], offset: &mut usize) -> Option<()> {
     }
 }
 
+// Collect offsets before editing so signed or negative responses stay intact.
+fn cap_reply(packet: &mut [u8], cap: u32) -> Option<()> {
+    let header = packet.get(..HEADER_LEN)?;
+    if header[2] & 2 != 0 || header[3] & 0x3f != 0 || header[4..6] != [0, 1] {
+        return None;
+    }
+    let count = |i| usize::from(u16::from_be_bytes([header[i], header[i + 1]]));
+    let answers = count(6);
+    let mut pos = HEADER_LEN;
+    skip_name(packet, &mut pos)?;
+    pos += 4;
+    let mut offsets = Vec::new();
+    for i in 0..answers + count(8) + count(10) {
+        skip_name(packet, &mut pos)?;
+        let rr = packet.get(pos..pos + 10)?;
+        let kind = u16::from_be_bytes([rr[0], rr[1]]);
+        match kind {
+            24 | 43 | 46..=51 | 59 | 60 | 250 => return None,
+            OPT_TYPE if rr[4] != 0 || rr[6] & 128 != 0 => return None,
+            OPT_TYPE => (),
+            6 if i >= answers => return None,
+            _ if i < answers => offsets.push(pos + 4),
+            _ => (),
+        }
+        pos += 10 + usize::from(u16::from_be_bytes([rr[8], rr[9]]));
+    }
+    if pos != packet.len() {
+        return None;
+    }
+    for offset in offsets {
+        let ttl = &mut packet[offset..offset + 4];
+        let value = u32::from_be_bytes(ttl.try_into().ok()?);
+        if value > cap && value <= i32::MAX as u32 {
+            ttl.copy_from_slice(&cap.to_be_bytes());
+        }
+    }
+    Some(())
+}
+
 fn skip_record(packet: &[u8], offset: &mut usize) -> Option<()> {
     skip_name(packet, offset)?;
     let fixed = packet.get(*offset..*offset + 10)?;
@@ -1502,6 +1554,10 @@ mod tests {
     const QUERY: [u8; 17] = [0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1];
 
     fn fixture() -> Config {
+        configured("")
+    }
+
+    fn configured(rule: &str) -> Config {
         let text = r#"
 schema 1
 management { listen "127.0.0.1:8080"; token "0123456789abcdef0123456789abcdef" }
@@ -1520,7 +1576,35 @@ lan {
     lease-path "/run/loimi/leases.toml"
 }
 "#;
-        Config::parse(text).unwrap()
+        Config::parse(&text.replace("cache-entries 0", &format!("cache-entries 0\n    {rule}")))
+            .unwrap()
+    }
+
+    #[test]
+    fn reply_ttl_cap_only_shortens_authoritative_answers() {
+        let mut query = QUERY[..12].to_vec();
+        query.extend(b"\x04host\x04home\x04arpa\0\0\x01\0\x01");
+        for (rule, expected) in [
+            ("", 60u32),
+            ("max-reply-ttl 7", 7),
+            ("max-reply-ttl 120", 60),
+            ("max-reply-ttl 0", 0),
+        ] {
+            let mut config = configured(rule);
+            config.dns.zones[0].ttl = 60;
+            let plan = LanPlan::from_config(&config).unwrap().unwrap();
+            let service = DnsService::new(&config, &plan).unwrap();
+            for transport in [DnsTransport::Tcp, DnsTransport::Udp] {
+                let reply = service.handle_query(transport, &query).unwrap();
+                let end = reply.len();
+                assert_eq!(reply[end - 10..end - 6], expected.to_be_bytes());
+                let mut dnssec = query.clone();
+                dnssec[11] = 1;
+                dnssec.extend([0, 0, 41, 4, 0, 0, 0, 128, 0, 0, 0]);
+                let protected = service.handle_query(transport, &dnssec).unwrap();
+                assert_eq!(protected[end - 10..end - 6], 60u32.to_be_bytes());
+            }
+        }
     }
 
     fn dns_socket_pair() -> (UdpSocket, std::net::TcpListener) {
@@ -1705,6 +1789,7 @@ lan {
         let forwarder = DnsService {
             projection: None,
             validator: None,
+            max_reply_ttl: None,
             routes: Default::default(),
             zones: zone::Zones::new(&[]).unwrap(),
             cache: Mutex::new(cache::DnsCache::new(16)),
@@ -1745,6 +1830,7 @@ lan {
         let forwarder = DnsService {
             projection: None,
             validator: None,
+            max_reply_ttl: None,
             routes: Default::default(),
             zones: zone::Zones::new(&[]).unwrap(),
             cache: Mutex::new(cache::DnsCache::new(16)),
@@ -1781,6 +1867,7 @@ lan {
             let forwarder = DnsService {
                 projection: None,
                 validator: None,
+                max_reply_ttl: None,
                 routes: Default::default(),
                 zones: zone::Zones::new(&[]).unwrap(),
                 cache: Mutex::new(cache::DnsCache::new(16)),
@@ -1839,6 +1926,7 @@ lan {
             let forwarder = DnsService {
                 projection: None,
                 validator: None,
+                max_reply_ttl: None,
                 learned_devices: Default::default(),
                 routes: Default::default(),
                 zones: zone::Zones::new(&[]).unwrap(),

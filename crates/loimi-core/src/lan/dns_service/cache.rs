@@ -259,6 +259,7 @@ mod tests {
             projection: None,
             learned_devices: Default::default(),
             validator: None,
+            max_reply_ttl: Some(0),
             routes: Default::default(),
             zones: zone::Zones::new(&[]).unwrap(),
             cache: std::sync::Mutex::new(DnsCache::new(2)),
@@ -273,10 +274,9 @@ mod tests {
             "servfail"
         );
         assert!(server.cache.lock().unwrap().insert(&q, &r, Instant::now()));
-        assert_eq!(
-            server.forward(DnsTransport::Tcp, &q).unwrap().outcome,
-            "cached"
-        );
+        let hit = server.forward(DnsTransport::Tcp, &q).unwrap();
+        assert_eq!(hit.outcome, "cached");
+        assert_eq!(hit.reply[q.len() + 6..q.len() + 10], [0; 4]);
         let stats = server.counters();
         assert_eq!((stats.cache_entries, stats.cache_capacity), (1, 2));
         assert_eq!((stats.cache_hits, stats.cache_misses), (1, 1));

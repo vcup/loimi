@@ -85,6 +85,7 @@
 | `dns/upstream` | IP:端口 | 0..n |
 | `dns/timeout-ms` | U64 | 0..1 |
 | `dns/cache-entries` | U64 | 0..1 |
+| `dns/max-reply-ttl` | U32 | 0..1 |
 | `dns/dnssec-trust-anchor` | 字符串 | 0..1 |
 | `dns/lease-domain` | 字符串 | 0..1 |
 | `dns/route` | 域名 + 子节点块 | 0..n |

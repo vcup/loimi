@@ -226,6 +226,9 @@ pub struct DnsConfig {
     pub zones: Vec<DnsZone>,
     #[serde(default = "default_cache_entries")]
     pub cache_entries: usize,
+    /// Downstream positive answer ceiling in seconds, independent of cache expiry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_reply_ttl: Option<u32>,
     #[serde(default)]
     pub upstreams: Vec<SocketAddr>,
     #[serde(default = "default_timeout_ms")]
@@ -243,6 +246,7 @@ impl Default for DnsConfig {
             dnssec_trust_anchor: None,
             lease_domain: None,
             cache_entries: default_cache_entries(),
+            max_reply_ttl: None,
             timeout_ms: default_timeout_ms(),
         }
     }

@@ -135,6 +135,41 @@ mod tests {
     use futures::{SinkExt, StreamExt};
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
     #[tokio::test]
+    async fn rfc6455_fragment_ping_and_masking() {
+        // §§5.1–5.5: deliberately bypass the server frame codec after upgrade.
+        let (a, b) = duplex(1024);
+        let server = async {
+            let mut raw = tokio_tungstenite::accept_async(b)
+                .await
+                .unwrap()
+                .into_inner();
+            for (opcode, expected) in [(0x82, b"abc"), (0x8a, b"xyz")] {
+                let mut frame = [0; 9];
+                raw.read_exact(&mut frame).await.unwrap();
+                assert_eq!(&frame[..2], &[opcode, 0x83]);
+                for i in 0..3 {
+                    assert_eq!(frame[6 + i] ^ frame[2 + i], expected[i]);
+                }
+                if opcode == 0x82 {
+                    raw.write_all(b"\x02\x02he\x89\x03xyz").await.unwrap();
+                }
+            }
+            raw.write_all(b"\x80\x03llo").await.unwrap();
+        };
+        let client = async {
+            let mut stream = connect(Box::new(a), "example.test", "/ws").await.unwrap();
+            stream.write_all(b"abc").await.unwrap();
+            let mut data = [0; 5];
+            stream.read_exact(&mut data).await.unwrap();
+            assert_eq!(&data, b"hello");
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(server, client);
+        })
+        .await
+        .unwrap();
+    }
+    #[tokio::test]
     async fn binary_stream() {
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             let (client, server) = duplex(1024);

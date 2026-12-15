@@ -13,6 +13,8 @@ PEER = r"""
 import socket, threading
 address = ("192.0.2.1", 1080)
 listener = socket.create_server(address)
+reopened = threading.Event()
+late_sent = threading.Event()
 def serve(control, tag):
     with control, socket.socket(type=socket.SOCK_DGRAM) as relay:
         relay.bind((address[0], 0))
@@ -23,6 +25,15 @@ def serve(control, tag):
         while True:
             packet, peer = relay.recvfrom(512)
             assert packet.startswith(bytes.fromhex("000000010a0d00c82382"))
+            if packet[10:] == b"close":
+                control.shutdown(socket.SHUT_RDWR)
+                assert reopened.wait(5)
+                relay.sendto(packet[:10] + b"late", peer)
+                late_sent.set()
+                return
+            if packet[10:] == b"reopened":
+                reopened.set()
+                assert late_sent.wait(2)
             relay.sendto(packet[:10] + tag + packet[10:], peer)
 for i in range(256):
     control, source = listener.accept()
@@ -74,6 +85,26 @@ with client() as held, client() as second, client() as third:
     assert api("reload") == (before + 2, False)
     echo(third, 2, b"restored")
     echo(held, 0, b"survived")
+    import time
+    source = held.getsockname()
+    held.send(b"close")
+    deadline = time.monotonic() + 3
+    while True:
+        conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=2)
+        conn.request("GET", "/api/v1/proxy/status", headers={"Authorization": "Bearer " + TOKEN})
+        status = json.loads(conn.getresponse().read())
+        conn.close()
+        if status["udp_sessions"] == 2:
+            break
+        assert time.monotonic() < deadline, status["udp_sessions"]
+        time.sleep(.02)
+    echo(held, 3, b"reopened")
+    assert held.getsockname() == source
+    echo(held, 3, b"new only")
+    try:
+        raise AssertionError(held.recv(512))
+    except socket.timeout:
+        pass
     print("UDP_GENERATIONS_OK", flush=True)
 """
 

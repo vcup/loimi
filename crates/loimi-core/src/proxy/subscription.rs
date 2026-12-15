@@ -452,6 +452,22 @@ mod tests {
         }
     }
     #[test]
+    fn restore_rejects_missing_authorized_rule_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("subscriptions");
+        let mut feed = source("https://test.invalid/feed");
+        feed.provider_urls.push("https://test.invalid/rules".into());
+        let body = "proxies: [{name: edge, type: http, server: 192.0.2.1, port: 3128}]\nrule-providers:\n  ports: {type: http, behavior: classical, format: text, url: https://test.invalid/rules}";
+        let mut snapshot = serde_json::json!({"fetched_at":1,"metadata":{},"body":body});
+        feed.persist(&cache, &serde_json::to_vec(&snapshot).unwrap())
+            .unwrap();
+        assert!(feed.restore(&cache).is_none());
+        snapshot["providers"] = serde_json::json!({"ports":"DST-PORT,443"});
+        feed.persist(&cache, &serde_json::to_vec(&snapshot).unwrap())
+            .unwrap();
+        assert_eq!(feed.restore(&cache).unwrap().nodes.len(), 1);
+    }
+    #[test]
     fn cached_mptcp_requires_current_authorization() {
         let mut feed = source("https://test.invalid/feed");
         let dir = tempfile::tempdir().unwrap();

@@ -43,6 +43,9 @@ fn authorized_specs(
     profile: &Profile,
     allowed: &[String],
 ) -> Result<BTreeMap<String, Spec>, String> {
+    if allowed.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     specs(profile, |_, url| allowed.iter().any(|item| item == url))
 }
 fn specs(
@@ -88,10 +91,10 @@ fn check(spec: &Spec) -> Result<reqwest::Url, String> {
 }
 impl Providers {
     pub fn validate(&self, profile: &Profile, allowed: &[String]) -> Result<(), String> {
-        if self.0.is_empty() {
-            return Ok(());
-        }
         let specs = authorized_specs(profile, allowed)?;
+        if self.0.len() != specs.len() {
+            return Err(INVALID.into());
+        }
         let mut total = 0;
         for (name, resource) in &self.0 {
             let body = &resource.body;
@@ -375,6 +378,26 @@ mod tests {
                 .next_delay(&p, &["https://example.org/bad".into()], 100)
                 .is_err()
         );
+    }
+    #[test]
+    fn cached_rules_must_cover_exactly_the_authorized_declarations() {
+        let p = Profile::parse(b"rule-providers:\n  a: {type: http, behavior: domain, url: https://example.org/a}\n  b: {type: http, behavior: domain, url: https://example.org/b}").unwrap();
+        let grants = [
+            "https://example.org/a".to_owned(),
+            "https://example.org/b".to_owned(),
+        ];
+        let partial: Providers = serde_json::from_str(r#"{"a":"payload: [example.org]"}"#).unwrap();
+        partial.validate(&p, &grants[..1]).unwrap();
+        assert!(partial.validate(&p, &grants).is_err());
+        assert!(partial.validate(&p, &grants[1..]).is_err());
+        let empty = Providers::default();
+        assert!(empty.validate(&p, &grants).is_err());
+        empty.validate(&p, &[]).unwrap();
+        empty
+            .validate(&p, &["https://example.org/unused".into()])
+            .unwrap();
+        let inert = Profile::parse(b"rule-providers: invalid").unwrap();
+        empty.validate(&inert, &[]).unwrap();
     }
     #[test]
     fn undated_cache_is_due_and_requires_authorization() {

@@ -188,14 +188,21 @@ impl RemoteDns {
     /// A remote rule can narrow the LAN resolver pool, never create a new endpoint.
     pub(crate) fn permitted(
         &self,
-        query: &str,
+        query: Option<&str>,
         allowed: &[std::net::SocketAddr],
     ) -> Option<Vec<std::net::SocketAddr>> {
         if self.enabled == Some(false) {
             return None;
         }
         let mut servers = Vec::new();
-        for value in find(&self.policies, query)? {
+        let sources = match query {
+            Some(name) => find(&self.policies, name)?,
+            None => &self.default,
+        };
+        for value in sources
+            .iter()
+            .chain(self.fallback.iter().filter(|_| query.is_none()))
+        {
             let raw = value.strip_prefix("udp://").unwrap_or(value);
             if let Ok(addr) = raw.parse().or_else(|_| {
                 raw.parse::<IpAddr>()
@@ -262,6 +269,20 @@ dns:
                 .unwrap()
                 .contains("secret")
         );
+    }
+    #[test]
+    fn default_and_fallback_are_locally_bounded() {
+        let dns=parse("dns: {nameserver: [192.0.2.8, udp://192.0.2.3, 192.0.2.3], fallback: [192.0.2.4], nameserver-policy: {example.test: 192.0.2.4}}").unwrap();
+        let allowed = [
+            "192.0.2.3:53".parse().unwrap(),
+            "192.0.2.4:53".parse().unwrap(),
+        ];
+        assert_eq!(dns.permitted(None, &allowed).unwrap(), allowed);
+        assert_eq!(
+            dns.permitted(Some("example.test"), &allowed).unwrap(),
+            allowed[1..]
+        );
+        assert!(dns.permitted(None, &[]).is_none());
     }
     #[test]
     fn invalid_and_disabled() {

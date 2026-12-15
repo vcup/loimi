@@ -378,7 +378,9 @@ impl DnsService {
                         Self::subscription_reply(query, &question, host),
                     );
                 }
-                remote = profiles.iter().find_map(|p| p.permitted(&q, upstreams));
+                remote = [Some(q.as_str()), None]
+                    .into_iter()
+                    .find_map(|query| profiles.iter().find_map(|p| p.permitted(query, upstreams)));
             }
         }
         let upstreams = remote.as_deref().unwrap_or(upstreams);

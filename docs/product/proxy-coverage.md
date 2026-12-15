@@ -12,21 +12,21 @@
 |L-TPROXY-01|P0|本机透明套接字与监听态校验 → BPF、VM|容器与 route-mode 交接、跨 WAN MTU 变化、回退元组碰撞需单测和抓包|
 |D-PATH-01|P0|直连、代理、拒绝、指定接口 → runtime、VM|补内核直通与用户态差分、fullcone、UDP 五元组重用和跨代迟到包归属|
 |D-MARK-01|P0|固定 mark、表与规则冲突检查 → capture|补冲突 mark 掩码、自身流量、跨版本 map ABI 和退役证据|
-|D-RULE-01|P1|有序首匹配、CIDR、端口、协议和域名 → policy|补逻辑组合、进程、MAC、Geo、规则集、内核与用户态一致性|
+|D-RULE-01|P1|有序首匹配、CIDR、端口、协议、域名通配符和获准规则集 → policy、providers|补进程、MAC、Geo 属性过滤、复杂组合和内核与用户态一致性|
 |D-SNIFF-01|P0|HTTP Host、跨记录 TLS SNI 和单报文 QUIC v1/v2 Initial → sniff、quic|补跨报文、ECH 降级和真实浏览器差分|
 |D-DNS-01|P1|LAN 解析与指定接口解析 → DNS、egress|补外部 DNS 截获与绕过、双栈、加密上游经代理的引导依赖和循环|
 |D-DNS-02|P1|上游故障切换 → 双 WAN|补请求和响应双向分流、固定 TTL、缓存隔离、bootstrap 环与过期恢复|
-|D-DNS-03|P0|域名规则消费首包嗅探 → policy|需实现或证明按视图维护 DNS 答案贡献，撤销同 IP 的贡献 A 时保留 B，见 NET-V10|
-|D-NODE-01|P1|SOCKS4/4a/5、HTTP(S)、SS 三种 AEAD、Trojan/VLESS TCP 和 UDP、WebSocket、TCP 链 → transport、ss、remote_datagram、websocket|逐协议扩展 URI、认证、加密、插件、节点链，分别验证 TCP/UDP × IPv4/IPv6 与失败分支|
-|D-TRANS-01|P1|HTTP obfs 和接口绑定 → ss、egress|补 TLS/uTLS、分片、MPTCP、UDP 跳端口、QUIC 拥塞及带宽，分开验证身份和复用|
-|D-SUB-01|P0|六格式、缓存、账户、规则资源定时更新 → feeds、providers|本地 CLI 支持带版本编辑并重载，已验证撤销与离线恢复。管理 API 和 WebUI 编辑需本地显式授权和可写配置|
-|D-GROUP-01|P1|主备、轮询、测速、过滤、手选锁定、超时与 NoAlive → policy、runtime|补亲和、证据借用、并发选择与恢复|
+|D-DNS-03|P0|按客户端和 DNS 服务代次记录 TTL 与同地址贡献，见后续验证|补跨视图撤销与共享 IP 贡献的客机验证，见 NET-V10|
+|D-NODE-01|P1|SOCKS4/4a/5、HTTP(S)、SS 三种 AEAD、Trojan/VLESS TCP 和 UDP、WebSocket、AnyTLS 双栈 TCP 和 UDP 回环、TCP 链 → transport、any_interop|链式代理限 TCP。补真实网络、认证失败和各协议组合的双栈验证|
+|D-TRANS-01|P1|HTTP obfs、接口绑定、TLS、WebSocket、AnyTLS 多路复用及填充 → ss、egress、any_session、any_padding|补 uTLS、分片、MPTCP、UDP 跳端口、QUIC 拥塞及带宽。验证长期复用与异常退出|
+|D-SUB-01|P0|六格式、缓存、账户、规则和节点来源独立刷新、版本化保存 → feeds、providers、sub_store|补来源并发失败、磁盘耗尽及断电恢复。来源授权与订阅管理授权分开验证|
+|D-GROUP-01|P1|主备、轮询、测速、过滤、手选锁定、受限 DNS 样本借用和 NoAlive → policy、runtime|补亲和、并发选择、借用与恢复的客机验证|
 |D-OFFLOAD-01|P2|当前用户态转发 → runtime|可选 sockmap 加速需功能差分、回退与撤销测试|
 |D-RELOAD-01|P0|运行中代理配置重载、失败回退、暂停恢复、TCP 旧连接保留 → runtime、reload_proxy|补多代并发、UDP 会话退休及内核资源回收差分|
 |D-CFG-01|P1|KDL 校验及往返 → config|补默认值差分、引用与 include 范围、安全路径和冲突诊断|
-|D-API-01|P1|鉴权读取、刷新、选择、重载、暂停恢复 → 管理|补增删改和并发版本|
-|D-OBS-01|P1|会话、流量、节点和订阅错误摘要 → 管理|补逐次决策、DNS、结束原因及脱敏导出|
-|D-CLI-01|P1|状态、配置校验、选择与运行时控制 → 管理|补单节点检查与脚本化错误码|
+|D-API-01|P1|鉴权读取、刷新、选择、重载、暂停恢复、本地授权的订阅增删改查与版本冲突拒绝 → 管理|补多客户端与外部文件编辑并发、授权撤销和写入竞争|
+|D-OBS-01|P1|会话、流量、健康、最近 TCP 结束原因、链路失败与订阅错误摘要 → 管理|补逐次决策、DNS 归属和脱敏导出|
+|D-CLI-01|P1|状态、配置校验、版本化订阅编辑、选择与运行时控制 → 管理|补单节点检查与脚本化错误码|
 |D-UNSUP-01|P1|未知方法和插件拒绝 → feeds|逐个前缀验收，区分未支持、参数无效和运行失败，不静默忽略|
 
 ## 出口模型 §6 的逐项判据
@@ -46,11 +46,15 @@
 |EG-11|P1|缺同地址不同拨号器各自的缓存周期与失效证明|
 |EG-12|P0|已按开始顺序过滤迟到观察，路由替换时取消旧探测。待补跨拨号器的依赖失效场景|
 |EG-13|P1|跳过不支持 UDP 的节点，缺按链路逐跳拒绝及失败位置|
-|EG-14|P0|同订阅串行刷新，缺跨配置代次乱序发布及退役验证|
+|EG-14|P0|同订阅串行刷新。[迟到下载客机](../../harness/product/stale_refresh.py)核对旧代下载不会覆盖重载后的订阅和缓存，仍需多代并发退役验证|
 |EG-15|P0|拒绝和断线防直连已有 VM，补拒绝不计节点失败与无探测断言|
 |EG-16|P0|已发送后不自动重放，缺传输关闭和已发送字节证据|
 
 ## 后续验证
+
+- D-NODE-01、D-TRANS-01 的[官方 Go 服务端回环](../../crates/loimi-core/src/proxy/any_interop.rs)覆盖同一 TLS 会话内的 IPv4 和 IPv6 TCP、UDP 目标。两条 UoT v2 流并行，反序返回以核对隔离。测试服务端只调整证书加载，需设置 `LOIMI_ANYTLS_SERVER` 后运行 `cargo test -p loimi-core --lib any_interop -- --ignored`。普通测试默认跳过。回环结果不覆盖公网链路、跨 WAN 重连或长期负载。详见[产品指南](proxy.md)。
+- D-SUB-01 的 `node-provider-url` 只授权精确 URL。节点来源默认随主订阅刷新，设置非零 `interval` 后独立调度，最短 60 秒。[独立刷新客机](../../harness/product/node_interval.py)核对主订阅未到期时仅拉取节点来源并切换实际出口。[启动解析客机](../../harness/product/node_resolver_wan0.py)覆盖 WAN 启动期间的指定接口解析。
+- D-API-01 的订阅管理默认关闭。`fa15c51` 加入[管理授权客机](../../harness/product/manage_subscriptions.py)和 WebUI 编辑。启动时本地 `manage-subscriptions #true` 与有效令牌缺一不可。在线重载不能开启权限。磁盘撤销授权或更改令牌后，旧令牌无法继续编辑。客机检查 401、403 和文件版本冲突 409。CLI 本地编辑依赖文件权限。保存后需显式重载，整份配置的摘要与运行代次、组选择版本分开。
 
 - [节点来源客机](../../harness/product/source_proxy.py)验证精确地址授权、离线重启、撤销和重新授权。离线重新授权时旧节点不会恢复。
 - [探测撤销客机](../../harness/product/probe_revoke.py)在 8 个连接等待握手、4 个排队时替换订阅节点。旧连接关闭，旧端点未收到排队请求。

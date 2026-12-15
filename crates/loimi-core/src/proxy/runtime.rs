@@ -446,6 +446,11 @@ async fn udp(
     let first = sleep(FIRST_REPLY);
     tokio::pin!(first);
     let observer = health.clone();
+    let mut questions =
+        (health.is_some() && flow.1.port() == 53).then(super::dns_evidence::Pending::default);
+    if let Some(p) = &mut questions {
+        p.sent(&packet);
+    }
     match session.send(&packet).await {
         Ok(n) => meter.udp_upload(n),
         Err(_) => {
@@ -460,6 +465,11 @@ async fn udp(
         tokio::select! {
             packet=queue.recv()=>{
                 let Some(packet)=packet else {break};
+                if let Some(p)=&mut questions{
+                    let waiting=p.waiting();
+                    p.sent(&packet);
+                    if !waiting && p.waiting(){first.as_mut().reset(tokio::time::Instant::now()+FIRST_REPLY);}
+                }
                 if let Ok(n)=session.send(&packet).await{meter.udp_upload(n);}else{
                     if let Some(h)=&observer{h.report(false)}
                     break;
@@ -471,13 +481,13 @@ async fn udp(
                     if let Some(h)=&observer{h.report(false)}
                     break;
                 };
-                if let Some(h)=health.take(){h.report(true)}
+                if questions.as_ref().is_none_or(|p|p.matched(&buffer[..n])) && let Some(h)=health.take(){h.report(true);questions=None;}
                 if capture.reply(flow.1,flow.0,&buffer[..n]).await.is_err(){break}
             }
             // Ordinary UDP may be unidirectional. Silence is only evidence for DNS.
-            _=&mut first, if health.is_some() && flow.1.port() == 53=>{
+            _=&mut first, if questions.as_ref().is_some_and(|p|p.waiting())=>{
                 if let Some(h)=health.take(){h.report(false)}
-                break;
+                questions=None;
             }
             _=sleep(Duration::from_secs(60))=>break
         }

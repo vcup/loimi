@@ -1494,6 +1494,34 @@ mod tests {
         }
     }
     #[test]
+    fn denied_routes_do_not_dial_or_record_failure() {
+        let mut cfg = config(Action::Reject);
+        cfg.nodes.push(
+            serde_json::from_value(
+                json!({"name":"edge","protocol":"socks5","host":"127.0.0.1","port":1080}),
+            )
+            .unwrap(),
+        );
+        let routes = Catalog::new(&cfg).unwrap().routes;
+        let client = "192.0.2.1:2050".parse().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for network in [Network::Tcp, Network::Udp] {
+            for dest in ["198.51.100.1:443", "[2001:db8::1]:53"] {
+                let target = dest.parse().unwrap();
+                let result = runtime.block_on(routes.dial_current::<()>(
+                    network,
+                    (client, target),
+                    None,
+                    async |_, _, _| panic!("policy rejection dialed"),
+                ));
+                assert!(matches!(result, Err("policy_denied")));
+                assert_eq!(routes.policy.observations("edge", network, target), 0);
+            }
+        }
+    }
+    #[test]
     fn strict_affinity_preserves_node_and_rejects_path_replacement() {
         let mut cfg = config(Action::Group("pool".into()));
         cfg.strict_affinity_secs = Some(60);

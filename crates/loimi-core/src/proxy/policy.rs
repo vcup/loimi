@@ -410,6 +410,10 @@ impl Policy {
         }
         self.health(node, net, dst)
     }
+    #[cfg(test)]
+    pub(super) fn observations(&self, node: &str, net: Network, dst: SocketAddr) -> u64 {
+        self.failed[node][lane(net, dst)].lock().unwrap().issued
+    }
     pub(super) fn health(&self, node: &str, net: Network, dst: SocketAddr) -> Health {
         let state = self.failed[node][lane(net, dst)].clone();
         let seq = {

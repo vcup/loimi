@@ -120,7 +120,9 @@ struct LiveDns(Mutex<(Arc<DnsService>, LanPlanView)>);
 
 impl LiveDns {
     fn replace(&self, next: Arc<DnsService>, plan: LanPlanView) -> Result<(), Error> {
-        *self.0.lock().map_err(lock_error)? = (next, plan);
+        let mut live = self.0.lock().map_err(lock_error)?;
+        next.activate_projection();
+        *live = (next, plan);
         Ok(())
     }
 
@@ -416,7 +418,7 @@ impl LanService {
         let published = (|| -> Result<(), Error> {
             *self.book.lock().map_err(lock_error)? = Some(book);
             *self.dhcp.lock().map_err(lock_error)? = Some(dhcp);
-            *self.dns.lock().map_err(lock_error)? = Some(dns);
+            *self.dns.lock().map_err(lock_error)? = Some(dns.clone());
             Ok(())
         })();
         if let Err(error) = published {
@@ -455,7 +457,9 @@ impl LanService {
         inner.restore = restore;
         inner.book_opened = true;
         drop(inner);
-        self.status()
+        let status = self.status()?;
+        dns.snapshot().activate_projection();
+        Ok(status)
     }
 
     /// The named refusal a capability gap produces, or `None` when the backend can

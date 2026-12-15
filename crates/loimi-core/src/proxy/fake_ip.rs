@@ -261,7 +261,9 @@ impl Pool {
         let i = u32::from(fake).checked_sub(self.base + 1)?;
         let leases = self.leases.lock().unwrap();
         let (key, until) = leases.entries.get(&(i as usize))?;
-        (key.client == client && Instant::now() < *until)
+        // Recheck the current policy only when opening a new flow. Existing
+        // relays already own their destination and retain no lease dependency.
+        (key.client == client && Instant::now() < *until && !self.excluded(&key.domain))
             .then(|| (key.domain.to_string(), key.real))
     }
 }
@@ -353,13 +355,16 @@ mod tests {
         let client = "192.0.2.1".parse().unwrap();
         let real = Ipv4Addr::new(203, 0, 113, 12);
         let addr = pool.allocate(client, "example.test", real, 60).unwrap();
-        let mut new = Pool::with_mode("198.18.0.0/24", &[], FilterMode::Whitelist).unwrap();
+        let mut new = Pool::new("198.18.0.0/24").unwrap();
         new.inherit(&pool).unwrap();
         assert_eq!(
             new.lookup(client, addr),
             Some(("example.test".into(), real))
         );
-        assert!(new.excluded("example.test"));
+        let mut restricted = Pool::with_mode("198.18.0.0/24", &[], FilterMode::Whitelist).unwrap();
+        restricted.inherit(&new).unwrap();
+        assert!(restricted.excluded("example.test"));
+        assert_eq!(restricted.lookup(client, addr), None);
         assert!(Pool::new("198.18.1.0/24").unwrap().inherit(&pool).is_err());
     }
     #[test]
@@ -387,7 +392,7 @@ mod tests {
             "dns: {fake-ip-filter-mode: whitelist, fake-ip-filter: []}",
         )]);
         assert!(pool.excluded("a.test"));
-        assert_eq!(pool.lookup(a, fake), Some(("a.test".into(), real)));
+        assert_eq!(pool.lookup(a, fake), None);
         pool.replace_filters(&[]);
         assert!(!pool.excluded("test"));
         assert!(pool.excluded("outside.org"));

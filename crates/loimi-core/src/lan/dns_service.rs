@@ -215,6 +215,12 @@ impl AtomicCounters {
 }
 
 impl DnsService {
+    pub(super) fn activate_projection(&self) {
+        if let Some(producer) = &self.projection {
+            producer.activate();
+        }
+    }
+
     /// Builds the forwarder from the plan's listen/upstream/timeout fields. The
     /// `config` argument is accepted so the caller cannot accidentally forward
     /// to the management resolver's upstreams when `lan.dns-upstream` differ.

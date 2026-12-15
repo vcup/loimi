@@ -46,11 +46,15 @@ pub(super) fn answer(
                 && &r.name == name
                 && matches!(r.data, RData::CNAME(_) | RData::A(_))
         })?;
+        // A zero TTL permits no reusable mapping, even for an alias.
+        if record.ttl == 0 {
+            return None;
+        }
         ttl = ttl.min(record.ttl);
         match &record.data {
             RData::CNAME(alias) => name = &alias.0,
             RData::A(ip) => {
-                let Some(fake) = pool.allocate(client, &domain, ip.0, ttl.max(1)) else {
+                let Some(fake) = pool.allocate(client, &domain, ip.0, ttl) else {
                     return Some(DnsService::local_reply(
                         query,
                         super::RCODE_SERVFAIL,
@@ -107,6 +111,18 @@ mod tests {
                 Some(("a".into(), Ipv4Addr::new(192, 0, 2, 1)))
             );
             assert!(pool.lookup(IpAddr::from([10, 1, 1, 1]), addr).is_none());
+        }
+    }
+    #[test]
+    fn zero_ttl_at_any_hop_keeps_original_answer() {
+        let pool = Pool::new("198.18.0.0/30").unwrap();
+        let (query, q, real) = fixture();
+        let client = IpAddr::from([10, 0, 0, 1]);
+        for hop in 0..2 {
+            let mut msg = Message::from_vec(&real).unwrap();
+            msg.answers[hop].ttl = 0;
+            assert!(answer(&pool, client, &query, &q, &msg.to_vec().unwrap()).is_none());
+            assert!(pool.lookup(client, Ipv4Addr::new(198, 18, 0, 1)).is_none());
         }
     }
     #[test]

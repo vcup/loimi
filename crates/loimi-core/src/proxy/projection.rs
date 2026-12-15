@@ -33,7 +33,6 @@ pub(crate) struct Producer {
 impl Default for Producer {
     fn default() -> Self {
         let table = Arc::new(Mutex::new(Table::default()));
-        *CURRENT.lock().unwrap() = Arc::downgrade(&table);
         Self {
             table,
             seq: AtomicU64::new(1),
@@ -46,6 +45,11 @@ pub(crate) struct Ticket<'a> {
     seq: u64,
 }
 impl Producer {
+    /// Publish only after the LAN service has committed this generation.
+    pub(crate) fn activate(&self) {
+        *CURRENT.lock().unwrap() = Arc::downgrade(&self.table);
+    }
+
     pub(crate) fn begin(&self, client: Option<IpAddr>) -> Ticket<'_> {
         Ticket {
             producer: self,
@@ -195,6 +199,27 @@ mod tests {
         b.extend(ttl.to_be_bytes());
         b.extend([0, 4, 192, 0, 2, 1]);
         b
+    }
+    #[test]
+    fn failed_candidate_preserves_current_projection() {
+        let old = Producer::default();
+        old.activate();
+        let client = "192.0.2.2".parse().unwrap();
+        let dst = "192.0.2.1".parse().unwrap();
+        old.begin(Some(client)).record(&reply(b'a', 30));
+        let candidate = Producer::default();
+        candidate.begin(Some(client)).record(&reply(b'b', 30));
+        assert_eq!(domains(client, dst), ["a"]);
+        drop(candidate);
+        assert_eq!(domains(client, dst), ["a"]);
+        let late = old.begin(Some(client));
+        let next = Producer::default();
+        next.activate();
+        next.begin(Some(client)).record(&reply(b'c', 30));
+        late.record(&reply(b'd', 30));
+        assert_eq!(domains(client, dst), ["c"]);
+        drop(next);
+        assert!(domains(client, dst).is_empty());
     }
     #[test]
     fn independent_contributions_and_late_updates() {

@@ -18,7 +18,7 @@ PEER = r"""
 import select, socket, time
 from pathlib import Path
 
-def resolve(server):
+def resolve(server, address):
     import struct
     kinds = set()
     server.settimeout(4)
@@ -33,7 +33,7 @@ def resolve(server):
         kinds.add(kind)
         answer = b""
         if kind == 28:
-            answer = struct.pack("!HHHIH", 0xc00c, 28, 1, 60, 16) + socket.inet_pton(socket.AF_INET6, backup)
+            answer = struct.pack("!HHHIH", 0xc00c, 28, 1, 60, 16) + socket.inet_pton(socket.AF_INET6, address)
         header = struct.pack("!HHHHH", 0x8180, 1, int(bool(answer)), 0, 0)
         server.sendto(query[:2] + header + query[12:end] + answer, addr)
     assert kinds == {1, 28}
@@ -63,7 +63,7 @@ with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3)) as tap,
         conn.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
     print("PRIMARY_502", flush=True)
     if dynamic:
-        resolve(dns)
+        resolve(dns, backup)
     if not deny:
         conn, reader = handshake(second, source)
         with conn, reader:
@@ -71,6 +71,14 @@ with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3)) as tap,
             assert reader.read(4) == b"ping"
             conn.sendall(b"pong")
     counts = {"192.0.2.1": 0, backup: 0}
+    if dynamic and not deny:
+        resolve(dns, changed)
+        counts[changed] = 0
+        conn, reader = handshake(first)
+        with conn, reader:
+            conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+            assert reader.read(4) == b"ping"
+            conn.sendall(b"back")
     done = Path("/probe-done")
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
@@ -89,18 +97,26 @@ with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3)) as tap,
     assert done.exists() and counts["192.0.2.1"] > 0, counts
     print("UPSTREAM", counts, flush=True)
     assert (counts[backup] == 0) == deny, counts
+    if dynamic and not deny:
+        assert counts[changed] == 0 and not select.select([second], [], [], 0)[0]
+        print("CHANGED_ADDRESS_DENIED", flush=True)
     print("FALLBACK_CAPTURE_OK", flush=True)
 """
 
 PROBE = r"""
 import socket
 from pathlib import Path
-try:
-    with socket.create_connection(("10.13.0.200", 9090), timeout=5) as conn:
-        conn.sendall(b"ping")
-        assert conn.makefile("rb").read(4) == (b"" if deny else b"pong")
-except (ConnectionResetError, ConnectionRefusedError):
-    assert deny
+def exchange(deny, expected=b"pong"):
+    try:
+        with socket.create_connection(("10.13.0.200", 9090), timeout=5) as conn:
+            conn.sendall(b"ping")
+            assert conn.makefile("rb").read(4) == (b"" if deny else expected)
+    except (ConnectionResetError, ConnectionRefusedError):
+        assert deny
+
+exchange(deny)
+if dynamic and not deny:
+    exchange(False, b"back")
 Path("/probe-done").touch()
 print("CLIENT_OK", flush=True)
 """
@@ -113,16 +129,24 @@ def run(ipv6, dynamic=False):
         init = init.replace("ip -n router addr add 192.0.2.3/32 dev edge",
                             f"ip -6 addr add {source}/64 dev wan0 nodad\n"
                             f"ip -n router -6 addr add {backup}/64 dev edge nodad")
+    changed = "2001:db8:14::4"
+    if dynamic:
+        init = init.replace("ip netns exec router python3 /peer.py",
+                            f"ip -n router -6 addr add {changed}/64 dev edge nodad\nip netns exec router python3 /peer.py")
     for deny in (False, True):
         config = CONFIG.replace("192.0.2.3", backup)
         if dynamic:
             config = config.replace(f'host "{backup}"', 'host "proxy.test"; interface "wan0"; resolver "192.0.2.1:5354"')
         if deny:
             config = config.replace("proxy {", f'proxy {{\n    deny-endpoint "{backup}/{128 if ipv6 else 32}"')
-        flag = f"deny = {deny}\n"
-        peer = f"import socket\ndynamic = {dynamic}\nbackup = {backup!r}\nsource = {source!r}\nfamily = socket.AF_INET{6 if ipv6 else ''}\n"
+        if dynamic and not deny:
+            config = config.replace("proxy {", f'proxy {{\n    deny-endpoint "{changed}/128"')
+        flag = f"deny = {deny}\ndynamic = {dynamic}\nchanged = {changed!r}\n"
+        peer = f"import socket\nbackup = {backup!r}\nsource = {source!r}\nfamily = socket.AF_INET{6 if ipv6 else ''}\n"
         lines = wan.run_vm(config, init, flag + peer + PEER, flag + PROBE)
         required = {"CLIENT_OK", "PRIMARY_502", "FALLBACK_CAPTURE_OK", "FALLBACK_CLEAN", "LOIMI_VM_RESULT=0"}
+        if dynamic and not deny:
+            required.add("CHANGED_ADDRESS_DENIED")
         if required.difference(lines):
             raise SystemExit("\n".join(lines[-40:]))
         print(f"dynamic={dynamic} deny={deny}", next(line for line in lines if line.startswith("UPSTREAM")))

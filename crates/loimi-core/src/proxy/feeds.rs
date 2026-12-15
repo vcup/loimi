@@ -24,6 +24,8 @@ pub(super) fn node_list(text: &str) -> bool {
         "trojan://",
         "anytls://",
         "tuic://",
+        "hy2://",
+        "hysteria2://",
         "vless://",
         "vmess://",
     ]
@@ -201,10 +203,10 @@ struct Clash {
 impl Clash {
     fn into_nodes(self) -> Option<Vec<Node>> {
         if self.fingerprint.is_some_and(|v| !v.is_empty())
-            && self
-                .proxies
-                .iter()
-                .any(|p| p.r#type == "tuic" || (p.r#type == "vmess" && p.tls == Some(true)))
+            && self.proxies.iter().any(|p| {
+                matches!(p.r#type.as_str(), "tuic" | "hysteria2" | "hy2")
+                    || (p.r#type == "vmess" && p.tls == Some(true))
+            })
         {
             return None;
         }
@@ -259,7 +261,21 @@ struct WsHeaders {
 }
 impl Proxy {
     fn into_node(mut self) -> Option<Node> {
-        if self.r#type == "tuic" {
+        if matches!(self.r#type.as_str(), "hysteria2" | "hy2") {
+            if self.version.is_some()
+                || self.alpn.is_some_and(|a| a != ["h3"])
+                || self.udp_relay_mode.is_some()
+                || self.network.is_some()
+                || self.username.is_some()
+                || self.tfo == Some(true)
+                || self
+                    .password
+                    .as_ref()
+                    .is_none_or(|p| p.is_empty() || p.contains(char::is_control))
+            {
+                return None;
+            }
+        } else if self.r#type == "tuic" {
             if self.version.is_some_and(|v| v.value() != Some(5))
                 || self.alpn.is_some_and(|a| a != ["h3"])
                 || self.udp_relay_mode.is_some_and(|mode| mode != "native")
@@ -306,6 +322,7 @@ impl Proxy {
                 "socks5" => Protocol::Socks5,
                 "trojan" => Protocol::Trojan,
                 "tuic" => Protocol::Tuic,
+                "hysteria2" | "hy2" => Protocol::Hysteria2,
                 "anytls"
                     if self.username.is_none()
                         && self.password.as_ref().is_some_and(|p| !p.is_empty()) =>
@@ -326,7 +343,11 @@ impl Proxy {
                 _ => return None,
             };
             let encrypted = match protocol {
-                Protocol::Https | Protocol::Trojan | Protocol::Anytls | Protocol::Tuic
+                Protocol::Https
+                | Protocol::Trojan
+                | Protocol::Anytls
+                | Protocol::Tuic
+                | Protocol::Hysteria2
                     if self.tls != Some(false) =>
                 {
                     true
@@ -541,7 +562,8 @@ fn uri(line: &str) -> Option<Node> {
             return None;
         }
     }
-    let port = url.port_or_known_default()?;
+    let hy = matches!(url.scheme(), "hy2" | "hysteria2");
+    let port = url.port_or_known_default().or(hy.then_some(443))?;
     let label = percent(url.fragment().unwrap_or_default())?;
     let name = if label.trim().is_empty() {
         format!("{}:{port}", url.host_str()?)
@@ -581,7 +603,20 @@ fn uri(line: &str) -> Option<Node> {
     let mut version = None;
     let mut alpn = None;
     let mut udp_relay_mode = None;
-    if url.scheme() == "tuic" {
+    if hy {
+        let auth = username.take()?;
+        password = Some(match password {
+            Some(p) => format!("{auth}:{p}"),
+            None => auth,
+        });
+        alpn = args.remove("alpn").map(|s| vec![s]);
+        if args
+            .remove("insecure")
+            .is_some_and(|s| s != "0" && s != "false")
+        {
+            return None;
+        }
+    } else if url.scheme() == "tuic" {
         uuid = username.take();
         version = args.remove("version").map(Number::Text);
         alpn = args.remove("alpn").map(|s| vec![s]);
@@ -620,7 +655,7 @@ fn uri(line: &str) -> Option<Node> {
         skip_cert_verify: None,
         plugin: None,
         plugin_opts: None,
-        udp: if matches!(url.scheme(), "anytls" | "tuic") {
+        udp: if hy || matches!(url.scheme(), "anytls" | "tuic") {
             args.remove("udp").map(|s| s.parse()).transpose().ok()?
         } else {
             None
@@ -937,6 +972,39 @@ vless://c4ea0111-336e-4441-8cf0-314a45ac7b91@h.test:443?type=tcp&security=tls&en
             let mut bad = payload.clone();
             bad[key] = val;
             assert!(parse(link(&bad).as_bytes()).is_err());
+        }
+    }
+    #[test]
+    fn hysteria2_import() {
+        let yaml=b"proxies: [{name: edge, type: hysteria2, server: h.test, port: 443, password: 'user:p@ss', sni: s.test, alpn: [h3], udp: false}]";
+        let nodes = parse(yaml).unwrap();
+        assert_eq!(nodes[0].protocol, Protocol::Hysteria2);
+        nodes[0].validate().unwrap();
+        assert!(!nodes[0].supports_udp());
+        for uri in [
+            "hy2://user:p%40ss@h.test",
+            "hysteria2://user%3Ap%40ss@h.test:443/",
+        ] {
+            let link = format!("{uri}?sni=s.test&insecure=0&udp=false#edge");
+            assert_eq!(nodes, parse(link.as_bytes()).unwrap());
+        }
+        for option in [
+            "insecure=1",
+            "pinSHA256=abc",
+            "obfs=salamander",
+            "alpn=h2",
+            "mport=1-10",
+        ] {
+            assert!(parse(format!("hy2://demo@h.test:443?{option}").as_bytes()).is_err())
+        }
+        for option in [
+            "skip-cert-verify: true",
+            "obfs: salamander",
+            "ports: 443-445",
+            "tls: false",
+            "username: x",
+        ] {
+            assert!(parse(format!("proxies: [{{type: hysteria2, name: n, server: h.test, port: 443, password: demo, {option}}}]").as_bytes()).is_err());
         }
     }
     #[test]

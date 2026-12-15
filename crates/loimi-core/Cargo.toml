@@ -20,6 +20,10 @@ hickory-net = { version = "=0.26.4", features = ["dnssec-ring"] }
 libc.workspace = true
 serde.workspace = true
 sha2.workspace = true
+h3 = "=0.0.9"
+h3-quinn = "=0.0.12"
+http = "1"
+bytes = "1"
 quinn = {version="=0.11.12",default-features=false,features=["runtime-tokio","rustls-ring"]}
 aes = "=0.9.4"
 aes-gcm = "=0.11.1"

@@ -20,6 +20,7 @@ pub enum Protocol {
     Vless,
     Vmess,
     Tuic,
+    Hysteria2,
     Trojan,
     Anytls,
     Socks5,
@@ -86,6 +87,7 @@ impl Node {
                     | Protocol::Vless
                     | Protocol::Trojan
                     | Protocol::Vmess
+                    | Protocol::Hysteria2
                     | Protocol::Tuic
                     | Protocol::Anytls
             )
@@ -112,7 +114,11 @@ impl Node {
         }
         let encrypted = matches!(
             self.protocol,
-            Protocol::Https | Protocol::Trojan | Protocol::Anytls | Protocol::Tuic
+            Protocol::Https
+                | Protocol::Trojan
+                | Protocol::Anytls
+                | Protocol::Tuic
+                | Protocol::Hysteria2
         ) || matches!(self.protocol, Protocol::Vless | Protocol::Vmess)
             && self.tls == Some(true);
         if self.tls.is_some_and(|v| v != encrypted)
@@ -125,7 +131,14 @@ impl Node {
         {
             return Err(invalid());
         }
-        let auth = if self.protocol == Protocol::Tuic {
+        let auth = if self.protocol == Protocol::Hysteria2 {
+            self.username.is_none()
+                && self.obfs_host.is_none()
+                && self.tfo != Some(true)
+                && self.password.as_ref().is_some_and(|p| {
+                    !p.is_empty() && p.trim() == p && !p.chars().any(char::is_control)
+                })
+        } else if self.protocol == Protocol::Tuic {
             self.username
                 .as_deref()
                 .and_then(super::vless::uuid)
@@ -345,13 +358,18 @@ async fn multiplex(n: &Node, target: SocketAddr, udp: bool) -> io::Result<Box<dy
     drop(guard);
     session.start(target, udp).await
 }
-async fn tuic_connection(n: &Node) -> io::Result<quinn::Connection> {
+async fn quic_connection(n: &Node, udp: bool) -> io::Result<quinn::Connection> {
     n.validate()?;
     let mut err = invalid();
     for addr in n.endpoints(&n.host, n.port).await? {
         match super::quic_client::connect(n, addr, b"h3").await {
             Ok(c) => {
-                super::tuic::authenticate(n, &c).await?;
+                if n.protocol == Protocol::Tuic {
+                    super::tuic::authenticate(n, &c).await?;
+                } else if !super::hy_auth::authenticate(n, &c).await? && udp {
+                    c.close(0u32.into(), b"");
+                    return Err(io::ErrorKind::Unsupported.into());
+                }
                 return Ok(c);
             }
             Err(e) => err = e,
@@ -368,9 +386,15 @@ pub async fn connect_tcp(
         return Ok(Box::new(timeout(limit, TcpStream::connect(target)).await??));
     };
     if n.hops.is_empty() {
+        if n.protocol == Protocol::Hysteria2 {
+            return timeout(limit, async {
+                super::hy_tcp::connect(quic_connection(n, false).await?, target).await
+            })
+            .await?;
+        }
         if n.protocol == Protocol::Tuic {
             return timeout(limit, async {
-                super::tuic::tcp(tuic_connection(n).await?, target).await
+                super::tuic::tcp(quic_connection(n, false).await?, target).await
             })
             .await?;
         }
@@ -454,7 +478,7 @@ async fn handshake(
             socks(&mut tunnel, n, 1, target).await?;
         }
         Protocol::Vmess => return super::vm_body::connect(tunnel, n.vm_id()?, target).await,
-        Protocol::Tuic => return Err(io::ErrorKind::Unsupported.into()),
+        Protocol::Tuic | Protocol::Hysteria2 => return Err(io::ErrorKind::Unsupported.into()),
         Protocol::Anytls => {
             let tls = super::tls::wrap(tunnel, n).await?;
             return super::any_session::Session::new(
@@ -580,6 +604,7 @@ async fn socks(
 }
 
 pub enum UdpSession {
+    Hy(Box<super::hy_udp::Datagrams>),
     Tuic(Box<super::tuic_udp::Datagrams>),
     Vmess(Box<super::vm_body::Datagrams>),
     Any(Box<super::any_udp::Datagrams>),
@@ -602,9 +627,15 @@ pub async fn connect_udp(
             if !n.supports_udp() {
                 return Err(io::ErrorKind::Unsupported.into());
             }
+            if n.protocol == Protocol::Hysteria2 {
+                return Ok(UdpSession::Hy(Box::new(super::hy_udp::new(
+                    quic_connection(n, true).await?,
+                    target,
+                ))));
+            }
             if n.protocol == Protocol::Tuic {
                 return Ok(UdpSession::Tuic(Box::new(super::tuic_udp::new(
-                    tuic_connection(n).await?,
+                    quic_connection(n, true).await?,
                     target,
                 ))));
             }
@@ -671,6 +702,7 @@ impl UdpSession {
     pub async fn send(&self, data: &[u8]) -> io::Result<usize> {
         let (socket, control, header) = match self {
             Self::Vmess(s) => return s.send(data).await,
+            Self::Hy(s) => return s.send(data).await,
             Self::Tuic(s) => return s.send(data).await,
             Self::Any(s) => return s.send(data).await,
             Self::Remote(s) => return s.send(data).await,
@@ -692,6 +724,7 @@ impl UdpSession {
     pub async fn recv(&self, data: &mut [u8]) -> io::Result<usize> {
         let (socket, control, header) = match self {
             Self::Vmess(s) => return s.recv(data).await,
+            Self::Hy(s) => return s.recv(data).await,
             Self::Tuic(s) => return s.recv(data).await,
             Self::Any(s) => return s.recv(data).await,
             Self::Remote(s) => return s.recv(data).await,
@@ -823,6 +856,7 @@ mod tests {
                     | Protocol::Socks4a
                     | Protocol::Https
                     | Protocol::Vmess
+                    | Protocol::Hysteria2
                     | Protocol::Tuic
                     | Protocol::Anytls
                     | Protocol::Trojan

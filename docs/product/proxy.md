@@ -39,6 +39,12 @@ subscription "remote" {
 
 节点组按目标 IPv4、IPv6 分别记录 TCP、UDP 53 和其他 UDP 的健康与轮询位置。TCP 发出数据后 20 秒没有首个响应会降低后续选路优先级，原连接继续等待，迟到响应可以恢复健康。已经发送的业务数据不会自动重放。UDP 53 会话在首包等待 20 秒后降级并关闭。普通 UDP 允许单向传输。
 
+## QUIC 代理和 Shadowsocks 2022
+
+`protocol "tuic"` 使用 v5，`username` 填 UUID，`password` 填密码。UDP 使用 native 模式。`protocol "hysteria2"` 使用 `password`，HTTP/3 认证要求状态码 233，UDP 还需要服务端明确启用。两者使用 TLS 1.3、`h3` 和证书主机名校验，每次拨号独占 QUIC 连接，暂不支持代理链和端口跳跃。已验证本地模拟端的 QUIC 回环。
+
+`protocol "shadowsocks"` 支持 `2022-blake3-aes-128-gcm`、`2022-blake3-aes-256-gcm` 和 `2022-blake3-chacha20-poly1305`。密钥分别为 16、32、32 字节的 Base64 表示。2022 节点禁用 HTTP obfs。每条 UDP 关联跟踪最多 8 个服务端会话，每个使用 128 包滑动窗口拒绝重放。
+
 ## VMess AEAD
 
 本地节点使用 `protocol "vmess"`、`cipher "aes-128-gcm"` 和 UUID 格式的 `password`。节点支持 TCP、UDP、TLS 和 WebSocket。Clash 和 Base64 JSON 链接要求 `alterId` 为零或省略。缺省加密方式和 `auto` 选用 AES-128-GCM。请保持网关时钟准确。

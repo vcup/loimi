@@ -17,6 +17,11 @@ mod egress;
 pub mod fake_ip;
 mod feeds;
 pub mod geo;
+mod hy_auth;
+mod hy_tcp;
+#[cfg(test)]
+mod hy_tests;
+mod hy_udp;
 mod metadata;
 mod meter;
 mod node_sources;

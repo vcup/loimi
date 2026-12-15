@@ -499,6 +499,14 @@ mod tests {
         );
         assert_eq!(p.borrowed_dns_routes.load(Ordering::Relaxed), 2);
         assert_eq!(p.latency("b", Udp, addr()), None);
+        let dns = "[2001:db8::2]:53".parse().unwrap();
+        p.probe_health("b", Udp, dns).report(false);
+        assert_eq!(route(&p), [Reject]);
+        p.health("b", Udp, dns).report(true);
+        assert_eq!(route(&p), [Reject]);
+        assert_eq!(p.borrowed_dns_routes.load(Ordering::Relaxed), 2);
+        p.probe_health("b", Udp, dns).record(true, Some(sample));
+        assert_eq!(route(&p), [Node("b".into())]);
         p.failed["b"][4].lock().unwrap().sample =
             Some((Instant::now() - Duration::from_secs(121), sample));
         assert_eq!(route(&p), [Reject]);

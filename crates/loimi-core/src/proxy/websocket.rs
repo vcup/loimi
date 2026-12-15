@@ -8,8 +8,18 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_tungstenite::{
-    WebSocketStream, client_async_with_config,
-    tungstenite::{Bytes, Error, Message, http::Uri, protocol::WebSocketConfig},
+    WebSocketStream,
+    tungstenite::{
+        Bytes, Error, Message,
+        client::IntoClientRequest,
+        handshake::{
+            client::{Response, generate_request},
+            derive_accept_key,
+            machine::TryParse,
+        },
+        http::Uri,
+        protocol::{Role, WebSocketConfig},
+    },
 };
 
 fn invalid() -> io::Error {
@@ -51,16 +61,65 @@ pub(super) async fn connect(
         .max_write_buffer_size(65536)
         .max_message_size(Some(4 * 1024 * 1024))
         .max_frame_size(Some(4 * 1024 * 1024));
-    let (socket, response) = client_async_with_config(uri(host, path)?, stream, Some(config))
-        .await
-        .map_err(error)?;
-    if response.headers().contains_key("sec-websocket-extensions") {
+    // tungstenite 0.28 compares Connection as a whole, but RFC 6455 §4.1
+    // requires a case-insensitive token match. Retain its codec and parser.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let request = uri(host, path)?.into_client_request().map_err(error)?;
+    let (request, key) = generate_request(request).map_err(error)?;
+    let mut stream = stream;
+    stream.write_all(&request).await?;
+    stream.flush().await?;
+    let mut buf = Vec::new();
+    let mut budget = 16384;
+    let response = loop {
+        if budget == 0 {
+            return Err(invalid());
+        }
+        budget -= 1;
+        buf.push(stream.read_u8().await?);
+        if !buf.ends_with(b"\r\n\r\n") {
+            continue;
+        }
+        let (used, resp) = Response::try_parse(&buf)
+            .map_err(error)?
+            .ok_or_else(invalid)?;
+        if used != buf.len() {
+            return Err(invalid());
+        }
+        if resp.status() == 101 {
+            break resp;
+        }
+        if !resp.status().is_informational() {
+            return Err(invalid());
+        }
+        buf.clear();
+    };
+    let headers = response.headers();
+    let mut accepts = headers.get_all("sec-websocket-accept").iter();
+    let mut upgrades = headers.get_all("upgrade").iter();
+    if !headers.get_all("connection").iter().any(|v| {
+        v.as_bytes()
+            .split(|b| *b == b',')
+            .any(|t| t.trim_ascii().eq_ignore_ascii_case(b"upgrade"))
+    }) || !upgrades
+        .next()
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
+        || upgrades.next().is_some()
+        || !accepts
+            .next()
+            .is_some_and(|v| v.as_bytes() == derive_accept_key(key.as_bytes()).as_bytes())
+        || accepts.next().is_some()
+        || headers.contains_key("sec-websocket-extensions")
+        || headers.contains_key("sec-websocket-protocol")
+    {
         return Err(invalid());
     }
+    let socket = WebSocketStream::from_raw_socket(stream, Role::Client, Some(config)).await;
     Ok(Box::new(BinaryStream {
         socket,
         remaining: Bytes::new(),
         closed: false,
+        replying_close: false,
     }))
 }
 
@@ -68,6 +127,7 @@ struct BinaryStream {
     socket: WebSocketStream<Box<dyn Tunnel>>,
     remaining: Bytes,
     closed: bool,
+    replying_close: bool,
 }
 impl AsyncRead for BinaryStream {
     fn poll_read(
@@ -85,10 +145,18 @@ impl AsyncRead for BinaryStream {
             return Poll::Ready(Err(error(e)));
         }
         while this.remaining.is_empty() {
+            // Tungstenite queues the RFC 6455 §5.5.1 reply on read. A
+            // read-only tunnel may be dropped immediately after EOF.
+            if this.replying_close {
+                ready!(Pin::new(&mut this.socket).poll_flush(cx)).map_err(error)?;
+                this.closed = true;
+                return Poll::Ready(Ok(()));
+            }
             match ready!(Pin::new(&mut this.socket).poll_next(cx)) {
                 Some(Ok(Message::Binary(bytes))) => this.remaining = bytes,
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                Some(Ok(Message::Close(_))) | None => {
+                Some(Ok(Message::Close(_))) => this.replying_close = true,
+                None => {
                     this.closed = true;
                     return Poll::Ready(Ok(()));
                 }
@@ -168,6 +236,77 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+    #[tokio::test]
+    async fn peer_close_is_answered_before_eof() {
+        let (a, b) = duplex(1024);
+        let server = async {
+            let mut raw = tokio_tungstenite::accept_async(b)
+                .await
+                .unwrap()
+                .into_inner();
+            raw.write_all(b"\x88\x02\x03\xe8").await.unwrap();
+            let mut reply = [0; 8];
+            raw.read_exact(&mut reply).await.unwrap();
+            assert_eq!(reply[..2], [0x88, 0x82]);
+            assert_eq!(
+                [reply[6] ^ reply[2], reply[7] ^ reply[3]],
+                1000u16.to_be_bytes()
+            );
+        };
+        let client = async {
+            let mut stream = connect(Box::new(a), "example.test", "/ws").await.unwrap();
+            assert_eq!(stream.read(&mut [0; 8]).await.unwrap(), 0);
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(server, client);
+        })
+        .await
+        .unwrap();
+    }
+    #[tokio::test]
+    async fn connection_token_list() {
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+        let (a, b) = duplex(1024);
+        let server =
+            tokio_tungstenite::accept_hdr_async(b, |_: &Request, mut response: Response| {
+                response
+                    .headers_mut()
+                    .insert("connection", "keep-alive, Upgrade".parse().unwrap());
+                Ok(response)
+            });
+        let (client, server) = tokio::join!(connect(Box::new(a), "example.test", "/ws"), server);
+        server.unwrap();
+        client.unwrap();
+    }
+    #[tokio::test]
+    async fn reject_unnegotiated_or_ambiguous_handshake() {
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+        for (name, value) in [
+            ("connection", "NotUpgrade"),
+            ("upgrade", "other"),
+            ("sec-websocket-extensions", "permessage-deflate"),
+            ("sec-websocket-protocol", "unknown"),
+            ("sec-websocket-accept", "duplicate"),
+        ] {
+            let (a, b) = duplex(1024);
+            let server = tokio_tungstenite::accept_hdr_async(
+                b,
+                move |_: &Request, mut response: Response| {
+                    let headers = response.headers_mut();
+                    if name == "sec-websocket-accept" {
+                        headers.append(name, value.parse().unwrap());
+                    } else {
+                        headers.insert(name, value.parse().unwrap());
+                    }
+                    Ok(response)
+                },
+            );
+            let (client, server) =
+                tokio::join!(connect(Box::new(a), "example.test", "/ws"), server);
+            server.unwrap();
+            assert!(client.is_err(), "{name}");
+        }
     }
     #[tokio::test]
     async fn binary_stream() {

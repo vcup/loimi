@@ -1106,6 +1106,7 @@ impl Runtime {
                         feeds.clear();
                         probes.clear();
                         self.cfg = cfg;
+                        super::transport::clear_sessions();
                         self.catalog = catalog;
                         status.revision.store(self.status.revision.load(Ordering::Relaxed)+1,Ordering::Relaxed);
                         self.status = status;

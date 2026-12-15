@@ -22,6 +22,7 @@ pub(super) fn node_list(text: &str) -> bool {
         "socks4a://",
         "socks5://",
         "trojan://",
+        "anytls://",
         "vless://",
     ]
     .iter()
@@ -254,11 +255,22 @@ impl Proxy {
                 "socks4a" => Protocol::Socks4a,
                 "socks5" => Protocol::Socks5,
                 "trojan" => Protocol::Trojan,
+                "anytls"
+                    if self.udp != Some(true)
+                        && self.username.is_none()
+                        && self.password.as_ref().is_some_and(|p| !p.is_empty()) =>
+                {
+                    Protocol::Anytls
+                }
                 "vless" => Protocol::Vless,
                 _ => return None,
             };
             let encrypted = match protocol {
-                Protocol::Https | Protocol::Trojan if self.tls != Some(false) => true,
+                Protocol::Https | Protocol::Trojan | Protocol::Anytls
+                    if self.tls != Some(false) =>
+                {
+                    true
+                }
                 Protocol::Vless => self.tls.unwrap_or(false),
                 Protocol::Http | Protocol::Socks4 | Protocol::Socks4a | Protocol::Socks5
                     if self.tls != Some(true) =>
@@ -391,7 +403,7 @@ fn uri(line: &str) -> Option<Node> {
     };
     let mut uuid = None;
     let mut tls = None;
-    if matches!(url.scheme(), "trojan" | "vless") {
+    if matches!(url.scheme(), "trojan" | "vless" | "anytls") {
         if password.is_some() {
             return None;
         }
@@ -401,7 +413,7 @@ fn uri(line: &str) -> Option<Node> {
             None => None,
             _ => return None,
         };
-        if url.scheme() == "trojan" {
+        if matches!(url.scheme(), "trojan" | "anytls") {
             password = Some(username.take()?);
         } else {
             if args.remove("encryption").is_some_and(|v| v != "none") {
@@ -644,6 +656,39 @@ vless://c4ea0111-336e-4441-8cf0-314a45ac7b91@h.test:443?type=tcp&security=tls&en
             "shadowsocks=invalid,password=hidden",
         ] {
             assert!(!parse(input.as_bytes()).unwrap_err().contains("hidden"));
+        }
+    }
+    #[test]
+    fn anytls_import_requires_authenticated_tls_over_tcp() {
+        let yaml = "proxies: [{name: edge, type: anytls, server: h.test, port: 443, password: demo@pw, sni: s.test}]";
+        let link = "anytls://demo%40pw@h.test:443?security=tls&sni=s.test#edge";
+        let nodes = parse(yaml.as_bytes()).unwrap();
+        assert_eq!(nodes, parse(link.as_bytes()).unwrap());
+        let n = &nodes[0];
+        assert_eq!(n.protocol, Protocol::Anytls);
+        assert_eq!(n.password.as_deref(), Some("demo@pw"));
+        assert!(!n.supports_udp());
+        n.validate().unwrap();
+        assert!(parse(b"anytls://demo@h.test:443").is_ok());
+        for option in [
+            "tls: false",
+            "udp: true",
+            "network: ws",
+            "skip-cert-verify: true",
+            "client-fingerprint: chrome",
+            "username: other",
+        ] {
+            let bad = yaml.replace("sni: s.test", option);
+            assert!(parse(bad.as_bytes()).is_err());
+        }
+        for link in [
+            "anytls://h.test:443",
+            "anytls://user:pw@h.test:443",
+            "anytls://demo@h.test:443?security=none",
+            "anytls://demo@h.test:443?insecure=1",
+            "anytls://demo@h.test:443?type=ws",
+        ] {
+            assert!(parse(link.as_bytes()).is_err());
         }
     }
 }

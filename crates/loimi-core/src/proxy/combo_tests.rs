@@ -101,6 +101,63 @@ async fn udp_client(node: Node) {
         assert_eq!(&buf[..n], expected);
     }
 }
+#[tokio::test]
+async fn anytls_reuses_one_authenticated_connection() {
+    use tokio_rustls::{
+        TlsAcceptor,
+        rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer},
+    };
+    let (listener, mut node) = fixture().await;
+    node.protocol = super::transport::Protocol::Anytls;
+    node.tls = Some(true);
+    let identity = "proxy.invalid";
+    node.sni = Some(identity.to_owned());
+    let cert = rcgen::generate_simple_self_signed(vec![identity.into()]).unwrap();
+    let der = cert.cert.der().clone();
+    let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+    #[allow(deprecated)]
+    let provider = tokio_rustls::rustls::crypto::ring::default_provider();
+    let cfg = ServerConfig::builder_with_provider(provider.into())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![der.clone()], key.into())
+        .unwrap();
+    node.ws_host = None;
+    node.ws_path = None;
+    let client = super::tls::with_test_root(der, async {
+        let mut streams = vec![];
+        for port in [80, 443] {
+            let mut stream = connect_tcp(Some(&node), ([192, 0, 2, 1], port).into(), LIMIT)
+                .await
+                .unwrap();
+            assert_eq!(stream.read_u8().await.unwrap(), port as u8);
+            streams.push(stream);
+        }
+    });
+    let server = async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut s = TlsAcceptor::from(std::sync::Arc::new(cfg))
+            .accept(socket)
+            .await
+            .unwrap();
+        s.read_exact(&mut [0; 64]).await.unwrap();
+        use super::any_frame::{frame, read};
+        assert_eq!(read(&mut s).await.unwrap().0, 4);
+        for (id, port) in [(1, 80u16), (2, 443)] {
+            assert_eq!(read(&mut s).await.unwrap(), (1, id, vec![]));
+            let (_, stream, address) = read(&mut s).await.unwrap();
+            assert_eq!(stream, id);
+            assert_eq!(&address[5..], &port.to_be_bytes());
+            s.write_all(&frame(2, id, &[port as u8]).unwrap())
+                .await
+                .unwrap();
+        }
+    };
+    timeout(LIMIT, async { tokio::join!(client, server) })
+        .await
+        .unwrap();
+}
 async fn trojan(udp: bool) {
     use sha2::{Digest, Sha224};
     use tokio_rustls::{

@@ -1,4 +1,8 @@
 mod active;
+mod any_frame;
+mod any_session;
+#[cfg(test)]
+mod any_tests;
 mod cache;
 pub mod capture;
 #[cfg(test)]

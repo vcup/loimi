@@ -19,6 +19,7 @@ pub enum Protocol {
     Https,
     Vless,
     Trojan,
+    Anytls,
     Socks5,
     Http,
     Shadowsocks,
@@ -92,8 +93,10 @@ impl Node {
                 self.ws_path.as_deref().unwrap_or("/"),
             )?;
         }
-        let encrypted = matches!(self.protocol, Protocol::Https | Protocol::Trojan)
-            || self.protocol == Protocol::Vless && self.tls == Some(true);
+        let encrypted = matches!(
+            self.protocol,
+            Protocol::Https | Protocol::Trojan | Protocol::Anytls
+        ) || self.protocol == Protocol::Vless && self.tls == Some(true);
         if self.tls.is_some_and(|v| v != encrypted)
             || self.sni.as_ref().is_some_and(|s| {
                 !encrypted
@@ -103,7 +106,12 @@ impl Node {
         {
             return Err(invalid());
         }
-        let auth = if matches!(self.protocol, Protocol::Trojan | Protocol::Vless) {
+        let auth = if self.protocol == Protocol::Anytls {
+            self.username.is_none()
+                && self.obfs_host.is_none()
+                && self.password.as_ref().is_some_and(|s| !s.is_empty())
+                && self.udp != Some(true)
+        } else if matches!(self.protocol, Protocol::Trojan | Protocol::Vless) {
             super::vless::validate(self)
         } else if matches!(self.protocol, Protocol::Socks4 | Protocol::Socks4a) {
             self.username
@@ -240,6 +248,51 @@ impl fmt::Debug for dyn Tunnel {
         f.write_str("Tunnel")
     }
 }
+type SessionSlot = std::sync::Arc<tokio::sync::Mutex<Option<super::any_session::Session>>>;
+struct Entry {
+    node: Node,
+    addresses: Vec<SocketAddr>,
+    slot: SessionSlot,
+}
+static POOL: std::sync::Mutex<Vec<Entry>> = std::sync::Mutex::new(Vec::new());
+pub(super) fn clear_sessions() {
+    POOL.lock().unwrap().clear();
+}
+// Keep sessions separate across credentials, exits and local endpoint policy.
+async fn multiplex(n: &Node, target: SocketAddr) -> io::Result<Box<dyn Tunnel>> {
+    use super::any_session::Session;
+    n.validate()?;
+    let addresses = n.endpoints(&n.host, n.port).await?;
+    let slot = {
+        let mut pool = POOL.lock().unwrap();
+        if let Some(i) = pool
+            .iter()
+            .position(|e| e.node == *n && e.addresses == addresses)
+        {
+            let entry = pool.remove(i);
+            pool.push(entry);
+        } else {
+            if pool.len() >= 64 {
+                pool.remove(0);
+            }
+            pool.push(Entry {
+                node: n.clone(),
+                addresses: addresses.clone(),
+                slot: SessionSlot::default(),
+            });
+        }
+        pool.last().unwrap().slot.clone()
+    };
+    let mut guard = slot.lock().await;
+    if guard.as_ref().is_none_or(Session::closed) {
+        let stream = n.dial(addresses).await?;
+        let tls = super::tls::wrap(Box::new(stream), n).await?;
+        *guard = Some(Session::new(tls, n.password.as_deref().ok_or_else(invalid)?).await?);
+    }
+    let session = guard.as_ref().unwrap().clone();
+    drop(guard);
+    session.open(target).await
+}
 pub async fn connect_tcp(
     node: Option<&Node>,
     target: SocketAddr,
@@ -249,6 +302,9 @@ pub async fn connect_tcp(
         return Ok(Box::new(timeout(limit, TcpStream::connect(target)).await??));
     };
     if n.hops.is_empty() {
+        if n.protocol == Protocol::Anytls {
+            return timeout(limit, multiplex(n, target)).await?;
+        }
         return timeout(limit, async {
             handshake(n, Box::new(n.open().await?), target).await
         })
@@ -290,7 +346,9 @@ pub async fn connect_tcp(
     })
 }
 async fn wrap_stream(n: &Node, mut tunnel: Box<dyn Tunnel>) -> io::Result<Box<dyn Tunnel>> {
-    if matches!(n.protocol, Protocol::Https | Protocol::Trojan) || n.tls == Some(true) {
+    if n.protocol != Protocol::Anytls
+        && (matches!(n.protocol, Protocol::Https | Protocol::Trojan) || n.tls == Some(true))
+    {
         tunnel = super::tls::wrap(tunnel, n).await?;
     }
     if n.ws_path.is_some() || n.ws_host.is_some() {
@@ -322,6 +380,16 @@ async fn handshake(
         Protocol::Https | Protocol::Http => http(&mut tunnel, n, target).await?,
         Protocol::Socks5 => {
             socks(&mut tunnel, n, 1, target).await?;
+        }
+        Protocol::Anytls => {
+            let tls = super::tls::wrap(tunnel, n).await?;
+            return super::any_session::Session::new(
+                tls,
+                n.password.as_deref().ok_or_else(invalid)?,
+            )
+            .await?
+            .open(target)
+            .await;
         }
         Protocol::Shadowsocks => unreachable!(),
     }
@@ -653,6 +721,7 @@ mod tests {
                     | Protocol::Socks4
                     | Protocol::Socks4a
                     | Protocol::Https
+                    | Protocol::Anytls
                     | Protocol::Trojan
                     | Protocol::Vless => unreachable!(),
                     Protocol::Http => {

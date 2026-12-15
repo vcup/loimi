@@ -34,7 +34,7 @@ def exercise(token):
     mime, html = get("/wan", 200, token)
     assert get("/overview", 200, token) == (mime, html)
     assert mime == "text/html" and html == get("/", 200, token)[1]
-    os.environ["LOIMI_WEBUI_BROWSER_KIND"] = "chrome"
+    os.environ.setdefault("LOIMI_WEBUI_BROWSER_KIND", "chrome")
     with start_driver()[0] as driver:
         wait = WebDriverWait(driver, 10)
         driver.get(ORIGIN + "/wan")
@@ -57,9 +57,16 @@ def exercise(token):
                 if path.endswith(".wasm"):
                     assert mime == "application/wasm" and body.startswith(b"\0asm")
                     wasm = True
-            assert wasm, "Chrome did not load embedded WebAssembly"
-        print("Chrome", driver.capabilities["browserVersion"],
-              "PASS /wan login + reload, application/wasm, API 401, credential checks")
+            assert wasm, "browser did not load embedded WebAssembly"
+        driver.get(ORIGIN + "/overview")
+        selector = 'section[aria-labelledby="proxy-title"]'
+        wait.until(lambda d: "未运行 · 0 个节点 · TCP 会话 0 · UDP 会话 0" in
+                   d.find_element(By.CSS_SELECTOR, selector).text)
+        resources = driver.execute_script("return performance.getEntriesByType('resource').map(r => r.name)")
+        assert ORIGIN + "/api/v1/proxy/status" in resources
+        assert token not in driver.page_source and all(token not in url for url in resources)
+        print(driver.capabilities["browserName"], driver.capabilities["browserVersion"],
+              "PASS /wan login + reload, /overview proxy status, application/wasm, API 401, credential checks")
 
 
 def main():

@@ -18,13 +18,20 @@ shared.bind((address[0], 0))
 old_peer = []
 def serve(control, tag):
     with control:
-        relay = shared if tag in (bytes([0]), bytes([3])) else socket.socket(type=socket.SOCK_DGRAM)
+        relay = shared if tag in (bytes([0]), bytes([3]), bytes([4])) else socket.socket(type=socket.SOCK_DGRAM)
         if relay is not shared:
             relay.bind((address[0], 0))
         assert control.recv(3, socket.MSG_WAITALL) == bytes.fromhex("050100")
         control.sendall(bytes.fromhex("0500"))
         assert control.recv(10, socket.MSG_WAITALL) == bytes.fromhex("05030001000000000000")
         control.sendall(bytes.fromhex("05000001c0000201") + relay.getsockname()[1].to_bytes(2,"big"))
+        if tag == bytes([3]):
+            import select
+            ready, _, _ = select.select([control, relay], [], [], 3)
+            if ready == [control] and not control.recv(1):
+                print("REUSE_REFUSED", flush=True)
+                return
+            raise AssertionError("retired UDP port was reused")
         while True:
             packet, peer = relay.recvfrom(512)
             assert packet.startswith(bytes.fromhex("000000010a0d00c82382"))
@@ -71,7 +78,15 @@ def denied(sock):
 config = Path("/wan.kdl")
 original = config.read_text()
 with client() as held, client() as second, client() as third:
-    echo(held, 0, b"first")
+    ports = Path("/proc/sys/net/ipv4/ip_local_port_range")
+    original_ports = ports.read_text()
+    with socket.socket(type=socket.SOCK_DGRAM) as reserved:
+        reserved.bind(("0.0.0.0", 45001))
+        ports.write_text("45000 45001\n")
+        try:
+            echo(held, 0, b"first")
+        finally:
+            ports.write_text(original_ports)
     assert api("pause")[1]
     denied(second)
     echo(held, 0, b"paused")
@@ -100,9 +115,16 @@ with client() as held, client() as second, client() as third:
             break
         assert time.monotonic() < deadline, status["udp_sessions"]
         time.sleep(.02)
-    echo(held, 3, b"reopened")
+    with socket.socket(type=socket.SOCK_DGRAM) as reserved:
+        reserved.bind(("0.0.0.0", 45001))
+        ports.write_text("45000 45001\n")
+        try:
+            denied(held)
+        finally:
+            ports.write_text(original_ports)
     assert held.getsockname() == source
-    echo(held, 3, b"new only")
+    echo(held, 4, b"reopened")
+    echo(held, 4, b"new only")
     try:
         raise AssertionError(held.recv(512))
     except socket.timeout:
@@ -112,7 +134,7 @@ with client() as held, client() as second, client() as third:
 
 if __name__ == "__main__":
     lines = wan.run_vm(CONFIG, reload_proxy.INIT, PEER, PROBE)
-    if {"UDP_GENERATIONS_OK", "LOIMI_VM_RESULT=0"}.difference(lines):
+    if {"REUSE_REFUSED", "UDP_GENERATIONS_OK", "LOIMI_VM_RESULT=0"}.difference(lines):
         raise SystemExit("\n".join(lines[-30:]))
     ports, = [line for line in lines if line.startswith("RELAY_PORTS ")]
     print(ports)

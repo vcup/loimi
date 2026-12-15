@@ -746,6 +746,60 @@ async fn socks(
     Ok(SocketAddr::new(ip, s.read_u16().await?))
 }
 
+// SOCKS UDP replies carry no association ID. Avoid immediate reuse of a
+// recently closed port even if the relay and client tuple stay identical.
+type RelayPair = (SocketAddr, SocketAddr);
+#[derive(Default)]
+struct Retired {
+    expiry: std::collections::VecDeque<(std::time::Instant, RelayPair)>,
+    pairs: std::collections::HashSet<RelayPair>,
+    overflow: std::collections::HashMap<u16, std::time::Instant>,
+}
+impl Retired {
+    fn prune(&mut self, now: std::time::Instant) {
+        while let Some(&(until, pair)) = self.expiry.front()
+            && until <= now
+        {
+            self.expiry.pop_front();
+            self.pairs.remove(&pair);
+        }
+    }
+    fn retire(&mut self, pair: RelayPair, now: std::time::Instant) {
+        self.prune(now);
+        let until = now + Duration::from_secs(60);
+        if self.pairs.len() >= 65536 {
+            // At capacity, protect only this port across relays. The fallback
+            // has at most one deadline per u16 port.
+            self.overflow.insert(pair.0.port(), until);
+        } else if self.pairs.insert(pair) {
+            self.expiry.push_back((until, pair));
+        }
+    }
+    fn blocked(&mut self, pair: RelayPair, now: std::time::Instant) -> bool {
+        self.prune(now);
+        self.overflow.get(&pair.0.port()).is_some_and(|t| now < *t) || self.pairs.contains(&pair)
+    }
+}
+static RETIRED_PORTS: std::sync::LazyLock<std::sync::Mutex<Retired>> =
+    std::sync::LazyLock::new(Default::default);
+impl Drop for UdpSession {
+    fn drop(&mut self) {
+        if let Self::Plain {
+            socket,
+            control: Some(_),
+            ..
+        } = self
+            && let Ok(addr) = socket.local_addr()
+            && let Ok(peer) = socket.peer_addr()
+        {
+            RETIRED_PORTS
+                .lock()
+                .unwrap()
+                .retire((addr, peer), std::time::Instant::now());
+        }
+    }
+}
+
 pub enum UdpSession {
     Hy(Box<super::hy_udp::Datagrams>),
     Tuic(Box<super::tuic_udp::Datagrams>),
@@ -840,7 +894,23 @@ pub async fn connect_udp(
         } else {
             (target, None)
         };
-        let socket = super::egress::udp(remote, node.and_then(|n| n.interface.as_deref())).await?;
+        let mut skipped = Vec::new();
+        let socket = loop {
+            let socket =
+                super::egress::udp(remote, node.and_then(|n| n.interface.as_deref())).await?;
+            if control.is_none()
+                || !RETIRED_PORTS.lock().unwrap().blocked(
+                    (socket.local_addr()?, socket.peer_addr()?),
+                    std::time::Instant::now(),
+                )
+            {
+                break socket;
+            }
+            if skipped.len() >= 7 {
+                return Err(io::ErrorKind::AddrNotAvailable.into());
+            }
+            skipped.push(socket);
+        };
         Ok(UdpSession::Plain {
             socket,
             control,
@@ -1200,6 +1270,37 @@ mod tests {
             expect(&mut stream, b"*").await;
             task.await.unwrap();
         }
+    }
+    #[tokio::test]
+    async fn retirement_overflow_does_not_block_other_ports() {
+        let mut retired = Retired::default();
+        let now = std::time::Instant::now();
+        let local: SocketAddr = "192.0.2.1:45000".parse().unwrap();
+        for i in 0..65536u32 {
+            retired.retire(
+                (local, SocketAddr::from((std::net::Ipv4Addr::from(i), 1080))),
+                now,
+            );
+        }
+        let peer = "192.0.2.2:1080".parse().unwrap();
+        retired.retire((local, peer), now);
+        assert!(retired.blocked((local, peer), now));
+        assert!(!retired.blocked((SocketAddr::new(local.ip(), 45001), peer), now));
+        assert!(!retired.blocked((local, peer), now + Duration::from_secs(60)));
+    }
+    #[tokio::test]
+    async fn retired_ports_are_scoped_and_expire() {
+        let mut retired = Retired::default();
+        let now = std::time::Instant::now();
+        let pair = (
+            "192.0.2.1:45000".parse().unwrap(),
+            "192.0.2.2:1080".parse().unwrap(),
+        );
+        retired.retire(pair, now);
+        assert!(retired.blocked(pair, now));
+        assert!(!retired.blocked((pair.0, "192.0.2.3:1080".parse().unwrap()), now));
+        assert!(!retired.blocked(pair, now + Duration::from_secs(60)));
+        assert!(retired.pairs.is_empty());
     }
     #[tokio::test]
     async fn socks_udp_ipv6_filters_unrelated_datagrams() {

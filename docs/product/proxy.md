@@ -63,6 +63,8 @@ subscription "remote" {
 
 ## MPTCP
 
+HTTP、HTTPS、SOCKS4、SOCKS4a 和 SOCKS5 订阅 URI 可带 `udp`、`tfo` 和 `mptcp` 查询参数，值仅接受小写 `true` 和 `false`，重复参数会导致拒绝。上述协议中只有 SOCKS5 支持 UDP。URI 中的 `mptcp=true` 仍需本地授权。
+
 本地节点设置 `mptcp #true` 后，网关用 Linux MPTCP 套接字连接代理服务器。订阅的 `mptcp: true` 还需要本地 `allow-mptcp #true`。订阅同时配置该授权和 `interface` 时，本地配置检查直接拒绝，不等待订阅下载。内核可以用其他接口或对端通告的地址建立子流，因此指定接口或启用 TCP Fast Open 时拒绝同时开启 MPTCP。配置 `deny-endpoint` 时拒绝 MPTCP 拨号，QUIC 节点不接受此选项。内核不支持时建连失败。对端未协商 MPTCP 时，内核可以使用普通 TCP。多路径管理由 Linux 负责。
 
 ## TLS 协商

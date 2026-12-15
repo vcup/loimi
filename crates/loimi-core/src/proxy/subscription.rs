@@ -581,27 +581,32 @@ mod tests {
     fn cached_mptcp_requires_current_authorization() {
         let mut feed = source("https://test.invalid/feed");
         let dir = tempfile::tempdir().unwrap();
-        let body =
-            "proxies: [{name: edge, type: http, server: 192.0.2.1, port: 3128, mptcp: true}]";
-        feed.allow_mptcp = Some(true);
-        let candidate = feed
-            .prepare(
-                serde_json::from_value(
-                    serde_json::json!({"fetched_at":1,"metadata":{},"body":body}),
+        for body in [
+            "proxies: [{name: edge, type: http, server: 192.0.2.1, port: 3128, mptcp: true}]",
+            "http://192.0.2.1:3128?mptcp=true#edge",
+        ] {
+            feed.allow_mptcp = Some(true);
+            let candidate = feed
+                .prepare(
+                    serde_json::from_value(
+                        serde_json::json!({"fetched_at":1,"metadata":{},"body":body}),
+                    )
+                    .unwrap(),
                 )
-                .unwrap(),
-            )
-            .unwrap();
-        let cache = dir.path().join("subscriptions");
-        feed.persist(&cache, &candidate.encoded).unwrap();
-        assert_eq!(feed.restore(&cache).unwrap().nodes[0].mptcp, Some(true));
-        for grant in [None, Some(false)] {
-            feed.allow_mptcp = grant;
-            assert!(feed.restore(dir.path()).is_none());
-            let parsed = feed
-                .prepare(serde_json::from_slice(&candidate.encoded).unwrap())
                 .unwrap();
-            assert_eq!(parsed.nodes[0].mptcp, None);
+            let cache = dir.path().join("subscriptions");
+            feed.persist(&cache, &candidate.encoded).unwrap();
+            assert_eq!(feed.restore(&cache).unwrap().nodes[0].mptcp, Some(true));
+            for grant in [None, Some(false)] {
+                feed.allow_mptcp = grant;
+                assert!(feed.restore(&cache).is_none());
+                let parsed = feed
+                    .prepare(serde_json::from_slice(&candidate.encoded).unwrap())
+                    .unwrap();
+                assert_eq!(parsed.nodes[0].mptcp, None);
+            }
+            feed.allow_mptcp = Some(true);
+            assert_eq!(feed.restore(&cache).unwrap().nodes[0].mptcp, Some(true));
         }
     }
     #[test]

@@ -882,6 +882,18 @@ fn uri(line: &str) -> Option<Node> {
     } else {
         None
     };
+    let http_or_socks = matches!(
+        url.scheme(),
+        "http" | "https" | "socks4" | "socks4a" | "socks5"
+    );
+    let (tfo, mptcp) = if http_or_socks {
+        (
+            args.remove("tfo").map(|s| s.parse()).transpose().ok()?,
+            args.remove("mptcp").map(|s| s.parse()).transpose().ok()?,
+        )
+    } else {
+        (None, None)
+    };
     let proxy = Proxy {
         grpc_opts,
         version,
@@ -913,13 +925,13 @@ fn uri(line: &str) -> Option<Node> {
         skip_cert_verify: None,
         plugin: None,
         plugin_opts: None,
-        udp: if hy || matches!(url.scheme(), "anytls" | "tuic") {
+        udp: if http_or_socks || hy || matches!(url.scheme(), "anytls" | "tuic") {
             args.remove("udp").map(|s| s.parse()).transpose().ok()?
         } else {
             None
         },
-        mptcp: None,
-        tfo: None,
+        mptcp,
+        tfo,
     };
     if !args.is_empty() {
         return None;
@@ -1244,6 +1256,30 @@ mod tests {
         for suffix in ["", "#", "#%20"] {
             let uri = format!("ss://{auth}@[2001:db8::1]:443{suffix}");
             assert_eq!(parse(uri.as_bytes()).unwrap()[0].name, "[2001:db8::1]:443");
+        }
+    }
+    #[test]
+    fn uri_transport_flags_match_clash() {
+        for scheme in ["http", "https", "socks4", "socks4a", "socks5"] {
+            let uri = format!("{scheme}://h.test:1080?");
+            for flag in [true, false] {
+                let line = format!("{uri}udp={flag}&tfo={flag}&mptcp={flag}#edge");
+                let yaml = format!(
+                    "proxies: [{{name: edge, type: {scheme}, server: h.test, port: 1080, udp: {flag}, tfo: {flag}, mptcp: {flag}}}]"
+                );
+                let nodes = parse(line.as_bytes()).unwrap();
+                assert_eq!(nodes, parse(yaml.as_bytes()).unwrap());
+                assert_eq!(nodes[0].supports_udp(), scheme == "socks5" && flag);
+            }
+            for query in [
+                "udp=True",
+                "tfo=1",
+                "mptcp=",
+                "udp=true&udp=false",
+                "unknown=true",
+            ] {
+                assert!(parse(format!("{uri}{query}").as_bytes()).is_err());
+            }
         }
     }
     #[test]

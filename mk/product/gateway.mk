@@ -18,6 +18,7 @@ product-vm-proxy-test: loimi-single
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/probe_revoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/late_dns.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/fake_revoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
+	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dns_view.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/manage_subscriptions.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/node_interval.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/node_resolver_wan0.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"

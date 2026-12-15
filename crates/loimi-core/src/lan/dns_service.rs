@@ -312,8 +312,24 @@ impl DnsService {
             }
         };
         let query = filtered.as_ref();
+        let view = *crate::proxy::runtime::DNS_VIEW.read().unwrap();
         let ticket = self.projection.as_ref().map(|p| p.begin(peer));
         let respond = |outcome, upstream, reply: Vec<u8>| {
+            let current = crate::proxy::runtime::DNS_VIEW.read().unwrap();
+            if self.projection.is_some() && *current != view {
+                self.counters.servfail.fetch_add(1, Ordering::Relaxed);
+                return Ok(DnsOutcome {
+                    outcome: "servfail",
+                    upstream: None,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    reply: Self::local_reply(
+                        query,
+                        RCODE_SERVFAIL,
+                        Some(&question),
+                        "DNS policy changed",
+                    ),
+                });
+            }
             let reply = if matches!(outcome, "cached" | "forwarded")
                 && let Some(client) = peer
                 && let Some(pool) = crate::proxy::runtime::fake_pool()
@@ -415,11 +431,10 @@ impl DnsService {
         let unchecked = query[3] & 0x10 != 0;
         let cacheable = remote.is_none() && self.validator.is_none() && !unchecked;
         if cacheable
-            && let Some(reply) = self
-                .cache
-                .lock()
-                .ok()
-                .and_then(|mut cache| cache.get(query, started))
+            && let Some(reply) = self.cache.lock().ok().and_then(|mut cache| {
+                cache.select_view(view);
+                cache.get(query, started)
+            })
         {
             self.counters.cache_hits.fetch_add(1, Ordering::Relaxed);
             return respond("cached", None, reply);
@@ -508,7 +523,11 @@ impl DnsService {
         }
         if let Some((upstream, reply)) = answer {
             self.counters.forwarded.fetch_add(1, Ordering::Relaxed);
-            if cacheable && let Ok(mut cache) = self.cache.lock() {
+            if cacheable
+                && let Ok(mut cache) = self.cache.lock()
+                && *crate::proxy::runtime::DNS_VIEW.read().unwrap() == view
+            {
+                cache.select_view(view);
                 cache.insert(query, &reply, Instant::now());
             }
             return respond("forwarded", Some(upstream), reply);

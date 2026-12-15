@@ -21,6 +21,7 @@ type Key = (IpAddr, String, bool);
 struct Table {
     entries: HashMap<Key, Entry>,
     floor: u64,
+    view: u64,
 }
 struct Entry {
     seq: u64,
@@ -42,6 +43,7 @@ impl Default for Producer {
 pub(crate) struct Ticket<'a> {
     producer: &'a Producer,
     client: Option<IpAddr>,
+    view: u64,
     seq: u64,
 }
 impl Producer {
@@ -53,6 +55,7 @@ impl Producer {
     pub(crate) fn begin(&self, client: Option<IpAddr>) -> Ticket<'_> {
         Ticket {
             producer: self,
+            view: self.table.lock().unwrap().view,
             client,
             seq: self.seq.fetch_add(1, Ordering::Relaxed),
         }
@@ -115,6 +118,9 @@ impl Ticket<'_> {
             }
         }
         let mut table = self.producer.table.lock().unwrap();
+        if table.view != self.view {
+            return;
+        }
         let v6 = q.query_type() == RecordType::AAAA;
         table.replace(
             (client, name.clone(), v6),
@@ -180,6 +186,13 @@ impl Table {
         hits.into_iter().map(|(_, name)| name).collect()
     }
 }
+pub(super) fn invalidate() {
+    if let Some(active) = CURRENT.lock().unwrap().upgrade() {
+        let mut table = active.lock().unwrap();
+        table.view = table.view.wrapping_add(1);
+        table.entries.clear();
+    }
+}
 pub fn domains(client: IpAddr, target: IpAddr) -> Vec<String> {
     let Some(table) = CURRENT.lock().unwrap().upgrade() else {
         return vec![];
@@ -218,6 +231,12 @@ mod tests {
         next.begin(Some(client)).record(&reply(b'c', 30));
         late.record(&reply(b'd', 30));
         assert_eq!(domains(client, dst), ["c"]);
+        let pending = next.begin(Some(client));
+        invalidate();
+        pending.record(&reply(b'e', 30));
+        assert!(domains(client, dst).is_empty());
+        next.begin(Some(client)).record(&reply(b'f', 30));
+        assert_eq!(domains(client, dst), ["f"]);
         drop(next);
         assert!(domains(client, dst).is_empty());
     }

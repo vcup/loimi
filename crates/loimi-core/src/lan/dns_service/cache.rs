@@ -9,6 +9,7 @@ use std::{
 #[derive(Debug)]
 pub(super) struct DnsCache {
     capacity: usize,
+    view: u64,
     entries: HashMap<Vec<u8>, Entry>,
     expiry: BTreeSet<(Instant, Vec<u8>)>,
 }
@@ -23,8 +24,16 @@ impl DnsCache {
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             capacity,
+            view: 0,
             entries: HashMap::new(),
             expiry: BTreeSet::new(),
+        }
+    }
+    pub(super) fn select_view(&mut self, view: u64) {
+        if self.view != view {
+            self.entries.clear();
+            self.expiry.clear();
+            self.view = view;
         }
     }
     pub(super) fn occupancy(&self, now: Instant) -> (usize, usize) {

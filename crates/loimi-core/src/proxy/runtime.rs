@@ -633,6 +633,7 @@ use std::sync::{
     Mutex, Weak,
     atomic::{AtomicUsize, Ordering},
 };
+pub(crate) static DNS_VIEW: std::sync::RwLock<u64> = std::sync::RwLock::new(0);
 static CURRENT: Mutex<Weak<Status>> = Mutex::new(Weak::new());
 pub fn fake_pool() -> Option<Arc<super::fake_ip::Pool>> {
     CURRENT.lock().unwrap().upgrade()?.pool.clone()
@@ -959,7 +960,10 @@ impl Runtime {
         let (tx, commands) = mpsc::channel(8);
         let (catalog, status) = Self::prepare(cfg, state, tx, 1, false, None)?;
         let capture = Capture::start(lan)?;
+        let mut view = DNS_VIEW.write().unwrap();
         *CURRENT.lock().unwrap() = Arc::downgrade(&status);
+        *view += 1;
+        super::projection::invalidate();
         Ok(Self {
             commands,
             lan: lan.into(),
@@ -1116,7 +1120,10 @@ impl Runtime {
                         for (i, feed) in self.cfg.subscriptions.iter().enumerate() {
                             feeds.push(refresh(i, feed.clone(), 0, self.status.feeds.lock().unwrap()[i].wake.clone(),None));
                         }
-                        *CURRENT.lock().unwrap() = Arc::downgrade(&self.status);
+                        let mut view=DNS_VIEW.write().unwrap();*view+=1;
+                        let mut current=CURRENT.lock().unwrap();
+                        *current=Arc::downgrade(&self.status);
+                        super::projection::invalidate();
                         Ok(())
                     });
                     let _ = answer.send(outcome);
@@ -1144,6 +1151,7 @@ impl Runtime {
                 Some((index, result, resource_only)) = feeds.next(), if reloads.is_empty() => {
                     let feed=&self.cfg.subscriptions[index];
                     let failure=result.as_ref().err().map(|e|super::subscription::failure_kind(e)).unwrap_or("policy");
+                    let mut view=DNS_VIEW.write().unwrap();
                     let previous_routes = self.catalog.routes.clone();
                     let mut accepted=result.ok().filter(|c| self.catalog.update(&self.cfg,index,Ok(c.nodes.clone()),&c.profile).is_ok());
                     let mut delay=feed.interval_secs;
@@ -1156,9 +1164,18 @@ impl Runtime {
                             super::transport::clear_sessions();
                             self.status.publish(&self.catalog.routes);
                         }
+                        {
+                            let mut entries=self.status.feeds.lock().unwrap();
+                            if entries[index].dns!=candidate.dns || !Arc::ptr_eq(&previous_routes,&self.catalog.routes){
+                                *view+=1;
+                                super::projection::invalidate();
+                            }
+                            entries[index].apply(candidate,false,"ready");
+                        }
+                        drop(view);
                         let cached=feed.persist(&self.directory,&std::mem::take(&mut candidate.encoded)).is_ok();
+                        self.status.feeds.lock().unwrap()[index].cached=cached;
                         if !cached {tracing::warn!(index,"subscription cache write failed");}
-                        self.status.feeds.lock().unwrap()[index].apply(candidate,cached,"ready");
                     }else{
                         delay=delay.min(if resource_only {60}else{1u64<<failures[index]});
                         failures[index]=(failures[index]+1).min(8);

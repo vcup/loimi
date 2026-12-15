@@ -49,7 +49,7 @@ subscription "remote" {
 
 ## DNS 分类和传输计量
 
-授权 `import-dns` 后，`nameserver-policy` 可以使用本地 `geosite` 数据。缺少所需标签或命中策略却没有本地允许的上游时，查询返回 SERVFAIL。完整数据未命中时继续匹配。显式本地转发规则优先。
+授权 `import-dns` 后，`nameserver-policy` 可以使用本地 `geosite` 数据和 `rule-set:名称` 引用的 `domain` 资源。资源必须通过本地 `provider-url` 授权。默认 `nameserver` 和 `fallback` 已配置但均不在本地允许范围内时返回 SERVFAIL。缺少所需标签或命中策略却没有本地允许的上游时，查询返回 SERVFAIL。完整数据未命中时继续匹配。显式本地转发规则优先。
 
 `last_tcp_end.upload_bytes` 记录出口隧道接受的明文字节数。`flushed_upload_bytes` 记录最近一次成功刷新或写端关闭时的累计值，两者均不能证明远端应用已收到数据。UDP 首次应答计时从完整发包成功开始。
 

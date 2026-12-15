@@ -20,6 +20,7 @@ pub struct RemoteDns {
     hosts: BTreeMap<String, Host>,
     policies: BTreeMap<String, Vec<String>>,
     sites: Vec<(String, Vec<String>)>,
+    sets: BTreeMap<String, BTreeMap<String, ()>>,
     default: Vec<String>,
     fallback: Vec<String>,
     bootstrap: Vec<String>,
@@ -154,12 +155,12 @@ impl RemoteDns {
                 "nameserver-policy" => {
                     for (k, v) in v.as_mapping().ok_or(INVALID)? {
                         let pattern = k.as_str().ok_or(INVALID)?;
-                        if pattern.starts_with("rule-set:") {
-                            result.unsupported += 1;
-                            continue;
-                        }
+
                         let servers = strings(v)?;
-                        if let Some(tag) = pattern.strip_prefix("geosite:") {
+                        if let Some(tag) = pattern
+                            .strip_prefix("geosite:")
+                            .or_else(|| pattern.starts_with("rule-set:").then_some(pattern))
+                        {
                             if tag.trim().is_empty() || servers.is_empty() {
                                 return Err(INVALID.into());
                             }
@@ -174,6 +175,26 @@ impl RemoteDns {
                     }
                 }
                 _ => result.unsupported += 1,
+            }
+        }
+        if result
+            .sites
+            .iter()
+            .any(|(tag, _)| tag.starts_with("rule-set:"))
+        {
+            for (id, kind, patterns) in profile.1.entries(profile)? {
+                if kind == "domain"
+                    && result
+                        .sites
+                        .iter()
+                        .any(|(tag, _)| tag.strip_prefix("rule-set:") == Some(&id))
+                {
+                    let mut keys = BTreeMap::new();
+                    for p in patterns {
+                        keys.insert(key(&p)?, ());
+                    }
+                    result.sets.insert(id, keys);
+                }
             }
         }
         Ok(result)
@@ -229,7 +250,12 @@ impl RemoteDns {
                 if policy.is_none() && !self.sites.is_empty() {
                     let domain = name(q).map_err(|_| ())?;
                     for (tag, servers) in &self.sites {
-                        if geo.site(tag).ok_or(())?.contains(&domain) {
+                        let matched = if let Some(id) = tag.strip_prefix("rule-set:") {
+                            find(self.sets.get(id).ok_or(())?, &domain).is_some()
+                        } else {
+                            geo.site(tag).ok_or(())?.contains(&domain)
+                        };
+                        if matched {
                             policy = Some(servers);
                             break;
                         }
@@ -256,7 +282,9 @@ impl RemoteDns {
                 servers.push(addr);
             }
         }
-        if query.is_some() && servers.is_empty() {
+        if (query.is_some() || !self.default.is_empty() || !self.fallback.is_empty())
+            && servers.is_empty()
+        {
             return Err(());
         }
         Ok((!servers.is_empty()).then_some(servers))
@@ -281,6 +309,26 @@ mod tests {
     use super::*;
     fn parse(text: &str) -> Result<RemoteDns, String> {
         RemoteDns::parse(&Profile::parse(text.as_bytes())?)
+    }
+    #[test]
+    fn authorized_domain_resource_is_scoped() {
+        let mut p=Profile::parse(b"rule-providers: {private: {type: http, url: https://example.org/rules, behavior: domain}}\ndns: {nameserver-policy: {'rule-set:private': [192.0.2.10]}}").unwrap();
+        p.1 = serde_json::from_value(serde_json::json!({"private":"payload: ['+.example.org']"}))
+            .unwrap();
+        p.1.validate(&p, &["https://example.org/rules".into()])
+            .unwrap();
+        let d = RemoteDns::parse(&p).unwrap();
+        let allowed = ["192.0.2.10:53".parse().unwrap()];
+        let geo = Geo::default();
+        assert_eq!(
+            d.permitted(Some("a.example.org"), &allowed, &geo).unwrap(),
+            Some(allowed.to_vec())
+        );
+        assert_eq!(
+            d.permitted(Some("other.org"), &allowed, &geo).unwrap(),
+            None
+        );
+        assert!(d.permitted(Some("example.org"), &[], &geo).is_err());
     }
     #[test]
     fn scoped_rules_and_redaction() {
@@ -335,7 +383,7 @@ dns:
                 .unwrap(),
             allowed[1..]
         );
-        assert!(dns.permitted(None, &[], &Geo::default()).unwrap().is_none());
+        assert!(dns.permitted(None, &[], &Geo::default()).is_err());
     }
     #[test]
     fn geosite_requires_local_data_and_authorized_endpoint() {

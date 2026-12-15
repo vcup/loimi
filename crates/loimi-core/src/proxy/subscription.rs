@@ -281,6 +281,8 @@ impl Subscription {
         if nodes.iter().any(|n| !names.insert(n.name.as_str())) {
             return Err("duplicate subscription node name".into());
         }
+        source.providers.validate(&profile, &self.provider_urls)?;
+        profile.1 = source.providers.clone();
         let remote = if self.import_dns == Some(true) || !self.node_resolvers.is_empty() {
             Some(std::sync::Arc::new(super::remote_dns::RemoteDns::parse(
                 &profile,
@@ -301,8 +303,6 @@ impl Subscription {
             node.validate()
                 .map_err(|_| "invalid bound subscription node")?;
         }
-        source.providers.validate(&profile, &self.provider_urls)?;
-        profile.1 = source.providers.clone();
         let dns = remote.filter(|_| self.import_dns == Some(true));
         Ok(Candidate {
             encoded: super::cache::encode(&source)?,

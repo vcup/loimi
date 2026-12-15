@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """KVM: drain three generations of SOCKS5 streams and associations independently."""
 import reload_proxy
-import udp_reload
 import wan_smoke as wan
+
+CONFIG = wan.CONFIG + '''proxy {
+    node "edge" { protocol "socks5"; host "192.0.2.1"; port 1080; }
+    default "node:edge"
+}
+'''
 
 PEER = r"""
 import socket, threading
@@ -108,7 +113,7 @@ print("RETIRE_FLOW_OK", flush=True)
 
 if __name__ == "__main__":
     init = reload_proxy.INIT.replace("python3 /probe.py", 'GATEWAY_PID="$pid" python3 /probe.py')
-    lines = wan.run_vm(udp_reload.CONFIG, init, PEER, PROBE)
+    lines = wan.run_vm(CONFIG, init, PEER, PROBE)
     if {"RETIRE_FLOW_OK", "LOIMI_VM_RESULT=0"}.difference(lines):
         raise SystemExit("\n".join(lines[-30:]))
     print("RETIRE_FLOW_OK")

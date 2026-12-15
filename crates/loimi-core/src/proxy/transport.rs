@@ -656,7 +656,14 @@ pub(super) async fn read_http_success(s: &mut impl Tunnel) -> io::Result<()> {
         if !headers.ends_with(b"\r\n\r\n") {
             continue;
         }
-        let status = headers.split(|&b| b == 13).next().ok_or_else(invalid)?;
+        let end = headers
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .ok_or_else(invalid)?;
+        let status = &headers[..end];
+        if status.iter().any(|&b| b.is_ascii_control() && b != b'\t') {
+            return Err(invalid());
+        }
         let Some(line) = status
             .strip_prefix(b"HTTP/1.1 ")
             .or_else(|| status.strip_prefix(b"HTTP/1.0 "))
@@ -978,6 +985,17 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
     const LIMIT: Duration = Duration::from_secs(2);
+    #[tokio::test]
+    async fn malformed_http_status_is_not_success() {
+        for status in ["200\rbroken", "200 OK\nextra", "200 OK\0"] {
+            let (mut client, mut peer) = tokio::io::duplex(256);
+            peer.write_all(format!("HTTP/1.1 {status}\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            peer.shutdown().await.unwrap();
+            assert!(read_http_success(&mut client).await.is_err());
+        }
+    }
     #[tokio::test]
     async fn connect_interim_responses_preserve_tunnel_boundary() {
         let (node, _) = proxy(Protocol::Http).await;

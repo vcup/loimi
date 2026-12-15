@@ -97,7 +97,7 @@ VLESS、VMess 和 Trojan 节点可设置 `http-upgrade #true`，通过 `ws-host`
 
 在 `proxy` 中设置 `fake-ip-range "198.18.0.0/24"` 启用。选择与本地网络无冲突的 `198.18.0.0/15` 子网，前缀长度 15 到 30。使用可重复的 `fake-ip-filter "bypass.example"` 排除域名。使用 `fake-ip-filter-mode "whitelist"` 时只为匹配项签发。启用 `import-dns` 的订阅可增加域名例外。多个远端白名单取并集，再与本地白名单取交集，黑名单优先。只有本地配置能启用或指定地址池。
 
-外部 A 记录按客户端分配，TTL 最长 60 秒。AAAA、权威应答及 DNSSEC 相关查询保留原结果。使用 TCP 或 UDP 时按原客户端和合成地址查询目标。每个组合占用一个地址直到服务重启，池满返回 SERVFAIL。私有目录保留已用地址位图，重启后这些地址隔离 65 秒。
+外部 A 记录按客户端分配，TTL 最长 60 秒。AAAA、权威应答及 DNSSEC 相关查询保留原结果。使用 TCP 或 UDP 时按原客户端和合成地址查询目标。每个组合占用一个地址直到服务重启，池满返回 SERVFAIL。私有目录保留已用地址位图，重启后这些地址隔离 65 秒。位图目录锁被占用时，需要持久化的新分配返回 SERVFAIL，已有映射继续可用。
 
 在 `proxy` 内添加 `chain "path" { hop "first"; hop "last"; }` 后，用 `node:path` 选择代理链。各跳按声明顺序连接，只能引用不同的本地节点，长度为 2 至 8 跳。链当前只接受 TCP。
 

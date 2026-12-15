@@ -190,7 +190,9 @@ pub(super) fn retain(dir: &Path, identities: &[Vec<u8>]) -> io::Result<()> {
 }
 
 pub(super) fn store(dir: &Path, identity: &[u8], bytes: &[u8]) -> io::Result<()> {
-    store_with_lock(dir, identity, bytes, File::lock)
+    store_with_lock(dir, identity, bytes, |file| {
+        file.try_lock().map_err(Into::into)
+    })
 }
 
 pub(super) fn store_subscription(dir: &Path, identity: &[u8], bytes: &[u8]) -> io::Result<()> {

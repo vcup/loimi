@@ -28,9 +28,13 @@ import fcntl, os, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-def blocked():
-    return any("-> FLOCK" in row and any(word.endswith(":" + inode) for word in row.split())
-               for row in Path("/proc/locks").read_text().splitlines())
+def expect_busy():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(1)
+        sock.connect(("10.14.0.1", 53))
+        sock.send(dns.header(b"ab", 0x0100, 1) + dns.encode_name("new.test") + bytes.fromhex("00010001"))
+        reply = sock.recv(4096)
+        assert reply[:2] == b"ab" and reply[3] & 15 == 2 and reply[6:8] == bytes(2), reply
 
 def dial():
     return socket.create_connection((fake, 9090), timeout=1.5)
@@ -52,17 +56,11 @@ original = snapshot.read_bytes()
 with dial() as held, ThreadPoolExecutor(max_workers=3) as workers:
     echo(held, b"before")
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-    inode = str(os.fstat(fd).st_ino)
     fcntl.flock(fd, fcntl.LOCK_EX)
     try:
-        pending = workers.submit(resolve, "new.test")
-        deadline = time.monotonic() + 2
-        while not blocked():
-            assert time.monotonic() < deadline and not pending.done(), "no reservation waiter"
-            time.sleep(.02)
-        print("FAKE_WRITER_BLOCKED", flush=True)
-        # Distinguish the allocation wait itself from a subsequent dial blocking
-        # the forwarding task while it looks up an existing mapping.
+        expect_busy()
+        assert resolve("origin.test") == fake
+        print("FAKE_RESERVATION_REFUSED", flush=True)
         probes = {"held": workers.submit(echo, held, b"held")}
         probes["held"].exception(timeout=2)
         probes["fresh"] = workers.submit(fresh)
@@ -75,11 +73,11 @@ with dial() as held, ThreadPoolExecutor(max_workers=3) as workers:
             if error is not None:
                 failures[name] = repr(error)
             print("FAKE_ECHO", name, repr(error) if error else "ok", flush=True)
-        assert blocked() and not pending.done() and snapshot.read_bytes() == original
+        assert snapshot.read_bytes() == original
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
-    assigned = pending.result(timeout=5)
+    assigned = resolve("new.test")
     assert assigned.startswith("198.18.0.") and assigned != fake, assigned
     assert snapshot.read_bytes() != original
     print("FAKE_PERSISTED", flush=True)
@@ -89,7 +87,7 @@ with dial() as held, ThreadPoolExecutor(max_workers=3) as workers:
 
 if __name__ == "__main__":
     lines = wan.run_vm(fixture.CONFIG, fixture.INIT, PEER, PROBE)
-    required = {"FAKE_WRITER_BLOCKED", "FAKE_ECHO held ok", "FAKE_ECHO fresh ok",
+    required = {"FAKE_RESERVATION_REFUSED", "FAKE_ECHO held ok", "FAKE_ECHO fresh ok",
                 "FAKE_ECHO during_dial ok", "FAKE_PERSISTED", "FAKE_PEER_DONE", "FAKE_CLEAN", "LOIMI_VM_RESULT=0"}
     if required.difference(lines):
         raise SystemExit("\n".join(lines[-32:]))

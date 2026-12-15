@@ -287,15 +287,17 @@ impl Routes {
     }
     async fn dial<T>(
         &self,
+        mut retired: tokio::sync::watch::Receiver<bool>,
         net: Network,
         flow: Flow,
         domain: Option<&str>,
         connect: impl AsyncFn(Option<&Node>, SocketAddr, Duration) -> io::Result<T>,
     ) -> Result<(T, Option<policy::Health>), &'static str> {
-        let mut retired = self.retired.subscribe();
+        // The receiver is captured at admission, before sniffing. A pause remains
+        // visible even when resume precedes the first poll.
         tokio::select! {
             biased;
-            _=retired.wait_for(|flag|*flag)=>Err("route_retired"),
+            _=retired.changed()=>Err("route_retired"),
             result=self.dial_current(net,flow,domain,connect)=>result,
         }
     }
@@ -365,6 +367,7 @@ impl Routes {
 }
 
 async fn tcp(
+    admission: tokio::sync::watch::Receiver<bool>,
     meter: Arc<super::meter::Meter>,
     routes: Arc<Routes>,
     mut inbound: TcpStream,
@@ -407,6 +410,7 @@ async fn tcp(
         timeout(
             Duration::from_secs(20),
             routes.dial(
+                admission,
                 Network::Tcp,
                 flow,
                 domain.as_deref(),
@@ -517,6 +521,7 @@ async fn udp_domain(
 }
 
 async fn udp(
+    admission: tokio::sync::watch::Receiver<bool>,
     meter: Arc<super::meter::Meter>,
     capture: &Capture,
     routes: Arc<Routes>,
@@ -540,6 +545,7 @@ async fn udp(
         timeout(
             Duration::from_secs(20),
             routes.dial(
+                admission,
                 Network::Udp,
                 flow,
                 domain.as_deref(),
@@ -1198,6 +1204,7 @@ impl Runtime {
                     if let Some(s)=command.selection{let _=command.answer.send(select(&self.status,s));continue;}
                     match command.action.as_str() {
                         "pause" | "resume" => {
+                            if command.action=="pause" {self.catalog.routes.retired.send_replace(true);}
                             self.status.paused.store(command.action == "pause", Ordering::Relaxed);
                             let _ = command.answer.send(Ok(()));
                         }
@@ -1239,7 +1246,7 @@ impl Runtime {
                 incoming = self.capture.accept(), if streams.len() < TCP_LIMIT => {
                     let (socket, client, target) = incoming?;
                     if self.status.paused.load(Ordering::Relaxed){continue;}
-                    streams.push(tcp(self.status.meter.clone(),self.catalog.routes.clone(), socket, (client, target)));
+                    streams.push(tcp(self.catalog.routes.retired.subscribe(),self.status.meter.clone(),self.catalog.routes.clone(), socket, (client, target)));
                 }
                 Some(()) = streams.next() => {}
                 packet = self.capture.recv(&mut buf) => {
@@ -1248,7 +1255,7 @@ impl Runtime {
                     if !self.status.paused.load(Ordering::Relaxed) && !queues.contains_key(&flow) && queues.len() < UDP_LIMIT {
                         let (tx, rx) = mpsc::channel(4);
                         queues.insert(flow, tx);
-                        sessions.push(udp(self.status.meter.clone(),&self.capture, self.catalog.routes.clone(), flow, rx));
+                        sessions.push(udp(self.catalog.routes.retired.subscribe(),self.status.meter.clone(),&self.capture, self.catalog.routes.clone(), flow, rx));
                     }
                     if let Some(tx) = queues.get(&flow) {
                         let _ = tx.try_send(buf[..n].to_vec());
@@ -1397,9 +1404,13 @@ mod tests {
         let addr = "192.0.2.1:80".parse().unwrap();
         let meter = crate::proxy::meter::Meter::default();
         let result = routes
-            .dial::<()>(Network::Tcp, (addr, addr), None, async |_, _, _| {
-                panic!("unexpected dial")
-            })
+            .dial::<()>(
+                routes.retired.subscribe(),
+                Network::Tcp,
+                (addr, addr),
+                None,
+                async |_, _, _| panic!("unexpected dial"),
+            )
             .await;
         assert!(meter.dial_result("tcp", Ok(result)).is_none());
         assert_eq!(
@@ -1701,6 +1712,7 @@ mod tests {
             });
             let routes = Catalog::new(&cfg).unwrap().routes;
             let relay = tcp(
+                routes.retired.subscribe(),
                 Default::default(),
                 routes,
                 socket,

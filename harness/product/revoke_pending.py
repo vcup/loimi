@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KVM: revoke a pending CONNECT before the proxy confirms the tunnel."""
+"""KVM: reload or pause/resume a pending CONNECT before the proxy confirms the tunnel."""
 import reload_proxy as fixture
 import wan_smoke as wan
 
@@ -18,7 +18,7 @@ def wait_for(marker):
         time.sleep(.005)
 
 pending = Path("/tmp/pending")
-reloaded = Path("/tmp/reloaded")
+released = Path("/tmp/released")
 """
 
 PEER = BARRIER + r"""
@@ -35,7 +35,7 @@ with socket.create_server(("192.0.2.1", 3128)) as server:
         else:
             raise AssertionError("incomplete CONNECT")
         pending.touch()
-        wait_for(reloaded)
+        wait_for(released)
         try:
             conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
         except (ConnectionResetError, BrokenPipeError):
@@ -51,24 +51,33 @@ with socket.create_server(("192.0.2.1", 3128)) as server:
 PROBE = f"TOKEN = {wan.TOKEN!r}\n" + BARRIER + r"""
 import http.client, json, os
 
+def api(action):
+    conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=4)
+    conn.request("POST", "/api/v1/proxy/" + action, headers={"Authorization": "Bearer " + TOKEN})
+    response = conn.getresponse()
+    assert response.status == 200, response.status
+    status = json.loads(response.read())
+    conn.close()
+    return status
+
 with open("/proc/self/ns/net") as gateway, open("/var/run/netns/client") as lan:
     os.setns(lan.fileno())
     with socket.create_connection(("10.13.0.200", 9090), timeout=5) as client:
         client.sendall(b"GET /pending HTTP/1.1\r\nHost: example.test\r\n\r\n")
         wait_for(pending)
         os.setns(gateway.fileno())
-        config = Path("/wan.kdl")
-        original = config.read_text()
-        assert original.count('default "node:edge"') == 1
-        config.write_text(original.replace('default "node:edge"', 'default "reject"'))
-        conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=4)
-        conn.request("POST", "/api/v1/proxy/reload", headers={"Authorization":"Bearer " + TOKEN})
-        response = conn.getresponse()
-        assert response.status == 200, response.status
-        assert json.loads(response.read())["generation"] == 2
-        conn.close()
-        print("RELOADED_PENDING", flush=True)
-        reloaded.touch()
+        if pause:
+            assert api("pause")["paused"] is True
+            assert api("resume")["paused"] is False
+            print("RESUMED_PENDING", flush=True)
+        else:
+            config = Path("/wan.kdl")
+            original = config.read_text()
+            assert original.count('default "node:edge"') == 1
+            config.write_text(original.replace('default "node:edge"', 'default "reject"'))
+            assert api("reload")["generation"] == 2
+            print("RELOADED_PENDING", flush=True)
+        released.touch()
         try:
             assert client.recv(1) == b""
         except ConnectionResetError:
@@ -78,8 +87,9 @@ with open("/proc/self/ns/net") as gateway, open("/var/run/netns/client") as lan:
 
 
 if __name__ == "__main__":
-    lines = wan.run_vm(fixture.CONFIG, INIT, PEER, PROBE)
-    required = {"RELOADED_PENDING", "REVOKED_NO_PAYLOAD", "PENDING_CLOSED", "LOIMI_VM_RESULT=0"}
-    if required.difference(lines):
-        raise SystemExit("\n".join(lines[-35:]))
-    print("\n".join(line for line in lines if line in required))
+    for pause, marker in ((False, "RELOADED_PENDING"), (True, "RESUMED_PENDING")):
+        lines = wan.run_vm(fixture.CONFIG, INIT, PEER, f"pause = {pause}\n" + PROBE)
+        required = {marker, "REVOKED_NO_PAYLOAD", "PENDING_CLOSED", "LOIMI_VM_RESULT=0"}
+        if required.difference(lines):
+            raise SystemExit("\n".join(lines[-35:]))
+        print("\n".join(line for line in lines if line in required))

@@ -1633,6 +1633,7 @@ async fn serve_access(
             if retry_publish {
                 wan_apply::waiting();
             } else {
+                loimi_core::proxy::runtime::gateway_ready();
                 wan_apply::ready();
             }
             if let Some(progress)=progress {if retry_publish {progress.waiting()} else {progress.ready()}}

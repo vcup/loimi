@@ -873,6 +873,7 @@ struct Status {
     directory: std::path::PathBuf,
     no_alive: Arc<AtomicUsize>,
     borrowed_dns_routes: Arc<AtomicUsize>,
+    gateway_ready: Arc<tokio::sync::Notify>,
     probe_success: AtomicUsize,
     probe_failure: AtomicUsize,
 }
@@ -1042,6 +1043,13 @@ fn select(status: &Status, s: Selection) -> Result<(), String> {
     status.revision.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
+/// Release the first probe round only after the gateway installed its routes.
+pub fn gateway_ready() {
+    if let Some(status) = CURRENT.lock().unwrap().upgrade() {
+        status.gateway_ready.notify_one();
+    }
+}
+
 pub fn request_refresh(name: &str) -> Result<(), String> {
     let status = CURRENT.lock().unwrap().upgrade().ok_or("proxy offline")?;
     let feeds = status.feeds.lock().unwrap();
@@ -1287,9 +1295,9 @@ impl Runtime {
         )
         .map_err(|_| "proxy resource load failed")?;
 
-        Arc::get_mut(&mut status)
-            .ok_or("candidate status shared")?
-            .meter = old.meter.clone();
+        let next = Arc::get_mut(&mut status).ok_or("candidate status shared")?;
+        next.meter = old.meter.clone();
+        next.gateway_ready = old.gateway_ready.clone();
         reconcile_cache(&state, Some(&cfg))
             .map_err(|_| "subscription storage unavailable".to_owned())?;
         Ok((cfg, catalog, status))
@@ -1316,6 +1324,7 @@ impl Runtime {
         let mut writes = FuturesUnordered::new();
         let mut reloads = FuturesUnordered::new();
         let mut probes = FuturesUnordered::new();
+        let mut ready = false;
         let mut tick = tokio::time::interval(Duration::from_secs(30));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut refresh_addresses = tokio::time::interval(Duration::from_millis(250));
@@ -1323,7 +1332,8 @@ impl Runtime {
             self.status.tcp.store(streams.len(), Ordering::Relaxed);
             self.status.udp.store(sessions.len(), Ordering::Relaxed);
             tokio::select! {
-                _=tick.tick(), if probes.is_empty() && (!self.cfg.probe_http.is_empty()||!self.cfg.probe_dns.is_empty())=>probes.push(probe_round(self.catalog.routes.clone(),self.cfg.probe_http.clone(),self.cfg.probe_dns.clone(),self.status.clone())),
+                _=self.status.gateway_ready.notified(), if !ready => {ready=true;tick.reset_immediately();}
+                _=tick.tick(), if ready && probes.is_empty() && (!self.cfg.probe_http.is_empty()||!self.cfg.probe_dns.is_empty())=>probes.push(probe_round(self.catalog.routes.clone(),self.cfg.probe_http.clone(),self.cfg.probe_dns.clone(),self.status.clone())),
                 Some(())=probes.next()=>{}
                 Some(())=selections.next()=>{}
                 Some(command) = self.commands.recv(), if reloads.is_empty() && selections.is_empty() => {

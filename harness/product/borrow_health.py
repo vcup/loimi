@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""EG-01: only explicit authorization lets a DNS sample rescue failed UDP routes."""
+import wan_smoke as wan
+
+CONFIG = wan.CONFIG + """proxy {
+    node "a" { protocol "socks5"; host "192.0.2.1"; port 1080; }
+    node "b" { protocol "socks5"; host "192.0.2.1"; port 1081; }
+    group "pool" { strategy "fallback"; member "a"; member "b"; }
+    probe-dns "10.13.0.200:53"
+    borrow-dns-health #ENABLED
+    rule { network "udp"; port "9000"; action "group:pool"; }
+    default "reject"
+}
+"""
+
+INIT = wan.INIT.split("ip netns exec router python3")[0] + """
+ip netns exec router python3 /peer.py &
+peer=$!
+while ! test -e /tmp/ready; do sleep 0.05; done
+loimi serve --config /wan.kdl --start-lan &
+pid=$!
+ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
+python3 /probe.py baseline
+ip netns exec client python3 /probe.py client
+wait "$peer"
+python3 /probe.py final
+kill "$pid"
+wait "$pid"
+"""
+
+COMMON = r"""
+import socket, sys, time
+from pathlib import Path
+enabled = ENABLED
+done = Path("/tmp/client-done")
+"""
+
+PEER = COMMON + r"""
+import select
+host = "192.0.2.1"
+a, b = [socket.create_server((host, port)) for port in (1080, 1081)]
+relay = socket.socket(type=socket.SOCK_DGRAM)
+relay.bind((host, 1081))
+relay.settimeout(4)
+Path("/tmp/ready").touch()
+
+def associate(listener, success):
+    listener.settimeout(15)
+    control, peer = listener.accept()
+    print("ASSOC", listener.getsockname(), flush=True)
+    control.settimeout(4)
+    assert peer[0] == "192.0.2.2"
+    assert control.recv(3, socket.MSG_WAITALL) == bytes.fromhex("050100")
+    control.sendall(bytes.fromhex("0500"))
+    assert control.recv(10, socket.MSG_WAITALL) == bytes.fromhex("05030001000000000000")
+    control.sendall(bytes.fromhex("05000001c00002010439" if success else "05010001000000000000"))
+    return control
+
+# Only b has a valid active sample. Neither node can open the first data flow.
+with associate(a, False):
+    pass
+with associate(b, True) as control:
+    packet, source = relay.recvfrom(512)
+    assert packet[:10] == bytes.fromhex("000000010a0d00c80035")
+    assert packet[22:27] == bytes.fromhex("0000020001")
+    answer = bytes.fromhex("81800001000100000000 0000020001 00000200010000003c0004026e7300")
+    print("DNS", packet.hex(), answer.hex(), flush=True)
+    relay.sendto(packet[:12] + answer, source)
+    assert control.recv(1) == b""
+for listener in (a, b):
+    with associate(listener, False):
+        pass
+if enabled:
+    control = associate(b, True)
+    packet, source = relay.recvfrom(512)
+    assert packet == bytes.fromhex("000000010a0d00c82328") + b"retry", packet
+    relay.sendto(packet, source)
+deadline = time.monotonic() + 5
+while not done.exists():
+    assert time.monotonic() < deadline
+    assert not select.select([a, b, relay], [], [], .05)[0], "unexpected UDP route"
+print("PEER_OK", flush=True)
+"""
+
+PROBE = wan.MANAGEMENT.split("mime, html")[0] + COMMON + r"""
+def exchange(payload, echo):
+    with socket.socket(type=socket.SOCK_DGRAM) as client:
+        client.connect(("10.13.0.200", 9000))
+        client.settimeout(2)
+        client.send(payload)
+        try:
+            data = client.recv(512)
+        except socket.timeout:
+            assert not echo, "missing borrowed UDP reply"
+        else:
+            assert echo and data == payload, data
+
+phase = sys.argv[1]
+if phase == "client":
+    exchange(b"fail", False)
+    exchange(b"retry", enabled)
+    done.touch()
+    print("UDP_ECHO", enabled, flush=True)
+else:
+    keys = ("probe_success", "probe_failure", "borrowed_dns_routes", "no_alive")
+    expected = (1, 1, 0, 0) if phase == "baseline" else (1, 1, int(enabled), int(not enabled))
+    deadline = time.monotonic() + 6
+    while True:
+        status = json.loads(get("/api/v1/proxy/status", 200, True)[1])
+        actual = tuple(status[k] for k in keys)
+        if actual == expected:
+            break
+        assert time.monotonic() < deadline, (actual, expected, status)
+        time.sleep(.05)
+    print(phase, dict(zip(keys, actual)), flush=True)
+"""
+
+
+def run(enabled):
+    lines = wan.run_vm(CONFIG.replace("ENABLED", str(enabled).lower()), INIT,
+                       PEER.replace("ENABLED", str(enabled)), PROBE.replace("ENABLED", str(enabled)))
+    if {"PEER_OK", f"UDP_ECHO {enabled}", "LOIMI_VM_RESULT=0"}.difference(lines):
+        raise SystemExit("\n".join(line for line in lines[-200:] if "management request" not in line))
+    for line in lines:
+        if line.startswith(("baseline ", "UDP_ECHO ", "final ")):
+            print(line, flush=True)
+
+
+if __name__ == "__main__":
+    run(False)
+    run(True)

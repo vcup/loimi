@@ -540,6 +540,7 @@ async fn generation(
     let Ok(enabled) = started.await else {
         return worker.await.map_err(join_error)?;
     };
+    loimi_core::proxy::runtime::gateway_ready();
 
     let refresh = async {
         while dns.changed().await.is_ok() {

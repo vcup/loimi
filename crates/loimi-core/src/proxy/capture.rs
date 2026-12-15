@@ -17,6 +17,9 @@ use std::{
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 type Datagram = (usize, SocketAddr, SocketAddr);
 pub struct Capture {
+    lan: String,
+    _link: aya::programs::links::FdLink,
+    identity: aya::programs::links::LinkInfo,
     state: std::sync::Mutex<(Ebpf, Addresses)>,
     _routes: Routes,
     tcp: [TcpListener; 2],
@@ -57,7 +60,7 @@ impl Capture {
             .map_err(io::Error::other)?;
         classifier.load().map_err(io::Error::other)?;
         let routes = Routes::install(lan)?;
-        classifier
+        let id = classifier
             .attach(
                 std::ffi::CString::new(lan)?.as_c_str(),
                 TcAttach::Tcx {
@@ -69,7 +72,16 @@ impl Capture {
                 },
             )
             .map_err(io::Error::other)?;
+        let link: aya::programs::links::FdLink = classifier
+            .take_link(id)
+            .map_err(io::Error::other)?
+            .try_into()
+            .map_err(io::Error::other)?;
+        let identity = link.info().map_err(io::Error::other)?;
         Ok(Self {
+            lan: lan.into(),
+            _link: link,
+            identity,
             state: std::sync::Mutex::new((program, addresses)),
             _routes: routes,
             tcp,
@@ -77,6 +89,16 @@ impl Capture {
         })
     }
     pub fn refresh(&self) -> io::Result<()> {
+        // Interface names and even indexes may be reused after deletion.
+        if !crate::ownct::ingress_attached(
+            &self.lan,
+            self.identity.program_id(),
+            self.identity.id(),
+        )
+        .map_err(|e| io::Error::other(format!("proxy LAN TCX query failed: {e}")))?
+        {
+            return Err(io::Error::other("proxy LAN TCX attachment lost"));
+        }
         let mut state = self.state.lock().unwrap();
         let (program, addresses) = &mut *state;
         local_addresses(program, addresses)

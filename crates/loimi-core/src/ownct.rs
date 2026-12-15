@@ -15,6 +15,7 @@ use std::{
     net::Ipv4Addr,
 };
 mod chains;
+pub(crate) use chains::ingress_attached;
 pub use chains::{TcxChain, move_tcx, tcx_chains};
 struct Pair {
     links: [chains::Attachment; 2],

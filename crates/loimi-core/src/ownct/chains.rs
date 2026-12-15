@@ -112,18 +112,8 @@ fn bpf<T>(cmd: u32, attr: &mut T) -> io::Result<i32> {
 fn conflict() -> io::Error {
     io::Error::new(io::ErrorKind::WouldBlock, "TCX chain changed")
 }
-fn snapshot(
-    reg: &Owners,
-    ns: &str,
-    wan: &str,
-    index: u32,
-    d: usize,
-) -> io::Result<(TcxChain, u64)> {
-    // Aya exposes program IDs but omits link IDs. Match both reads by revision.
-    let (rev, programs) =
-        SchedClassifier::query_tcx(index, [Ingress, Egress][d]).map_err(io::Error::other)?;
-    let mut ids = vec![0u32; programs.len()];
-    let mut links = ids.clone();
+fn query_ids(index: u32, d: usize, ids: &mut [u32], links: &mut [u32]) -> io::Result<(u64, usize)> {
+    assert_eq!(ids.len(), links.len());
     #[repr(C)]
     struct Query {
         index: u32,
@@ -149,9 +139,35 @@ fn snapshot(
         link_flags: 0,
         revision: 0,
     };
+    bpf(16, &mut q)?;
+    Ok((q.revision, q.count as usize))
+}
+pub(crate) fn ingress_attached(lan: &str, program: u32, link: u32) -> io::Result<bool> {
+    // Linux TCX supports at most 63 programs per hook. Never open foreign FDs.
+    let mut ids = [0; 64];
+    let mut links = [0; 64];
+    let (_, count) = query_ids(interface(lan)?, 0, &mut ids, &mut links)?;
+    Ok(ids
+        .iter()
+        .zip(links)
+        .take(count)
+        .any(|(&p, l)| p == program && l == link))
+}
+fn snapshot(
+    reg: &Owners,
+    ns: &str,
+    wan: &str,
+    index: u32,
+    d: usize,
+) -> io::Result<(TcxChain, u64)> {
+    // Aya exposes program IDs but omits link IDs. Match both reads by revision.
+    let (rev, programs) =
+        SchedClassifier::query_tcx(index, [Ingress, Egress][d]).map_err(io::Error::other)?;
+    let mut ids = vec![0u32; programs.len()];
+    let mut links = ids.clone();
     if !ids.is_empty() {
-        bpf(16, &mut q)?;
-        if q.revision != rev || q.count as usize != ids.len() {
+        let (revision, count) = query_ids(index, d, &mut ids, &mut links)?;
+        if revision != rev || count != ids.len() {
             return Err(conflict());
         }
     }

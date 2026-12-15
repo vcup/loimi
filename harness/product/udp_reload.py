@@ -13,11 +13,14 @@ PEER = r"""
 import socket, threading
 address = ("192.0.2.1", 1080)
 listener = socket.create_server(address)
-reopened = threading.Event()
-late_sent = threading.Event()
+shared = socket.socket(type=socket.SOCK_DGRAM)
+shared.bind((address[0], 0))
+old_peer = []
 def serve(control, tag):
-    with control, socket.socket(type=socket.SOCK_DGRAM) as relay:
-        relay.bind((address[0], 0))
+    with control:
+        relay = shared if tag in (bytes([0]), bytes([3])) else socket.socket(type=socket.SOCK_DGRAM)
+        if relay is not shared:
+            relay.bind((address[0], 0))
         assert control.recv(3, socket.MSG_WAITALL) == bytes.fromhex("050100")
         control.sendall(bytes.fromhex("0500"))
         assert control.recv(10, socket.MSG_WAITALL) == bytes.fromhex("05030001000000000000")
@@ -26,14 +29,13 @@ def serve(control, tag):
             packet, peer = relay.recvfrom(512)
             assert packet.startswith(bytes.fromhex("000000010a0d00c82382"))
             if packet[10:] == b"close":
+                old_peer.append(peer)
                 control.shutdown(socket.SHUT_RDWR)
-                assert reopened.wait(5)
-                relay.sendto(packet[:10] + b"late", peer)
-                late_sent.set()
                 return
             if packet[10:] == b"reopened":
-                reopened.set()
-                assert late_sent.wait(2)
+                assert relay is shared and old_peer
+                print("RELAY_PORTS", relay.getsockname()[1], old_peer[0][1], peer[1], flush=True)
+                relay.sendto(packet[:10] + b"late", old_peer[0])
             relay.sendto(packet[:10] + tag + packet[10:], peer)
 for i in range(256):
     control, source = listener.accept()
@@ -112,4 +114,6 @@ if __name__ == "__main__":
     lines = wan.run_vm(CONFIG, reload_proxy.INIT, PEER, PROBE)
     if {"UDP_GENERATIONS_OK", "LOIMI_VM_RESULT=0"}.difference(lines):
         raise SystemExit("\n".join(lines[-30:]))
+    ports, = [line for line in lines if line.startswith("RELAY_PORTS ")]
+    print(ports)
     print("UDP_GENERATIONS_OK")

@@ -6,7 +6,7 @@
 
 |编号|优先级|已有实现或证据入口|待实现或验证|
 |---|---|---|---|
-|D-CAP-01|P0|LAN 双栈 TCP/UDP → capture、VM|补 host/WAN、自发流量防回环、分片与 VLAN 场景，逐跳核对原目的与回包源|
+|D-CAP-01|P0|LAN 双栈 TCP/UDP → capture、VM|[网关与 LAN 对照](../../harness/product/host_scope.py)验证相同目标 TCP、UDP 仅网关自身请求到达。补 WAN、分片与 VLAN 场景，逐跳核对原目的与回包源|
 |D-HOOK-01|P0|LAN TCX → capture、VM|[首末挂载客机](../../harness/product/proxy_tcx.py)验证两个外部程序执行计数及 SIGTERM/SIGKILL 后链接保留。[设备客机](../../harness/product/proxy_device.py)验证删除、同名重建停机及地址变更存活。补第三方冲突和整组进程被杀后的归属恢复。classic/cgroup 适用性待裁定|
 |D-NS-01|P1|客机借 netns 隔离测试|产品 netns、Netkit/veth 创建、重入、失效及清理尚无等价证据|
 |L-TPROXY-01|P0|本机透明套接字与监听态校验 → BPF、VM|容器与 route-mode 交接、跨 WAN MTU 变化、回退元组碰撞需单测和抓包|
@@ -36,7 +36,7 @@
 |EG-01|P1|六类状态分离。`borrow-dns-health` 显式开启后可借用同族主动 DNS 样本，`borrowed_dns_routes` 记录次数。[授权对照客机](../../harness/product/borrow_health.py)验证网关就绪后首次探测，关闭借用时拒绝，开启后仅经主动 DNS 成功节点回显。待补逐关联来源查询|
 |EG-02|P0|[显式节点回环](../../crates/loimi-core/src/proxy/runtime.rs)验证冷却期仍尝试 SOCKS5 握手，禁止端点后返回 `endpoint_denied` 且监听端零连接。订阅手选记录从磁盘恢复后，在冷却期间保留选择，禁止端点后返回相同错误，未向其他成员回退|
 |EG-03|P1|[双节点客机](../../harness/product/pool_recovery.py)验证两节点全部失败后，TCP 和 UDP 在 30 秒冷却期内拒绝并累计四次 `no_alive`，无额外拨号，期满恢复回显|
-|EG-04|P0|[四代客机](../../harness/product/stale_refresh.py)在第二至四代保持主订阅 URL 和正文不变，依次仅授权节点源、仅授权规则源、全部撤权。两源仅在各自获授权时请求一次|
+|EG-04|P0|[四代客机](../../harness/product/stale_refresh.py)在第二至四代保持主订阅 URL 和正文不变，依次仅授权节点源、仅授权规则源、全部撤权。两源仅在各自获授权时请求一次。[拒绝客机](../../harness/product/feed_reject.py)验证 HTTP 200 登录页及全部节点无效保留原快照和出口|
 |EG-05|P1|[亲和状态机](../../crates/loimi-core/src/proxy/affinity.rs)验证签发方隔离与并发首绑。[客机](../../harness/product/strict_affinity.py)验证本地组固定期限、重载、节点删除及旧通道保留。跨进程绑定和远端组不在当前范围|
 |EG-06|P0|[轮换客机](../../harness/product/credential_proxy.py)验证原生 JSON 刷新为带内外 UTF-8 标记、分行且无填充的 URL 安全 Base64 后，HTTP CONNECT 和 SOCKS5 同节点换密码时新连接逐字节使用新凭据、旧连接继续双向收发。[AnyTLS 回环](../../crates/loimi-core/src/proxy/mux_revision.rs)验证同凭据复用、换密后新握手及旧流存活。其他协议仍待验证|
 |EG-07|P0|[客机对照](../../harness/product/deny_fake.py)验证 Fake IP 还原后禁止目标的 TCP 和 UDP 零外发。[HTTP CONNECT](../../harness/product/target_proof.py) 验证允许时使用本地还原的数字地址，禁止时代理和目标均无连接。[URI 订阅客机](../../harness/product/feed_matrix.py)验证 SOCKS4、SOCKS4a、SOCKS5、HTTP 数字目标握手与回显，其余协议待核对|

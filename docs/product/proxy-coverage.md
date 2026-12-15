@@ -11,7 +11,7 @@
 |D-NS-01|P1|客机借 netns 隔离测试|产品 netns、Netkit/veth 创建、重入、失效及清理尚无等价证据|
 |L-TPROXY-01|P0|本机透明套接字与监听态校验 → BPF、VM|容器与 route-mode 交接、跨 WAN MTU 变化、回退元组碰撞需单测和抓包|
 |D-PATH-01|P0|直连、代理、拒绝、指定接口 → runtime、VM|补内核直通与用户态差分、fullcone、UDP 五元组重用和跨代迟到包归属|
-|D-MARK-01|P0|固定 mark、表与规则冲突检查 → capture|[掩码客机](../../harness/product/mark_overlap.py)验证 IPv4 优先掩码、黑洞拒绝、ICMP 共存与清理。补 IPv6 实测、自身流量、跨版本 map ABI 和退役证据|
+|D-MARK-01|P0|固定 mark、表与规则冲突检查 → capture|[掩码客机](../../harness/product/mark_overlap.py)验证 IPv4/IPv6 优先掩码、默认查表、黑洞拒绝、仅输出接口及 ICMP 共存和第三方规则保留。补动态变更、自身流量、跨版本 map ABI 和退役证据|
 |D-RULE-01|P1|有序首匹配、CIDR、端口、协议、域名通配符和获准规则集 → policy、providers|补进程、MAC、复杂组合和内核与用户态一致性|
 |D-SNIFF-01|P0|HTTP Host、跨记录 TLS SNI 和跨数据报 QUIC v1/v2 Initial → sniff、quic、[分片客机](../../harness/product/quic_split.py)|最多四包、40 毫秒、16 KiB。补 ECH 降级和真实浏览器差分|
 |D-DNS-01|P1|LAN 解析与指定接口解析 → DNS、egress|补外部 DNS 截获与绕过、双栈、加密上游经代理的引导依赖和循环|

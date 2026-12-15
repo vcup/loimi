@@ -232,13 +232,21 @@ read -r unused || :
 impl Routes {
     fn install(lan: &str) -> io::Result<Self> {
         for family in ["-4", "-6"] {
+            let mut defaults = std::collections::HashSet::new();
             for query in [&["route", "show", "table", "all"][..], &["rule", "show"]] {
                 let out = Command::new("ip")
                     .args([family, "-N"])
                     .args(query)
                     .output()?;
                 let output = String::from_utf8_lossy(&out.stdout);
-                if query[0] == "rule" && output.lines().any(|line| shadows_mark(line, lan)) {
+                if query[0] == "route" {
+                    defaults.extend(output.lines().filter_map(default_table));
+                }
+                if query[0] == "rule"
+                    && output
+                        .lines()
+                        .any(|line| shadows_mark(line, lan, &defaults))
+                {
                     return Err(io::Error::other(format!(
                         "proxy {family} mark 0x4c50 overlaps an earlier routing rule"
                     )));
@@ -270,7 +278,19 @@ impl Routes {
         Ok(child)
     }
 }
-fn shadows_mark(line: &str, lan: &str) -> bool {
+fn default_table(line: &str) -> Option<u32> {
+    let fields: Vec<_> = line.split_whitespace().collect();
+    // Numeric route type 9 (throw) continues rule evaluation.
+    match fields.as_slice() {
+        ["default", ..] | ["1" | "2" | "6" | "7" | "8", "default", ..] => {}
+        _ => return None,
+    }
+    fields
+        .windows(2)
+        .find(|w| w[0] == "table")
+        .map_or(Some(254), |w| w[1].parse().ok())
+}
+fn shadows_mark(line: &str, lan: &str, defaults: &std::collections::HashSet<u32>) -> bool {
     fn number(s: &str) -> Option<u32> {
         if let Some(hex) = s.strip_prefix("0x") {
             u32::from_str_radix(hex, 16).ok()
@@ -297,18 +317,29 @@ fn shadows_mark(line: &str, lan: &str) -> bool {
         match field {
             "not" => inverted = true,
             "from" | "to" => extra_selector |= fields.next() != Some("all"),
-            "protocol" | "proto" | "lookup" | "table" => {
+            "lookup" | "table" => {
+                terminal = fields
+                    .next()
+                    .and_then(number)
+                    .is_some_and(|id| defaults.contains(&id));
+            }
+            "oif" => {
+                fields.next();
+                excluded = true;
+                extra_selector = true;
+            }
+            "protocol" | "proto" => {
                 fields.next();
             }
             "6" | "7" | "8" | "blackhole" | "unreachable" | "prohibit" => terminal = true,
             "ipproto" => {
                 extra_selector = true;
                 if let Some(proto) = fields.next() {
-                    excluded = number(proto.strip_prefix("ipproto-").unwrap_or(proto))
+                    excluded |= number(proto.strip_prefix("ipproto-").unwrap_or(proto))
                         .is_some_and(|p| !matches!(p, 0 | 6 | 17));
                 }
             }
-            "uidrange" | "sport" | "dport" | "tos" | "dsfield" | "tun_id" | "oif" => {
+            "uidrange" | "sport" | "dport" | "tos" | "dsfield" | "tun_id" => {
                 fields.next();
                 extra_selector = true;
             }
@@ -400,7 +431,14 @@ fn local_addresses(program: &mut Ebpf, known: &mut Addresses) -> io::Result<()> 
 
 #[test]
 fn masked_rule_precedence() {
+    let defaults = [default_table("default dev lo table 123 metric 1024 pref medium").unwrap()]
+        .into_iter()
+        .collect();
+    assert_eq!(default_table("9 default table 123"), None);
     for (rule, expected) in [
+        ("70: from all iif lan0 lookup 123", true),
+        ("70: from all iif lan0 lookup 124", false),
+        ("70: from all fwmark 0x4c50 oif lo lookup 123", false),
         ("70: from all iif lan0 6", true),
         ("70: from all fwmark 0x4c50 ipproto ipproto-1 6", false),
         ("70: from all fwmark 0x4c50 ipproto ipproto-6 6", true),
@@ -413,7 +451,7 @@ fn masked_rule_precedence() {
         ("80: not from all fwmark 19536 lookup 123 proto 5", false),
         ("80: not from 10.0.0.0/8 fwmark 19536 lookup 123", true),
     ] {
-        assert_eq!(shadows_mark(rule, "lan0"), expected, "{rule}");
+        assert_eq!(shadows_mark(rule, "lan0", &defaults), expected, "{rule}");
     }
 }
 #[test]

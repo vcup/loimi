@@ -872,7 +872,68 @@ fn pick_key(feed: &Subscription) -> Vec<u8> {
     key.extend(feed.identity());
     key
 }
+#[test]
+fn udp_overload_across_pause_and_reload() {
+    let old = Status::default();
+    let mut queues = HashMap::new();
+    let flow = |port| {
+        (
+            SocketAddr::from(([127, 0, 0, 1], port)),
+            SocketAddr::from(([127, 0, 0, 1], 53)),
+        )
+    };
+    let mut receivers: Vec<_> = (1..=256)
+        .map(|port| old.enqueue_udp(&mut queues, flow(port), b"first").unwrap())
+        .collect();
+    old.paused.store(true, Ordering::Relaxed);
+    assert!(old.enqueue_udp(&mut queues, flow(257), b"paused").is_none());
+    old.enqueue_udp(&mut queues, flow(1), b"existing");
+    assert_eq!(receivers[0].try_recv().unwrap(), b"first");
+    assert_eq!(receivers[0].try_recv().unwrap(), b"existing");
+    let next = Status {
+        meter: old.meter.clone(),
+        ..Status::default()
+    };
+    assert!(next.enqueue_udp(&mut queues, flow(257), b"over").is_none());
+    assert_eq!(next.meter.snapshot()["udp_capacity_rejections"], 1);
+    assert_eq!(next.meter.snapshot()["udp_queue_full_drops"], 0);
+    for _ in 0..6 {
+        next.enqueue_udp(&mut queues, flow(1), b"data");
+    }
+    assert_eq!(next.meter.snapshot()["udp_queue_full_drops"], 2);
+    assert_eq!(next.meter.snapshot()["udp_capacity_rejections"], 1);
+}
+
 impl Status {
+    fn enqueue_udp(
+        &self,
+        queues: &mut HashMap<Flow, mpsc::Sender<Vec<u8>>>,
+        flow: Flow,
+        packet: &[u8],
+    ) -> Option<mpsc::Receiver<Vec<u8>>> {
+        if let Some(tx) = queues.get(&flow) {
+            if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(packet.to_vec()) {
+                self.meter
+                    .udp_queue_full_drops
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            return None;
+        }
+        if self.paused.load(Ordering::Relaxed) {
+            return None;
+        }
+        if queues.len() >= UDP_LIMIT {
+            self.meter
+                .udp_capacity_rejections
+                .fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        let (tx, rx) = mpsc::channel(4);
+        tx.try_send(packet.to_vec()).expect("fresh UDP queue");
+        queues.insert(flow, tx);
+        Some(rx)
+    }
+
     fn publish(&self, routes: &Routes) {
         let mut feeds = self.feeds.lock().unwrap();
         self.revision.fetch_add(1, Ordering::Relaxed);
@@ -1318,13 +1379,8 @@ impl Runtime {
                 packet = self.capture.recv(&mut buf) => {
                     let (n, client, target) = packet?;
                     let flow = (client, target);
-                    if !self.status.paused.load(Ordering::Relaxed) && !queues.contains_key(&flow) && queues.len() < UDP_LIMIT {
-                        let (tx, rx) = mpsc::channel(4);
-                        queues.insert(flow, tx);
+                    if let Some(rx) = self.status.enqueue_udp(&mut queues, flow, &buf[..n]) {
                         sessions.push(udp(self.catalog.routes.retired.subscribe(),self.status.meter.clone(),&self.capture, self.catalog.routes.clone(), flow, rx));
-                    }
-                    if let Some(tx) = queues.get(&flow) {
-                        let _ = tx.try_send(buf[..n].to_vec());
                     }
                 }
                 Some(flow) = sessions.next() => { queues.remove(&flow); }

@@ -17,6 +17,8 @@ pub(super) struct Meter {
     download: AtomicU64,
     udp_up: AtomicU64,
     udp_down: AtomicU64,
+    pub(super) udp_capacity_rejections: AtomicU64,
+    pub(super) udp_queue_full_drops: AtomicU64,
     pub(super) dns_health_timeouts: AtomicU64,
     last: std::sync::Mutex<Option<TcpEnd>>,
     dial: std::sync::Mutex<Option<(&'static str, &'static str)>>,
@@ -74,7 +76,9 @@ impl Meter {
     pub(super) fn snapshot(&self) -> Value {
         json!({
         "upload_bytes":self.upload.load(Relaxed),"download_bytes":self.download.load(Relaxed),
-        "udp_upload_packets":self.udp_up.load(Relaxed),"udp_download_packets":self.udp_down.load(Relaxed)
+        "udp_upload_packets":self.udp_up.load(Relaxed),"udp_download_packets":self.udp_down.load(Relaxed),
+        "udp_capacity_rejections":self.udp_capacity_rejections.load(Relaxed),
+        "udp_queue_full_drops":self.udp_queue_full_drops.load(Relaxed)
         })
     }
 }
@@ -191,7 +195,7 @@ mod tests {
         );
         assert_eq!(
             meter.snapshot(),
-            json!({"upload_bytes":10,"download_bytes":8,"udp_upload_packets":0,"udp_download_packets":0})
+            json!({"upload_bytes":10,"download_bytes":8,"udp_upload_packets":0,"udp_download_packets":0,"udp_capacity_rejections":0,"udp_queue_full_drops":0})
         );
     }
     #[tokio::test]
@@ -219,7 +223,7 @@ mod tests {
         meter.udp_download(3);
         assert_eq!(
             meter.snapshot(),
-            json!({"upload_bytes":7,"download_bytes":5,"udp_upload_packets":2,"udp_download_packets":1})
+            json!({"upload_bytes":7,"download_bytes":5,"udp_upload_packets":2,"udp_download_packets":1,"udp_capacity_rejections":0,"udp_queue_full_drops":0})
         );
     }
 }

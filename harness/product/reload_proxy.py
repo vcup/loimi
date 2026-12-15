@@ -82,7 +82,8 @@ def client():
         finally:
             os.setns(gateway.fileno())
 
-expected_traffic = dict(upload_bytes=0, download_bytes=0, udp_upload_packets=0, udp_download_packets=0)
+expected_traffic = dict(upload_bytes=0, download_bytes=0, udp_upload_packets=0, udp_download_packets=0,
+                        udp_capacity_rejections=0, udp_queue_full_drops=0)
 
 def echo(sock, message):
     expected_traffic["upload_bytes"] += len(message) + 1

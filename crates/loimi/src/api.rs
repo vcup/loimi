@@ -1907,7 +1907,8 @@ dns { upstream "192.0.2.1:53"; }
             json!({
                 "schema_version": 1, "running": false, "nodes": 0,
                 "paused": false, "generation": 0,"last_chain_failure":null,"last_dial_failure":null,"dns_health_timeouts":0,"last_tcp_end":null,
-                "traffic":{"upload_bytes":0,"download_bytes":0,"udp_upload_packets":0,"udp_download_packets":0},
+                "traffic":{"upload_bytes":0,"download_bytes":0,"udp_upload_packets":0,"udp_download_packets":0,
+                    "udp_capacity_rejections":0,"udp_queue_full_drops":0},
                 "tcp_sessions": 0, "udp_sessions": 0, "subscriptions": [],
                 "probe_success": 0, "probe_failure": 0, "no_alive": 0,"borrowed_dns_routes":0
             })

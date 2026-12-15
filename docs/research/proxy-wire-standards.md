@@ -50,3 +50,9 @@
 [§5.5.1](https://www.rfc-editor.org/rfc/rfc6455.html#section-5.5.1) 要求未主动关闭的一端回复 Close。只读隧道先前在关闭帧写出前报告 EOF，原始对端读到 UnexpectedEof。现等待冲刷后再报告 EOF，验证返回带掩码的 1000 关闭码。
 
 [Xray HTTPUpgrade](https://xtls.github.io/en/config/transports/httpupgrade.html) 使用 HTTP/1.1 升级后的裸流，不适用 WebSocket 后续帧规则。gRPC 的 Trailers-Only 错误立即结束隧道是预期行为，不视为成功。未执行 h2spec 或第三方 Xray 传输矩阵。
+
+## VMess、VLESS 和 Trojan 顾问复核
+
+- [V2Fly KDF 官方测试](https://github.com/v2fly/v2ray-core/blob/master/proxy/vmess/aead/kdf_test.go)的三段路径已加入[本地已知答案测试](../../crates/loimi-core/src/proxy/vm_header.rs)，32 字节派生结果逐字节一致。VMess 仅检查 AEAD 子集，不声称支持旧认证、动态端口或实验认证长度。
+- [VLESS 文档](https://xtls.github.io/en/development/protocols/vless.html) 与 [Xray 编码实现](https://github.com/XTLS/Xray-core/blob/ea4ba94/proxy/vless/encoding/encoding.go) 对版本号的描述存在差异。以已部署实现的版本 0 为互通目标。只接受标准 UUID，不支持短字符串映射、Vision、Mux 或 XUDP。
+- 不采纳直接放宽 Trojan UDP 回复源地址的建议。[透明转发](../../crates/loimi-core/src/proxy/runtime.rs)使用固定目标地址回送，只接收长度和载荷，不能表示源地址改变。允许任意源会把其他来源错标为原目标。官方协议的地址字段并不要求这种限制，这是网关自己的兼容边界。VLESS 和 Trojan 暂无外部服务端矩阵证据。

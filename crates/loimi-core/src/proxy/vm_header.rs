@@ -173,6 +173,22 @@ pub(super) async fn response(r: &mut (impl AsyncRead + Unpin), keys: &Keys) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn v2fly_kdf_value() {
+        // https://github.com/v2fly/v2ray-core/blob/master/proxy/vmess/aead/kdf_test.go
+        let result = derive::<32>(
+            b"Demo Key for KDF Value Test",
+            &[
+                b"Demo Path for KDF Value Test",
+                b"Demo Path for KDF Value Test2",
+                b"Demo Path for KDF Value Test3",
+            ],
+        );
+        assert_eq!(
+            result.as_slice(),
+            bytes("53e9d7e1bd7bd25022b71ead07d8a596efc8a845c7888652fd684b4903dc8892")
+        );
+    }
     const REPLY: &str =
         "9bdfb1639712b6a6348d0087b8d1af379ecf70afb5ebb377066e79586918c758b5afc6888061";
     fn bytes(s: &str) -> Vec<u8> {

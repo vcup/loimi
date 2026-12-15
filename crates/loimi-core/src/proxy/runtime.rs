@@ -112,6 +112,7 @@ impl Imported {
 }
 type ChainFailure = Arc<Mutex<Option<(usize, &'static str)>>>;
 struct Routes {
+    retired: tokio::sync::watch::Sender<bool>,
     bindings: Arc<super::affinity::Affinity>,
     strict: Option<Duration>,
     revisions: HashMap<String, u64>,
@@ -199,6 +200,7 @@ impl Routes {
             }
         }
         Ok(Self {
+            retired: tokio::sync::watch::channel(false).0,
             bindings: Arc::new(super::affinity::Affinity::new(4096)),
             strict: cfg.strict_affinity_secs.map(Duration::from_secs),
             revisions,
@@ -284,6 +286,20 @@ impl Routes {
             .any(|p| p.contains(target.ip()) || p.contains(target.ip().to_canonical()))
     }
     async fn dial<T>(
+        &self,
+        net: Network,
+        flow: Flow,
+        domain: Option<&str>,
+        connect: impl AsyncFn(Option<&Node>, SocketAddr, Duration) -> io::Result<T>,
+    ) -> Result<(T, Option<policy::Health>), &'static str> {
+        let mut retired = self.retired.subscribe();
+        tokio::select! {
+            biased;
+            _=retired.wait_for(|flag|*flag)=>Err("route_retired"),
+            result=self.dial_current(net,flow,domain,connect)=>result,
+        }
+    }
+    async fn dial_current<T>(
         &self,
         net: Network,
         (client, target): Flow,
@@ -710,6 +726,7 @@ impl Catalog {
         });
         let routes = Arc::new(next);
         self.feeds = feeds;
+        self.routes.retired.send_replace(true);
         self.routes = routes;
         self.profiles = profiles;
         Ok(())
@@ -1202,6 +1219,7 @@ impl Runtime {
                         self.cfg = cfg;
                         super::transport::clear_sessions();
                         if catalog.routes.strict==self.catalog.routes.strict{Arc::get_mut(&mut catalog.routes).expect("unpublished routes").bindings.clone_from(&self.catalog.routes.bindings);}
+                        self.catalog.routes.retired.send_replace(true);
                         self.catalog = catalog;
                         status.revision.store(self.status.revision.load(Ordering::Relaxed)+1,Ordering::Relaxed);
                         self.status = status;

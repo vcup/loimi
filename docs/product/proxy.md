@@ -45,6 +45,8 @@ subscription "remote" {
 
 相同期限的在线重载继承绑定。重启或调整期限清空绑定。订阅委托规则和远端组保持自己的选择语义。
 
+路由替换成功时取消旧路由上尚未完成的拨号，记录 `route_retired`。已建立的通道保留。
+
 `last_dial_failure` 仅保留最近一次拨号失败的网络协议和原因，例如 `target_denied`、`endpoint_denied`、`account_blocked`、`no_eligible_node` 和 `deadline`。后续成功不会清除该记录。
 
 ## DNS 分类和传输计量

@@ -46,6 +46,7 @@ impl DialFailure {
         };
         let reason = match self.reason.as_str() {
             "deadline" => "超时",
+            "route_retired" => "路由已替换",
             "invalid_mapping" => "映射失效",
             "target_denied" => "目标受限",
             "no_eligible_node" => "无可用节点",

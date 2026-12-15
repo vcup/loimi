@@ -45,6 +45,8 @@ subscription "remote" {
 
 相同期限的在线重载继承绑定。重启或调整期限清空绑定。订阅委托规则和远端组保持自己的选择语义。
 
+`last_dial_failure` 仅保留最近一次拨号失败的网络协议和原因，例如 `target_denied`、`endpoint_denied`、`account_blocked`、`no_eligible_node` 和 `deadline`。后续成功不会清除该记录。
+
 ## DNS 分类和传输计量
 
 授权 `import-dns` 后，`nameserver-policy` 可以使用本地 `geosite` 数据。缺少所需标签或命中策略却没有本地允许的上游时，查询返回 SERVFAIL。完整数据未命中时继续匹配。显式本地转发规则优先。

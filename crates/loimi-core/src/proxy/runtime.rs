@@ -289,39 +289,42 @@ impl Routes {
         (client, target): Flow,
         domain: Option<&str>,
         connect: impl AsyncFn(Option<&Node>, SocketAddr, Duration) -> io::Result<T>,
-    ) -> Option<(T, Option<policy::Health>)> {
+    ) -> Result<(T, Option<policy::Health>), &'static str> {
         let mut target = target;
         let mapping = if let Some(pool) = &self.pool
             && pool.contains(target.ip())
         {
             let std::net::IpAddr::V4(fake) = target.ip() else {
-                return None;
+                return Err("invalid_mapping");
             };
-            let (name, real) = pool.lookup(client.ip(), fake)?;
+            let (name, real) = pool.lookup(client.ip(), fake).ok_or("invalid_mapping")?;
             target.set_ip(real.into());
             Some(name)
         } else {
             None
         };
         if !self.allowed(target) {
-            return None;
+            return Err("target_denied");
         }
+        let mut reason = "no_eligible_node";
         for action in self.route(net, client, target, mapping.as_deref().or(domain)) {
-            if !self.allowed(target) {
-                return None;
-            }
             let name = match action {
                 Action::Direct => {
-                    return connect(None, target, CONNECT).await.ok().map(|s| (s, None));
+                    return connect(None, target, CONNECT)
+                        .await
+                        .map(|s| (s, None))
+                        .map_err(|_| "direct_failed");
                 }
                 Action::Node(name) => name,
-                _ => return None,
+                _ => return Err("policy_denied"),
             };
-            let node = self.nodes.get(&name)?;
+            let node = self.nodes.get(&name).ok_or("unknown_node")?;
             if node.account.as_ref().is_some_and(|a| a.blocked(now())) {
+                reason = "account_blocked";
                 continue;
             }
             if net == Network::Udp && !node.supports_udp() {
+                reason = "udp_unsupported";
                 continue;
             }
             let health = self.policy.health(&name, net, target);
@@ -332,14 +335,16 @@ impl Routes {
                 *self.last_chain_failure.lock().unwrap() = Some(failure);
             }
             if result.as_ref().is_err_and(transport::endpoint_denied) {
+                reason = "endpoint_denied";
                 continue;
             }
             if let Ok(socket) = result {
-                return Some((socket, Some(health)));
+                return Ok((socket, Some(health)));
             }
+            reason = "transport_failed";
             health.report(false);
         }
-        None
+        Err(reason)
     }
 }
 
@@ -381,17 +386,19 @@ async fn tcp(
     } else {
         None
     };
-    if let Ok(Some((outbound, health))) = timeout(
-        Duration::from_secs(20),
-        routes.dial(
-            Network::Tcp,
-            flow,
-            domain.as_deref(),
-            transport::connect_tcp,
-        ),
-    )
-    .await
-    {
+    if let Some((outbound, health)) = meter.dial_result(
+        "tcp",
+        timeout(
+            Duration::from_secs(20),
+            routes.dial(
+                Network::Tcp,
+                flow,
+                domain.as_deref(),
+                transport::connect_tcp,
+            ),
+        )
+        .await,
+    ) {
         drop(routes);
         let mut outbound = meter.wrap(outbound);
         if let Some(health) = health {
@@ -492,17 +499,19 @@ async fn udp(
     } else {
         None
     };
-    let Ok(Some((session, mut health))) = timeout(
-        Duration::from_secs(20),
-        routes.dial(
-            Network::Udp,
-            flow,
-            domain.as_deref(),
-            transport::connect_udp,
-        ),
-    )
-    .await
-    else {
+    let Some((session, mut health)) = meter.dial_result(
+        "udp",
+        timeout(
+            Duration::from_secs(20),
+            routes.dial(
+                Network::Udp,
+                flow,
+                domain.as_deref(),
+                transport::connect_udp,
+            ),
+        )
+        .await,
+    ) else {
         return flow;
     };
     drop(routes);
@@ -917,7 +926,7 @@ pub fn snapshot() -> Value {
         .lock()
         .unwrap()
         .map(|(hop, stage)| json!({"hop":hop,"stage":stage}));
-    json!({"last_tcp_end":status.meter.last_tcp(),"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
+    json!({"last_dial_failure":status.meter.last_dial_failure(),"last_tcp_end":status.meter.last_tcp(),"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds})
 }
 async fn probe_round(
     routes: Arc<Routes>,
@@ -1313,8 +1322,27 @@ mod tests {
             1
         );
     }
+    #[tokio::test]
+    async fn deny_before_dial() {
+        let mut cfg = config(Action::Direct);
+        cfg.deny_target.push("192.0.2.0/24".into());
+        let routes = Catalog::new(&cfg).unwrap().routes;
+        let addr = "192.0.2.1:80".parse().unwrap();
+        let meter = crate::proxy::meter::Meter::default();
+        let result = routes
+            .dial::<()>(Network::Tcp, (addr, addr), None, async |_, _, _| {
+                panic!("unexpected dial")
+            })
+            .await;
+        assert!(meter.dial_result("tcp", Ok(result)).is_none());
+        assert_eq!(
+            meter.last_dial_failure(),
+            Some(serde_json::json!({"network":"tcp","reason":"target_denied"}))
+        );
+    }
     #[test]
     fn endpoint_constraints_cover_mapped_addresses() {
+        // Check IPv4 and mapped IPv6 forms with the same prefix.
         let mut cfg = config(Action::Direct);
         cfg.deny_target.push("192.0.2.0/24".into());
         let routes = Catalog::new(&cfg).unwrap().routes;

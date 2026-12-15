@@ -19,6 +19,7 @@ pub(super) struct Meter {
     udp_down: AtomicU64,
     pub(super) dns_health_timeouts: AtomicU64,
     last: std::sync::Mutex<Option<TcpEnd>>,
+    dial: std::sync::Mutex<Option<(&'static str, &'static str)>>,
 }
 #[derive(Clone, Copy, serde::Serialize)]
 struct TcpEnd {
@@ -28,6 +29,25 @@ struct TcpEnd {
     reason: &'static str,
 }
 impl Meter {
+    pub(super) fn dial_result<T>(
+        &self,
+        network: &'static str,
+        result: Result<Result<T, &'static str>, tokio::time::error::Elapsed>,
+    ) -> Option<T> {
+        match result.unwrap_or(Err("deadline")) {
+            Ok(value) => Some(value),
+            Err(reason) => {
+                *self.dial.lock().unwrap() = Some((network, reason));
+                None
+            }
+        }
+    }
+    pub(super) fn last_dial_failure(&self) -> Option<Value> {
+        self.dial
+            .lock()
+            .unwrap()
+            .map(|(network, reason)| json!({"network":network,"reason":reason}))
+    }
     pub(super) fn last_tcp(&self) -> Option<Value> {
         self.last.lock().unwrap().map(|e| json!(e))
     }

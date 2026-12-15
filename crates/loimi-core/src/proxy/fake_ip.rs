@@ -84,7 +84,6 @@ struct Key {
 }
 #[derive(Default)]
 struct Leases {
-    guard: Option<Reservation>,
     index: HashMap<Key, usize>,
     entries: HashMap<usize, (Key, Instant)>,
     cursor: usize,
@@ -124,6 +123,7 @@ pub struct Pool {
     local: Selection,
     filters: RwLock<Selection>,
     leases: Arc<Mutex<Leases>>,
+    reservations: Arc<Mutex<Option<Reservation>>>,
 }
 impl Pool {
     pub(super) fn protect(&self, dir: std::path::PathBuf) -> std::io::Result<()> {
@@ -131,7 +131,7 @@ impl Pool {
         if bits.len() != BITMAP {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
-        self.leases.lock().unwrap().guard = Some(Reservation {
+        *self.reservations.lock().unwrap() = Some(Reservation {
             dir,
             prior: bits.clone(),
             bits,
@@ -173,6 +173,7 @@ impl Pool {
             filters: RwLock::default(),
             local,
             leases: Arc::default(),
+            reservations: Arc::default(),
         })
     }
     pub(super) fn inherit(&mut self, old: &Pool) -> std::io::Result<()> {
@@ -180,6 +181,7 @@ impl Pool {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
         self.leases = old.leases.clone();
+        self.reservations = old.reservations.clone();
         Ok(())
     }
     pub fn replace_filters(&self, profiles: &[Arc<Profile>]) {
@@ -232,6 +234,9 @@ impl Pool {
             domain: name.into(),
             real,
         };
+        // Serialize new allocations across reloads, but never hold the lookup
+        // lock while persisting a reservation. Existing flows only need leases.
+        let mut reservations = self.reservations.lock().unwrap();
         let mut leases = self.leases.lock().unwrap();
         let until = Instant::now() + Duration::from_secs(ttl.into());
         let i = if let Some(&i) = leases.index.get(&key) {
@@ -240,8 +245,7 @@ impl Pool {
         } else {
             let n = (self.end - self.base - 1) as usize;
             if leases.entries.len() == n
-                || leases
-                    .guard
+                || reservations
                     .as_ref()
                     .is_some_and(|g| g.quarantined_all_free && Instant::now() < g.expires)
             {
@@ -258,10 +262,13 @@ impl Pool {
                 if leases.entries.contains_key(&i) {
                     continue;
                 }
-                if let Some(guard) = leases.guard.as_mut()
-                    && !guard.reserve(self.base + 1 + i as u32)?
-                {
-                    continue;
+                if let Some(guard) = reservations.as_mut() {
+                    drop(leases);
+                    let available = guard.reserve(self.base + 1 + i as u32)?;
+                    leases = self.leases.lock().unwrap();
+                    if !available {
+                        continue;
+                    }
                 }
                 found = Some(i);
                 break;
@@ -269,7 +276,7 @@ impl Pool {
             let Some(i) = found else {
                 // Only a complete scan proves quarantine. Storage errors return
                 // immediately from reserve above and must remain retryable.
-                if let Some(guard) = leases.guard.as_mut() {
+                if let Some(guard) = reservations.as_mut() {
                     guard.quarantined_all_free = true;
                 }
                 return None;

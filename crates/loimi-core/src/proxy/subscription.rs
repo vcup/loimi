@@ -31,6 +31,8 @@ pub struct Subscription {
     pub provider_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub node_provider_urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_resolvers: Vec<std::net::SocketAddr>,
 }
 
 impl fmt::Debug for Subscription {
@@ -87,6 +89,16 @@ impl Subscription {
                 .is_some_and(|name| !name.trim().is_empty())
         {
             return Err("invalid subscription policy".into());
+        }
+        if self.node_resolvers.len() > 16
+            || self.node_resolvers.iter().any(|a| {
+                self.interface.is_none()
+                    || a.ip().is_multicast()
+                    || a.ip().is_unspecified()
+                    || a.port() == 0
+            })
+        {
+            return Err("invalid authorized node resolver".into());
         }
         if !(1..=31_536_000).contains(&self.interval_secs) {
             return Err("invalid subscription refresh interval".into());
@@ -217,24 +229,29 @@ impl Subscription {
         if nodes.iter().any(|n| !names.insert(n.name.as_str())) {
             return Err("duplicate subscription node name".into());
         }
-        let account = (self.enforce_account == Some(true))
-            .then(|| std::sync::Arc::new(source.metadata.clone()));
-        for node in &mut nodes {
-            node.account.clone_from(&account);
-            node.interface.clone_from(&self.interface);
-            node.resolver = self.resolver;
-            node.validate()
-                .map_err(|_| "invalid bound subscription node")?;
-        }
-        source.providers.validate(&profile, &self.provider_urls)?;
-        profile.1 = source.providers.clone();
-        let dns = if self.import_dns == Some(true) {
+        let remote = if self.import_dns == Some(true) || !self.node_resolvers.is_empty() {
             Some(std::sync::Arc::new(super::remote_dns::RemoteDns::parse(
                 &profile,
             )?))
         } else {
             None
         };
+        let resolver = remote
+            .as_ref()
+            .and_then(|d| d.node_resolver(&self.node_resolvers))
+            .or(self.resolver);
+        let account = (self.enforce_account == Some(true))
+            .then(|| std::sync::Arc::new(source.metadata.clone()));
+        for node in &mut nodes {
+            node.account.clone_from(&account);
+            node.interface.clone_from(&self.interface);
+            node.resolver = resolver;
+            node.validate()
+                .map_err(|_| "invalid bound subscription node")?;
+        }
+        source.providers.validate(&profile, &self.provider_urls)?;
+        profile.1 = source.providers.clone();
+        let dns = remote.filter(|_| self.import_dns == Some(true));
         Ok(Candidate {
             encoded: super::cache::encode(&source)?,
             nodes,
@@ -316,6 +333,7 @@ mod tests {
             import_dns: None,
             provider_urls: Vec::new(),
             node_provider_urls: Vec::new(),
+            node_resolvers: Vec::new(),
             interface: None,
             resolver: None,
             url: url.into(),
@@ -323,6 +341,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn resolver_scope_is_separate_from_lan_and_download() {
+        let mut feed = source("https://example.org/list");
+        feed.interface = Some("wan0".into());
+        feed.resolver = Some("192.0.2.1:53".parse().unwrap());
+        let snapshot = |enabled: bool| Source {
+            metadata: Default::default(),
+            fetched_at: 1,
+            providers: Default::default(),
+            node_sources: Default::default(),
+            body: format!(
+                "proxies: [{{name: edge, type: http, server: proxy.test, port: 3128}}]\ndns: {{enable: {enabled}, proxy-server-nameserver: [192.0.2.8, udp://192.0.2.2]}}"
+            ),
+        };
+        assert_eq!(
+            feed.prepare(snapshot(true)).unwrap().nodes[0].resolver,
+            feed.resolver
+        );
+        feed.node_resolvers.push("192.0.2.2:53".parse().unwrap());
+        let candidate = feed.prepare(snapshot(true)).unwrap();
+        assert_eq!(candidate.nodes[0].resolver, Some(feed.node_resolvers[0]));
+        assert!(candidate.dns.is_none());
+        assert_eq!(
+            feed.prepare(snapshot(false)).unwrap().nodes[0].resolver,
+            feed.resolver
+        );
+        assert_eq!(feed.resolver.unwrap().port(), 53);
+    }
     #[test]
     fn rejects_invalid_settings_without_url_disclosure() {
         for url in [

@@ -11,6 +11,22 @@ fn decode(s: &str) -> Option<String> {
         .find_map(|e| e.decode(s).ok())
         .and_then(|v| String::from_utf8(v).ok())
 }
+/// Unwrap at most one subscription envelope before dispatching its format.
+pub(super) fn text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, String> {
+    let raw = std::str::from_utf8(bytes)
+        .map_err(|_| "invalid feed encoding")?
+        .trim_start_matches('\u{feff}')
+        .trim();
+    if !raw.contains(':')
+        && let Some(decoded) = decode(&raw.split_ascii_whitespace().collect::<String>())
+    {
+        return Ok(decoded.into());
+    }
+    Ok(raw.into())
+}
+pub(super) fn content(raw: &str) -> &str {
+    raw.trim_start_matches('\u{feff}').trim()
+}
 pub(super) fn node_list(text: &str) -> bool {
     [
         "ss://",
@@ -33,33 +49,20 @@ pub(super) fn node_list(text: &str) -> bool {
     .any(|prefix| text.starts_with(prefix))
 }
 pub(super) fn primary(bytes: &[u8]) -> Result<Vec<Node>, String> {
-    let raw = std::str::from_utf8(bytes)
-        .map_err(|_| "invalid feed encoding")?
-        .trim();
-    let decoded = if !raw.contains(':') {
-        decode(&raw.split_ascii_whitespace().collect::<String>())
-    } else {
-        None
-    };
-    let value: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(decoded.as_deref().unwrap_or(raw))
-        .map_err(|_| "invalid subscription profile")?;
+    let raw = text(bytes)?;
+    let value: serde_yaml_ng::Mapping =
+        serde_yaml_ng::from_str(content(&raw)).map_err(|_| "invalid subscription profile")?;
     match value.get("proxies") {
         None => Ok(vec![]),
         Some(serde_yaml_ng::Value::Sequence(seq)) if seq.is_empty() => Ok(vec![]),
-        _ => parse(bytes),
+        _ => parse_text(content(&raw)),
     }
 }
-pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
-    let raw = std::str::from_utf8(bytes)
-        .map_err(|_| "invalid feed encoding")?
-        .trim_start_matches('\u{feff}')
-        .trim();
-    let decoded = if !raw.contains(':') {
-        decode(&raw.split_ascii_whitespace().collect::<String>())
-    } else {
-        None
-    };
-    let text = decoded.as_deref().unwrap_or(raw).trim();
+#[cfg(test)]
+fn parse(bytes: &[u8]) -> Result<Vec<Node>, String> {
+    parse_text(content(&text(bytes)?))
+}
+pub(super) fn parse_text(text: &str) -> Result<Vec<Node>, String> {
     if text.is_empty() {
         return Err("empty subscription".into());
     }

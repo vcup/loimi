@@ -1,5 +1,4 @@
 //! Passive Clash configuration. Never execute providers or merge this into local policy.
-use base64::{Engine, engine::general_purpose::*};
 use serde::Serialize;
 use serde_yaml_ng::{Mapping, Value};
 use std::fmt;
@@ -35,20 +34,8 @@ impl Profile {
     /// node list or SIP008 document has no Clash sections.
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         const INVALID: &str = "invalid subscription profile";
-        let raw = std::str::from_utf8(bytes)
-            .map_err(|_| INVALID)?
-            .trim_start_matches('\u{feff}')
-            .trim();
-        let decoded = if !raw.contains(':') {
-            let compact = raw.split_ascii_whitespace().collect::<String>();
-            [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD]
-                .iter()
-                .find_map(|e| e.decode(&compact).ok())
-                .and_then(|b| String::from_utf8(b).ok())
-        } else {
-            None
-        };
-        let text = decoded.as_deref().unwrap_or(raw).trim();
+        let raw = super::feeds::text(bytes).map_err(|_| INVALID)?;
+        let text = super::feeds::content(&raw);
         if text.starts_with('[') || super::feeds::node_list(text) {
             return Ok(Self::default());
         }
@@ -105,6 +92,7 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
     #[test]
     fn retains_unknown_data_without_publishing_secrets() {

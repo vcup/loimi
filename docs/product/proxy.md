@@ -158,7 +158,7 @@ loimi proxy-subscription-delete extra --expected-revision "$rev" --config loimi.
 
 ## 订阅和诊断
 
-每次刷新整体替换同名组。推荐使用 HTTPS。Loimi 根据响应内容识别原生 JSON 数组、SIP008 v1 的 `servers`、Clash 系列 YAML 的 `proxies`、SIP002 节点列表和 Quantumult X 节点行，支持外层 Base64 以及 Shadowrocket 的首行 `STATUS=`。默认使用节点池。配置快照保留附带信息，订阅不能写回 KDL。
+每次刷新整体替换同名组。推荐使用 HTTPS。Loimi 根据响应内容识别原生 JSON 数组、SIP008 v1 的 `servers`、Clash 系列 YAML 的 `proxies`、SIP002 节点列表和 Quantumult X 节点行，支持一层 Base64 包装（含原生 JSON 数组）、标准或 URL 安全字母表、有无填充及换行。外层与解码后的 UTF-8 起始标记均可识别。支持 Shadowrocket 的首行 `STATUS=`。默认使用节点池。配置快照保留附带信息，订阅不能写回 KDL。
 
 本地规则用 `group:remote` 选择上例的订阅后，可在该订阅块中启用以下选项。
 

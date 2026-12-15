@@ -60,14 +60,8 @@ impl Metadata {
         if let Some(text) = header("subscription-userinfo") {
             meta.user_info(text);
         }
-        if let Ok(raw) = std::str::from_utf8(body) {
-            let raw = raw.trim_start_matches('\u{feff}').trim();
-            let decoded = if raw.contains(':') {
-                None
-            } else {
-                decode(&raw.split_ascii_whitespace().collect::<String>())
-            };
-            let text = decoded.as_deref().unwrap_or(raw).trim();
+        if let Ok(raw) = super::feeds::text(body) {
+            let text = super::feeds::content(&raw);
             if let Some(status) = text.lines().next().and_then(|s| s.strip_prefix("STATUS=")) {
                 meta.has_status = !status.trim().is_empty();
                 meta.user_info(status);

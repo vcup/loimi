@@ -370,10 +370,9 @@ pub(super) fn validate_count(count: usize) -> Result<(), String> {
 }
 
 pub(super) fn parse_nodes(body: &[u8]) -> Result<Vec<Node>, String> {
-    let body = body
-        .strip_prefix(&[0xef, 0xbb, 0xbf])
-        .unwrap_or(body)
-        .trim_ascii();
+    let raw = super::feeds::text(body)?;
+    let text = super::feeds::content(&raw);
+    let body = text.as_bytes();
     let nodes: Vec<Node> = if body.starts_with(b"[") {
         serde_json::from_slice(body).map_err(|e| {
             if e.is_data() {
@@ -383,7 +382,7 @@ pub(super) fn parse_nodes(body: &[u8]) -> Result<Vec<Node>, String> {
             }
         })?
     } else {
-        super::feeds::parse(body)?
+        super::feeds::parse_text(text)?
     };
     validate_count(nodes.len())?;
     let mut names = HashSet::new();
@@ -426,6 +425,30 @@ mod tests {
                     .is_some_and(|a| a.blocked(1)),
                 grant == Some(true)
             );
+        }
+    }
+    #[test]
+    fn wrapped_feeds_share_one_decoding_boundary() {
+        use base64::{Engine, engine::general_purpose::*};
+        let native = format!("[{NODE}]");
+        let expected = parse_nodes(native.as_bytes()).unwrap();
+        for engine in [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD] {
+            let encoded = engine.encode(format!("\u{feff}{native}"));
+            let wrapped = format!("\u{feff}{}\r\n{}", &encoded[..8], &encoded[8..]);
+            assert_eq!(parse_nodes(wrapped.as_bytes()).unwrap(), expected);
+            assert_eq!(
+                Profile::parse(wrapped.as_bytes()).unwrap(),
+                Profile::default()
+            );
+            assert!(parse_nodes(engine.encode(encoded).as_bytes()).is_err());
+            let status = engine
+                .encode("\u{feff}STATUS=upload=2;download=3;total=5\nsocks5://h.test:1080#edge");
+            assert!(Metadata::parse(&Default::default(), status.as_bytes()).blocked(0));
+            assert_eq!(
+                Profile::parse(status.as_bytes()).unwrap(),
+                Profile::default()
+            );
+            assert_eq!(parse_nodes(status.as_bytes()).unwrap()[0].name, "edge");
         }
     }
     #[test]

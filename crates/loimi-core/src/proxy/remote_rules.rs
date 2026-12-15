@@ -14,7 +14,126 @@ pub struct RemoteRules {
     direct_cutoff: Option<usize>,
 }
 
+// Bound both recursion and compilation work, including regexes in providers.
+#[derive(Default)]
+struct Budget {
+    regexes: usize,
+}
+impl Budget {
+    fn expression(
+        &mut self,
+        text: &str,
+        resolve: &impl Fn(&str, &str) -> Option<Condition>,
+    ) -> Result<Condition, &'static str> {
+        if text.len() > 8192 {
+            return Err("rule too long");
+        }
+        self.term(text, 0, &mut 128, resolve)
+    }
+    fn term(
+        &mut self,
+        text: &str,
+        depth: usize,
+        left: &mut usize,
+        resolve: &impl Fn(&str, &str) -> Option<Condition>,
+    ) -> Result<Condition, &'static str> {
+        if depth > 8 || *left == 0 {
+            return Err("logic complexity limit");
+        }
+        *left -= 1;
+        let (kind, value) = text.trim().split_once(',').ok_or("missing operand")?;
+        let (kind, value) = (kind.trim(), value.trim());
+        if kind == "DOMAIN-REGEX" {
+            self.regexes += 1;
+            if self.regexes > 128 || value.is_empty() || value.len() > 1024 {
+                return Err("domain regex limit");
+            }
+            return regex::RegexBuilder::new(value)
+                .size_limit(256 * 1024)
+                .dfa_size_limit(128 * 1024)
+                .build()
+                .map(Condition::Regex)
+                .map_err(|_| "invalid domain regex");
+        }
+        if !matches!(kind, "AND" | "OR" | "NOT") {
+            let v = match value.split_once(',') {
+                None => value,
+                Some((v, m))
+                    if m.trim() == "no-resolve"
+                        && matches!(
+                            kind,
+                            "IP-CIDR"
+                                | "IP-CIDR6"
+                                | "SRC-IP-CIDR"
+                                | "SRC-IP-CIDR6"
+                                | "GEOIP"
+                                | "IP-ASN"
+                                | "RULE-SET"
+                        ) =>
+                {
+                    v.trim()
+                }
+                _ => return Err("invalid modifier"),
+            };
+            return resolve(kind, v).map_or_else(|| Condition::parse(kind, v), Ok);
+        }
+        let mut inner = value
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .ok_or("invalid logic list")?
+            .trim();
+        let mut items = Vec::new();
+        loop {
+            inner = inner.strip_prefix('(').ok_or("missing child")?;
+            let mut level = 0;
+            let mut escaped = false;
+            let mut class = false;
+            let end = inner
+                .find(|c| {
+                    if escaped {
+                        escaped = false;
+                        return false;
+                    }
+                    match c {
+                        '\\' => escaped = true,
+                        '[' => class = true,
+                        ']' => class = false,
+                        '(' if !class => level += 1,
+                        ')' if !class => {
+                            if level == 0 {
+                                return true;
+                            }
+                            level -= 1
+                        }
+                        _ => {}
+                    }
+                    false
+                })
+                .ok_or("unbalanced child")?;
+            items.push(self.term(&inner[..end], depth + 1, left, resolve)?);
+            inner = inner[end + 1..].trim();
+            if inner.is_empty() {
+                break;
+            }
+            inner = inner.strip_prefix(',').ok_or("missing separator")?.trim();
+        }
+        match kind {
+            "NOT" if items.len() == 1 => Ok(Condition::Not(Box::new(items.remove(0)))),
+            "AND" | "OR" if items.len() >= 2 => Ok(Condition::Logic {
+                all: kind == "AND",
+                items,
+            }),
+            _ => Err("invalid logic arity"),
+        }
+    }
+}
 enum Condition {
+    Regex(regex::Regex),
+    Logic {
+        all: bool,
+        items: Vec<Condition>,
+    },
+    Not(Box<Condition>),
     Domain(String),
     Suffix(String),
     Keyword(String),
@@ -37,9 +156,49 @@ enum Condition {
 }
 
 impl Condition {
+    fn unresolved(&self) -> bool {
+        match self {
+            Self::MissingData | Self::Process => true,
+            Self::Logic { items, .. } => items.iter().any(Self::unresolved),
+            Self::Not(c) => c.unresolved(),
+            _ => false,
+        }
+    }
+    // Unknown must survive negation. A decisive sibling can still settle AND or OR.
+    fn evaluate(
+        &self,
+        net: Network,
+        src: SocketAddr,
+        dst: SocketAddr,
+        domain: Option<&str>,
+    ) -> Option<bool> {
+        let eval = |c: &Self| c.evaluate(net, src, dst, domain);
+        match self {
+            Self::Not(c) => eval(c).map(|v| !v),
+            Self::Logic { all, items } => Self::combine(*all, items, eval),
+            Self::Provider(items) => Self::combine(false, items, eval),
+            Self::MissingData | Self::Process => None,
+            _ if domain.is_none() && self.needs_domain() => None,
+            _ => Some(self.matches(net, src, dst, domain)),
+        }
+    }
+    fn combine(all: bool, items: &[Self], eval: impl Fn(&Self) -> Option<bool>) -> Option<bool> {
+        let mut result = Some(all);
+        for item in items {
+            match eval(item) {
+                Some(value) if value != all => return Some(value),
+                None => result = None,
+                _ => {}
+            }
+        }
+        result
+    }
     fn needs_domain(&self) -> bool {
         match self {
-            Self::GeoSite(_)
+            Self::Logic { items, .. } => items.iter().any(Self::needs_domain),
+            Self::Not(c) => c.needs_domain(),
+            Self::Regex(_)
+            | Self::GeoSite(_)
             | Self::Domain(_)
             | Self::Suffix(_)
             | Self::Keyword(_)
@@ -48,7 +207,11 @@ impl Condition {
             _ => false,
         }
     }
-    fn provider_item(behavior: &str, line: &str) -> Result<Self, &'static str> {
+    fn provider_item(
+        budget: &mut Budget,
+        behavior: &str,
+        line: &str,
+    ) -> Result<Self, &'static str> {
         match behavior {
             "domain" => {
                 if let Some(s) = line.strip_prefix("+.") {
@@ -60,17 +223,10 @@ impl Condition {
                 Self::parse("DOMAIN", line)
             }
             "ipcidr" => Self::parse("IP-CIDR", line),
-            "classical" => {
-                let fields: Vec<_> = line.split(',').map(str::trim).collect();
-                let (kind, value) = match fields.as_slice() {
-                    [kind, v] | [kind, v, "no-resolve"] => (*kind, *v),
-                    _ => return Err("invalid classical rule"),
-                };
-                match Self::parse(kind, value)? {
-                    Self::Process | Self::MissingData => Err("unsupported classical rule"),
-                    other => Ok(other),
-                }
-            }
+            "classical" => match budget.expression(line, &|_, _| None)? {
+                c if c.unresolved() => Err("unsupported classical rule"),
+                other => Ok(other),
+            },
             _ => Err("invalid provider behavior"),
         }
     }
@@ -125,6 +281,10 @@ impl Condition {
         domain: Option<&str>,
     ) -> bool {
         match self {
+            Self::Regex(r) => domain.is_some_and(|d| r.is_match(d)),
+            Self::Not(_) | Self::Logic { .. } => {
+                self.evaluate(net, src, dst, domain).unwrap_or(false)
+            }
             Self::GeoIp(set) => set.contains(dst.ip()),
             Self::GeoSite(set) => domain.is_some_and(|d| set.contains(d)),
             Self::Domain(name) => domain == Some(name.as_str()),
@@ -172,11 +332,12 @@ impl RemoteRules {
         providers: &super::providers::Providers,
         geo: &Geo,
     ) -> Result<Self, String> {
+        let mut budget = Budget::default();
         let mut sets = HashMap::new();
         for (name, behavior, items) in providers.entries(profile)? {
             let entries = items
                 .iter()
-                .map(|v| Condition::provider_item(&behavior, v.trim()))
+                .map(|v| Condition::provider_item(&mut budget, &behavior, v.trim()))
                 .collect::<Result<Vec<_>, _>>()?;
             sets.insert(name, std::sync::Arc::<[Condition]>::from(entries));
         }
@@ -208,47 +369,50 @@ impl RemoteRules {
         for (index, item) in rules.iter().enumerate() {
             let error = |reason: &str| format!("subscription rule {}: {reason}", index + 1);
             let text = item.as_str().ok_or_else(|| error("expected rule string"))?;
-            let fields: Vec<_> = text.split(',').map(str::trim).collect();
-            let (condition, target) = match fields.as_slice() {
-                ["MATCH" | "FINAL", target] => (Condition::Always, *target),
-                [kind, value, target, rest @ ..]
-                    if rest.is_empty()
-                        || (rest == ["no-resolve"]
-                            && matches!(
-                                *kind,
-                                "IP-CIDR"
-                                    | "IP-CIDR6"
-                                    | "SRC-IP-CIDR"
-                                    | "SRC-IP-CIDR6"
-                                    | "GEOIP"
-                                    | "IP-ASN"
-                                    | "RULE-SET"
-                            )) =>
-                {
-                    let condition = if *kind == "GEOIP" && !value.is_empty() {
-                        geo.ip(value)
-                            .map_or(Condition::MissingData, Condition::GeoIp)
-                    } else if *kind == "GEOSITE" && !value.is_empty() {
-                        geo.site(value)
-                            .map_or(Condition::MissingData, Condition::GeoSite)
-                    } else if *kind == "RULE-SET" && !value.is_empty() {
-                        sets.get(*value).map_or(Condition::MissingData, |items| {
-                            Condition::Provider(items.clone())
-                        })
-                    } else {
-                        Condition::parse(kind, value).map_err(error)?
-                    };
-                    (condition, *target)
+            let (body, target) = text
+                .rsplit_once(',')
+                .ok_or_else(|| error("missing target"))?;
+            let (body, target) = if target.trim() == "no-resolve" {
+                let (rule, target) = body
+                    .rsplit_once(',')
+                    .ok_or_else(|| error("missing target"))?;
+                if !matches!(
+                    rule.split(',').next().unwrap().trim(),
+                    "IP-CIDR"
+                        | "IP-CIDR6"
+                        | "SRC-IP-CIDR"
+                        | "SRC-IP-CIDR6"
+                        | "GEOIP"
+                        | "IP-ASN"
+                        | "RULE-SET"
+                ) {
+                    return Err(error("invalid modifier"));
                 }
-                _ => return Err(error("invalid fields or unsupported modifiers")),
+                (rule, target)
+            } else {
+                (body, target)
             };
+            let target = target.trim();
+            let condition = match body.trim() {
+                "MATCH" | "FINAL" => Condition::Always,
+                other => budget
+                    .expression(other, &|kind, v| match kind {
+                        "GEOIP" => geo.ip(v).map(Condition::GeoIp),
+                        "GEOSITE" => geo.site(v).map(Condition::GeoSite),
+                        "RULE-SET" => sets.get(v).cloned().map(Condition::Provider),
+                        _ => None,
+                    })
+                    .map_err(error)?,
+            };
+            if condition.unresolved() && !matches!(condition, Condition::Process) {
+                compiled.unresolved += 1;
+            }
             let action = targets
                 .get(target)
                 .ok_or_else(|| error("unknown subscription target"))?;
             compiled.needs_domain |= condition.needs_domain();
             // Never fall through to a less restrictive rule on missing data.
             if matches!(condition, Condition::MissingData) {
-                compiled.unresolved += 1;
                 compiled.entries.push((condition, Action::Reject));
             } else if matches!(condition, Condition::Process) {
                 // LAN packets carry no reliable client process identity.
@@ -291,11 +455,21 @@ impl RemoteRules {
         domain: Option<&str>,
     ) -> Option<(&Action, bool)> {
         let domain = domain.and_then(normalize);
-        self.entries
-            .iter()
-            .enumerate()
-            .find(|(_, (c, _))| c.matches(network, source, destination, domain.as_deref()))
-            .map(|(i, (_, a))| (a, self.direct_cutoff.is_none_or(|limit| i < limit)))
+        self.entries.iter().enumerate().find_map(|(i, (c, a))| {
+            let decision = if matches!(
+                c,
+                Condition::Logic { .. } | Condition::Not(_) | Condition::Provider(_)
+            ) {
+                c.evaluate(network, source, destination, domain.as_deref())
+            } else {
+                Some(c.matches(network, source, destination, domain.as_deref()))
+            };
+            match decision {
+                Some(true) => Some((a, self.direct_cutoff.is_none_or(|limit| i < limit))),
+                Some(false) => None,
+                None => Some((&Action::Reject, false)),
+            }
+        })
     }
 }
 
@@ -305,6 +479,43 @@ mod tests {
     fn compile(text: &str) -> Result<RemoteRules, String> {
         let profile = Profile::parse(text.as_bytes()).unwrap();
         RemoteRules::compile(&profile, &["node".into()], &["group".into()])
+    }
+    #[test]
+    fn nested_rules() {
+        let r=compile(r#"rules: ['AND,((OR,((NETWORK,TCP),(DST-PORT,53))),(NOT,((DOMAIN-REGEX,^(foo|bar)[0-9]{1,3}\.test$)))),DIRECT','MATCH,REJECT']"#).unwrap();
+        let a = "192.0.2.1:80".parse().unwrap();
+        assert!(r.needs_domain());
+        for (domain, expect) in [
+            (Some("foo22.test"), Action::Reject),
+            (Some("safe.test"), Action::Direct),
+            (None, Action::Reject),
+        ] {
+            assert_eq!(r.route(Network::Tcp, a, a, domain), Some(&expect));
+        }
+        for term in ["PROCESS-NAME,foo", "RULE-SET,missing", "GEOIP,missing"] {
+            let r = compile(&format!("rules: ['NOT,(({term})),DIRECT','MATCH,DIRECT']")).unwrap();
+            assert_eq!(r.route(Network::Tcp, a, a, None), Some(&Action::Reject));
+        }
+    }
+    #[test]
+    fn logic_limits() {
+        for rule in [
+            "NOT,((DOMAIN,a),(DOMAIN,b))",
+            "AND,((DOMAIN,a))",
+            "DOMAIN-REGEX,[",
+            "OR,((NETWORK,TCP),(NETWORK,UDP)",
+        ] {
+            assert!(compile(&format!("rules: ['{rule},DIRECT']")).is_err())
+        }
+        let wide = vec!["(NETWORK,TCP)"; 128].join(",");
+        assert!(compile(&format!("rules: ['OR,({wide}),DIRECT']")).is_err());
+        let many = vec!["'DOMAIN-REGEX,foo,DIRECT'"; 129].join(",");
+        assert!(compile(&format!("rules: [{many}]")).is_err());
+        let mut expr = "NETWORK,TCP".to_owned();
+        for _ in 0..9 {
+            expr = format!("NOT,(({expr}))");
+        }
+        assert!(compile(&format!("rules: ['{expr},DIRECT']")).is_err());
     }
     #[test]
     fn missing_data_blocks_fallthrough() {

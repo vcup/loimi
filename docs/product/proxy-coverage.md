@@ -38,7 +38,7 @@
 |EG-03|P1|多节点全部不可用时拒绝并计数，需核验跨协议和恢复窗口|
 |EG-04|P0|订阅持久恢复和失败分类已有客机证据，需补资源跨代并发|
 |EG-05|P1|[亲和状态机](../../crates/loimi-core/src/proxy/affinity.rs)验证签发方隔离与并发首绑。[客机](../../harness/product/strict_affinity.py)验证本地组固定期限、重载、节点删除及旧通道保留。跨进程绑定和远端组不在当前范围|
-|EG-06|P0|[轮换客机](../../harness/product/credential_proxy.py)逐字节验证 HTTP CONNECT 和 SOCKS5 同节点换密码后新连接使用新凭据、旧连接继续双向收发。其他协议仍待验证|
+|EG-06|P0|[轮换客机](../../harness/product/credential_proxy.py)验证原生 JSON 刷新为带内外 UTF-8 标记、分行且无填充的 URL 安全 Base64 后，HTTP CONNECT 和 SOCKS5 同节点换密码时新连接逐字节使用新凭据、旧连接继续双向收发。其他协议仍待验证|
 |EG-07|P0|[客机对照](../../harness/product/deny_fake.py)验证 Fake IP 还原后禁止目标的 TCP 和 UDP 零外发。远端解析的终点证明仍待核对|
 |EG-08|P0|[静态 IPv4 回退](../../harness/product/deny_fallback.py)验证禁止地址零发包。[暂停与重载](../../harness/product/revoke_pending.py)取消待握手请求。仍缺跨族重校、约束有效期和重新规划|
 |EG-09|P0|[迟到 DNS 客机](../../harness/product/late_dns.py)验证错配和 22 秒后的回复均交付，超时计数一次，下一查询沿用原关联。[端口复用客机](../../harness/product/udp_reload.py)验证控制连接关闭后复用客户端五元组，旧中继迟到包不交付。已分别验证不同中继端口、复用同一中继套接字。强制网关侧端口复用已复现旧包串流。修复后，唯一可用端口受保护时关闭控制流，不向中继发送新包。端口范围恢复后新关联正常收发|

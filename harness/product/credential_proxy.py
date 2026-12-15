@@ -48,6 +48,11 @@ def publish():
                 previous = "new" if os.path.exists("/tmp/rotate") else "old"
                 body = json.dumps([dict(name="same", protocol=protocol, host="192.0.2.1",
                                         port=3128, username="fixture", password=previous)]).encode()
+                if previous == "new":
+                    # Exercise a format change without changing the local subscription.
+                    bom = bytes.fromhex("efbbbf")
+                    encoded = base64.urlsafe_b64encode(bom + body).rstrip(b"=")
+                    body = bom + b"\r\n".join(encoded[i:i+32] for i in range(0, len(encoded), 32))
                 conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
                              + str(len(body)).encode() + b"\r\n\r\n" + body)
 

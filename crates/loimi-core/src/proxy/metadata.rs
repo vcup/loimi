@@ -142,7 +142,12 @@ impl Metadata {
             return;
         };
         self.used_bytes = self.used_bytes.or(bytes_used);
-        if self.total_bytes.is_none() && bytes_used == self.used_bytes {
+        if let Some(total) = self.total_bytes {
+            // A complete header wins. Only fill a missing, plausible remainder.
+            if self.used_bytes.is_none() {
+                self.remaining_bytes = bytes_remaining.filter(|&n| n <= total);
+            }
+        } else if bytes_used == self.used_bytes {
             self.remaining_bytes = bytes_remaining;
             self.total_bytes = bytes_used
                 .zip(bytes_remaining)
@@ -414,6 +419,26 @@ mod tests {
             Metadata::parse(&h, br#"{"version":2,"bytes_used":9}"#),
             Metadata::default()
         );
+    }
+    #[test]
+    fn sip008_remaining_complements_partial_headers() {
+        let mut h = HeaderMap::new();
+        let body = br#"{"version":1,"bytes_remaining":0,"servers":[]}"#;
+        h.insert("subscription-userinfo", "total=100".parse().unwrap());
+        let m = Metadata::parse(&h, body);
+        assert_eq!(m.remaining(), Some(0));
+        assert!(m.blocked(0));
+        assert_eq!(m.used_bytes, None);
+        h.insert(
+            "subscription-userinfo",
+            "upload=2;download=3;total=100".parse().unwrap(),
+        );
+        let m = Metadata::parse(&h, body);
+        assert_eq!(m.remaining(), Some(95));
+        assert!(!m.blocked(0));
+        h.insert("subscription-userinfo", "total=100".parse().unwrap());
+        let inconsistent = Metadata::parse(&h, br#"{"version":1,"bytes_remaining":101}"#);
+        assert_eq!(inconsistent.remaining(), None);
     }
     #[test]
     fn unknown_and_overflow() {

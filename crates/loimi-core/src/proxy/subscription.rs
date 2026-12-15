@@ -406,6 +406,29 @@ mod tests {
     const NODE: &str = r#"{"name":"n","protocol":"socks5","host":"::1","port":1080}"#;
 
     #[test]
+    fn sip008_quota_requires_current_local_grant() {
+        let mut feed = source("https://test.invalid/feed");
+        let body = r#"{"version":1,"bytes_remaining":0,"servers":[{"remarks":"edge","server":"h.test","server_port":443,"method":"aes-128-gcm","password":"fixture"}]}"#;
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("subscription-userinfo", "total=100".parse().unwrap());
+        let metadata = Metadata::parse(&headers, body.as_bytes());
+        let raw = serde_json::json!({"fetched_at":1,"metadata":metadata,"body":body});
+        for grant in [None, Some(true), Some(false)] {
+            feed.enforce_account = grant;
+            let candidate = feed
+                .prepare(serde_json::from_value(raw.clone()).unwrap())
+                .unwrap();
+            assert_eq!(candidate.source.metadata.status(1)["remaining_bytes"], 0);
+            assert_eq!(
+                candidate.nodes[0]
+                    .account
+                    .as_ref()
+                    .is_some_and(|a| a.blocked(1)),
+                grant == Some(true)
+            );
+        }
+    }
+    #[test]
     fn cached_mptcp_requires_current_authorization() {
         let mut feed = source("https://test.invalid/feed");
         let dir = tempfile::tempdir().unwrap();

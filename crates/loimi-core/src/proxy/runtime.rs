@@ -1130,7 +1130,11 @@ async fn probe_round(
                 if result == Err("endpoint-denied") {
                     return;
                 }
-                health.record(result.is_ok(), result.ok());
+                if result == Err("dns-servfail") {
+                    health.invalidate_sample();
+                } else {
+                    health.record(result.is_ok(), result.ok());
+                }
                 let count = if result.is_ok() {
                     &status.probe_success
                 } else {
@@ -1937,6 +1941,38 @@ mod tests {
             })
             .await
             .is_err()
+        );
+    }
+    #[tokio::test]
+    async fn shared_dns_servfail_counts_without_disabling_the_pool() {
+        use super::super::active::tests::dns_peer;
+        let mut cfg = config(Action::Group("pool".into()));
+        let a = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        for (name, server) in [("a", &a), ("b", &b)] {
+            cfg.nodes.push(serde_json::from_value(json!({"name":name,"protocol":"socks5","host":"127.0.0.1","port":server.local_addr().unwrap().port()})).unwrap());
+        }
+        cfg.groups.push(Group {
+            name: "pool".into(),
+            members: vec!["a".into(), "b".into()],
+            strategy: Strategy::Fallback,
+        });
+        let routes = Catalog::new(&cfg).unwrap().routes;
+        let status = Arc::new(Status::default());
+        let dns = "127.0.0.1:53".parse().unwrap();
+        timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                probe_round(routes.clone(), vec![], vec![dns], status.clone()),
+                dns_peer(&a, false, true),
+                dns_peer(&b, false, true)
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(status.probe_failure.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            routes.policy.route(Network::Udp, dns, dns, None),
+            [Action::Node("a".into()), Action::Node("b".into())]
         );
     }
     #[test]

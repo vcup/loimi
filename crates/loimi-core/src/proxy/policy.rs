@@ -164,6 +164,15 @@ pub(super) struct Health {
     seq: u64,
 }
 impl Health {
+    // A matching SERVFAIL invalidates the probe sample but says nothing about
+    // the reachability of the proxy. Keep any independent cooldown intact.
+    pub(super) fn invalidate_sample(&self) {
+        let mut state = self.state.lock().unwrap();
+        if self.seq >= state.applied {
+            state.applied = self.seq;
+            state.sample = None;
+        }
+    }
     pub(super) fn report(&self, success: bool) {
         self.record(success, None);
     }
@@ -459,6 +468,40 @@ mod tests {
         assert_eq!(route(Tcp, None), [Reject]);
         assert!(Prefix::parse("::/129").is_err());
         assert!(!Prefix::parse("0.0.0.0/0").unwrap().contains(addr().ip()));
+    }
+    #[test]
+    fn failed_dns_dependency_preserves_node_admission() {
+        let names = vec!["a".to_owned(), "b".to_owned()];
+        let p = Policy::compile(
+            &[],
+            &Group("g".into()),
+            &[super::Group {
+                name: "g".into(),
+                members: names.clone(),
+                strategy: Strategy::Fallback,
+            }],
+            &names,
+        )
+        .unwrap();
+        let dns = "192.0.2.1:53".parse().unwrap();
+        for n in &names {
+            let old = p.probe_health(n, Udp, dns);
+            p.probe_health(n, Udp, dns)
+                .record(true, Some(Duration::from_millis(1)));
+            old.invalidate_sample();
+            assert!(p.latency(n, Udp, dns).is_some());
+            p.probe_health(n, Udp, dns).invalidate_sample();
+            assert!(p.latency(n, Udp, dns).is_none());
+        }
+        assert_eq!(
+            p.route(Udp, addr(), dns, None),
+            [Node("a".into()), Node("b".into())]
+        );
+        for n in &names {
+            p.health(n, Udp, dns).report(false);
+            p.probe_health(n, Udp, dns).invalidate_sample();
+        }
+        assert_eq!(p.route(Udp, addr(), dns, None), [Reject]);
     }
     #[test]
     fn borrowed_dns_does_not_mark_data_healthy() {

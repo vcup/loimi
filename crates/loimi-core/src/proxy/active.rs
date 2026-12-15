@@ -77,8 +77,12 @@ pub(super) async fn dns(node: &Node, target: SocketAddr, limit: Duration) -> Sam
             && meta.message_type == MessageType::Response
             && meta.op_code == query.metadata.op_code
             && !meta.truncation
+            && reply.queries == query.queries;
+        if valid && meta.response_code == ResponseCode::ServFail {
+            return Err("dns-servfail");
+        }
+        let valid = valid
             && meta.response_code == ResponseCode::NoError
-            && reply.queries == query.queries
             && reply
                 .answers
                 .iter()
@@ -89,10 +93,40 @@ pub(super) async fn dns(node: &Node, target: SocketAddr, limit: Duration) -> Sam
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use tokio::net::{TcpListener, UdpSocket};
     const LIMIT: Duration = Duration::from_secs(2);
+    pub(in crate::proxy) async fn dns_peer(server: &TcpListener, wrong_id: bool, servfail: bool) {
+        let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let (mut s, _) = server.accept().await.unwrap();
+        let mut request = [0; 10];
+        s.read_exact(&mut request[..3]).await.unwrap();
+        assert_eq!(&request[..3], &[5, 1, 0]);
+        s.write_all(&[5, 0]).await.unwrap();
+        s.read_exact(&mut request).await.unwrap();
+        assert_eq!(request[1], 3);
+        s.write_all(&[5, 0, 0, 1, 127, 0, 0, 1]).await.unwrap();
+        s.write_u16(relay.local_addr().unwrap().port())
+            .await
+            .unwrap();
+        let mut data = [0; 512];
+        let (len, client) = relay.recv_from(&mut data).await.unwrap();
+        assert_eq!(&data[..10], &[0, 0, 0, 1, 127, 0, 0, 1, 0, 53]);
+        let mut packet = data[..len].to_vec();
+        packet[10] ^= u8::from(wrong_id);
+        packet[12] = 0x81;
+        packet[13] = 0x80;
+        packet[17] = 1;
+        packet.extend_from_slice(&[0, 0, 2, 0, 1, 0, 0, 0, 60, 0, 4, 2, 110, 115, 0]);
+        if servfail {
+            packet.truncate(len);
+            packet[13] = 0x82;
+            packet[17] = 0;
+        }
+        relay.send_to(&packet, client).await.unwrap();
+        let _ = s.read_u8().await;
+    }
     async fn proxy(protocol: &str) -> (TcpListener, Node) {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let node=serde_json::from_value(serde_json::json!({"name":"test","host":"127.0.0.1","port":server.local_addr().unwrap().port(),"protocol":protocol})).unwrap();
@@ -141,33 +175,9 @@ mod tests {
     }
     #[tokio::test]
     async fn dns_checks_identity_through_socks_udp() {
-        for wrong_id in [false, true] {
+        for (wrong_id, servfail) in [(false, false), (true, false), (false, true), (true, true)] {
             let (server, node) = proxy("socks5").await;
-            let peer = async {
-                let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-                let (mut s, _) = server.accept().await.unwrap();
-                let mut request = [0; 10];
-                s.read_exact(&mut request[..3]).await.unwrap();
-                assert_eq!(&request[..3], &[5, 1, 0]);
-                s.write_all(&[5, 0]).await.unwrap();
-                s.read_exact(&mut request).await.unwrap();
-                assert_eq!(request[1], 3);
-                s.write_all(&[5, 0, 0, 1, 127, 0, 0, 1]).await.unwrap();
-                s.write_u16(relay.local_addr().unwrap().port())
-                    .await
-                    .unwrap();
-                let mut data = [0; 512];
-                let (len, client) = relay.recv_from(&mut data).await.unwrap();
-                assert_eq!(&data[..10], &[0, 0, 0, 1, 127, 0, 0, 1, 0, 53]);
-                let mut packet = data[..len].to_vec();
-                packet[10] ^= u8::from(wrong_id);
-                packet[12] = 0x81;
-                packet[13] = 0x80;
-                packet[17] = 1;
-                packet.extend_from_slice(&[0, 0, 2, 0, 1, 0, 0, 0, 60, 0, 4, 2, 110, 115, 0]);
-                relay.send_to(&packet, client).await.unwrap();
-                let _ = s.read_u8().await;
-            };
+            let peer = dns_peer(&server, wrong_id, servfail);
             let (sample, ()) = timeout(LIMIT * 2, async {
                 tokio::join!(dns(&node, "127.0.0.1:53".parse().unwrap(), LIMIT), peer)
             })
@@ -175,6 +185,8 @@ mod tests {
             .unwrap();
             if wrong_id {
                 assert_eq!(sample, Err("invalid-response"))
+            } else if servfail {
+                assert_eq!(sample, Err("dns-servfail"));
             } else {
                 assert!(sample.is_ok(), "{sample:?}")
             }

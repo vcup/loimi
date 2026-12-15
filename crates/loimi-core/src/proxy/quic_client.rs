@@ -1,0 +1,146 @@
+//! One QUIC endpoint per upstream connection. Never rebind or share it across exits.
+use super::{egress, transport::Node};
+use quinn::{
+    Connection, Endpoint,
+    crypto::rustls::{HandshakeData, QuicClientConfig},
+};
+use std::{
+    io,
+    net::SocketAddr,
+    sync::{Arc, LazyLock},
+};
+use tokio_rustls::rustls::{self, RootCertStore};
+
+static PUBLIC: LazyLock<Arc<RootCertStore>> = LazyLock::new(|| {
+    Arc::new(RootCertStore::from_iter(
+        webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+    ))
+});
+#[cfg(test)]
+tokio::task_local! {static TEST_ROOT:Arc<RootCertStore>;}
+#[cfg(test)]
+pub(super) async fn with_test_root<T>(
+    cert: rustls::pki_types::CertificateDer<'static>,
+    future: impl Future<Output = T>,
+) -> T {
+    let mut roots = RootCertStore::empty();
+    roots.add(cert).unwrap();
+    TEST_ROOT.scope(Arc::new(roots), future).await
+}
+
+#[allow(deprecated)]
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+pub(super) async fn connect(n: &Node, addr: SocketAddr, alpn: &[u8]) -> io::Result<Connection> {
+    if n.tls == Some(false) || !(1..=255).contains(&alpn.len()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let roots = PUBLIC.clone();
+    #[cfg(test)]
+    let roots = TEST_ROOT.try_with(Clone::clone).unwrap_or(roots);
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(io::Error::other)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![alpn.to_vec()];
+    let config = quinn::ClientConfig::new(Arc::new(
+        QuicClientConfig::try_from(tls).map_err(io::Error::other)?,
+    ));
+    // The connected UDP socket pins the peer and source. egress checks interface ownership.
+    let socket = egress::udp(addr, n.interface.as_deref())
+        .await?
+        .into_std()?;
+    let endpoint = Endpoint::new(
+        Default::default(),
+        None,
+        socket,
+        Arc::new(quinn::TokioRuntime),
+    )?;
+    let name = n.sni.as_deref().unwrap_or(&n.host);
+    let conn = endpoint
+        .connect_with(config, addr, name)
+        .map_err(io::Error::other)?
+        .await
+        .map_err(io::Error::other)?;
+    let handshake = conn
+        .handshake_data()
+        .and_then(|h| h.downcast::<HandshakeData>().ok());
+    if handshake.as_ref().and_then(|h| h.protocol.as_deref()) != Some(alpn)
+        || conn.remote_address() != addr
+    {
+        conn.close(0u32.into(), b"unexpected QUIC peer or ALPN");
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quinn::crypto::rustls::QuicServerConfig;
+    use std::time::Duration;
+    #[tokio::test]
+    async fn pinned_peer_identity_and_alpn() {
+        let cert = rcgen::generate_simple_self_signed(vec!["edge.invalid".into()]).unwrap();
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+        let der = cert.cert.der().clone();
+        let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![der.clone()], key.into())
+            .unwrap();
+        tls.alpn_protocols = vec![b"h3".to_vec()];
+        let config =
+            quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls).unwrap()));
+        for ip in ["127.0.0.1:0", "[::1]:0"] {
+            let server = Endpoint::server(config.clone(), ip.parse().unwrap()).unwrap();
+            let addr = server.local_addr().unwrap();
+            let mut node:Node=serde_json::from_value(serde_json::json!({"name":"fixture","host":addr.ip().to_string(),"port":addr.port(),"protocol":"tuic","sni":"edge.invalid","interface":"lo"})).unwrap();
+            for (trusted, name, proto, ok) in [
+                (false, "edge.invalid", &b"h3"[..], false),
+                (true, "wrong.invalid", b"h3", false),
+                (true, "edge.invalid", b"other", false),
+                (true, "edge.invalid", b"h3", true),
+            ] {
+                node.sni = Some(name.into());
+                let client = async {
+                    let c = connect(&node, addr, proto);
+                    if trusted {
+                        with_test_root(der.clone(), c).await
+                    } else {
+                        c.await
+                    }
+                };
+                let accept = async { server.accept().await.unwrap().await };
+                let (client, peer) = tokio::time::timeout(Duration::from_secs(4), async {
+                    tokio::join!(client, accept)
+                })
+                .await
+                .unwrap();
+                assert_eq!(client.is_ok(), ok, "{client:?}");
+                if ok {
+                    let peer = peer.unwrap();
+                    assert_eq!(peer.remote_address().ip(), addr.ip());
+                    let client = client.unwrap();
+                    client
+                        .send_datagram(b"test".as_slice().to_vec().into())
+                        .unwrap();
+                    assert_eq!(
+                        tokio::time::timeout(Duration::from_secs(2), peer.read_datagram())
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .as_ref(),
+                        b"test"
+                    );
+                }
+            }
+            node.interface = Some("loimi-missing".into());
+            assert!(connect(&node, addr, b"h3").await.is_err());
+        }
+    }
+}

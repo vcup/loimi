@@ -23,6 +23,7 @@ pub(super) fn node_list(text: &str) -> bool {
         "socks5://",
         "trojan://",
         "anytls://",
+        "tuic://",
         "vless://",
         "vmess://",
     ]
@@ -203,7 +204,7 @@ impl Clash {
             && self
                 .proxies
                 .iter()
-                .any(|p| p.r#type == "vmess" && p.tls == Some(true))
+                .any(|p| p.r#type == "tuic" || (p.r#type == "vmess" && p.tls == Some(true)))
         {
             return None;
         }
@@ -219,6 +220,9 @@ struct Proxy {
     cipher: Option<String>,
     #[serde(alias = "alterId")]
     alter_id: Option<Number>,
+    version: Option<Number>,
+    alpn: Option<Vec<String>>,
+    udp_relay_mode: Option<String>,
     username: Option<String>,
     password: Option<String>,
     tls: Option<bool>,
@@ -254,7 +258,23 @@ struct WsHeaders {
     host: Option<String>,
 }
 impl Proxy {
-    fn into_node(self) -> Option<Node> {
+    fn into_node(mut self) -> Option<Node> {
+        if self.r#type == "tuic" {
+            if self.version.is_some_and(|v| v.value() != Some(5))
+                || self.alpn.is_some_and(|a| a != ["h3"])
+                || self.udp_relay_mode.is_some_and(|mode| mode != "native")
+                || self.network.is_some()
+                || self.username.is_some()
+                || self.tfo == Some(true)
+                || self.password.as_ref().is_none_or(String::is_empty)
+            {
+                return None;
+            }
+            super::vless::uuid(self.uuid.as_deref()?)?;
+            self.username = self.uuid.take();
+        } else if self.version.is_some() || self.alpn.is_some() || self.udp_relay_mode.is_some() {
+            return None;
+        }
         let ws = self.network.as_deref() == Some("ws");
         let vmess = self.r#type == "vmess";
         if self
@@ -285,6 +305,7 @@ impl Proxy {
                 "socks4a" => Protocol::Socks4a,
                 "socks5" => Protocol::Socks5,
                 "trojan" => Protocol::Trojan,
+                "tuic" => Protocol::Tuic,
                 "anytls"
                     if self.username.is_none()
                         && self.password.as_ref().is_some_and(|p| !p.is_empty()) =>
@@ -305,7 +326,7 @@ impl Proxy {
                 _ => return None,
             };
             let encrypted = match protocol {
-                Protocol::Https | Protocol::Trojan | Protocol::Anytls
+                Protocol::Https | Protocol::Trojan | Protocol::Anytls | Protocol::Tuic
                     if self.tls != Some(false) =>
                 {
                     true
@@ -501,6 +522,9 @@ fn vmess(encoded: &str) -> Option<Node> {
         r#type: "vmess".into(),
         cipher: v.scy,
         alter_id: None,
+        version: None,
+        alpn: None,
+        udp_relay_mode: None,
         plugin: None,
         plugin_opts: None,
     }
@@ -554,7 +578,27 @@ fn uri(line: &str) -> Option<Node> {
             uuid = Some(username.take()?);
         }
     }
+    let mut version = None;
+    let mut alpn = None;
+    let mut udp_relay_mode = None;
+    if url.scheme() == "tuic" {
+        uuid = username.take();
+        version = args.remove("version").map(Number::Text);
+        alpn = args.remove("alpn").map(|s| vec![s]);
+        udp_relay_mode = args
+            .remove("udp_relay_mode")
+            .or_else(|| args.remove("udp-relay-mode"));
+        if args
+            .remove("allow_insecure")
+            .is_some_and(|v| v != "0" && v != "false")
+        {
+            return None;
+        }
+    }
     let proxy = Proxy {
+        version,
+        alpn,
+        udp_relay_mode,
         name,
         server: url.host_str()?.trim_matches(['[', ']']).into(),
         port,
@@ -576,7 +620,7 @@ fn uri(line: &str) -> Option<Node> {
         skip_cert_verify: None,
         plugin: None,
         plugin_opts: None,
-        udp: if url.scheme() == "anytls" {
+        udp: if matches!(url.scheme(), "anytls" | "tuic") {
             args.remove("udp").map(|s| s.parse()).transpose().ok()?
         } else {
             None
@@ -893,6 +937,46 @@ vless://c4ea0111-336e-4441-8cf0-314a45ac7b91@h.test:443?type=tcp&security=tls&en
             let mut bad = payload.clone();
             bad[key] = val;
             assert!(parse(link(&bad).as_bytes()).is_err());
+        }
+    }
+    #[test]
+    fn tuic_v5_native_only() {
+        let id = "c4ea0111-336e-4441-8cf0-314a45ac7b91";
+        let yaml = format!(
+            "proxies: [{{name: edge, type: tuic, server: h.test, port: 443, uuid: {id}, password: demo@pw, sni: s.test, version: 5, udp-relay-mode: native, alpn: [h3]}}]"
+        );
+        let base = format!("tuic://{id}:demo%40pw@h.test:443");
+        let link = format!("{base}?version=5&alpn=h3&udp_relay_mode=native&sni=s.test#edge");
+        let nodes = parse(yaml.as_bytes()).unwrap();
+        assert_eq!(nodes, parse(link.as_bytes()).unwrap());
+        let n = &nodes[0];
+        assert_eq!(n.protocol, Protocol::Tuic);
+        assert_eq!(n.username.as_deref(), Some(id));
+        assert_eq!(n.password.as_deref(), Some("demo@pw"));
+        assert!(n.supports_udp());
+        n.validate().unwrap();
+        assert!(!parse(format!("{base}?udp=false").as_bytes()).unwrap()[0].supports_udp());
+        for option in [
+            "version: 4",
+            "token: demo",
+            "skip-cert-verify: true",
+            "tls: false",
+            "disable-sni: true",
+        ] {
+            assert!(parse(yaml.replace("version: 5", option).as_bytes()).is_err());
+        }
+        for option in [
+            "version=4",
+            "udp_relay_mode=quic",
+            "allow_insecure=1",
+            "alpn=h2",
+            "token=x",
+            "insecure=true",
+        ] {
+            assert!(parse(format!("{base}?{option}").as_bytes()).is_err());
+        }
+        for bad in ["tuic://token@h.test:443", "tuic://user:secret@h.test:443"] {
+            assert!(parse(bad.as_bytes()).is_err());
         }
     }
     #[test]

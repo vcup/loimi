@@ -89,6 +89,14 @@ impl ProxyConfig {
         }
         for chain in &self.chains {
             let mut seen = std::collections::HashSet::new();
+            if self.nodes.iter().any(|n| {
+                n.protocol == super::transport::Protocol::Tuic && chain.hops.contains(&n.name)
+            }) {
+                return Err(Error::new(
+                    "config_proxy",
+                    "TUIC requires a direct UDP transport",
+                ));
+            }
             if !(2..=8).contains(&chain.hops.len())
                 || chain
                     .hops

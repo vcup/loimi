@@ -25,6 +25,7 @@ pub mod profile;
 pub mod projection;
 mod providers;
 mod quic;
+mod quic_client;
 mod remote_datagram;
 pub mod remote_dns;
 pub mod remote_groups;
@@ -42,6 +43,10 @@ pub mod sub_store;
 pub mod subscription;
 mod tls;
 pub mod transport;
+mod tuic;
+#[cfg(test)]
+mod tuic_tests;
+mod tuic_udp;
 mod vless;
 mod vm_body;
 mod vm_header;

@@ -172,7 +172,8 @@ if mode in ("select", "refresh", "reset", "restored"):
         row, = [g for g in json.loads(data)["groups"] if g["subscription"] == "pool" and g["group"] == "edge"]
         change = dict(subscription="pool", group="edge", member=member, expected_revision=row["revision"])
         post("groups/select", change)
-        post("groups/select", {**change, "member": None if member else "backup"}, 409)
+        refused = post("groups/select", {**change, "member": None if member else "backup"}, 409)
+        assert (refused["stage"], refused["kind"]) == ("proxy_select", "revision_conflict"), refused
     if mode == "refresh":
         assert post("subscriptions/refresh", {"name": "pool"})["status"] == "queued"
     for _ in range(60):

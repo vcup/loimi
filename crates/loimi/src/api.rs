@@ -593,6 +593,19 @@ struct ProxyRefresh {
     name: String,
 }
 
+fn proxy_conflict(stage: &str, message: String) -> ApiError {
+    let kind = match message.as_str() {
+        "group revision changed" => "revision_conflict",
+        "proxy busy" => "proxy_busy",
+        "proxy offline" => "proxy_offline",
+        "cannot persist group selection" | "subscription storage unavailable" => "proxy_storage",
+        _ => "proxy_rejected",
+    };
+    let mut error = ApiError::new(StatusCode::CONFLICT, stage, message);
+    error.kind = Some(kind.into());
+    error
+}
+
 async fn proxy_refresh(
     body: Result<Json<ProxyRefresh>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
@@ -605,7 +618,7 @@ async fn proxy_refresh(
         ));
     }
     loimi_core::proxy::runtime::request_refresh(&request.name)
-        .map_err(|message| ApiError::new(StatusCode::CONFLICT, "proxy_refresh", message))?;
+        .map_err(|message| proxy_conflict("proxy_refresh", message))?;
     Ok(Json(json!({"schema_version":1,"status":"queued"})))
 }
 
@@ -732,7 +745,7 @@ async fn proxy_select(
         request.expected_revision,
     )
     .await
-    .map_err(|message| ApiError::new(StatusCode::CONFLICT, "proxy_select", message))?;
+    .map_err(|message| proxy_conflict("proxy_select", message))?;
     Ok(proxy_groups().await)
 }
 
@@ -753,7 +766,7 @@ async fn proxy_control(
     }
     loimi_core::proxy::runtime::control(action)
         .await
-        .map_err(|message| ApiError::new(StatusCode::CONFLICT, "proxy_control", message))?;
+        .map_err(|message| proxy_conflict("proxy_control", message))?;
     Ok(proxy_status().await)
 }
 

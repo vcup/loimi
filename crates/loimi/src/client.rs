@@ -79,6 +79,9 @@ pub fn request(
 
 fn client_stage(value: Option<&str>) -> &'static str {
     match value {
+        Some("proxy_refresh") => "proxy_refresh",
+        Some("proxy_select") => "proxy_select",
+        Some("proxy_control") => "proxy_control",
         Some("network_cas") => "network_cas",
         Some("network_apply") => "network_apply",
         Some("network_reconcile") => "network_reconcile",
@@ -103,6 +106,10 @@ fn client_stage(value: Option<&str>) -> &'static str {
 
 fn client_kind(value: &str) -> &'static str {
     match value {
+        "proxy_busy" => "proxy_busy",
+        "proxy_offline" => "proxy_offline",
+        "proxy_storage" => "proxy_storage",
+        "proxy_rejected" => "proxy_rejected",
         "revision_conflict" => "revision_conflict",
         "idempotency_conflict" => "idempotency_conflict",
         "plan_expired" => "plan_expired",
@@ -244,6 +251,21 @@ fn decode_chunked(body: &[u8]) -> Result<Vec<u8>, Error> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn proxy_conflicts_are_distinct() {
+        for stage in ["proxy_refresh", "proxy_select", "proxy_control"] {
+            assert_eq!(client_stage(Some(stage)), stage);
+        }
+        for kind in [
+            "proxy_busy",
+            "proxy_offline",
+            "proxy_storage",
+            "proxy_rejected",
+            "revision_conflict",
+        ] {
+            assert_eq!(client_kind(kind), kind);
+        }
+    }
     #[test]
     fn preserves_named_network_error_kinds_from_http() {
         for (http_status, kind) in [

@@ -26,9 +26,7 @@ server = subprocess.Popen(["loimi", "serve", "--config", "/fake.kdl", "--start-l
 import os
 with open("/var/run/netns/client") as lan:
     os.setns(lan.fileno())
-names = [f"boot{int(first)}-{i}.test" for i in range(3)]
-if not first:
-    names[0] = "origin.test"
+names = ["origin.test", f"boot{int(first)}-1.test", f"boot{int(first)}-2.test"]
 for _ in range(150):
     assert server.poll() is None
     try:
@@ -44,6 +42,24 @@ roundtrip = False
 if not first:
     assert [resolve(name) for name in names] == addresses, "unstable Fake IP lease"
     assert resolve("bypass.test") == "10.13.0.200", "filter lost after reboot"
+    # The same name is authorized again, but its pre-crash address is not.
+    old = (Path("/old-address").read_text(), 9090)
+    assert old[0] not in addresses
+    try:
+        with socket.create_connection(old, timeout=2) as conn:
+            conn.sendall(b"old")
+            assert conn.recv(1) == b"", "stale TCP mapping replied"
+    except (ConnectionRefusedError, ConnectionResetError, BrokenPipeError):
+        pass
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.settimeout(1)
+        udp.sendto(b"old", old)
+        try:
+            reply = udp.recvfrom(4096)
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError(("stale UDP mapping replied", reply))
     fake = addresses[0]
     with socket.create_connection((fake, 9090), timeout=5) as conn:
         conn.sendall(b"tcp")
@@ -88,6 +104,8 @@ python3 /probe.py
         (root / "dns_server.py").write_bytes((Path(__file__).parent / "roles/dns_server.py").read_bytes())
         cold.pack(root, image)
         first = cache.boot(work, True, args.kernel.resolve())
+        (root / "old-address").write_text(first["addresses"][0])
+        cold.pack(root, image)
         second = cache.boot(work, False, args.kernel.resolve())
         if first["boot"] == second["boot"] or set(first["addresses"]).intersection(second["addresses"]):
             raise RuntimeError("expected distinct boots with disjoint Fake IP allocations")

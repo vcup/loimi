@@ -19,6 +19,7 @@ pub(super) struct Meter {
     udp_down: AtomicU64,
     pub(super) udp_capacity_rejections: AtomicU64,
     pub(super) udp_queue_full_drops: AtomicU64,
+    pub(super) udp_message_too_large: AtomicU64,
     pub(super) dns_health_timeouts: AtomicU64,
     last: std::sync::Mutex<Option<TcpEnd>>,
     dial: std::sync::Mutex<Option<(&'static str, &'static str)>>,

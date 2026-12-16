@@ -683,6 +683,31 @@ async fn udp_domain(
     result.ok().flatten()
 }
 
+async fn send_datagram(
+    session: &transport::UdpSession,
+    packet: &[u8],
+    meter: &super::meter::Meter,
+    observer: Option<&policy::Health>,
+) -> bool {
+    match timeout(FIRST_REPLY, session.send(packet)).await {
+        Ok(Ok(n)) if n == packet.len() => {
+            meter.udp_upload(n);
+            true
+        }
+        // Encapsulation can exceed the path or socket limit even on a healthy node.
+        Ok(Err(e)) if e.raw_os_error() == Some(libc::EMSGSIZE) => {
+            meter.udp_message_too_large.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+        _ => {
+            if let Some(h) = observer {
+                h.report(false);
+            }
+            false
+        }
+    }
+}
+
 async fn udp(
     admission: tokio::sync::watch::Receiver<bool>,
     meter: Arc<super::meter::Meter>,
@@ -730,14 +755,8 @@ async fn udp(
     let observer = health.clone();
     let mut questions =
         (health.is_some() && flow.1.port() == 53).then(super::dns_evidence::Pending::default);
-    match timeout(FIRST_REPLY, session.send(&packet)).await {
-        Ok(Ok(n)) if n == packet.len() => meter.udp_upload(n),
-        _ => {
-            if let Some(h) = &observer {
-                h.report(false)
-            }
-            return key;
-        }
+    if !send_datagram(&session, &packet, &meter, observer.as_ref()).await {
+        return key;
     }
     let first = sleep(FIRST_REPLY);
     tokio::pin!(first);
@@ -752,7 +771,7 @@ async fn udp(
         tokio::select! {
             packet=async {if let Some(next)=pending.pop_front(){Some(next)}else{queue.recv().await}}=>{
                 let Some(packet)=packet else {break};
-                match timeout(FIRST_REPLY,session.send(&packet)).await {Ok(Ok(n)) if n==packet.len()=>meter.udp_upload(n),_=>{if let Some(h)=&observer{h.report(false)}break;}}
+                if !send_datagram(&session, &packet, &meter, observer.as_ref()).await { break; }
                 if let Some(p)=&mut questions{
                     let waiting=p.waiting();
                     p.sent(&packet);
@@ -1404,7 +1423,7 @@ pub fn snapshot() -> Value {
         .lock()
         .unwrap()
         .map(|(hop, stage)| json!({"hop":hop,"stage":stage}));
-    let mut view = json!({"last_dial_failure":status.meter.last_dial_failure(),"last_tcp_end":status.meter.last_tcp(),"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds});
+    let mut view = json!({"last_dial_failure":status.meter.last_dial_failure(),"last_tcp_end":status.meter.last_tcp(),"udp_message_too_large":status.meter.udp_message_too_large.load(Ordering::Relaxed),"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds});
     let decisions = status.decisions.lock().unwrap().clone();
     decision_snapshot(&decisions, &mut view);
     if running {

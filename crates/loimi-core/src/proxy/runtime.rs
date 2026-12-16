@@ -2758,8 +2758,7 @@ mod tests {
             [Action::Node("a".into()), Action::Node("b".into())]
         );
     }
-    #[test]
-    fn failed_refresh_preserves_last_routes() {
+    fn subscription_fixture() -> (ProxyConfig, Node) {
         let mut cfg = config(Action::Group("feed".into()));
         cfg.subscriptions.push(Subscription {
             name: "feed".into(),
@@ -2777,10 +2776,6 @@ mod tests {
             interface: None,
             resolver: None,
         });
-        let mut catalog = Catalog::new(&cfg).unwrap();
-        let addr = "127.0.0.1:8080".parse().unwrap();
-        let route = |c: &Catalog| c.routes.policy.route(Network::Tcp, addr, addr, None);
-        assert_eq!(route(&catalog), vec![Action::Reject]);
         let node = Node {
             name: "one".into(),
             protocol: transport::Protocol::Socks5,
@@ -2810,6 +2805,98 @@ mod tests {
             interface: None,
             resolver: None,
         };
+        (cfg, node)
+    }
+    #[tokio::test]
+    async fn subscription_swap_keeps_only_established_socks_stream() {
+        async fn open(routes: Arc<Routes>, exit: &TcpListener) -> (TcpStream, TcpStream) {
+            let ingress = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = TcpStream::connect(ingress.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (socket, source) = ingress.accept().await.unwrap();
+            tokio::spawn(tcp(
+                routes.retired.subscribe(),
+                Default::default(),
+                routes,
+                socket,
+                (source, "192.0.2.1:80".parse().unwrap()),
+            ));
+            client.write_all(b"a").await.unwrap();
+            let (mut peer, _) = exit.accept().await.unwrap();
+            let mut hello = [0; 3];
+            peer.read_exact(&mut hello).await.unwrap();
+            assert_eq!(hello, [5, 1, 0]);
+            peer.write_all(&[5, 0]).await.unwrap();
+            let mut request = [0; 10];
+            peer.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, [5, 1, 0, 1, 192, 0, 2, 1, 0, 80]);
+            peer.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 1, 1])
+                .await
+                .unwrap();
+            assert_eq!(peer.read_u8().await.unwrap(), b'a');
+            (client, peer)
+        }
+        timeout(Duration::from_secs(5), async {
+            let (cfg, mut node) = subscription_fixture();
+            let mut catalog = Catalog::new(&cfg).unwrap();
+            let a = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            node.port = a.local_addr().unwrap().port();
+            catalog
+                .update(&cfg, 0, Ok(vec![node.clone()]), &Profile::default())
+                .unwrap();
+            let retired = Arc::downgrade(&catalog.routes);
+            let (mut old, mut first) = open(catalog.routes.clone(), &a).await;
+            node.port = b.local_addr().unwrap().port();
+            catalog
+                .update(&cfg, 0, Ok(vec![node]), &Profile::default())
+                .unwrap();
+            assert!(retired.upgrade().is_none());
+            let (mut new, mut second) = open(catalog.routes.clone(), &b).await;
+            old.write_all(b"x").await.unwrap();
+            assert_eq!(first.read_u8().await.unwrap(), b'x');
+            first.write_all(b"y").await.unwrap();
+            assert_eq!(old.read_u8().await.unwrap(), b'y');
+            old.shutdown().await.unwrap();
+            assert_eq!(first.read(&mut [0]).await.unwrap(), 0);
+            second.write_all(b"z").await.unwrap();
+            assert_eq!(new.read_u8().await.unwrap(), b'z');
+        })
+        .await
+        .unwrap();
+    }
+    #[test]
+    fn unused_candidates_release_metadata_without_retiring_routes() {
+        let (mut cfg, mut node) = subscription_fixture();
+        let mut catalog = Catalog::new(&cfg).unwrap();
+        node.account = Some(Default::default());
+        catalog
+            .update(&cfg, 0, Ok(vec![node.clone()]), &Profile::default())
+            .unwrap();
+        let live = catalog.routes.clone();
+        for invalid in [false, true] {
+            let mut candidate = node.clone();
+            candidate.account = Some(Default::default());
+            let weak = Arc::downgrade(candidate.account.as_ref().unwrap());
+            if invalid {
+                candidate.port += 1;
+                cfg.deny_target.push("invalid-prefix".into());
+            }
+            let result = catalog.update(&cfg, 0, Ok(vec![candidate]), &Profile::default());
+            assert_eq!(result.is_err(), invalid);
+            assert!(weak.upgrade().is_none());
+            assert!(Arc::ptr_eq(&live, &catalog.routes));
+            assert!(!*live.retired.borrow());
+        }
+    }
+    #[test]
+    fn failed_refresh_preserves_last_routes() {
+        let (cfg, node) = subscription_fixture();
+        let mut catalog = Catalog::new(&cfg).unwrap();
+        let addr = "127.0.0.1:8080".parse().unwrap();
+        let route = |c: &Catalog| c.routes.policy.route(Network::Tcp, addr, addr, None);
+        assert_eq!(route(&catalog), vec![Action::Reject]);
         catalog
             .update(&cfg, 0, Ok(vec![node]), &Profile::default())
             .unwrap();

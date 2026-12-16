@@ -135,10 +135,9 @@ impl Datagrams {
                 r.pending.clear();
                 continue;
             }
-            let n = length.min(out.len());
-            out[..n].copy_from_slice(&r.pending[header..header + n]);
+            let result = super::transport::copy_datagram(&r.pending[header..], out);
             r.pending.clear();
-            return Ok(n);
+            return result;
         }
     }
 }
@@ -180,8 +179,11 @@ mod tests {
         peer.write_u8(99).await.unwrap();
         peer.write_all(&A[..8]).await.unwrap();
         peer.write_u8(0).await.unwrap();
-        assert_eq!(d.recv(&mut buf).await.unwrap(), 2);
-        assert_eq!(&buf, b"ab");
+        assert_eq!(
+            d.recv(&mut buf).await.unwrap_err().raw_os_error(),
+            Some(libc::EMSGSIZE)
+        );
+        assert_eq!(buf, [0; 2]);
         assert_eq!(d.recv(&mut buf).await.unwrap(), 0);
         peer.write_all(&A[..10]).await.unwrap();
         peer.shutdown().await.unwrap();

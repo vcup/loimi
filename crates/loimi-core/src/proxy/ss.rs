@@ -323,9 +323,7 @@ impl Datagrams {
                     continue;
                 }
             }
-            let size = len.min(data.len());
-            data[..size].copy_from_slice(&packet[..size]);
-            return Ok(size);
+            return super::transport::copy_datagram(&packet[..len], data);
         }
     }
 }
@@ -624,7 +622,14 @@ mod tests {
                     .send_to(peer, &Address::SocketAddress(peer), b"other")
                     .await
                     .unwrap();
+                server.send_to(peer, &dest, b"long").await.unwrap();
                 server.send_to(peer, &dest, b"valid").await.unwrap();
+                let mut short = [7; 2];
+                assert_eq!(
+                    session.recv(&mut short).await.unwrap_err().raw_os_error(),
+                    Some(libc::EMSGSIZE)
+                );
+                assert_eq!(short, [7; 2]);
                 let len = session.recv(&mut data).await.unwrap();
                 assert_eq!(&data[..len], b"valid");
             }

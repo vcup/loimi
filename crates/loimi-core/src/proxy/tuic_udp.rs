@@ -95,6 +95,9 @@ impl Datagrams {
         loop {
             let packet = self.conn.read_datagram().await.map_err(io::Error::other)?;
             if let Some(size) = pending.push(&packet, &self.address, out, Instant::now()) {
+                if size > out.len() {
+                    return Err(io::Error::from_raw_os_error(libc::EMSGSIZE));
+                }
                 return Ok(size);
             }
         }
@@ -127,9 +130,10 @@ impl Assembly {
         self.0.retain(|_, p| now.duration_since(p.started) < TTL);
         if total == 1 {
             self.0.remove(&id);
-            let n = out.len().min(size);
-            out[..n].copy_from_slice(&body[..n]);
-            return Some(n);
+            if let Some(dst) = out.get_mut(..size) {
+                dst.copy_from_slice(body);
+            }
+            return Some(size);
         }
         if self.0.len() >= MAX_PENDING && !self.0.contains_key(&id) {
             return None;
@@ -153,13 +157,15 @@ impl Assembly {
         if p.count < total {
             return None;
         }
-        let mut n = 0;
-        for part in self.0.remove(&id)?.parts.into_iter().flatten() {
-            let len = part.len().min(out.len() - n);
-            out[n..n + len].copy_from_slice(&part[..len]);
-            n += len;
+        let completed = self.0.remove(&id)?;
+        if completed.size <= out.len() {
+            let mut n = 0;
+            for part in completed.parts.into_iter().flatten() {
+                out[n..n + part.len()].copy_from_slice(&part);
+                n += part.len();
+            }
         }
-        Some(n)
+        Some(completed.size)
     }
 }
 #[cfg(test)]
@@ -195,8 +201,8 @@ mod tests {
             bad[i] ^= 1;
             assert_eq!(a.push(&bad, &addr, &mut out, now), None);
         }
-        assert_eq!(a.push(&frame, &addr, &mut out, now), Some(2));
-        assert_eq!(&out, b"ab");
+        assert_eq!(a.push(&frame, &addr, &mut out, now), Some(3));
+        assert_eq!(out, [0; 2]);
     }
     #[test]
     fn pending_limit_and_expiry() {
@@ -218,6 +224,18 @@ mod tests {
         assert_eq!(a.push(&last, &addr, &mut out, now + TTL), None);
         assert_eq!(a.0.len(), 1);
         assert_eq!(a.push(&first, &addr, &mut out, now + TTL), Some(2));
+        let mut short = [7];
+        let mut fragments = packets(&addr, b"ab", 42, 18).unwrap();
+        assert_eq!(
+            a.push(&fragments.next().unwrap(), &addr, &mut short, now + TTL),
+            None
+        );
+        assert_eq!(
+            a.push(&fragments.next().unwrap(), &addr, &mut short, now + TTL),
+            Some(2)
+        );
+        assert_eq!(short, [7]);
+        assert!(!a.0.contains_key(&42));
         assert_eq!(packets(&addr, &[0; 255], 0, 18).unwrap().count(), 255);
         for (len, mtu) in [(1, 17), (256, 18), (65536, 1280)] {
             let error = packets(&addr, &vec![0; len], 0, mtu).err().unwrap();

@@ -129,10 +129,9 @@ impl Datagrams {
             r.pending[offset + 1],
         ]));
         r.fill(header + size).await?;
-        let n = size.min(out.len());
-        out[..n].copy_from_slice(&r.pending[header..header + n]);
+        let result = super::transport::copy_datagram(&r.pending[header..], out);
         r.pending.clear();
-        Ok(n)
+        result
     }
 }
 #[cfg(test)]
@@ -191,8 +190,11 @@ mod tests {
                 );
             }
             peer.write_all(b"bc\0\x01z").await.unwrap();
-            assert_eq!(s.recv(&mut buf).await.unwrap(), 2);
-            assert_eq!(&buf, b"ab");
+            assert_eq!(
+                s.recv(&mut buf).await.unwrap_err().raw_os_error(),
+                Some(libc::EMSGSIZE)
+            );
+            assert_eq!(buf, [0; 2]);
             assert_eq!(s.recv(&mut buf).await.unwrap(), 1);
             assert_eq!(buf[0], b'z');
             peer.write_all(&[0, 2, 1]).await.unwrap();
@@ -226,6 +228,11 @@ mod tests {
                 );
                 s.send(b"ok").await.unwrap();
                 expect(&mut peer, &packet).await;
+                peer.write_all(&packet).await.unwrap();
+                assert_eq!(
+                    s.recv(&mut []).await.unwrap_err().raw_os_error(),
+                    Some(libc::EMSGSIZE)
+                );
                 peer.write_all(&packet).await.unwrap();
                 let mut buf = [0; 8];
                 assert_eq!(s.recv(&mut buf).await.unwrap(), 2);

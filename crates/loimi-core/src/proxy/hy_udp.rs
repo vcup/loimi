@@ -93,6 +93,9 @@ impl Datagrams {
         loop {
             let packet = self.conn.read_datagram().await.map_err(io::Error::other)?;
             if let Some(size) = pending.push(&packet, &self.address, out, Instant::now()) {
+                if size > out.len() {
+                    return Err(io::Error::from_raw_os_error(libc::EMSGSIZE));
+                }
                 return Ok(size);
             }
         }
@@ -123,9 +126,10 @@ impl Assembly {
         // Hysteria 2 UDP: Packet ID and Fragment ID are irrelevant for
         // an unfragmented packet, even if an assembly uses the same ID.
         if total == 1 {
-            let n = out.len().min(size);
-            out[..n].copy_from_slice(&body[..n]);
-            return Some(n);
+            if let Some(dst) = out.get_mut(..size) {
+                dst.copy_from_slice(body);
+            }
+            return Some(size);
         }
         let index = usize::from(packet[6]);
         if index >= total {
@@ -157,13 +161,15 @@ impl Assembly {
         if p.count < total {
             return None;
         }
-        let mut n = 0;
-        for part in self.0.remove(&id)?.parts.into_iter().flatten() {
-            let len = part.len().min(out.len() - n);
-            out[n..n + len].copy_from_slice(&part[..len]);
-            n += len;
+        let completed = self.0.remove(&id)?;
+        if completed.size <= out.len() {
+            let mut n = 0;
+            for part in completed.parts.into_iter().flatten() {
+                out[n..n + part.len()].copy_from_slice(&part);
+                n += part.len();
+            }
         }
-        Some(n)
+        Some(completed.size)
     }
 }
 
@@ -230,6 +236,18 @@ mod tests {
         assert_eq!(a.push(&last, A, &mut out, now + TTL), None);
         assert_eq!(a.0.len(), 1);
         assert_eq!(a.push(&first, A, &mut out, now + TTL), Some(2));
+        let mut short = [7];
+        let mut fragments = packets(A, b"ab", 42, 22).unwrap();
+        assert_eq!(
+            a.push(&fragments.next().unwrap(), A, &mut short, now + TTL),
+            None
+        );
+        assert_eq!(
+            a.push(&fragments.next().unwrap(), A, &mut short, now + TTL),
+            Some(2)
+        );
+        assert_eq!(short, [7]);
+        assert!(!a.0.contains_key(&42));
         assert_eq!(packets(A, &[0; 255], 0, 22).unwrap().count(), 255);
         for (len, mtu) in [(1, 21), (256, 22), (65536, 1280)] {
             let error = packets(A, &vec![0; len], 0, mtu).err().unwrap();

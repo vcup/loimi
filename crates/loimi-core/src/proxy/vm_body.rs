@@ -316,10 +316,7 @@ impl Datagrams {
             .next()
             .await
             .ok_or(ErrorKind::UnexpectedEof)??;
-        out.get_mut(..data.len())
-            .ok_or(ErrorKind::InvalidInput)?
-            .copy_from_slice(&data);
-        Ok(data.len())
+        super::transport::copy_datagram(&data, out)
     }
 }
 #[cfg(test)]
@@ -431,7 +428,11 @@ mod tests {
         let (sent, ()) = tokio::join!(socket.send(b"second"), receive);
         assert_eq!(sent.unwrap(), 6);
         let mut out = [0];
-        assert!(socket.recv(&mut out).await.is_err());
+        assert_eq!(
+            socket.recv(&mut out).await.unwrap_err().raw_os_error(),
+            Some(libc::EMSGSIZE)
+        );
+        assert_eq!(out, [0; 1]);
         assert_eq!(socket.recv(&mut out).await.unwrap(), 1);
         assert_eq!(out, [3]);
     }

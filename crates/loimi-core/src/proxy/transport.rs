@@ -1120,6 +1120,7 @@ impl UdpSession {
         socket.send(&pkt).await?;
         Ok(data.len())
     }
+    /// Consume one datagram. A short destination returns EMSGSIZE without copying a prefix.
     pub async fn recv(&self, data: &mut [u8]) -> io::Result<usize> {
         let (socket, control, header) = match self {
             Self::Vmess(s) => return s.recv(data).await,
@@ -1134,16 +1135,67 @@ impl UdpSession {
                 header,
             } => (socket, control, header),
         };
-        let Some(control) = control else {
+        // One extra byte distinguishes a full buffer from a truncated packet.
+        if control.is_none() && data.len() >= 65535 {
             return socket.recv(data).await;
+        }
+        let mut packet = vec![0; (header.len() + data.len().min(65535) + 1).min(65536)];
+        let Some(control) = control else {
+            let n = socket.recv(&mut packet).await?;
+            return copy_datagram(&packet[..n], data);
         };
-        let mut packet = vec![0; (header.len() + data.len()).min(65536)];
         loop {
             tokio::select! {
             closed=control.readable()=>{closed?;match control.try_read(&mut [0]){Err(e) if e.kind()==io::ErrorKind::WouldBlock=>continue,Err(e)=>return Err(e),Ok(_)=>return Err(io::ErrorKind::ConnectionAborted.into())}},
-            n=socket.recv(&mut packet)=>{if let Some(payload)=packet[..n?].strip_prefix(header.as_slice()){data[..payload.len()].copy_from_slice(payload);return Ok(payload.len())}}
+            n=socket.recv(&mut packet)=>{if let Some(payload)=packet[..n?].strip_prefix(header.as_slice()){return copy_datagram(payload, data)}}
             }
         }
+    }
+}
+
+pub(super) fn copy_datagram(payload: &[u8], out: &mut [u8]) -> io::Result<usize> {
+    out.get_mut(..payload.len())
+        .ok_or_else(|| io::Error::from_raw_os_error(libc::EMSGSIZE))?
+        .copy_from_slice(payload);
+    Ok(payload.len())
+}
+
+#[tokio::test]
+async fn short_udp_buffer_consumes_only_one_packet() {
+    for socks in [false, true] {
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        socket.connect(peer.local_addr().unwrap()).await.unwrap();
+        let dest = socket.local_addr().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let control = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (_server, _) = listener.accept().await.unwrap();
+        let header = if socks {
+            vec![0, 0, 0, 1, 127, 0, 0, 1, 0, 53]
+        } else {
+            vec![]
+        };
+        for body in [&b"abc"[..], b"", b"ok"] {
+            peer.send_to(&[header.as_slice(), body].concat(), dest)
+                .await
+                .unwrap();
+        }
+        let session = UdpSession::Plain {
+            socket,
+            control: socks.then_some(control),
+            header,
+        };
+        let mut out = [7; 2];
+        assert_eq!(
+            session.recv(&mut out).await.unwrap_err().raw_os_error(),
+            Some(libc::EMSGSIZE)
+        );
+        assert_eq!(out, [7; 2]);
+        assert_eq!(session.recv(&mut []).await.unwrap(), 0);
+        assert_eq!(session.recv(&mut out).await.unwrap(), 2);
+        assert_eq!(&out, b"ok");
     }
 }
 

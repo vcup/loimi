@@ -505,6 +505,74 @@ mod tests {
         net::TcpListener,
     };
     #[test]
+    fn exact_feed_names_after_decoding() {
+        let pair = |a: &str, b: &str| {
+            parse_nodes(
+                format!("http://relay.test:8080#{a}\nhttp://relay.test:8080#{b}").as_bytes(),
+            )
+        };
+        for (a, b) in [
+            ("A", "%41"),
+            ("%20", "relay.test:8080"),
+            ("repeat", "repeat"),
+        ] {
+            assert_eq!(pair(a, b).unwrap_err(), "duplicate subscription node name");
+        }
+        let nodes = pair("a", "A").unwrap();
+        assert_eq!((&nodes[0].name[..], &nodes[1].name[..]), ("a", "A"));
+    }
+    #[test]
+    fn exact_feed_merge_order_and_conflicts() {
+        let mut feed = source("https://example.test/main");
+        feed.node_provider_urls = vec![
+            "https://example.test/z".into(),
+            "https://example.test/a".into(),
+        ];
+        let body = r#"proxies: [{name: main, type: http, server: relay.test, port: 8080}]
+proxy-providers:
+  z: {type: http, url: https://example.test/z}
+  a: {type: http, url: https://example.test/a}"#;
+        let prepare = |a: &str, z: &str| {
+            feed.prepare(Source {
+                body: body.into(),
+                metadata: Default::default(),
+                providers: Default::default(),
+                fetched_at: 1,
+                node_sources: serde_json::from_value(serde_json::json!({
+                    "z":{"url":feed.node_provider_urls[0],"body":z},
+                    "a":{"url":feed.node_provider_urls[1],"body":a}
+                }))
+                .unwrap(),
+            })
+        };
+        let a = "http://relay.test:8080#second\nhttp://relay.test:8080#first";
+        let z = "http://relay.test:8080#last";
+        let candidate = prepare(a, z).unwrap();
+        assert_eq!(
+            candidate
+                .nodes
+                .iter()
+                .map(|n| n.name.as_str())
+                .collect::<Vec<_>>(),
+            ["main", "second", "first", "last"]
+        );
+        for (left, right, reason) in [
+            (
+                a,
+                "http://relay.test:8080#main",
+                "duplicate subscription node name",
+            ),
+            (z, z, "duplicate subscription node name"),
+            (
+                "http://relay.test:8080#a\nhttp://relay.test:8080#a",
+                z,
+                "invalid node provider",
+            ),
+        ] {
+            assert_eq!(prepare(left, right).err().unwrap(), reason);
+        }
+    }
+    #[test]
     fn link_failure_categories_are_redacted() {
         use base64::{Engine, engine::general_purpose::STANDARD};
         for (text, kind) in [

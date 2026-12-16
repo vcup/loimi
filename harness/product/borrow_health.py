@@ -44,7 +44,7 @@ relay.bind((host, 1081))
 relay.settimeout(4)
 Path("/tmp/ready").touch()
 
-def associate(listener, success):
+def associate(listener, success, port=1081):
     listener.settimeout(15)
     control, peer = listener.accept()
     print("ASSOC", listener.getsockname(), flush=True)
@@ -53,7 +53,8 @@ def associate(listener, success):
     assert control.recv(3, socket.MSG_WAITALL) == bytes.fromhex("050100")
     control.sendall(bytes.fromhex("0500"))
     assert control.recv(10, socket.MSG_WAITALL) == bytes.fromhex("05030001000000000000")
-    control.sendall(bytes.fromhex("05000001c00002010439" if success else "05010001000000000000"))
+    reply = bytes.fromhex("05000001c0000201") + port.to_bytes(2, "big")
+    control.sendall(reply if success else bytes.fromhex("05010001000000000000"))
     return control
 
 """
@@ -71,8 +72,13 @@ with associate(b, True) as control:
     relay.sendto(packet[:12] + answer, source)
     assert control.recv(1) == b""
 for listener in (a, b):
-    with associate(listener, False):
-        pass
+    if closed_relay:
+        # Each successful handshake commits a distinct flow to a closed UDP port.
+        with associate(listener, True, 1082) as control:
+            assert control.recv(1) == b""
+    else:
+        with associate(listener, False):
+            pass
 if enabled:
     control = associate(b, True)
     packet, source = relay.recvfrom(512)
@@ -101,6 +107,8 @@ def exchange(payload, echo):
 phase = sys.argv[1]
 if phase == "client":
     exchange(b"fail", False)
+    if closed_relay:
+        exchange(b"second", False)
     exchange(b"retry", enabled)
     done.touch()
     print("UDP_ECHO", enabled, flush=True)
@@ -118,10 +126,15 @@ else:
     if phase == "final":
         import subprocess
         rows = status["recent_decisions"]
-        assert len(rows) == 2, rows
-        retry, first = rows
-        assert first["network"] == retry["network"] == "udp", rows
-        assert first["borrowed_dns_health"] is False, first
+        assert len(rows) == (3 if closed_relay else 2), rows
+        retry, *failed = rows
+        assert all(row["network"] == "udp" for row in rows), rows
+        assert all(row["borrowed_dns_health"] is False for row in failed), failed
+        assert status["udp_relay_refused"] == (2 if closed_relay else 0), status["udp_relay_refused"]
+        if closed_relay:
+            traffic = status["traffic"]
+            assert traffic["udp_upload_packets"] == 2 + int(enabled), traffic
+            assert traffic["udp_download_packets"] == int(enabled), traffic
         assert retry["borrowed_dns_health"] is enabled, retry
         report = json.loads(subprocess.check_output(
             ["loimi", "proxy-diagnostics", "--config", "/wan.kdl"], timeout=5))
@@ -131,14 +144,15 @@ else:
 """
 
 
-def run(setting):
+def run(setting, closed_relay=False):
     enabled = setting is True
     value = "omitted" if setting is None else str(setting).lower()
-    print("borrow-dns-health", value, flush=True)
+    print("borrow-dns-health", value, "closed_relay", closed_relay, flush=True)
     config = (CONFIG.replace("    borrow-dns-health #ENABLED\n", "") if setting is None
               else CONFIG.replace("ENABLED", value))
-    lines = wan.run_vm(config, INIT,
-                       PEER.replace("ENABLED", str(enabled)), PROBE.replace("ENABLED", str(enabled)))
+    setup = f"closed_relay = {closed_relay}\n"
+    lines = wan.run_vm(config, INIT, setup + PEER.replace("ENABLED", str(enabled)),
+                       setup + PROBE.replace("ENABLED", str(enabled)))
     if {"PEER_OK", f"UDP_ECHO {enabled}", "LOIMI_VM_RESULT=0"}.difference(lines):
         raise SystemExit("\n".join(line for line in lines[-200:] if "management request" not in line))
     for line in lines:
@@ -203,3 +217,5 @@ if __name__ == "__main__":
     run(None)
     run(False)
     run(True)
+    run(False, closed_relay=True)
+    run(True, closed_relay=True)

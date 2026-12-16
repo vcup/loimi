@@ -66,7 +66,7 @@ assert not select.select(list(listeners), [], [], .2)[0]
 print("HTTP_ROUTE_OK", flush=True)
 """
 
-PROBE = wan.MANAGEMENT.split("mime, html")[0] + r"""
+STATUS = wan.MANAGEMENT.split("mime, html")[0] + r"""
 import os, socket, time
 deadline = time.monotonic() + 8
 while True:
@@ -75,6 +75,9 @@ while True:
         break
     assert time.monotonic() < deadline
     time.sleep(.05)
+"""
+
+PROBE = STATUS + r"""
 assert (view["probe_success"], view["probe_failure"]) == (3, 5)
 assert not view["recent_decisions"]
 with open("/var/run/netns/client") as lan:

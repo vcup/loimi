@@ -2,7 +2,7 @@
 use super::transport::{Node, connect_tcp, connect_udp};
 use hickory_net::proto::{
     op::{Message, MessageType, Query, ResponseCode},
-    rr::{Name, RecordType},
+    rr::{DNSClass, Name, RecordType},
 };
 use std::{net::SocketAddr, time::Duration};
 use tokio::{
@@ -95,10 +95,11 @@ pub(super) async fn dns(node: &Node, target: SocketAddr, limit: Duration) -> Sam
         }
         let valid = valid
             && meta.response_code == ResponseCode::NoError
-            && reply
-                .answers
-                .iter()
-                .any(|r| r.name == Name::root() && r.data.record_type() == RecordType::NS);
+            && reply.answers.iter().any(|r| {
+                r.dns_class == DNSClass::IN
+                    && r.name == Name::root()
+                    && r.data.record_type() == RecordType::NS
+            });
         valid.then_some(()).ok_or("invalid-response")
     })
     .await;
@@ -122,6 +123,9 @@ pub(super) mod tests {
         server: &TcpListener,
         response: Option<(bool, bool)>,
     ) {
+        dns_class_response(server, response, 1).await;
+    }
+    async fn dns_class_response(server: &TcpListener, response: Option<(bool, bool)>, class: u8) {
         let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let (mut s, _) = server.accept().await.unwrap();
         let mut request = [0; 10];
@@ -146,7 +150,7 @@ pub(super) mod tests {
         packet[12] = 0x81;
         packet[13] = 0x80;
         packet[17] = 1;
-        packet.extend_from_slice(&[0, 0, 2, 0, 1, 0, 0, 0, 60, 0, 4, 2, 110, 115, 0]);
+        packet.extend_from_slice(&[0, 0, 2, 0, class, 0, 0, 0, 60, 0, 4, 2, 110, 115, 0]);
         if servfail {
             packet.truncate(len);
             packet[13] = 0x82;
@@ -208,6 +212,13 @@ pub(super) mod tests {
         )
         .await;
         assert_eq!(sample, Err("timeout"));
+    }
+    #[tokio::test]
+    async fn dns_rejects_chaos_class_ns_for_internet_query() {
+        let (server, node) = proxy("socks5").await;
+        let peer = dns_class_response(&server, Some((false, false)), 3);
+        let (sample, ()) = tokio::join!(dns(&node, "127.0.0.1:53".parse().unwrap(), LIMIT), peer);
+        assert_eq!(sample, Err("invalid-response"));
     }
     #[tokio::test]
     async fn dns_checks_identity_through_socks_udp() {

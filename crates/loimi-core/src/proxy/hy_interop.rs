@@ -124,6 +124,16 @@ async fn exercise_node(ip: std::net::IpAddr) {
                     assert!(source.ip().is_loopback());
                     assert_eq!(&data[..n], payload);
                     data[0] ^= 1;
+                    if n == 2000 {
+                        socket.send_to(&data[..n], source).await.unwrap();
+                        let mut short = [7; 16];
+                        let error = timeout(Duration::from_secs(3), session.recv(&mut short))
+                            .await
+                            .unwrap()
+                            .unwrap_err();
+                        assert_eq!(error.raw_os_error(), Some(libc::EMSGSIZE));
+                        assert_eq!(short, [7; 16]);
+                    }
                     socket.send_to(&data[..n], source).await.unwrap();
                     let mut reply = [0; 4096];
                     let len = session.recv(&mut reply).await.unwrap();

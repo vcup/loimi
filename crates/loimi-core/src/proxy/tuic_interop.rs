@@ -103,7 +103,7 @@ async fn exercise_node(ip: std::net::IpAddr) {
                 let s = connect_udp(Some(&node), u.local_addr().unwrap(), Duration::from_secs(3))
                     .await
                     .unwrap();
-                for i in 0..32u8 {
+                for i in 0..=32u8 {
                     let payload = vec![i; 1232];
                     s.send(&payload).await.unwrap();
                     let mut b = [0; 2048];
@@ -112,6 +112,18 @@ async fn exercise_node(ip: std::net::IpAddr) {
                         .unwrap()
                         .unwrap();
                     assert_eq!(&b[..n], payload);
+                    if i == 0 {
+                        u.send_to(&b[..n], a).await.unwrap();
+                        let mut short = [7; 16];
+                        let error = timeout(Duration::from_secs(3), s.recv(&mut short))
+                            .await
+                            .unwrap()
+                            .unwrap_err();
+                        assert_eq!(error.raw_os_error(), Some(libc::EMSGSIZE));
+                        assert_eq!(short, [7; 16]);
+                        // The loopback peer reads one reply per request.
+                        continue;
+                    }
                     u.send_to(&b[..n], a).await.unwrap();
                     let n = timeout(Duration::from_secs(3), s.recv(&mut b))
                         .await

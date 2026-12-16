@@ -42,10 +42,18 @@ with request(feed, b"GET /main ") as sub, request(held, connect) as pending:
         assert time.monotonic() < deadline
         time.sleep(.02)
     assert not select.select([pending], [], [], 0)[0]
-    body = b"http://192.0.2.1:3130#added"
+    body = b"http://192.0.2.1:3130#added" if publish else b"[]"
     sub.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
-    assert pending.recv(1) == b""
-    Path("/tmp/cancelled").touch()
+    if publish:
+        assert pending.recv(1) == b""
+    else:
+        while not Path("/tmp/rejected").exists():
+            assert time.monotonic() < deadline
+            time.sleep(.02)
+        pending.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+        headers(pending, b"GET / HTTP/1.1")
+        pending.sendall(b"HTTP/1.1 204 No Content\r\n\r\n")
+    Path("/tmp/finished").touch()
 """
 
 PROBE = wan.MANAGEMENT.split("mime, html")[0] + r"""
@@ -62,20 +70,33 @@ for after in (False, True):
         feed, = status["subscriptions"]
         if not status["probe_success"]:
             continue
-        if after and (not Path("/tmp/cancelled").exists() or not feed["cached"]):
-            continue
-        assert status["probe_success"] == 1 and status["probe_failure"] == 0
-        assert status["generation"] == 1 and feed["content_revision"] == int(after)
+        if after:
+            if not publish and feed["last_error"]:
+                Path("/tmp/rejected").touch()
+            if not Path("/tmp/finished").exists() or (publish and not feed["cached"]):
+                continue
+            if not publish and status["probe_success"] != 2:
+                continue
+        assert status["probe_success"] == (2 if after and not publish else 1)
+        assert status["probe_failure"] == 0
+        assert status["generation"] == 1 and feed["content_revision"] == int(after and publish)
         if not after:
             Path("/tmp/observed").touch()
         break
     else:
         raise AssertionError(after)
-print("CANCEL_UNCOUNTED", flush=True)
+print("CANCEL_UNCOUNTED" if publish else "REJECT_KEPT_PROBE", flush=True)
 """
 
-if __name__ == "__main__":
-    lines = wan.run_vm(CONFIG, base.INIT.replace("! -S", "! -f"), PEER, PROBE)
-    if not {"CANCEL_UNCOUNTED", "LOIMI_VM_RESULT=0"}.issubset(lines):
+def run(publish):
+    setup = f"publish = {publish!r}\n"
+    lines = wan.run_vm(CONFIG, base.INIT.replace("! -S", "! -f"), setup + PEER, setup + PROBE)
+    expected = "CANCEL_UNCOUNTED" if publish else "REJECT_KEPT_PROBE"
+    if not {expected, "LOIMI_VM_RESULT=0"}.issubset(lines):
         raise SystemExit("\n".join(lines[-30:]))
-    print("CANCEL_UNCOUNTED")
+    print(expected)
+
+
+if __name__ == "__main__":
+    run(True)
+    run(False)

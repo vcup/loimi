@@ -440,6 +440,13 @@ fn execute_command(
                 json!({"subscription":subscription,"group":group,"member":member,"expected_revision":revision})
             }),
         ),
+        Command::ProxyCheck { name, network } => client::request(
+            address,
+            token,
+            "POST",
+            "/api/v1/proxy/check",
+            Some(serde_json::json!({"name":name,"network":network})),
+        ),
         Command::ProxyRefresh { name } => client::request(
             address,
             token,
@@ -745,6 +752,15 @@ mod tests {
     }
 
     #[test]
+    fn proxy_check_requires_name_and_transport() {
+        assert!(Cli::try_parse_from(["loimi", "proxy-check", "node"]).is_err());
+        assert!(Cli::try_parse_from(["loimi", "proxy-check", "--network", "tcp"]).is_err());
+        assert!(
+            Cli::try_parse_from(["loimi", "proxy-check", "node", "--network", "icmp"]).is_err()
+        );
+    }
+
+    #[test]
     fn proxy_refresh_requires_a_subscription_name() {
         assert!(Cli::try_parse_from(["loimi", "proxy-refresh"]).is_err());
         let cli = Cli::try_parse_from(["loimi", "proxy-refresh", "远程 / A"]).unwrap();
@@ -780,6 +796,7 @@ mod tests {
         .into_iter()
         .map(|(action, method, path, body)| (Command::Lan { action }, method, path, body));
         for (command, method, path, body) in lan.chain([
+            (Cli::try_parse_from(["loimi", "proxy-check", "node", "--network", "udp"]).unwrap().command,"POST","/api/v1/proxy/check",Some(json!({"name":"node","network":"udp"}))),
             (Command::ProxyStatus, "GET", "/api/v1/proxy/status", None),
             (
                 Cli::try_parse_from(["loimi", "proxy-diagnostics"])

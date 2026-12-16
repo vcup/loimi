@@ -433,6 +433,7 @@ fn management_router(
             "/api/v1/proxy/resume",
             post(|uri, body| proxy_control("resume", uri, body)),
         )
+        .route("/api/v1/proxy/check", post(proxy_check))
         .route("/api/v1/proxy/groups", get(proxy_groups))
         .route("/api/v1/proxy/groups/select", post(proxy_select))
         .route("/api/v1/proxy/subscriptions/refresh", post(proxy_refresh))
@@ -592,6 +593,52 @@ async fn request_tracing(request: axum::extract::Request, next: Next) -> Respons
 #[serde(deny_unknown_fields)]
 struct ProxyRefresh {
     name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "network", rename_all = "lowercase", deny_unknown_fields)]
+enum ProxyCheck {
+    Tcp { name: String },
+    Udp { name: String },
+}
+
+fn check_conflict(message: String) -> ApiError {
+    let kind = match message.as_str() {
+        "check_busy" => "check_busy",
+        "check_unavailable" => "check_unavailable",
+        _ => "check_failed",
+    };
+    let mut error = ApiError::new(StatusCode::CONFLICT, "proxy_check", kind);
+    error.kind = Some(kind.into());
+    error
+}
+
+async fn proxy_check(
+    uri: axum::http::Uri,
+    body: Result<Json<ProxyCheck>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(request) = body.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "proxy_check",
+            "invalid check request",
+        )
+    })?;
+    let (name, network) = match request {
+        ProxyCheck::Tcp { name } => (name, "tcp"),
+        ProxyCheck::Udp { name } => (name, "udp"),
+    };
+    if uri.query().is_some() || name.trim().is_empty() || name.contains(char::is_control) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "proxy_check",
+            "invalid check request",
+        ));
+    }
+    loimi_core::proxy::runtime::check_node(&name, network)
+        .await
+        .map(Json)
+        .map_err(check_conflict)
 }
 
 fn proxy_conflict(stage: &str, message: String) -> ApiError {
@@ -1841,6 +1888,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn proxy_check_errors_are_fixed_codes() {
+        for (message, expected) in [
+            ("check_busy", "check_busy"),
+            ("check_unavailable", "check_unavailable"),
+            ("private detail", "check_failed"),
+        ] {
+            let error = check_conflict(message.into());
+            assert_eq!(error.status, StatusCode::CONFLICT);
+            assert_eq!(error.kind.as_deref(), Some(expected));
+            assert_eq!(error.message, expected);
+        }
+    }
+
     #[tokio::test]
     async fn proxy_status_requires_auth_and_reports_disabled_runtime() {
         use tower::ServiceExt;
@@ -1857,6 +1918,50 @@ dns { upstream "192.0.2.1:53"; }
         .unwrap();
         config.network.state_path = dir.path().join("ledger");
         let router = build_router(&config).unwrap();
+        for (authorized, payload, expected) in [
+            (false, "invalid", StatusCode::UNAUTHORIZED),
+            (true, r#"["n","tcp"]"#, StatusCode::BAD_REQUEST),
+            (
+                true,
+                r#"{"name":"n","network":"icmp"}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                true,
+                r#"{"name":" ","network":"udp"}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                true,
+                r#"{"name":"n","network":"tcp","url":"x"}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                true,
+                r#"{"name":"n","network":"tcp"}"#,
+                StatusCode::CONFLICT,
+            ),
+            (
+                true,
+                r#"{"name":"n","network":"udp"}"#,
+                StatusCode::CONFLICT,
+            ),
+        ] {
+            let mut req = axum::http::Request::post("/api/v1/proxy/check")
+                .header(header::CONTENT_TYPE, "application/json");
+            if authorized {
+                req = req.header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", config.management.token),
+                );
+            }
+            let response = router
+                .clone()
+                .oneshot(req.body(axum::body::Body::from(payload)).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+        }
         for (authorized, payload, expected) in [
             (false, "invalid", StatusCode::UNAUTHORIZED),
             (true, r#"{"name":"  "}"#, StatusCode::BAD_REQUEST),

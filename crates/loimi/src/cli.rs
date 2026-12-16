@@ -94,6 +94,12 @@ pub enum Command {
         #[arg(long)]
         expected_revision: Option<usize>,
     },
+    /// Check one configured proxy node over TCP or UDP.
+    ProxyCheck {
+        name: String,
+        #[arg(long, value_parser = ["tcp", "udp"])]
+        network: String,
+    },
     /// Queue an immediate refresh of a named proxy subscription.
     ProxyRefresh { name: String },
     /// Read the management API status over HTTP.

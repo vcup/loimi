@@ -1005,8 +1005,79 @@ impl FeedStatus {
         self.dns_declared = super::remote_dns::DnsSummary::declared(&candidate.profile);
     }
 }
+struct Checks {
+    nodes: HashMap<String, Node>,
+    http: Option<SocketAddr>,
+    dns: Option<SocketAddr>,
+    paused: tokio::sync::watch::Sender<bool>,
+}
+impl Checks {
+    fn new(cfg: &ProxyConfig, routes: &Routes, paused: bool) -> Self {
+        let first =
+            |targets: &[SocketAddr]| targets.first().copied().filter(|t| routes.allowed(*t));
+        Self {
+            nodes: cfg
+                .nodes
+                .iter()
+                .map(|n| (n.name.clone(), routes.nodes[&n.name].clone()))
+                .collect(),
+            http: first(&cfg.probe_http),
+            dns: first(&cfg.probe_dns),
+            paused: tokio::sync::watch::channel(paused).0,
+        }
+    }
+    fn admit(
+        &self,
+        name: &str,
+        network: &str,
+    ) -> Option<(Node, SocketAddr, tokio::sync::watch::Receiver<bool>)> {
+        let paused = self.paused.subscribe();
+        if *paused.borrow() {
+            return None;
+        }
+        let node = self.nodes.get(name)?;
+        let target = match network {
+            "tcp" => self.http?,
+            "udp" if node.supports_udp() => self.dns?,
+            _ => return None,
+        };
+        Some((node.clone(), target, paused))
+    }
+}
+
+pub async fn check_node(name: &str, network: &str) -> Result<Value, String> {
+    static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    const UNAVAILABLE: &str = "check_unavailable";
+    let _permit = LIMIT.try_acquire().map_err(|_| "check_busy")?;
+    // Keep only a receiver so runtime shutdown also cancels the check.
+    let (node, target, mut paused) = CURRENT
+        .lock()
+        .unwrap()
+        .upgrade()
+        .and_then(|s| s.checks.as_ref()?.admit(name, network))
+        .ok_or(UNAVAILABLE)?;
+    let work = async {
+        if network == "tcp" {
+            super::active::http(&node, target, CONNECT).await
+        } else {
+            super::active::dns(&node, target, CONNECT).await
+        }
+    };
+    let result = tokio::select! {
+    biased;
+    _=paused.changed()=>return Err(UNAVAILABLE.into()),
+    value=async {if let Some(account)=&node.account {account.while_valid(work).await}else{Some(work.await)}}=>value,
+    };
+    match result {
+        Some(Ok(_)) => Ok(json!({"network":network,"ok":true})),
+        None | Some(Err("endpoint-denied")) => Err(UNAVAILABLE.into()),
+        Some(Err(_)) => Err("check_failed".into()),
+    }
+}
+
 #[derive(Default)]
 struct Status {
+    checks: Option<Checks>,
     tcx_order: crate::config::TcxOrder,
     geo: super::geo::Geo,
     last_chain_failure: ChainFailure,
@@ -1526,6 +1597,7 @@ impl Runtime {
         let seed = std::collections::hash_map::RandomState::new().hash_one(generation)
             & ((1u64 << 52) - 1);
         let status = Arc::new(Status {
+            checks: Some(Checks::new(cfg, &catalog.routes, paused)),
             tcx_order: cfg.tcx_order,
             geo: catalog.geo.clone(),
             revision: AtomicUsize::new(seed as usize),
@@ -1646,8 +1718,10 @@ impl Runtime {
                     }
                     match command.action.as_str() {
                         "pause" | "resume" => {
-                            if command.action=="pause" {self.catalog.routes.retired.send_replace(true);}
+                            let checks=&self.status.checks.as_ref().unwrap().paused;
+                            if command.action=="pause" {checks.send_replace(true);self.catalog.routes.retired.send_replace(true);}
                             self.status.paused.store(command.action == "pause", Ordering::Relaxed);
+                            if command.action=="resume" {checks.send_if_modified(std::mem::take);}
                             let _ = command.answer.send(Ok(()));
                         }
                         "reload" => {
@@ -1664,6 +1738,7 @@ impl Runtime {
                     let outcome = result.unwrap_or_else(|_| Err("proxy preparation failed".into())).map(|(cfg, mut catalog, status)| {
                         feeds.clear();
                         probes.clear();
+                        self.status.checks.as_ref().unwrap().paused.send_replace(true);
                         self.cfg = cfg;
                         super::transport::clear_sessions();
                         if catalog.routes.strict==self.catalog.routes.strict{Arc::get_mut(&mut catalog.routes).expect("unpublished routes").bindings.clone_from(&self.catalog.routes.bindings);}
@@ -1845,6 +1920,37 @@ mod tests {
             subscriptions: vec![],
             default,
         }
+    }
+    #[test]
+    fn manual_check_limits_and_cancellation() {
+        let mut cfg = config(Action::Node("edge".into()));
+        cfg.nodes.push(
+            serde_json::from_value(
+                json!({"name":"edge","protocol":"socks5","host":"192.0.2.1","port":1080}),
+            )
+            .unwrap(),
+        );
+        cfg.probe_http = vec![
+            "192.0.2.2:80".parse().unwrap(),
+            "192.0.2.3:80".parse().unwrap(),
+        ];
+        let catalog = Catalog::new(&cfg).unwrap();
+        let checks = Checks::new(&cfg, &catalog.routes, false);
+        assert!(checks.admit("unknown", "tcp").is_none());
+        assert!(checks.admit("edge", "udp").is_none());
+        assert!(checks.admit("edge", "other").is_none());
+        let (_, target, rx) = checks.admit("edge", "tcp").unwrap();
+        assert_eq!(target, cfg.probe_http[0]);
+        checks.paused.send_replace(true);
+        assert!(checks.admit("edge", "tcp").is_none());
+        checks.paused.send_replace(false);
+        assert!(rx.has_changed().unwrap());
+        cfg.deny_target.push("192.0.2.2/32".into());
+        assert!(
+            Checks::new(&cfg, &Catalog::new(&cfg).unwrap().routes, false)
+                .http
+                .is_none()
+        );
     }
     #[tokio::test]
     async fn explicit_node_respects_endpoint_denial_during_cooldown() {

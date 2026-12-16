@@ -294,12 +294,13 @@ pub(super) async fn udp(
 }
 impl Datagrams {
     pub(super) async fn send(&self, data: &[u8]) -> io::Result<usize> {
-        if data.is_empty() || data.len() > MAX {
-            return Err(ErrorKind::InvalidInput.into());
+        // A zero-length VMess chunk signals EOF, not an empty UDP payload.
+        if data.is_empty() {
+            return Err(ErrorKind::Unsupported.into());
         }
         let mut w = self.writer.lock().await;
         if data.len() > w.tx.limit() {
-            return Err(ErrorKind::InvalidInput.into());
+            return Err(io::Error::from_raw_os_error(libc::EMSGSIZE));
         }
         std::future::poll_fn(|cx| w.drain(cx)).await?;
         w.pending = w.tx.seal(data)?;
@@ -370,8 +371,14 @@ mod tests {
                 ended: false,
             }),
         };
-        assert!(socket.send(&[]).await.is_err());
-        assert!(socket.send(&[0; MAX + 1]).await.is_err());
+        assert_eq!(
+            socket.send(&[]).await.unwrap_err().kind(),
+            ErrorKind::Unsupported
+        );
+        assert_eq!(
+            socket.send(&[0; MAX + 1]).await.unwrap_err().raw_os_error(),
+            Some(libc::EMSGSIZE)
+        );
         assert!(futures::poll!(Box::pin(socket.send(b"first"))).is_pending());
         let receive = async {
             let mut rx = cipher();

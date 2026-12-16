@@ -694,6 +694,14 @@ async fn send_datagram(
             meter.udp_upload(n);
             true
         }
+        Ok(Err(e))
+            if packet.is_empty()
+                && e.kind() == io::ErrorKind::Unsupported
+                && matches!(session, transport::UdpSession::Vmess(_)) =>
+        {
+            meter.udp_empty_unsupported.fetch_add(1, Ordering::Relaxed);
+            false
+        }
         // Encapsulation can exceed the path or socket limit even on a healthy node.
         Ok(Err(e)) if e.raw_os_error() == Some(libc::EMSGSIZE) => {
             meter.udp_message_too_large.fetch_add(1, Ordering::Relaxed);
@@ -1423,7 +1431,7 @@ pub fn snapshot() -> Value {
         .lock()
         .unwrap()
         .map(|(hop, stage)| json!({"hop":hop,"stage":stage}));
-    let mut view = json!({"last_dial_failure":status.meter.last_dial_failure(),"last_tcp_end":status.meter.last_tcp(),"udp_message_too_large":status.meter.udp_message_too_large.load(Ordering::Relaxed),"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds});
+    let mut view = json!({"last_dial_failure":status.meter.last_dial_failure(),"last_tcp_end":status.meter.last_tcp(),"udp_message_too_large":status.meter.udp_message_too_large.load(Ordering::Relaxed),"udp_empty_unsupported":status.meter.udp_empty_unsupported.load(Ordering::Relaxed),"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds});
     let decisions = status.decisions.lock().unwrap().clone();
     decision_snapshot(&decisions, &mut view);
     if running {

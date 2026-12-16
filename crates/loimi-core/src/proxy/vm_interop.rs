@@ -157,6 +157,23 @@ async fn check_node(cipher: &str, chunks: Chunks, host: &str) {
             let session = connect_udp(Some(&node), target.local_addr().unwrap(), limit)
                 .await
                 .unwrap();
+            assert_eq!(
+                session.send(&[]).await.unwrap_err().kind(),
+                std::io::ErrorKind::Unsupported
+            );
+            let rejected = if matches!(chunks, Chunks::Padded) {
+                1967
+            } else {
+                2031
+            };
+            assert_eq!(
+                session
+                    .send(&vec![0; rejected])
+                    .await
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(libc::EMSGSIZE)
+            );
             let packets: Vec<_> = (0..32u8).map(|i| [i; 1232]).collect();
             for packet in [&b"one"[..], b"next\x00datagram"]
                 .into_iter()

@@ -18,12 +18,45 @@ pub(crate) struct Client {
     name: ServerName<'static>,
 }
 
+fn read_ca(path: &std::path::Path) -> io::Result<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const LIMIT: u64 = 1024 * 1024;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(bytes)
+}
+
+#[test]
+fn ca_source_is_bounded_and_regular() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ca.der");
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(1024 * 1024 + 1).unwrap();
+    assert!(read_ca(&path).is_err());
+    let pipe = dir.path().join("pipe");
+    let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    assert!(read_ca(&pipe).is_err());
+}
+
 impl Client {
     pub(crate) fn new(cfg: &DnsTls) -> Result<Self, Error> {
         let name = ServerName::try_from(cfg.server_name.clone())
             .map_err(|_| invalid("invalid DNS TLS server name"))?;
         let roots = if let Some(path) = &cfg.ca_file {
-            let der = std::fs::read(path).map_err(|_| invalid("cannot read DNS TLS CA"))?;
+            let der = read_ca(path).map_err(|_| invalid("cannot read DNS TLS CA"))?;
             let mut roots = RootCertStore::empty();
             roots
                 .add(CertificateDer::from(der))

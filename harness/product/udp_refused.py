@@ -15,13 +15,23 @@ python3 /probe.py check
 ip netns exec client python3 /probe.py client""").replace('wait "$observer"', 'wait "$observer"\npython3 /probe.py status')
 
 COMMON = r"""
-import socket, time
+import socket, struct, time
 from pathlib import Path
 v4, v6 = "10.13.0.200", "2001:db8:2::1"
 direct_ip = v6 if ipv6 else v4
 target, other = (v6, v4) if target_v6 else (v4, v6)
 family = socket.AF_INET6 if ipv6 else socket.AF_INET
-flows = [(target, b"next"), (other, b"other"), (target, b"again")]
+failed, alternate = (53, 9090) if fail_dns else (9090, 53)
+flows = [(target, failed), (target, failed), (other, failed),
+         (target, alternate), (other, alternate), (target, failed)]
+
+def payload(index, port, reply=False):
+    if port != 53:
+        return bytes([index]) + (b"pong" if reply else b"ping")
+    # One IN NS question for the root, with a unique ID per flow.
+    flags = 0x8180 if reply else 0x0100
+    return struct.pack("!6HBHH", 0x4000 + index, flags, 1, 0, 0, 0, 0, 2, 1)
+
 def wait(name):
     deadline = time.monotonic() + 6
     while not Path("/tmp/" + name).exists():
@@ -30,7 +40,7 @@ def wait(name):
 """
 
 PEER = COMMON + r"""
-import ipaddress, select, struct
+import ipaddress, select
 from contextlib import ExitStack
 host = "2001:db8:2::3" if ipv6 else "192.0.2.1"
 wan = "2001:db8:2::2" if ipv6 else "192.0.2.2"
@@ -47,10 +57,11 @@ def address(ip, port):
 # Keep successful associations open: a control EOF would be another failure.
 controls = ExitStack()
 expected = [(direct_ip, 9091, b"direct")]
-for index, (ip, body) in enumerate([(target, b"lost")] + flows):
-    server = primary if index in (0, 2) else backup
+for index, (ip, dest) in enumerate(flows):
+    body = payload(index, dest)
+    server = backup if index and (ip, dest) == (target, failed) else primary
     port = 1081 if index == 0 else 1080
-    head = bytes(3) + address(ip, 9090)
+    head = bytes(3) + address(ip, dest)
     expected.append((host, port, head + body))
     assert select.select([primary, backup, relay], [], [], 8)[0] == [server]
     control, peer = server.accept()
@@ -68,10 +79,10 @@ for index, (ip, body) in enumerate([(target, b"lost")] + flows):
             assert not select.select([primary, backup, relay], [], [], .1)[0]
             Path("/tmp/closed").touch()
         else:
-            print("ROUTE", index, ip, server.getsockname(), flush=True)
+            print("ROUTE", index, ip, dest, server.getsockname(), flush=True)
             packet, remote = relay.recvfrom(1024)
             assert remote[0] == wan and packet == head + body
-            relay.sendto(head + body.upper(), remote)
+            relay.sendto(head + payload(index, dest, True), remote)
             wait("delivered" + str(index))
 controls.close()
 uploads, errors = [], []
@@ -119,32 +130,33 @@ elif sys.argv[1] == "check":
 elif sys.argv[1] == "client":
     with socket.socket(socket.AF_INET6 if target_v6 else socket.AF_INET, socket.SOCK_DGRAM) as old:
         old.bind(("", 41000))
-        old.sendto(b"lost", (target, 9090))
+        old.sendto(payload(0, failed), (target, failed))
         wait("closed")
-        for index, (ip, body) in enumerate(flows, 1):
+        for index, (ip, dest) in enumerate(flows[1:], 1):
             af = socket.AF_INET6 if ":" in ip else socket.AF_INET
             with socket.socket(af, socket.SOCK_DGRAM) as new:
                 new.bind(("", 41000 + index))
                 new.settimeout(5)
-                new.sendto(body, (ip, 9090))
+                new.sendto(payload(index, dest), (ip, dest))
                 data, peer = new.recvfrom(128)
-                assert data == body.upper() and peer[:2] == (ip, 9090)
+                assert data == payload(index, dest, True) and peer[:2] == (ip, dest)
                 Path("/tmp/delivered" + str(index)).touch()
 else:
     status = json.loads(get("/api/v1/proxy/status", 200, True)[1])
     traffic = status["traffic"]
-    assert traffic["udp_upload_packets"] == 5 and traffic["udp_download_packets"] == 3, traffic
+    assert traffic["udp_upload_packets"] == 7 and traffic["udp_download_packets"] == 5, traffic
+    assert status["dns_health_timeouts"] == 0
     assert status["udp_direct_refused"] == status["udp_relay_refused"] == 1
     print("REFUSED_COUNT_OK", flush=True)
 """
 
 if __name__ == "__main__":
     from itertools import product
-    for ipv6, target_v6 in product((False, True), repeat=2):
-        setup = f"ipv6, target_v6 = {ipv6}, {target_v6}\n"
+    for ipv6, target_v6, fail_dns in product((False, True), repeat=3):
+        setup = f"ipv6, target_v6, fail_dns = {ipv6}, {target_v6}, {fail_dns}\n"
         config = CONFIG.replace('host "192.0.2.1"', 'host "2001:db8:2::3"') if ipv6 else CONFIG
         lines = wan.run_vm(config, INIT, setup + PEER, setup + PROBE)
         if not {"RELAY_ICMP_OK", "REFUSED_COUNT_OK", "LOIMI_VM_RESULT=0"}.issubset(lines):
             raise SystemExit("\n".join(lines[-30:]))
-        print("UDP_REFUSED_OK", "relay_v6", ipv6, "target_v6", target_v6)
+        print("UDP_REFUSED_OK", "relay_v6", ipv6, "target_v6", target_v6, "fail_dns", fail_dns, flush=True)
         print("\n".join(line for line in lines if line.startswith("ROUTE ")))

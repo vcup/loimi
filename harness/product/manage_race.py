@@ -4,7 +4,7 @@ import manage_subscriptions as base
 import wan_smoke as wan
 
 CONFIG = base.CONFIG.replace("proxy {", "proxy {\n    manage-subscriptions #true")
-INIT = base.INIT.replace("for mode in denied enabled;", "for mode in enabled;")
+INIT = base.INIT.replace('python3 /probe.py "$mode"', 'LOIMI_PID=$pid python3 /probe.py "$mode"').replace("for mode in denied enabled;", "for mode in enabled;")
 PROBE = base.PROBE.split('if sys.argv[1] == "denied"')[0] + r"""
 import fcntl, os
 from concurrent.futures import ThreadPoolExecutor
@@ -23,14 +23,18 @@ def put(name, version):
 directory = os.open("/", os.O_DIRECTORY)
 def queued(pool, names, revision):
     fcntl.flock(directory, fcntl.LOCK_EX)
+    def handles():
+        count = 0
+        for fd in Path("/proc", os.environ["LOIMI_PID"], "fd").iterdir():
+            try:
+                count += fd.samefile("/")
+            except FileNotFoundError:
+                pass
+        return count
+    baseline = handles()
     jobs = [pool.submit(put, name, revision) for name in names]
     deadline = time.monotonic() + 3
-    info = os.fstat(directory)
-    key = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
-    def waiters():
-        return sum("-> FLOCK" in line and key in line.split()
-                   for line in Path("/proc/locks").read_text().splitlines())
-    while waiters() < len(names):
+    while handles() < baseline + len(names):
         assert time.monotonic() < deadline, [job.done() for job in jobs]
         time.sleep(.02)
     runtime(1, [])
@@ -38,6 +42,14 @@ def queued(pool, names, revision):
 
 with ThreadPoolExecutor(max_workers=2) as pool:
     initial = call("subscriptions")
+    original = config.read_bytes()
+    fcntl.flock(directory, fcntl.LOCK_EX)
+    try:
+        assert put("blocked", initial["revision"])[0] == 503
+    finally:
+        fcntl.flock(directory, fcntl.LOCK_UN)
+    assert config.read_bytes() == original and call("subscriptions") == initial
+    print("LOCK_TIMEOUT_OK", flush=True)
     names = ["alpha", "beta"]
     jobs = queued(pool, names, initial["revision"])
     fcntl.flock(directory, fcntl.LOCK_UN)
@@ -66,7 +78,7 @@ with ThreadPoolExecutor(max_workers=2) as pool:
 
 if __name__ == "__main__":
     lines = wan.run_vm(CONFIG, INIT, base.PEER, PROBE)
-    expected = {"RACE_CAS_OK", "EXTERNAL_EDIT_REVOKE_OK", "LOIMI_VM_RESULT=0"}
+    expected = {"LOCK_TIMEOUT_OK", "RACE_CAS_OK", "EXTERNAL_EDIT_REVOKE_OK", "LOIMI_VM_RESULT=0"}
     if expected.difference(lines):
         raise SystemExit("\n".join(lines[-25:]))
     print(*(line for line in lines if line in expected))

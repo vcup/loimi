@@ -148,7 +148,20 @@ fn transaction(
     if meta.mode() & 0o022 != 0 || meta.uid() != unsafe { libc::geteuid() } {
         return Err(IO);
     }
-    directory.lock().map_err(|_| IO)?;
+    // Bound contention before reading permissions or accepting a revision.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match directory.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                if std::time::Instant::now() >= deadline {
+                    return Err(IO);
+                }
+            }
+            Err(_) => return Err(IO),
+        }
+    }
     let (before, inode) = target.read()?;
     // Check the current local authorization under the same lock as the CAS.
     let (_, revision, included) = load(&before, directory, token)?;

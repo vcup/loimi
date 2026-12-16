@@ -12,7 +12,7 @@ other = (target if ipv6 else "2001:db8:2::1", 9090) if separate else destination
 switch = rotate_backup and separate
 """
 
-PEER = COMMON + base.PEER_HELPERS + r"""
+HELPERS = COMMON + base.PEER_HELPERS + r"""
 import ipaddress, select, struct
 from contextlib import ExitStack
 
@@ -22,8 +22,7 @@ def entries(version):
             dict(name="backup", protocol="socks5", host=node, port=3129,
                  username="fixture", password=version if rotate_backup else "old")]
 
-def associate(password, port):
-    selected = backup if switch and port == 1082 else listener
+def handshake(selected, password):
     control, peer = selected.accept()
     stack.enter_context(control)
     assert peer[0] == source
@@ -35,11 +34,19 @@ def associate(password, port):
     expect(bytes([1,7]) + b"fixture" + bytes([3]) + password)
     control.sendall(bytes([1,0]))
     expect(bytes([5,3,0,atyp]) + bytes(18 if ipv6 else 6))
+    return control
+
+def grant(control, port):
     relay = stack.enter_context(socket.socket(family, socket.SOCK_DGRAM))
     relay.bind((node, port))
     relay.settimeout(8)
     control.sendall(bytes([5,0,0,atyp]) + ipaddress.ip_address(node).packed + struct.pack("!H", port))
-    return relay, control
+    return relay
+
+def associate(password, port):
+    selected = backup if switch and port == 1082 else listener
+    control = handshake(selected, password)
+    return grant(control, port), control
 
 def receive(relay, expected, header):
     packet, addr = relay.recvfrom(1024)
@@ -55,6 +62,9 @@ with ExitStack() as stack:
     listener = stack.enter_context(socket.create_server((node, 3128), family=family))
     backup = stack.enter_context(socket.create_server((node, 3129), family=family))
     listener.settimeout(15)
+"""
+
+PEER = HELPERS + r"""
     threading.Thread(target=publish, daemon=True).start()
     old, first = associate(b"old", 1080)
     a = receive(old, b"old", header)

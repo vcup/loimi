@@ -70,24 +70,37 @@ pub enum Command {
     ProxySubscriptions,
     /// Add or replace one subscription in the local configuration.
     ProxySubscriptionPut {
+        /// Subscription name (spaces are preserved).
+        #[arg(value_parser = non_blank)]
         name: String,
+        /// Path to the subscription fragment file.
         #[arg(long)]
         file: PathBuf,
-        #[arg(long)]
+        /// Current local configuration revision.
+        #[arg(long, value_parser = non_blank)]
         expected_revision: String,
     },
     /// Remove one subscription from the local configuration.
     ProxySubscriptionDelete {
+        /// Subscription name (spaces are preserved).
+        #[arg(value_parser = non_blank)]
         name: String,
-        #[arg(long)]
+        /// Current local configuration revision.
+        #[arg(long, value_parser = non_blank)]
         expected_revision: String,
     },
     /// Choose a group member, or reset the group to automatic selection.
     ProxySelect {
+        /// Subscription name (spaces are preserved).
+        #[arg(value_parser = non_blank)]
         subscription: String,
+        /// Group name (spaces are preserved).
+        #[arg(value_parser = non_blank)]
         group: String,
-        #[arg(required_unless_present = "reset")]
+        /// Selected member name (spaces are preserved).
+        #[arg(required_unless_present = "reset", value_parser = non_blank)]
         member: Option<String>,
+        /// Reset the group to automatic selection.
         #[arg(long, conflicts_with = "member")]
         reset: bool,
         /// Only apply if the revision shown by proxy-groups is still current.
@@ -96,12 +109,19 @@ pub enum Command {
     },
     /// Check one configured proxy node over TCP or UDP.
     ProxyCheck {
+        /// Configured proxy node name.
+        #[arg(value_parser = non_blank)]
         name: String,
+        /// Probe transport: tcp or udp.
         #[arg(long, value_parser = ["tcp", "udp"])]
         network: String,
     },
     /// Queue an immediate refresh of a named proxy subscription.
-    ProxyRefresh { name: String },
+    ProxyRefresh {
+        /// Subscription name (spaces are preserved).
+        #[arg(value_parser = non_blank)]
+        name: String,
+    },
     /// Read the management API status over HTTP.
     Status,
     /// Read or save one interface's desired configuration.
@@ -225,4 +245,73 @@ pub struct ApplyArgs {
     /// Confirm the plan's irreversible points before applying it.
     #[arg(long)]
     pub confirm_irreversible: bool,
+}
+
+#[cfg(test)]
+mod proxy_parse_tests {
+    use super::{Cli, Command};
+    use clap::Parser;
+
+    #[test]
+    fn proxy_names_preserve_spaces_and_reject_blanks() {
+        let cli = Cli::try_parse_from(["loimi", "proxy-refresh", "name with spaces"]).unwrap();
+        assert!(
+            matches!(cli.command, Command::ProxyRefresh { name } if name == "name with spaces")
+        );
+        assert!(Cli::try_parse_from(["loimi", "proxy-refresh", "   "]).is_err());
+        assert!(Cli::try_parse_from(["loimi", "proxy-select", "s", "g", "   "]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "loimi",
+                "proxy-subscription-put",
+                "x",
+                "--file",
+                "",
+                "--expected-revision",
+                "r1"
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "loimi",
+                "proxy-subscription-delete",
+                "x",
+                "--expected-revision",
+                "  "
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "loimi",
+                "proxy-select",
+                "s",
+                "g",
+                "m",
+                "--expected-revision",
+                "-1"
+            ])
+            .is_err()
+        );
+    }
+    #[test]
+    fn subscription_path_preserves_non_utf8_bytes() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let path = OsStr::from_bytes(b"feed-\xff.kdl");
+        let cli = Cli::try_parse_from([
+            OsStr::new("loimi"),
+            "proxy-subscription-put".as_ref(),
+            "feed".as_ref(),
+            "--file".as_ref(),
+            path,
+            "--expected-revision".as_ref(),
+            "r1".as_ref(),
+        ])
+        .unwrap();
+        assert!(
+            matches!(cli.command, Command::ProxySubscriptionPut { file, .. } if file.as_os_str() == path)
+        );
+    }
 }

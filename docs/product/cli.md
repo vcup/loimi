@@ -22,7 +22,26 @@ loimi lan status --config ./loimi.kdl
 
 ## 代理命令
 
-代理命令包括 `proxy-status`, `proxy-diagnostics`, `proxy-reload`, `proxy-pause`, `proxy-resume`, `proxy-groups`, `proxy-select`, `proxy-check`, `proxy-refresh`。本地订阅文件由 `proxy-subscriptions`, `proxy-subscription-put`, `proxy-subscription-delete` 管理；写入需传当前 `--expected-revision`。订阅片段通过 `--file` 从文件读取。详见[代理指南](proxy.md)。
+**本地文件操作**不需要运行管理服务。先读取 `proxy-subscriptions` 返回的 `revision`，把它原样传给写命令。下面的 `rev` 代表刚读到的值，`feed.kdl` 只含一个同名 `subscription` 节点。
+
+```sh
+loimi --config gateway.kdl proxy-subscriptions
+loimi proxy-subscription-put "test feed" --file feed.kdl --expected-revision "$rev" --config gateway.kdl
+```
+
+写入后版本会变化。删除时用 `loimi proxy-subscription-delete "test feed" --expected-revision "$rev" --config gateway.kdl`，其中 `rev` 须更新为写入结果中的版本。遇到版本冲突，先重新读取并核对他人的改动，不要盲目重试。
+
+**运行中的代理**使用管理 API。`proxy-status` 查看状态，`proxy-diagnostics` 导出脱敏诊断，`proxy-reload` 重载配置，`proxy-pause` 和 `proxy-resume` 暂停和恢复转发。`proxy-refresh` 请求刷新指定订阅，不负责编辑文件。
+
+```sh
+loimi proxy-refresh "test feed"
+loimi proxy-check "node A" --network tcp
+loimi proxy-groups
+loimi proxy-select "test feed" "group A" "node A"
+loimi proxy-select "test feed" "group A" --reset
+```
+
+以上运行时示例使用默认配置。`proxy-check` 的 `--network` 必须是 `tcp` 或 `udp`。`proxy-select` 的成员名与 `--reset` 二选一；可选的 `--expected-revision` 是 `proxy-groups` 中对应组的数字版本，**不是本地文件版本**。省略时 CLI 先查询当前组版本再提交。详见[代理指南](proxy.md)。
 
 `local <quota|policy|wan-lab|wan-route|maintenance> --state-dir <path>` 从 stdin 读取单个 JSON 请求，不访问管理 API；`watch-route --state-dir <path> --seconds <1..3600>` 执行周期观察。
 

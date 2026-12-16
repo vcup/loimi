@@ -46,6 +46,73 @@ fn cli_help_version_and_invalid_operation_query_have_expected_process_contract()
     }
 }
 
+#[test]
+fn cli_subscription_edits_are_local_and_revision_guarded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.kdl");
+    let base = config_text("127.0.0.1:8000", "192.0.2.1:53");
+    std::fs::write(&path, format!(r#"{base}lan {{ enabled #true; interface "lan0"; address "192.168.1.1/24"; pool-start "192.168.1.5"; pool-end "192.168.1.50"; lease-path "/tmp/test.leases"; }}
+proxy {{ default "reject"; }}
+"#)).unwrap();
+    std::fs::write(dir.path().join("feed.kdl"), r#"subscription "test feed" { url "https://example.invalid/private-feed"; interval-secs 60; }"#).unwrap();
+    let run = |args: &[&str], code| {
+        let out = Command::new(env!("CARGO_BIN_EXE_loimi"))
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        for stream in [&out.stdout, &out.stderr] {
+            let text = String::from_utf8_lossy(stream);
+            assert!(!text.contains(TOKEN) && !text.contains("private-feed"));
+        }
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        if code == 0 {
+            assert!(out.stderr.is_empty());
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        } else {
+            assert!(out.stdout.is_empty());
+            serde_json::from_slice(&out.stderr).unwrap()
+        }
+    };
+    let initial = run(&["--config", "gateway.kdl", "proxy-subscriptions"], 0);
+    let old = initial["revision"].as_str().unwrap();
+    let put = run(
+        &[
+            "proxy-subscription-put",
+            "test feed",
+            "--file",
+            "feed.kdl",
+            "--expected-revision",
+            old,
+            "--config",
+            "gateway.kdl",
+        ],
+        0,
+    );
+    assert_eq!(put["subscriptions"], json!(["test feed"]));
+    let before = std::fs::read(&path).unwrap();
+    let delete = |revision: &str, code| {
+        run(
+            &[
+                "proxy-subscription-delete",
+                "test feed",
+                "--config",
+                "gateway.kdl",
+                "--expected-revision",
+                revision,
+            ],
+            code,
+        )
+    };
+    assert_eq!(delete(old, 1)["stage"], "subscription_config");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(
+        delete(put["revision"].as_str().unwrap(), 0)["subscriptions"],
+        json!([])
+    );
+    assert!(!dir.path().join("loimi.kdl").exists());
+}
+
 struct Server {
     child: std::process::Child,
     address: String,

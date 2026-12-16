@@ -632,7 +632,7 @@ impl DnsService {
                 }
             }
         }
-        if let Some((upstream, reply)) = answer {
+        if let Some((upstream, mut reply)) = answer {
             self.counters.forwarded.fetch_add(1, Ordering::Relaxed);
             if cacheable && let Ok(mut cache) = self.cache.lock() {
                 let current = crate::proxy::runtime::DNS_VIEW.read().unwrap();
@@ -640,7 +640,7 @@ impl DnsService {
                     if self.stale_if_timeout > 0 && !is_servfail(&reply) {
                         cache.invalidate(query);
                     }
-                    cache.insert_limited(query, &reply, Instant::now(), fixed);
+                    cache.observe_response(query, &mut reply, Instant::now(), fixed);
                 }
             }
             return respond("forwarded", Some(upstream), reply);

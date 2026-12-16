@@ -16,6 +16,7 @@ pub(super) struct DnsCache {
 #[derive(Debug)]
 struct Entry {
     wire: Vec<u8>,
+    name_end: usize,
     stored: Instant,
     expires: Instant,
     ttls: Vec<(usize, u32)>,
@@ -107,6 +108,7 @@ impl DnsCache {
     pub(super) fn insert(&mut self, query: &[u8], response: &[u8], now: Instant) -> bool {
         self.insert_limited(query, response, now, None)
     }
+    #[cfg(test)]
     pub(super) fn insert_limited(
         &mut self,
         query: &[u8],
@@ -114,12 +116,48 @@ impl DnsCache {
         now: Instant,
         limit: Option<u32>,
     ) -> bool {
-        if self.capacity == 0 {
-            return false;
-        }
+        self.observe(query, &mut response.to_vec(), now, limit)
+    }
+    pub(super) fn observe_response(
+        &mut self,
+        query: &[u8],
+        reply: &mut [u8],
+        now: Instant,
+        limit: Option<u32>,
+    ) {
+        self.observe(query, reply, now, limit);
+    }
+    fn observe(
+        &mut self,
+        query: &[u8],
+        response: &mut [u8],
+        now: Instant,
+        limit: Option<u32>,
+    ) -> bool {
         let Some(entry) = parse(query, response, now, limit) else {
             return false;
         };
+        if response[6..8] == [0, 0] {
+            let (offset, ttl) = entry.ttls[0];
+            response[offset..offset + 4].copy_from_slice(&ttl.to_be_bytes());
+            // Validated questions are uncompressed IN. Include the root label
+            // so a prefix cannot match a longer name; NODATA also includes QTYPE.
+            let end = entry.name_end + if response[3] & 15 == 3 { 0 } else { 2 };
+            let (entries, expiry) = (&mut self.entries, &mut self.expiry);
+            entries.retain(|key, old| {
+                if old.name_end == entry.name_end
+                    && old.wire[12..end].eq_ignore_ascii_case(&query[12..end])
+                {
+                    expiry.remove(&(old.expires, key.clone()));
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if self.capacity == 0 || entry.expires == now {
+            return false;
+        }
         let key = &query[2..];
         self.remove(key);
         if self.entries.len() >= self.capacity
@@ -265,7 +303,7 @@ fn parse(q: &[u8], r: &[u8], stored: Instant, limit: Option<u32>) -> Option<Entr
             }
             _ => return None,
         }
-        if pos != end || ttl == 0 || ttl > i32::MAX as u32 {
+        if pos != end || (!negative && ttl == 0) || ttl > i32::MAX as u32 {
             return None;
         }
         ttls.push((offset, ttl));
@@ -288,6 +326,7 @@ fn parse(q: &[u8], r: &[u8], stored: Instant, limit: Option<u32>) -> Option<Entr
     let lifetime = ttls.iter().map(|x| x.1).min()?;
     Some(Entry {
         wire: r.to_vec(),
+        name_end: 12 + name.len(),
         stale_eligible,
         stored,
         expires: stored.checked_add(Duration::from_secs(lifetime.into()))?,
@@ -455,7 +494,25 @@ mod tests {
             reply.extend([192, 12, 0, 6, 0, 1, 0, 0, 0, 30, 0, 22]);
             reply.extend([0; 21]);
             reply.push(7);
-            assert!(cache.insert_limited(&q, &reply, now, Some(0)));
+            for (idx, value) in [(2, 0x83), (3, 130), (3, 144), (22, 46)] {
+                let mut bad = reply.clone();
+                bad[idx] = value;
+                let original = bad.clone();
+                cache.observe_response(&q, &mut bad, now, None);
+                assert_eq!(bad, original);
+            }
+            let mut cd = q.clone();
+            cd[3] = 16;
+            let mut protected = reply.clone();
+            cache.observe_response(&cd, &mut protected, now, None);
+            assert_eq!(protected, reply);
+            let mut dnssec = q.clone();
+            dnssec[11] = 1;
+            dnssec.extend([0, 0, 41, 4, 208, 0, 0, 128, 0, 0, 0]);
+            cache.observe_response(&dnssec, &mut protected, now, None);
+            assert_eq!(protected, reply);
+            cache.observe_response(&q, &mut reply, now, Some(0));
+            assert_eq!(long(&reply, 25), Some(7));
             assert_eq!(
                 long(&cache.get(&q, now + Duration::from_secs(2)).unwrap().0, 25),
                 Some(5)
@@ -466,6 +523,43 @@ mod tests {
                     .is_none()
             );
             assert!(cache.get(&q, now + Duration::from_secs(7)).is_none());
+        }
+    }
+    #[test]
+    fn negative_clears_only_conflicting_addresses() {
+        let now = Instant::now();
+        let expired = now + Duration::from_secs(30);
+        for code in [0, 3] {
+            let mut cache = DnsCache::new(5);
+            let (q, r) = pair();
+            let mut child = q.clone();
+            child.splice(12..12, [1, 98]);
+            let mut child_r = r.clone();
+            child_r.splice(12..12, [1, 98]);
+            assert!(cache.insert(&child, &child_r, now));
+            assert!(cache.insert(&q, &r, now));
+            let (mut v6, mut rr) = pair();
+            v6[16] = 28;
+            rr[16] = 28;
+            rr[22] = 28;
+            rr[30] = 16;
+            rr.extend([0; 12]);
+            assert!(cache.insert(&v6, &rr, now));
+            let mut query = q.clone();
+            query[13] = 65;
+            query[3] = 32;
+            let mut reply = query.clone();
+            reply[2] = 0x81;
+            reply[3] = 128 | code;
+            reply[9] = 1;
+            reply.extend([192, 12, 0, 6, 0, 1, 0, 0, 0, 30, 0, 22]);
+            reply.extend([0; 22]);
+            cache.observe_response(&query, &mut reply, expired, None);
+            assert!(cache.stale(&q, expired, 60, 5).is_none());
+            assert_eq!(cache.stale(&v6, expired, 60, 5).is_some(), code == 0);
+            assert!(cache.stale(&child, expired, 60, 5).is_some());
+            assert_eq!(long(&reply, 25), Some(0));
+            assert_eq!(cache.expiry.len(), 1 + usize::from(code == 0));
         }
     }
     #[test]

@@ -250,7 +250,9 @@ impl Node {
             return Err(invalid());
         }
         if !self.alpn.is_empty() {
-            let required = if self.grpc_service.is_some() {
+            let required = if matches!(self.protocol, Protocol::Tuic | Protocol::Hysteria2) {
+                Some("h3")
+            } else if self.grpc_service.is_some() {
                 Some("h2")
             } else if self.protocol == Protocol::Https
                 || self.ws_path.is_some()
@@ -262,7 +264,6 @@ impl Node {
                 None
             };
             if !encrypted
-                || matches!(self.protocol, Protocol::Tuic | Protocol::Hysteria2)
                 || self.alpn.len() > 16
                 || self.alpn.iter().enumerate().any(|(i, p)| {
                     p.is_empty()

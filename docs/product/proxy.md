@@ -77,13 +77,13 @@ LAN 规划拒绝将生效上游、条件转发或动态学习的 DNS 端点指�
 
 ## MPTCP
 
-HTTP、HTTPS、SOCKS4、SOCKS4a 和 SOCKS5 订阅 URI 可带 `udp`、`tfo` 和 `mptcp` 查询参数，值仅接受小写 `true` 和 `false`，重复参数会导致拒绝。上述协议中只有 SOCKS5 支持 UDP。URI 中的 `mptcp=true` 仍需本地授权。
+HTTP、HTTPS、SOCKS4、SOCKS4a 和 SOCKS5 订阅 URI 可带 `udp`、`tfo` 和 `mptcp` 查询参数，值仅接受小写 `true` 和 `false`，重复参数会导致拒绝。上述协议中只有 SOCKS5 支持 UDP，也只有 SOCKS5 实际启用请求的 TCP Fast Open。HTTP(S) 和 SOCKS4/4a 不会把握手内容作为可重放的早期数据发送。URI 中的 `mptcp=true` 仍需本地授权。
 
 本地节点设置 `mptcp #true` 后，网关用 Linux MPTCP 套接字连接代理服务器。订阅的 `mptcp: true` 还需要本地 `allow-mptcp #true`。订阅同时配置该授权和 `interface` 时，本地配置检查直接拒绝，不等待订阅下载。内核可以用其他接口或对端通告的地址建立子流，因此指定接口或启用 TCP Fast Open 时拒绝同时开启 MPTCP。配置 `deny-endpoint` 时拒绝 MPTCP 拨号，QUIC 节点不接受此选项。内核不支持时建连失败。对端未协商 MPTCP 时，内核可以使用普通 TCP。多路径管理由 Linux 负责。
 
 ## TLS 协商
 
-TLS 节点可重复填写 `alpn`，按配置顺序提供最多 16 个不重复的协议名。显式配置后，服务端必须选中其中一项。HTTPS、WebSocket 和 HTTPUpgrade 仅允许 `http/1.1`，gRPC 仅允许 `h2`。TUIC 和 Hysteria 2 自动协商 `h3`。TUIC 仅支持 v5 和原生 UDP 数据报。AnyTLS 的 UoT v2 仅交付与原目标地址、端口匹配的回包。Hysteria 2 官方 Go 服务端会丢弃空 UDP 载荷，不能依赖空包探测连通性。
+TLS 节点可重复填写 `alpn`，按配置顺序提供最多 16 个不重复的协议名。显式配置后，服务端必须选中其中一项。HTTPS、WebSocket 和 HTTPUpgrade 仅允许 `http/1.1`，gRPC 仅允许 `h2`。TUIC 和 Hysteria 2 固定协商 `h3`，可省略或仅写一次 `alpn "h3"`。TUIC 仅支持 v5 和原生 UDP 数据报。AnyTLS 的 UoT v2 仅交付与原目标地址、端口匹配的回包。Hysteria 2 官方 Go 服务端会丢弃空 UDP 载荷，不能依赖空包探测连通性。
 
 ## gRPC 单流传输
 
@@ -101,7 +101,7 @@ VLESS、VMess 和 Trojan 节点可设置 `http-upgrade #true`，通过 `ws-host`
 
 ## VMess AEAD
 
-本地节点使用 `protocol "vmess"`、`cipher "aes-128-gcm"` 或 `cipher "chacha20-poly1305"`，以及 UUID 格式的 `password`。节点支持 TCP、UDP、TLS 和 WebSocket。Clash 和 Base64 JSON 链接要求 `alterId` 为零或省略。缺省加密方式和 `auto` 选用 AES-128-GCM。请保持网关时钟准确。
+本地节点使用 `protocol "vmess"`、`cipher "aes-128-gcm"` 或 `cipher "chacha20-poly1305"`，以及 UUID 格式的 `password`。节点支持 TCP、UDP、TLS 和 WebSocket。Clash 和 Base64 JSON 链接要求 `alterId` 为零或省略。订阅中缺省加密方式和 `auto` 选用 AES-128-GCM；本地节点必须显式指定上述两种算法之一。请保持网关时钟准确。
 
 基础 ChunkStream 每方向最多 65536 块，达到计数上限后关闭，避免重复使用加密随机数。`vmess-masking #true` 启用长度遮罩，`vmess-padding #true` 要求同时启用遮罩。Clash 的 `global-padding: true` 同时开启两者。单个出站 UDP 数据报支持 1 至 2030 字节，启用填充后上限为 1966 字节。两种加密算法在基础、仅遮罩和遮罩加填充模式下均已通过 V2Fly 双栈回环。响应头仅接受无附加命令的基础格式。
 

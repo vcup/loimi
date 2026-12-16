@@ -61,7 +61,8 @@ async fn sing_quic_tuic_tcp_native_udp() {
     .await
     .unwrap();
     assert!(addr.ip().is_loopback());
-    let node:Node=serde_json::from_value(serde_json::json!({"name":"tuic","protocol":"tuic","host":"127.0.0.1","port":addr.port(),"username":"00010203-0405-0607-0809-0a0b0c0d0e0f","password":"test","sni":"localhost"})).unwrap();
+    let node:Node=serde_json::from_value(serde_json::json!({"name":"tuic","protocol":"tuic","host":"127.0.0.1","port":addr.port(),"username":"00010203-0405-0607-0809-0a0b0c0d0e0f","password":"test","sni":"localhost","alpn":["h3"]})).unwrap();
+    node.validate().unwrap();
     timeout(
         Duration::from_secs(10),
         with_test_root(cert.cert.der().clone(), async {

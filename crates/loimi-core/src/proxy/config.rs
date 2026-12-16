@@ -326,6 +326,31 @@ proxy {
         }
     }
     #[test]
+    fn local_quic_alpn_is_fixed_to_h3() {
+        for protocol in ["tuic", "hysteria2"] {
+            let auth = if protocol == "tuic" {
+                r#"username "00112233-4455-6677-8899-aabbccddeeff";"#
+            } else {
+                ""
+            };
+            let input = INPUT
+                .replace("socks5", protocol)
+                .replace(r#"username "test";"#, auth);
+            Config::parse(&input).unwrap();
+            for (alpn, valid) in [
+                (r#"alpn "h3";"#, true),
+                (r#"alpn "h2";"#, false),
+                (r#"alpn "h3"; alpn "h3";"#, false),
+            ] {
+                assert_eq!(
+                    Config::parse(&input.replace("password", &format!("{alpn} password"))).is_ok(),
+                    valid,
+                    "{protocol}: {alpn}"
+                );
+            }
+        }
+    }
+    #[test]
     fn vmess_requires_uuid_and_aead() {
         let text = INPUT
             .replace("socks5", "vmess")

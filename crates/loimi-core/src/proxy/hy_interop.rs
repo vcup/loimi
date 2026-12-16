@@ -79,8 +79,9 @@ async fn official_go_tcp_udp() {
             };
             let mut node: Node = serde_json::from_value(serde_json::json!({
 "protocol":"hysteria2","name":"fixture","host":"127.0.0.1","port":addr.port(),
-"password":"fixture","sni":"proxy.invalid"}))
+"password":"fixture","sni":"proxy.invalid","alpn":["h3"]}))
             .unwrap();
+            node.validate().unwrap();
             for ip in ["127.0.0.1:0", "[::1]:0"] {
                 let listener = TcpListener::bind(ip).await.unwrap();
                 let mut stream = connect_tcp(Some(&node), listener.local_addr().unwrap(), limit)

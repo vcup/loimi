@@ -64,6 +64,9 @@ pub(super) async fn dns(node: &Node, target: SocketAddr, limit: Duration) -> Sam
             .queries
             .push(Query::query(Name::root(), RecordType::NS));
         let bytes = query.to_vec().map_err(|_| "write")?;
+        if !session.source_valid() {
+            return Err("source-withdrawn");
+        }
         session.send(&bytes).await.map_err(|_| "write")?;
         sent = true;
         let mut packet = vec![0; 65536];

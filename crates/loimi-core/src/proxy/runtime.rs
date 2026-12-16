@@ -715,6 +715,10 @@ pub(super) async fn send_datagram(
     meter: &super::meter::Meter,
     observer: Option<&policy::Health>,
 ) -> bool {
+    // Source withdrawal is a local lifecycle event, not a node failure.
+    if !session.source_valid() {
+        return false;
+    }
     match timeout(FIRST_REPLY, session.send(packet)).await {
         Ok(Ok(n)) if n == packet.len() => {
             meter.udp_upload(n);
@@ -1189,7 +1193,9 @@ pub async fn check_node(name: &str, network: &str) -> Result<Value, String> {
     };
     match result {
         Some(Ok(_)) => Ok(json!({"network":network,"ok":true})),
-        None | Some(Err("endpoint-denied" | "relay-port-unavailable")) => Err(UNAVAILABLE.into()),
+        None | Some(Err("endpoint-denied" | "relay-port-unavailable" | "source-withdrawn")) => {
+            Err(UNAVAILABLE.into())
+        }
         Some(Err(_)) => Err("check_failed".into()),
     }
 }
@@ -1612,7 +1618,8 @@ async fn probe_round(
     while let Some((key, node, health, result)) = probes.next().await {
         let mut group = key.and_then(|id| groups.get_mut(&id));
         match result {
-            None | Some(Err("endpoint-denied" | "relay-port-unavailable")) => {}
+            None | Some(Err("endpoint-denied" | "relay-port-unavailable" | "source-withdrawn")) => {
+            }
             Some(Err("dns-silence")) => {
                 health.invalidate_sample();
                 group

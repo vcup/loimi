@@ -1001,6 +1001,7 @@ pub enum UdpSession {
     Shadowsocks(Box<super::ss::Datagrams>),
     Plain {
         socket: UdpSocket,
+        source: Option<super::egress::SourceGuard>,
         control: Option<TcpStream>,
         header: Vec<u8>,
     },
@@ -1086,6 +1087,9 @@ pub async fn connect_udp(
         } else {
             (target, None)
         };
+        let source = node
+            .and_then(|n| n.interface.as_deref())
+            .map(super::egress::SourceGuard::new);
         let mut skipped = Vec::new();
         let socket = loop {
             let socket = super::egress::udp(remote, node.and_then(|n| n.interface.as_deref()))
@@ -1116,6 +1120,7 @@ pub async fn connect_udp(
         };
         Ok(UdpSession::Plain {
             socket,
+            source,
             control,
             header,
         })
@@ -1123,6 +1128,16 @@ pub async fn connect_udp(
     .await?
 }
 impl UdpSession {
+    pub(super) fn source_valid(&self) -> bool {
+        match self {
+            Self::Plain {
+                socket,
+                source: Some(guard),
+                ..
+            } => guard.valid(socket),
+            _ => true,
+        }
+    }
     pub async fn send(&self, data: &[u8]) -> io::Result<usize> {
         let (socket, control, header) = match self {
             Self::Vmess(s) => return s.send(data).await,
@@ -1135,6 +1150,7 @@ impl UdpSession {
                 socket,
                 control,
                 header,
+                ..
             } => (socket, control, header),
         };
         if control.is_none() {
@@ -1158,6 +1174,7 @@ impl UdpSession {
                 socket,
                 control,
                 header,
+                ..
             } => (socket, control, header),
         };
         // One extra byte distinguishes a full buffer from a truncated packet.
@@ -1209,6 +1226,7 @@ async fn short_udp_buffer_consumes_only_one_packet() {
         }
         let session = UdpSession::Plain {
             socket,
+            source: None,
             control: socks.then_some(control),
             header,
         };

@@ -438,6 +438,39 @@ mod tests {
         .unwrap();
     }
     #[tokio::test]
+    async fn incomplete_transport_response_is_not_clean_eof() {
+        use std::io::ErrorKind::{InvalidData, PermissionDenied, UnexpectedEof};
+        let mut oversized = b"HTTP/1.1 101 Switching Protocols\r\nX: ".to_vec();
+        oversized.resize(16385, b'x');
+        for (response, expected) in [
+            (Vec::new(), UnexpectedEof),
+            (
+                b"HTTP/1.1 101 Switching Protocols\r\n\r".to_vec(),
+                UnexpectedEof,
+            ),
+            (
+                b"HTTP/1.1 403 Forbidden\r\n\r\nbody".to_vec(),
+                PermissionDenied,
+            ),
+            (oversized, InvalidData),
+        ] {
+            let (inner, mut peer) = tokio::io::duplex(32768);
+            peer.write_all(&response).await.unwrap();
+            peer.shutdown().await.unwrap();
+            let mut transport = super::Upgrade {
+                inner: tokio::io::BufReader::new(Box::new(inner)),
+                request: None,
+                sent: 0,
+                prepared: false,
+                header: Some(Vec::new()),
+            };
+            let mut data = Vec::new();
+            let err = transport.read_to_end(&mut data).await.unwrap_err();
+            assert_eq!(err.kind(), expected);
+            assert!(data.is_empty());
+        }
+    }
+    #[tokio::test]
     async fn tcp_greeting_and_upgrade() {
         timeout(LIMIT, async {
             for (cipher, expected) in CIPHERS {

@@ -85,7 +85,7 @@ fn record(hash: &mut Sha256, path: &str, text: &str) {
 }
 
 pub(crate) fn load_local(text: &str, directory: &File) -> Result<(Config, String, bool), Error> {
-    let mut remaining = MAX_BYTES.checked_sub(text.len()).ok_or_else(invalid)?;
+    let mut remaining = MAX_BYTES;
     let mut doc = Config::parse_document(text)?;
     let mut paths = HashSet::new();
     let mut hash = Sha256::new();
@@ -119,6 +119,7 @@ pub(crate) fn load_local(text: &str, directory: &File) -> Result<(Config, String
                 return Err(invalid());
             }
             if paths.len() == 1 {
+                remaining = remaining.checked_sub(text.len()).ok_or_else(invalid)?;
                 record(&mut hash, "", text);
             }
             let fragment = read_file(directory, name.as_ref(), remaining.min(MAX_FRAGMENT))?;

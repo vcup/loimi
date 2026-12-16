@@ -12,6 +12,34 @@ proxy {
 const NODE: &str = r#"node "edge" { protocol "http"; host "192.0.2.1"; port 3128; }"#;
 
 #[test]
+fn fragment_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.kdl");
+    let mut includes = String::new();
+    for i in 0..33 {
+        fs::write(
+            dir.path().join(format!("{i}.kdl")),
+            if i == 0 { NODE } else { "// empty" },
+        )
+        .unwrap();
+        includes.push_str(&format!(r#"include "{i}.kdl"; "#));
+        if i >= 31 {
+            fs::write(&main, MAIN.replace(r#"include "nodes.kdl""#, &includes)).unwrap();
+            assert_eq!(Config::load(&main).is_ok(), i == 31);
+        }
+    }
+    fs::write(&main, MAIN).unwrap();
+    let path = dir.path().join("nodes.kdl");
+    let mut padded = format!("{NODE} //");
+    padded.push_str(&"x".repeat(1024 * 1024 - padded.len()));
+    fs::write(&path, &padded).unwrap();
+    Config::load(&main).unwrap();
+    padded.push('x');
+    fs::write(&path, padded).unwrap();
+    assert!(Config::load(&main).is_err());
+}
+
+#[test]
 fn single_file_symlink() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("single.kdl");

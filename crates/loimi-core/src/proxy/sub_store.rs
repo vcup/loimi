@@ -204,6 +204,16 @@ proxy { default "reject"; /* 留存 */ }
     }
 
     #[test]
+    fn large_single_file_keeps_its_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.kdl");
+        let text = format!("{BASE}//{}", "x".repeat(4 * 1024 * 1024));
+        fs::write(&path, &text).unwrap();
+        assert!(Config::load(&path).is_ok());
+        assert_eq!(list(&path).unwrap()["revision"], revision(&text));
+    }
+
+    #[test]
     fn includes_are_merged_authorized_and_read_only() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config");

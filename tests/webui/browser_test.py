@@ -691,10 +691,14 @@ class Api:
                                      "dns_declared": {"hosts": 6, "policies": 4, "nameservers": 3,
                                                       "bootstrap": 2, "proxy": 1, "unsupported": 5,
                                                       "use_system_hosts": True, "secret": "DO_NOT_DISPLAY"},
-                                     "account": {"used_bytes": 1024, "remaining_bytes": 0,
-                                                 "total_bytes": 1024, "expired": True, "expires_at": 1704153600},
+                                     "account": {"used_bytes": 1024, "remaining_bytes": 1024,
+                                                 "total_bytes": 2048, "expired": True, "expires_at": 1704153600},
                                      "profile": {"rules": 5, "proxy_groups": 3, "rule_providers": 1,
                                                  "dns": True, "secret": "DO_NOT_DISPLAY"}},
+                                     {"name": "未使用", "nodes": 0, "state": "ready",
+                                      "account": {"used_bytes": 0, "remaining_bytes": None}},
+                                     {"name": "已耗尽", "nodes": 0, "state": "ready", "account_blocked": True,
+                                      "account": {"remaining_bytes": 0, "expired": False}},
                                      {"name": "备用来源", "nodes": 1, "state": "ready", "cached": False,
                                       "refresh_attempts": 4, "content_revision": 2, "persisted_revision": 1}]}
     selected = None
@@ -3931,13 +3935,24 @@ def main():
                 "最近拨号失败 · TCP · 超时", "已刷新上行 1 B")))
             check(f"proxy feed metadata renders at {width}px",
                   all(text in details for text in ("正在使用缓存", "上次获取 2024-01-01 00:00:00 UTC",
-                      "已用 1.00 KiB · 剩余 0 B · 总量 1.00 KiB", "账户到期 2024-01-02 00:00:00 UTC",
+                      "已用 1.00 KiB · 剩余 1.00 KiB · 总量 2.00 KiB", "账户到期 2024-01-02 00:00:00 UTC",
                       "账户已过期", "5 条规则 · 3 个代理组 · 1 个规则源 · DNS 已声明",
                       "DNS 声明 · 6 条主机映射 · 4 条策略 · 3 个上游",
                       "引导解析 2 个 · 节点解析 1 个 · 不支持 5 项",
                       "系统 hosts 未启用（订阅请求启用）",
                       "本地授权 · 局域网 DNS 已授权 · 节点 DNS 未授权"))
                   and "DO_NOT_DISPLAY" not in details)
+            accounts = {}
+            for item in driver.find_element(*proxy).find_elements(By.CSS_SELECTOR, "li:has(> strong)"):
+                name = item.find_element(By.TAG_NAME, "strong").text.split(" · ", 1)[0]
+                accounts[name] = [row.text for row in item.find_elements(By.CSS_SELECTOR, ":scope > div")
+                                  if row.text.startswith(("已用 ", "剩余 ", "总量 ", "账户"))]
+            blocked = "账户受限，已停用此订阅节点"
+            check(f"proxy account values stay scoped to each subscription at {width}px",
+                  accounts.get("备用来源") == [] and accounts.get("未使用") == ["已用 0 B"]
+                  and accounts.get("已耗尽") == [blocked, "剩余 0 B"]
+                  and accounts.get("来源") == [blocked, "已用 1.00 KiB · 剩余 1.00 KiB · 总量 2.00 KiB",
+                                           "账户到期 2024-01-02 00:00:00 UTC", "账户已过期"])
             panel = driver.find_element(By.ID, "proxy-decisions")
             summary = panel.find_element(By.TAG_NAME, "summary")
             check(f"proxy decisions start collapsed at {width}px",

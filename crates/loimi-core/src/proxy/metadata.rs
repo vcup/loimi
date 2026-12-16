@@ -171,11 +171,17 @@ impl Metadata {
         else {
             return;
         };
+        // An aggregate below either known direction cannot fill a missing total.
+        let minimum = self.minimum_usage();
+        if bytes_used.is_some_and(|used| u128::from(used) < minimum) && self.used_bytes.is_none() {
+            return;
+        }
         self.used_bytes = self.used_bytes.or(bytes_used);
         if let Some(total) = self.total_bytes {
             // A complete header wins. Only fill a missing, plausible remainder.
             if self.used_bytes.is_none() {
-                self.remaining_bytes = bytes_remaining.filter(|&n| n <= total);
+                self.remaining_bytes =
+                    bytes_remaining.filter(|&n| minimum + u128::from(n) <= u128::from(total));
             }
         } else if bytes_used.is_none() || bytes_used == self.used_bytes {
             self.remaining_bytes = bytes_remaining;
@@ -190,7 +196,18 @@ impl Metadata {
         self.update_interval_secs
             .map_or(local, |v| v.max(60).min(local))
     }
+    fn minimum_usage(&self) -> u128 {
+        u128::from(self.upload_bytes.unwrap_or_default())
+            + u128::from(self.download_bytes.unwrap_or_default())
+    }
     fn remaining(&self) -> Option<u64> {
+        // A missing direction or u64 overflow leaves the exact usage unknown.
+        if self
+            .total_bytes
+            .is_some_and(|total| self.minimum_usage() >= u128::from(total))
+        {
+            return Some(0);
+        }
         self.total_bytes
             .zip(self.used_bytes)
             .map(|(t, u)| t.saturating_sub(u))
@@ -511,6 +528,35 @@ mod tests {
         let large = parse(br#"{"version":1,"bytes_remaining":18446744073709551615}"#);
         assert_eq!(large.total_bytes, None);
         assert_eq!(large.remaining(), Some(u64::MAX));
+    }
+    #[test]
+    fn partial_usage_limits_body_remainder() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            "subscription-userinfo",
+            "upload=60;total=100".parse().unwrap(),
+        );
+        for (remaining, expected) in [(0, Some(0)), (40, Some(40)), (41, None)] {
+            let body = json!({"version":1,"bytes_remaining":remaining}).to_string();
+            assert_eq!(Metadata::parse(&h, body.as_bytes()).remaining(), expected);
+        }
+    }
+    #[test]
+    fn known_exhaustion_survives_missing_or_overflowing_usage() {
+        for fields in [
+            "total=100;upload=100",
+            "total=100;download=101",
+            "total=18446744073709551615;upload=18446744073709551614;download=2",
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert("subscription-userinfo", fields.parse().unwrap());
+            for body in ["", r#"{"version":1,"bytes_used":1,"bytes_remaining":99}"#] {
+                let meta = Metadata::parse(&h, body.as_bytes());
+                assert_eq!(meta.remaining(), Some(0), "{fields}");
+                assert!(meta.blocked(0));
+                assert_eq!(meta.used_bytes, None);
+            }
+        }
     }
     #[test]
     fn unknown_and_overflow() {

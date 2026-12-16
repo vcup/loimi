@@ -906,6 +906,28 @@ fn subscription_persistence_state() {
     assert!(feed.summary().ends_with("就绪"));
 }
 #[test]
+fn subscription_account_distinguishes_missing_zero_and_expired() {
+    let rows = |account: serde_json::Value| {
+        let feed: Subscription = serde_json::from_value(serde_json::json!({
+            "name": "test", "state": "ready", "nodes": 1, "account": account
+        }))
+        .unwrap();
+        feed.details(|_| unreachable!())
+    };
+    use serde_json::json;
+    assert!(rows(json!(null)).is_empty());
+    assert!(rows(json!({"used_bytes": null, "remaining_bytes": null})).is_empty());
+    assert_eq!(rows(json!({"used_bytes": 0})), ["已用 0 B"]);
+    assert_eq!(
+        rows(json!({"remaining_bytes": 0, "expired": false})),
+        ["剩余 0 B"]
+    );
+    assert_eq!(
+        rows(json!({"remaining_bytes": 1, "expired": true})),
+        ["剩余 1 B", "账户已过期"]
+    );
+}
+#[test]
 fn subscription_details_are_selective() {
     let s: Subscription=serde_json::from_str(r#"{"name":"test","nodes":2,"state":"ready","cached":true,"fetched_at":10,"account":{"remaining_bytes":0,"expires_date":"2030-01-01","expired":false,"secret":"private"},"profile":{"rules":2,"dns":true,"secret":"private"}}"#).unwrap();
     assert_eq!(

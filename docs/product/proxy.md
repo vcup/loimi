@@ -168,6 +168,8 @@ loimi proxy-subscription-delete extra --expected-revision "$rev" --config loimi.
 
 ## 订阅和诊断
 
+账户头中的 `total=0` 和 `expire=0` 表示未提供有效上限和到期时间。用量为零与用量未知分开显示。单方向已达到总量，或上传下载之和超过可表示范围且已知总量时，剩余为零，停止新拨号。缺失另一方向时不推算精确用量。
+
 `loimi proxy-diagnostics --config loimi.kdl` 与鉴权 `GET /api/v1/proxy/diagnostics` 返回相同的脱敏 JSON。包含格式版本、脱敏标志、配置代次、运行状态、最近决策、淘汰数和节点地址缓存计数。导出仅保留已知分类，跳过含未知分类的决策。
 
 代理状态的 `recent_decisions` 按完成时间倒序保留当前路由最近 16 次拨号决策。每条给出序号、TCP 或 UDP、最终动作、结果、原因码和尝试次数。`domain_source` 区分协议探测、Fake IP、唯一 DNS 记录、共享地址歧义和无记录。`decisions_evicted` 记录已淘汰条数。路由替换后重新计数。记录不含地址、域名、节点名和原始错误。连接成功只表示拨号完成。

@@ -26,7 +26,7 @@ wait "$pid"
 echo CREDENTIAL_ROTATION_OK
 """
 
-PEER = r"""
+PEER_HELPERS = r"""
 import base64, json, os, socket, threading
 
 node = "2001:db8:3::1" if ipv6 else "192.0.2.1"
@@ -55,8 +55,7 @@ def publish():
                 if previous:
                     open("/tmp/served-" + previous, "w").close()
                 previous = "new" if os.path.exists("/tmp/rotate") else "old"
-                body = json.dumps([dict(name="same", protocol=protocol, host=node,
-                                        port=3128, username="fixture", password=previous)]).encode()
+                body = json.dumps(entries(previous)).encode()
                 if previous == "new":
                     # Exercise a format change without changing the local subscription.
                     bom = bytes.fromhex("efbbbf")
@@ -65,7 +64,7 @@ def publish():
                 conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
                              + str(len(body)).encode() + b"\r\n\r\n" + body)
 
-def tunnel(password, target):
+def tunnel(proxy, password, target):
     if protocol == "socks5":
         conn, addr = proxy.accept()
         assert addr[0] == source, addr
@@ -90,12 +89,19 @@ def tunnel(password, target):
     conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
     return conn
 
+"""
+
+PEER = PEER_HELPERS + r"""
+def entries(password):
+    return [dict(name="same", protocol=protocol, host=node, port=3128,
+                 username="fixture", password=password)]
+
 with socket.create_server((node, 3128), family=family) as proxy:
     threading.Thread(target=publish, daemon=True).start()
-    with tunnel(b"old", targets[0]) as old:
+    with tunnel(proxy, b"old", targets[0]) as old:
         assert old.recv(1) == b"a"
         old.sendall(b"A")
-        with tunnel(b"new", targets[1]) as new:
+        with tunnel(proxy, b"new", targets[1]) as new:
             assert new.recv(1) == b"b"
             new.sendall(b"B")
             assert old.recv(1) == b"c"

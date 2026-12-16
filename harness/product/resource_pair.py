@@ -139,6 +139,7 @@ if sys.argv[1] == "status":
             print("PAIR_REVISION", phase, feed["refresh_attempts"], feed["content_revision"], flush=True)
             assert feed["name"] == "remote" and feed["cached"] and feed["nodes"] == 1
             assert feed["last_error"] == ("provider" if phase in (1, 2) else None)
+            assert feed["last_http_status"] is None, "resource response attributed to main feed"
             snapshot, = Path("/tmp/network.toml.subscriptions").glob("*.snapshot")
             baseline = Path("/tmp/original.snapshot")
             if phase == 0:

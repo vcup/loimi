@@ -1935,6 +1935,68 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+    async fn serve_feed(listener: &TcpListener, code: &str, body: &str) {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(socket.read_u8().await.unwrap());
+        }
+        let response = format!(
+            "HTTP/1.1 {code}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    }
+    #[tokio::test]
+    async fn subscription_loopback_provider_failure_keeps_snapshot() {
+        for nodes in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let url = format!("http://{addr}/private-resource");
+            let mut config = json!({"name":"sample","interval_secs":3600,"url":format!("http://{addr}/private-main")});
+            let mut source = json!({"fetched_at":super::super::subscription::now(),"metadata":{}});
+            let edge = "proxies: [{name: edge, type: http, server: 127.0.0.1, port: 3128}]";
+            if nodes {
+                config["node_provider_urls"] = json!([url]);
+                source["body"] = json!(format!(
+                    "proxy-providers:\n  pool: {{type: http, url: {url}, interval: 60}}"
+                ));
+                source["node_sources"] = json!({"pool":{"url":url,"body":edge,"fetched_at":1}});
+            } else {
+                config["provider_urls"] = json!([url]);
+                source["body"] = json!(format!(
+                    "{edge}\nrule-providers:\n  rules: {{type: http, url: {url}, interval: 60, behavior: domain, format: text}}"
+                ));
+                source["providers"] = json!({"rules":{"body":"example.test","fetched_at":1}});
+            }
+            let feed: Subscription = serde_json::from_value(config).unwrap();
+            let old = feed
+                .prepare(serde_json::from_value(source).unwrap())
+                .unwrap();
+            let id = old.content_id;
+            let mut status = FeedStatus::pending(&feed);
+            status.apply(&old, true, "stale");
+            status.record_failure(Some("subscription HTTP status 429"));
+            assert!(status.view()["last_http_status"] == 429);
+            let (_, (_, result, previous, _)) =
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::join!(
+                        serve_feed(&listener, "403 Forbidden", "private-error"),
+                        refresh(0, feed, 3600, status.wake.clone(), Some((old, false)))
+                    )
+                })
+                .await
+                .unwrap();
+            status.record_failure(Some(&result.err().expect("expected resource failure")));
+            let view = status.view();
+            assert!(view["last_error"] == "provider");
+            assert!(view["last_http_status"].is_null());
+            assert!(!view.to_string().contains("private-"));
+            let retained = previous.unwrap();
+            assert_eq!(retained.content_id, id);
+            assert_eq!(retained.nodes.len(), 1);
+        }
+    }
     #[tokio::test]
     async fn subscription_loopback_rate_limit_then_recovery() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1951,18 +2013,7 @@ mod tests {
                 "# private-content\nproxies: [{name: edge, type: http, server: 127.0.0.1, port: 3128}]",
             ),
         ] {
-            let serve = async {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = Vec::new();
-                while !request.ends_with(b"\r\n\r\n") {
-                    request.push(socket.read_u8().await.unwrap());
-                }
-                let response = format!(
-                    "HTTP/1.1 {code}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-                    body.len()
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            };
+            let serve = serve_feed(&listener, code, body);
             let (_, (_, result, _, _)) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
                     serve,

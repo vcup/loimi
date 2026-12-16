@@ -23,7 +23,7 @@
 |D-GROUP-01|P1|主备、轮询、测速、过滤、手选锁定、受限 DNS 样本借用和 NoAlive → policy、runtime|[并发手选](../../harness/product/group_race.py)验证同版本请求仅一个成功，另一个返回 409，实际出口与成功成员一致。亲和见 EG-05，借用与恢复见 EG-01、EG-03|
 |D-OFFLOAD-01|P2|当前用户态转发 → runtime|可选 sockmap 加速需功能差分、回退与撤销测试|
 |D-RELOAD-01|P0|运行中代理配置重载、失败回退、暂停恢复、TCP 旧连接保留 → runtime、reload_proxy|[UDP 旧关联跨暂停和两次重载](../../harness/product/udp_reload.py)通过，[三代客机](../../harness/product/retire_flow.py)核对两次重载后各代独立回显、逐代关闭及网关持有的上游 TCP/UDP 套接字归零。[自然超时](../../harness/product/idle_dns.py)验证无回复 DNS 关联在 60 秒关闭，健康超时仅记一次|
-|D-CFG-01|P1|KDL 校验及往返 → config|补默认值差分、引用与 include 范围、安全路径和冲突诊断|
+|D-CFG-01|P1|KDL 校验及往返 → config|[配置冲突](../../harness/product/config_conflicts.py)验证重复节点、未知组成员和未知链路跳点重载返回 409，保留原有连接和新连接出口。补默认值差分、include 范围和安全路径|
 |D-API-01|P1|鉴权读取、刷新、选择、重载、暂停恢复、本地授权的订阅增删改查与版本冲突拒绝 → 管理|[控制慢盘客机](../../harness/product/control_busy.py)验证手选和重载等待目录锁时转发存活。[并发编辑客机](../../harness/product/manage_race.py)核对两个同版本写入者等待同一目录锁，仅一个成功，另一个 409。等待中外部编辑返回 409，撤权返回 403，保留外部内容。未覆盖不协作写入者在最后检查与重命名之间的竞争|
 |D-OBS-01|P1|会话、流量、健康、最近 TCP 结束原因、链路失败与订阅错误摘要 → 管理|[决策客机](../../harness/product/decision_scope.py)验证直连、拒绝、代理、失败与最近 16 条脱敏记录。[DNS 来源](../../harness/product/decision_dns.py)验证歧义、过期与重载。[脱敏导出](../../harness/product/export_scope.py)验证命令行和鉴权接口一致、匿名访问拒绝|
 |D-CLI-01|P1|状态、配置校验、版本化订阅编辑、选择与运行时控制 → 管理|[本地节点检查](../../harness/product/node_check.py)验证 TCP 出口与权限。[UDP 检查](../../harness/product/check_udp.py)验证 DNS 实际出口、SERVFAIL 退出 1、成功退出 0。[中止检查](../../harness/product/check_pause.py)验证暂停及重载关闭在途请求，恢复后可用|

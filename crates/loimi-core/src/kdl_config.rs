@@ -260,6 +260,16 @@ const FIELDS: &[Field] = &[
     Field::new("dns", "timeout-ms", "timeout_ms", U64, false, false),
     Field::new("dns", "cache-entries", "cache_entries", U64, false, false),
     Field::new("dns", "max-reply-ttl", "max_reply_ttl", U32, false, false),
+    Field::new("dns", "fixed-ttl", "fixed_ttl", Block, true, false),
+    Field::new(
+        "fixed-ttl",
+        "domain-suffix",
+        "domain_suffix",
+        Text,
+        false,
+        true,
+    ),
+    Field::new("fixed-ttl", "seconds", "seconds", U32, false, true),
     Field::new(
         "dns",
         "stale-if-timeout",

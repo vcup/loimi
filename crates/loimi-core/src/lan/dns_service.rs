@@ -177,6 +177,7 @@ pub struct DnsService {
     validator: Option<validator::Validator>,
     tls: std::collections::HashMap<SocketAddr, dot::Client>,
     responses: Vec<crate::config::DnsResponseRule>,
+    fixed_ttl: Vec<crate::config::DnsFixedTtl>,
     stale_if_timeout: u32,
     max_reply_ttl: Option<u32>,
     routes: routes::Routes,
@@ -256,6 +257,7 @@ impl DnsService {
                 .map(|cfg| Ok((cfg.address, dot::Client::new(cfg)?)))
                 .collect::<Result<_, Error>>()?,
             responses: config.dns.responses.clone(),
+            fixed_ttl: config.dns.fixed_ttl.clone(),
             stale_if_timeout: config.dns.stale_if_timeout,
             max_reply_ttl: config.dns.max_reply_ttl,
             routes: routes::Routes::new(config),
@@ -340,6 +342,31 @@ impl DnsService {
         });
         let projection = self.projection.as_ref().filter(|_| !gateway);
         let ticket = projection.map(|p| p.begin(peer));
+        let fixed = if !self.fixed_ttl.is_empty()
+            && matches!(question.record_type, 1 | 28)
+            && self.validator.is_none()
+            && query[3] & 0x10 == 0
+            && !client_opt(query).is_some_and(|opt| opt.do_bit)
+            && crate::proxy::runtime::fake_pool().is_none()
+        {
+            self.fixed_ttl
+                .iter()
+                .filter(|rule| {
+                    let mut labels = question.labels.iter().rev();
+                    rule.domain_suffix
+                        .trim_end_matches('.')
+                        .rsplit('.')
+                        .all(|part| {
+                            labels
+                                .next()
+                                .is_some_and(|label| label.eq_ignore_ascii_case(part.as_bytes()))
+                        })
+                })
+                .max_by_key(|rule| rule.domain_suffix.len())
+                .map(|rule| rule.seconds)
+        } else {
+            None
+        };
         let respond_at = |outcome, upstream, reply: Vec<u8>, base: Option<Instant>| {
             let current = crate::proxy::runtime::DNS_VIEW.read().unwrap();
             if projection.is_some() && *current != view {
@@ -381,7 +408,8 @@ impl DnsService {
                 }
             }
             // Preserve cache, projection and synthetic mapping lifetimes.
-            if let Some(cap) = self.max_reply_ttl
+            let domain_cap = fixed.filter(|_| matches!(outcome, "forwarded" | "cached"));
+            if let Some(cap) = self.max_reply_ttl.into_iter().chain(domain_cap).min()
                 && !synthetic
                 && self.validator.is_none()
                 && query[3] & 0x10 == 0
@@ -606,7 +634,7 @@ impl DnsService {
                     if self.stale_if_timeout > 0 && !is_servfail(&reply) {
                         cache.invalidate(query);
                     }
-                    cache.insert(query, &reply, Instant::now());
+                    cache.insert_limited(query, &reply, Instant::now(), fixed);
                 }
             }
             return respond("forwarded", Some(upstream), reply);
@@ -1877,6 +1905,7 @@ lan {
             validator: None,
             tls: Default::default(),
             responses: Vec::new(),
+            fixed_ttl: Vec::new(),
             stale_if_timeout: 0,
             max_reply_ttl: None,
             routes: Default::default(),
@@ -1921,6 +1950,7 @@ lan {
             validator: None,
             tls: Default::default(),
             responses: Vec::new(),
+            fixed_ttl: Vec::new(),
             stale_if_timeout: 0,
             max_reply_ttl: None,
             routes: Default::default(),
@@ -1961,6 +1991,7 @@ lan {
                 validator: None,
                 tls: Default::default(),
                 responses: Vec::new(),
+                fixed_ttl: Vec::new(),
                 stale_if_timeout: 0,
                 max_reply_ttl: None,
                 routes: Default::default(),
@@ -2023,6 +2054,7 @@ lan {
                 validator: None,
                 tls: Default::default(),
                 responses: Vec::new(),
+                fixed_ttl: Vec::new(),
                 stale_if_timeout: 0,
                 max_reply_ttl: None,
                 learned_devices: Default::default(),

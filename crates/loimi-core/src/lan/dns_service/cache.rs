@@ -19,7 +19,7 @@ struct Entry {
     stored: Instant,
     expires: Instant,
     ttls: Vec<(usize, u32)>,
-    positive_address: bool,
+    stale_eligible: bool,
 }
 impl DnsCache {
     pub(super) fn new(capacity: usize) -> Self {
@@ -54,7 +54,7 @@ impl DnsCache {
         let key = query.get(2..)?;
         let entry = self.entries.get(key)?;
         if now >= entry.expires {
-            if !entry.positive_address {
+            if !entry.stale_eligible {
                 self.remove(key);
             }
             return None;
@@ -81,7 +81,7 @@ impl DnsCache {
         let key = query.get(2..)?;
         let entry = self.entries.get(key)?;
         let elapsed = now.checked_duration_since(entry.expires)?;
-        if !entry.positive_address || elapsed.as_secs() >= u64::from(window.min(86400)) {
+        if !entry.stale_eligible || elapsed.as_secs() >= u64::from(window.min(86400)) {
             self.remove(key);
             return None;
         }
@@ -103,11 +103,21 @@ impl DnsCache {
             self.expiry.remove(&(entry.expires, key));
         }
     }
+    #[cfg(test)]
     pub(super) fn insert(&mut self, query: &[u8], response: &[u8], now: Instant) -> bool {
+        self.insert_limited(query, response, now, None)
+    }
+    pub(super) fn insert_limited(
+        &mut self,
+        query: &[u8],
+        response: &[u8],
+        now: Instant,
+        limit: Option<u32>,
+    ) -> bool {
         if self.capacity == 0 {
             return false;
         }
-        let Some(entry) = parse(query, response, now) else {
+        let Some(entry) = parse(query, response, now, limit) else {
             return false;
         };
         let key = &query[2..];
@@ -141,7 +151,7 @@ fn plain_opt(data: &[u8], pos: usize) -> bool {
     }
 }
 
-fn parse(q: &[u8], r: &[u8], stored: Instant) -> Option<Entry> {
+fn parse(q: &[u8], r: &[u8], stored: Instant, limit: Option<u32>) -> Option<Entry> {
     if q.len() > 512 || r.len() > 4096 || r.len() < 12 {
         return None;
     }
@@ -263,10 +273,22 @@ fn parse(q: &[u8], r: &[u8], stored: Instant) -> Option<Entry> {
     if (!negative && !terminal) || !plain_opt(r, pos) {
         return None;
     }
+    let mut stale_eligible = !negative && matches!(question.record_type, 1 | 28);
+    if stale_eligible && let Some(limit) = limit {
+        if limit == 0 {
+            return None;
+        }
+        for (_, ttl) in &mut ttls {
+            if *ttl > limit {
+                *ttl = limit;
+                stale_eligible = false;
+            }
+        }
+    }
     let lifetime = ttls.iter().map(|x| x.1).min()?;
     Some(Entry {
         wire: r.to_vec(),
-        positive_address: !negative && matches!(question.record_type, 1 | 28),
+        stale_eligible,
         stored,
         expires: stored.checked_add(Duration::from_secs(lifetime.into()))?,
         ttls,
@@ -296,6 +318,7 @@ mod tests {
             tls: Default::default(),
             responses: Vec::new(),
             max_reply_ttl: Some(0),
+            fixed_ttl: Vec::new(),
             stale_if_timeout: 0,
             routes: Default::default(),
             zones: zone::Zones::new(&[]).unwrap(),
@@ -374,6 +397,26 @@ mod tests {
         assert!(cache.expiry.is_empty());
     }
     #[test]
+    fn limited_addresses_age_and_cannot_be_revived() {
+        let (q, mut r) = pair();
+        r[7] = 2;
+        r.extend_from_within(19..);
+        r[44] = 8;
+        r[50] = 2;
+        let now = Instant::now();
+        let mut cache = DnsCache::new(1);
+        assert!(!cache.insert_limited(&q, &r, now, Some(0)));
+        for limit in [7, 12] {
+            assert!(cache.insert_limited(&q, &r, now, Some(limit)));
+            let hit = cache.get(&q, now + Duration::from_secs(2)).unwrap().0;
+            assert_eq!(long(&hit, 25), Some(limit - 2));
+            assert_eq!(long(&hit, 41), Some(limit.min(8) - 2));
+            let expiry = now + Duration::from_secs(limit.min(8).into());
+            assert_eq!(cache.occupancy(expiry), (0, 1));
+            assert!(cache.stale(&q, expiry, 60, 1).is_none());
+        }
+    }
+    #[test]
     fn stale_aaaa_respects_view_and_invalidation() {
         let (mut q, mut r) = pair();
         q[16] = 28;
@@ -384,7 +427,9 @@ mod tests {
         let now = Instant::now();
         let expired = now + Duration::from_secs(30);
         let mut cache = DnsCache::new(1);
-        assert!(cache.insert(&q, &r, now));
+        assert!(cache.insert_limited(&q, &r, now, Some(7)));
+        assert!(cache.get(&q, now + Duration::from_secs(7)).is_none());
+        assert!(cache.insert_limited(&q, &r, now, Some(31)));
         assert_eq!(
             long(&cache.stale(&q, expired, 60, 90).unwrap(), 25),
             Some(30)
@@ -410,7 +455,7 @@ mod tests {
             reply.extend([192, 12, 0, 6, 0, 1, 0, 0, 0, 30, 0, 22]);
             reply.extend([0; 21]);
             reply.push(7);
-            assert!(cache.insert(&q, &reply, now));
+            assert!(cache.insert_limited(&q, &reply, now, Some(0)));
             assert_eq!(
                 long(&cache.get(&q, now + Duration::from_secs(2)).unwrap().0, 25),
                 Some(5)

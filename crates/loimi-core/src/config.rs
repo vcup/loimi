@@ -210,6 +210,13 @@ pub struct DnsRoute {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct DnsFixedTtl {
+    pub domain_suffix: String,
+    pub seconds: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DnsResponseRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain_suffix: Option<String>,
@@ -251,6 +258,9 @@ pub struct DnsConfig {
     /// Downstream positive answer ceiling in seconds, independent of cache expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_reply_ttl: Option<u32>,
+    /// Per-suffix cache and reply ceilings for ordinary positive A/AAAA answers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed_ttl: Vec<DnsFixedTtl>,
     /// Seconds after expiry during which upstream timeouts permit stale answers.
     #[serde(default)]
     pub stale_if_timeout: u32,
@@ -276,6 +286,7 @@ impl Default for DnsConfig {
             lease_domain: None,
             cache_entries: default_cache_entries(),
             max_reply_ttl: None,
+            fixed_ttl: Vec::new(),
             stale_if_timeout: 0,
             timeout_ms: default_timeout_ms(),
         }
@@ -388,6 +399,22 @@ impl Config {
                 "config_dns_anchor",
                 "dns.dnssec-trust-anchor must be an absolute path",
             ));
+        }
+        let mut ttl_domains = HashSet::new();
+        for rule in &self.dns.fixed_ttl {
+            let domain = validate_domain(&rule.domain_suffix, 253)?;
+            if !ttl_domains.insert(domain.to_ascii_lowercase()) {
+                return Err(Error::new(
+                    "config_dns_fixed_ttl",
+                    "duplicate DNS fixed TTL domain",
+                ));
+            }
+            if rule.seconds > 86_400 {
+                return Err(Error::new(
+                    "config_dns_fixed_ttl",
+                    "DNS fixed TTL exceeds 86400 seconds",
+                ));
+            }
         }
         if self.dns.stale_if_timeout > 86_400 {
             return Err(Error::new(

@@ -90,6 +90,9 @@
 | `dns/timeout-ms` | U64 | 0..1 |
 | `dns/cache-entries` | U64 | 0..1 |
 | `dns/max-reply-ttl` | U32 | 0..1 |
+| `dns/fixed-ttl` | 子节点块 | 0..n |
+| `fixed-ttl/domain-suffix` | 文本 | 1 |
+| `fixed-ttl/seconds` | U32 | 1 |
 | `dns/stale-if-timeout` | U32 | 0..1 |
 | `dns/dnssec-trust-anchor` | 字符串 | 0..1 |
 | `dns/lease-domain` | 字符串 | 0..1 |

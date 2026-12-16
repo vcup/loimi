@@ -1935,6 +1935,58 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+    #[tokio::test]
+    async fn subscription_loopback_rate_limit_then_recovery() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let feed: Subscription = serde_json::from_value(json!({
+            "name":"sample","interval_secs":3600,
+            "url":format!("http://{}/private-path",listener.local_addr().unwrap())
+        }))
+        .unwrap();
+        let mut status = FeedStatus::pending(&feed);
+        for (code, body) in [
+            ("429 Too Many Requests", "private-error"),
+            (
+                "200 OK",
+                "# private-content\nproxies: [{name: edge, type: http, server: 127.0.0.1, port: 3128}]",
+            ),
+        ] {
+            let serve = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let response = format!(
+                    "HTTP/1.1 {code}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            };
+            let (_, (_, result, _, _)) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    serve,
+                    refresh(0, feed.clone(), 0, status.wake.clone(), None)
+                )
+            })
+            .await
+            .unwrap();
+            match result {
+                Err(error) => status.record_failure(Some(&error)),
+                Ok(candidate) => status.apply(&candidate, false, "persisting"),
+            }
+            let view = status.view();
+            assert!(!view.to_string().contains("private-"));
+            if code.starts_with("429") {
+                assert!(view["last_error"] == "download");
+                assert!(view["last_http_status"] == 429);
+            } else {
+                assert!(view["last_error"].is_null());
+                assert!(view["last_http_status"].is_null());
+                assert!(view["nodes"] == 1);
+            }
+        }
+    }
     #[test]
     fn subscription_http_status_is_redacted_and_replaced() {
         let feed: Subscription = serde_json::from_value(json!({

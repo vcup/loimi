@@ -31,7 +31,7 @@ loimi proxy-subscription-put "test feed" --file feed.kdl --expected-revision "$r
 
 写入后版本会变化。删除时用 `loimi proxy-subscription-delete "test feed" --expected-revision "$rev" --config gateway.kdl`，其中 `rev` 须更新为写入结果中的版本。遇到版本冲突，先重新读取并核对他人的改动，不要盲目重试。
 
-**运行中的代理**使用管理 API。`proxy-status` 查看状态，`proxy-diagnostics` 导出脱敏诊断，`proxy-reload` 重载配置，`proxy-pause` 和 `proxy-resume` 暂停和恢复转发。`proxy-refresh` 请求刷新指定订阅，不负责编辑文件。
+**运行中的代理**使用管理 API。`proxy-status` 查看状态（订阅失败时可对照 [last_error 与 last_http_status](proxy.md)），`proxy-diagnostics` 导出脱敏诊断，`proxy-reload` 重载配置，`proxy-pause` 和 `proxy-resume` 暂停和恢复转发。`proxy-refresh` 请求刷新指定订阅，不负责编辑文件。
 
 ```sh
 loimi proxy-refresh "test feed"

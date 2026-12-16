@@ -32,6 +32,7 @@
 //! DO or AD. CD requests bypass validation and never use the cache.
 
 mod cache;
+pub(crate) mod dot;
 mod fake;
 #[cfg(test)]
 mod fallback_tests;
@@ -174,6 +175,7 @@ pub struct DnsCounters {
 pub struct DnsService {
     projection: Option<crate::proxy::projection::Producer>,
     validator: Option<validator::Validator>,
+    tls: std::collections::HashMap<SocketAddr, dot::Client>,
     responses: Vec<crate::config::DnsResponseRule>,
     max_reply_ttl: Option<u32>,
     routes: routes::Routes,
@@ -246,6 +248,12 @@ impl DnsService {
         }
         Ok(Self {
             validator: load_validator(config)?,
+            tls: config
+                .dns
+                .tls
+                .iter()
+                .map(|cfg| Ok((cfg.address, dot::Client::new(cfg)?)))
+                .collect::<Result<_, Error>>()?,
             responses: config.dns.responses.clone(),
             max_reply_ttl: config.dns.max_reply_ttl,
             routes: routes::Routes::new(config),
@@ -516,7 +524,11 @@ impl DnsService {
                     query,
                     &question,
                     self.timeout,
-                    (Arc::clone(&self.counters), authorization),
+                    (
+                        Arc::clone(&self.counters),
+                        authorization,
+                        self.tls.get(&upstream).cloned(),
+                    ),
                 ),
                 _ => exchange(
                     upstream,
@@ -525,7 +537,7 @@ impl DnsService {
                     &question,
                     self.timeout,
                     &self.counters,
-                    authorization,
+                    (authorization, self.tls.get(&upstream)),
                 )
                 .map(|reply| (reply, false)),
             };
@@ -650,12 +662,24 @@ impl DnsService {
     }
     /// Management queries share LAN proof checks without consulting LAN zones or caches.
     pub(crate) fn validated_query(
-        validator: &Validator,
+        validator: Option<&Validator>,
+        tls: Option<dot::Client>,
         upstream: SocketAddr,
         query: &[u8],
         timeout: Duration,
     ) -> Result<Vec<u8>, Error> {
         let question = validate_query(query).map_err(|err| refused("dns_query", err.message))?;
+        let Some(validator) = validator else {
+            return exchange(
+                upstream,
+                None,
+                query,
+                &question,
+                timeout,
+                &AtomicCounters::default(),
+                (DnsAuthorization(None), tls.as_ref()),
+            );
+        };
         let (mut reply, _) = Self::checked_exchange(
             validator,
             upstream,
@@ -663,7 +687,7 @@ impl DnsService {
             query,
             &question,
             timeout,
-            (Arc::default(), DnsAuthorization(None)),
+            (Arc::default(), DnsAuthorization(None), tls),
         )?;
         reply[3] &= !0x20;
         Ok(reply)
@@ -676,7 +700,11 @@ impl DnsService {
         query: &[u8],
         question: &Question,
         timeout: Duration,
-        (counters, authorization): (Arc<AtomicCounters>, DnsAuthorization),
+        (counters, authorization, tls): (
+            Arc<AtomicCounters>,
+            DnsAuthorization,
+            Option<dot::Client>,
+        ),
     ) -> Result<(Vec<u8>, bool), Error> {
         let deadline = Instant::now() + timeout;
         let result = validator.validate(query, deadline, move |packet| {
@@ -692,7 +720,7 @@ impl DnsService {
                 &question,
                 remaining,
                 &counters,
-                authorization,
+                (authorization, tls.as_ref()),
             )
             .map_err(|err| std::io::Error::other(err.to_string()))
         });
@@ -1405,12 +1433,12 @@ fn exchange(
     question: &Question,
     timeout: Duration,
     counters: &AtomicCounters,
-    authorization: DnsAuthorization,
+    (authorization, tls): (DnsAuthorization, Option<&dot::Client>),
 ) -> Result<Vec<u8>, Error> {
     let deadline = Instant::now() + timeout;
     let xid = u16::from_be_bytes([query[0], query[1]]);
     // Large TCP client queries can exceed even the maximum UDP datagram.
-    if query.len() <= RESPONDER_MAX_UDP_PAYLOAD {
+    if tls.is_none() && query.len() <= RESPONDER_MAX_UDP_PAYLOAD {
         let response = udp_exchange(upstream, device, query, timeout, authorization)?;
         validate_response(&response, xid, question)?;
         if response[2] & 0x02 == 0 {
@@ -1418,7 +1446,7 @@ fn exchange(
         }
         counters.tcp_fallback.fetch_add(1, Ordering::Relaxed);
     }
-    let response = tcp_exchange(upstream, device, query, deadline, authorization)?;
+    let response = tcp_exchange(upstream, device, query, deadline, authorization, tls)?;
     validate_response(&response, xid, question)?;
     if response[2] & 0x02 != 0 {
         return Err(refused("dns_response", "DNS TCP response is truncated"));
@@ -1504,6 +1532,7 @@ fn tcp_exchange(
     query: &[u8],
     deadline: Instant,
     authorization: DnsAuthorization,
+    tls: Option<&dot::Client>,
 ) -> Result<Vec<u8>, Error> {
     fn remaining(deadline: Instant) -> std::io::Result<Duration> {
         deadline
@@ -1533,6 +1562,9 @@ fn tcp_exchange(
         .connect_timeout(&upstream.into(), remaining(deadline).map_err(transport)?)
         .map_err(transport)?;
     let mut stream = TcpStream::from(socket);
+    if let Some(client) = tls {
+        return client.exchange(stream, query, deadline, authorization);
+    }
 
     stream
         .set_write_timeout(Some(remaining(deadline).map_err(transport)?))
@@ -1657,6 +1689,7 @@ lan {
             &QUERY,
             Instant::now() + server.timeout,
             DnsAuthorization(None),
+            None,
         )
         .unwrap_err();
         socket.set_nonblocking(true).unwrap();
@@ -1808,6 +1841,7 @@ lan {
         let forwarder = DnsService {
             projection: None,
             validator: None,
+            tls: Default::default(),
             responses: Vec::new(),
             max_reply_ttl: None,
             routes: Default::default(),
@@ -1850,6 +1884,7 @@ lan {
         let forwarder = DnsService {
             projection: None,
             validator: None,
+            tls: Default::default(),
             responses: Vec::new(),
             max_reply_ttl: None,
             routes: Default::default(),
@@ -1888,6 +1923,7 @@ lan {
             let forwarder = DnsService {
                 projection: None,
                 validator: None,
+                tls: Default::default(),
                 responses: Vec::new(),
                 max_reply_ttl: None,
                 routes: Default::default(),
@@ -1948,6 +1984,7 @@ lan {
             let forwarder = DnsService {
                 projection: None,
                 validator: None,
+                tls: Default::default(),
                 responses: Vec::new(),
                 max_reply_ttl: None,
                 learned_devices: Default::default(),

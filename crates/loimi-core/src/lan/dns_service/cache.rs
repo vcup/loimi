@@ -259,6 +259,7 @@ mod tests {
             projection: None,
             learned_devices: Default::default(),
             validator: None,
+            tls: Default::default(),
             responses: Vec::new(),
             max_reply_ttl: Some(0),
             routes: Default::default(),

@@ -217,6 +217,17 @@ pub struct DnsResponseRule {
     pub action: String,
 }
 
+/// LAN DNS transport settings keyed by endpoint; does not select an upstream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnsTls {
+    pub address: SocketAddr,
+    pub server_name: String,
+    /// Optional local DER trust anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_file: Option<std::path::PathBuf>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DnsConfig {
@@ -242,6 +253,8 @@ pub struct DnsConfig {
     pub max_reply_ttl: Option<u32>,
     #[serde(default)]
     pub upstreams: Vec<SocketAddr>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tls: Vec<DnsTls>,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
 }
@@ -252,6 +265,7 @@ impl Default for DnsConfig {
             learned_devices: Default::default(),
             awaiting_lease: false,
             upstreams: Vec::new(),
+            tls: Vec::new(),
             zones: Vec::new(),
             routes: Vec::new(),
             responses: Vec::new(),
@@ -441,6 +455,30 @@ impl Config {
                 return Err(Error::new(
                     "config_dns_upstream",
                     "duplicate upstream address",
+                ));
+            }
+        }
+        let mut tls_addresses = HashSet::new();
+        for tls in &self.dns.tls {
+            if tls.address.port() == 0
+                || tls.address.ip().is_unspecified()
+                || tls.address.ip().is_multicast()
+                || !tls_addresses.insert(tls.address)
+            {
+                return Err(Error::new(
+                    "config_dns_tls",
+                    "dns.tls requires unique unicast addresses with nonzero ports",
+                ));
+            }
+            if tokio_rustls::rustls::pki_types::ServerName::try_from(tls.server_name.as_str())
+                .is_err()
+            {
+                return Err(Error::new("config_dns_tls", "invalid dns.tls.server-name"));
+            }
+            if tls.ca_file.as_ref().is_some_and(|path| !path.is_absolute()) {
+                return Err(Error::new(
+                    "config_dns_tls",
+                    "dns.tls.ca-file must be an absolute path",
                 ));
             }
         }

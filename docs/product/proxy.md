@@ -53,6 +53,8 @@ subscription "remote" {
 
 在本地 `dns` 块中可按顺序添加 `response { domain-suffix "example.test"; cidr "192.0.2.0/24"; action "retry"; }`。省略 `domain-suffix` 时匹配所有查询名。按原查询名和有效别名链终点的 A、AAAA 地址匹配，任一地址落入网段就采用首条命中规则。`accept` 接受答复，`reject` 返回 REFUSED，`retry` 在当前请求的候选列表中继续尝试，耗尽后返回 SERVFAIL。拒绝和丢弃的答案不写入缓存。规则只处理转发答复，本地权威记录和订阅 hosts 保持原有优先级。
 
+在本地 `dns` 块中用 `tls { address "192.0.2.1:853"; server-name "dns.test"; ca-file "/ca.der"; }` 为已有上游指定 DNS over TLS。另行配置相同 IP 和端口的 `upstream` 或 `dns-upstream`。连接使用明确的 IP，证书校验使用 `server-name`。指定 `ca-file` 时只信任该 DER 根证书，省略时使用内置公共根证书。LAN 转发、管理查询和 DNSSEC 验证子查询在该端点使用 TLS。握手失败时该端点不会改用明文。需要全程加密时，请为每个候选上游配置 TLS。
+
 `dns { max-reply-ttl 7; }` 将普通正答中超过 7 秒的 TTL 缩短到 7 秒。省略时保留原值。设为 0 时客户端收到零 TTL，网关仍按原记录寿命缓存。地址投影和 Fake IP 租期独立计算。DNSSEC 验证、带 DO 或 CD 的查询、负缓存和 Fake IP 合成答复不应用这一上限。
 
 网关系统解析器若指回本机 LAN DNS，来自监听地址、回环地址或捕获模块已识别的本机地址的查询仍使用本地区域和本地转发规则，不导入订阅 hosts、分流或 Fake IP。网关就绪后每 250 毫秒调度本机地址刷新。地址增删至刷新完成期间可能使用旧分类。该判断依据来源地址，不能识别经其他转发器改写来源的查询。

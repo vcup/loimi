@@ -83,6 +83,10 @@
 | `management/allow-remote` | `#true` / `#false` | 0..1 |
 | `network/state-path` | 字符串 | 0..1 |
 | `dns/upstream` | IP:端口 | 0..n |
+| `dns/tls` | 子节点块 | 0..n |
+| `tls/address` | IP:端口 | 1 |
+| `tls/server-name` | 字符串 | 1 |
+| `tls/ca-file` | 字符串 | 0..1 |
 | `dns/timeout-ms` | U64 | 0..1 |
 | `dns/cache-entries` | U64 | 0..1 |
 | `dns/max-reply-ttl` | U32 | 0..1 |

@@ -37,6 +37,7 @@ pub struct DnsResolver {
     routes: Routes,
     zones: Zones,
     upstreams: Vec<SocketAddr>,
+    tls: std::collections::HashMap<SocketAddr, crate::lan::dns_service::dot::Client>,
     timeout: Duration,
 }
 
@@ -47,6 +48,12 @@ impl DnsResolver {
             .map_err(|_| Error::new("config_validation", "configuration is invalid"))?;
         Ok(Self {
             validator: crate::lan::dns_service::load_validator(config)?,
+            tls: config
+                .dns
+                .tls
+                .iter()
+                .map(|cfg| Ok((cfg.address, crate::lan::dns_service::dot::Client::new(cfg)?)))
+                .collect::<Result<_, Error>>()?,
             routes: Routes::new(config),
             zones: Zones::with_unavailable_leases(config)?,
             upstreams: config.dns.upstreams.clone(),
@@ -87,10 +94,15 @@ impl DnsResolver {
             let query_name = name.clone();
             let timeout = self.timeout;
             let validator = self.validator.clone();
+            let tls = self.tls.get(&upstream).cloned();
             let result = tokio::task::spawn_blocking(move || {
-                if let Some(validator) = validator {
+                if validator.is_some() || tls.is_some() {
                     let packet = crate::lan::dns_service::DnsService::validated_query(
-                        &validator, upstream, &query, timeout,
+                        validator.as_ref(),
+                        tls,
+                        upstream,
+                        &query,
+                        timeout,
                     )?;
                     return decode_response(&packet, query_id, record_number, &query_name)
                         .map_err(network_error);

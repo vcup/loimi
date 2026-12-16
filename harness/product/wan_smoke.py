@@ -235,7 +235,7 @@ def check_guest_runtime(root):
             raise RuntimeError(f"unexpected external gateway asset: {path}")
 
 
-def run_vm(config, init, peer, probe, *, timeout=60, extra_binaries=()):
+def run_vm(config, init, peer, probe, *, timeout=60, extra_binaries=(), extra_modules=()):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/loimi")
     parser.add_argument("--kernel", type=Path, default=Path(f"/usr/lib/modules/{os.uname().release}/vmlinuz"))
@@ -253,9 +253,9 @@ def run_vm(config, init, peer, probe, *, timeout=60, extra_binaries=()):
         extras = [Path(shutil.which(name)) for name in ("ip", "insmod", "mount")]
         copy_extras(root, [*extras, *extra_binaries, work / "loimi"], load_vm_builder())
         modules = subprocess.check_output(["modprobe", "--show-depends", "--ignore-install", "-a",
-                                           "veth"], text=True)
+                                           "veth", *extra_modules], text=True)
         with (root / "modules.list").open("w") as manifest:
-            for line in modules.splitlines():
+            for line in dict.fromkeys(modules.splitlines()):
                 if line.startswith("insmod "):
                     path = Path(line.split()[1])
                     shutil.copy2(path, root / path.name)

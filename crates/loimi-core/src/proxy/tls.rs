@@ -144,6 +144,61 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn https_connect_reads_response_after_write_shutdown() {
+        let cert = rcgen::generate_simple_self_signed(vec!["proxy.example".into()]).unwrap();
+        let der = cert.cert.der().clone();
+        let cfg = ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![der.clone()],
+                PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(cfg));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut node: Node = serde_json::from_str(r#"{"name":"fixture","protocol":"https","host":"127.0.0.1","port":443,"sni":"proxy.example"}"#).unwrap();
+        node.port = listener.local_addr().unwrap().port();
+        let limit = Duration::from_secs(4);
+        let client = with_test_root(der, async {
+            let mut stream = super::super::transport::connect_tcp(
+                Some(&node),
+                "[2001:db8::1]:443".parse().unwrap(),
+                limit,
+            )
+            .await
+            .unwrap();
+            stream.write_all(b"request").await.unwrap();
+            stream.shutdown().await.unwrap();
+            let mut result = Vec::new();
+            stream.read_to_end(&mut result).await.unwrap();
+            assert_eq!(result, b"late response");
+        });
+        let server = async {
+            let mut stream = acceptor
+                .accept(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            assert_eq!(stream.get_ref().1.server_name(), Some("proxy.example"));
+            let expected = b"CONNECT [2001:db8::1]:443 HTTP/1.1\r\nHost: [2001:db8::1]:443\r\n\r\n";
+            let mut header = vec![0; expected.len()];
+            stream.read_exact(&mut header).await.unwrap();
+            assert_eq!(header, expected);
+            stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).await.unwrap();
+            assert_eq!(request, b"request");
+            stream.write_all(b"late response").await.unwrap();
+            stream.shutdown().await.unwrap();
+        };
+        timeout(limit, async {
+            tokio::join!(client, server);
+        })
+        .await
+        .unwrap();
+    }
+    #[tokio::test]
     async fn verifies_chain_and_proxy_identity() {
         let identity = "upstream.example";
         let cert = rcgen::generate_simple_self_signed(vec![identity.into()]).unwrap();

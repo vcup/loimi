@@ -240,25 +240,31 @@ pub(super) fn parse_text(text: &str) -> Result<Vec<Node>, String> {
     if !node_list(text) {
         check_lists(text)?;
     }
-    let result: Option<Vec<Node>> = if node_list(text) {
-        Some(links(text).collect::<Result<_, _>>()?)
+    let format_error = "invalid or unsupported subscription format";
+    let nodes: Vec<Node> = if node_list(text) {
+        links(text).collect::<Result<_, _>>()?
     } else if text.starts_with('{') && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok() {
-        serde_json::from_str::<ObjectFeed>(text)
-            .ok()
-            .and_then(|feed| match feed {
-                ObjectFeed::Sip008 {
-                    version: 1,
-                    servers,
-                } => servers.into_iter().map(Server::into_node).collect(),
-                ObjectFeed::Sip008 { .. } => None,
-                ObjectFeed::Clash(c) => c.into_nodes(),
-            })
+        match serde_json::from_str::<ObjectFeed>(text).map_err(|_| format_error)? {
+            ObjectFeed::Sip008 {
+                version: 1,
+                servers,
+            } => servers
+                .into_iter()
+                .map(|server| {
+                    if !server.plugin.is_empty() && !known_plugin(&server.plugin) {
+                        return Err("unsupported subscription plugin");
+                    }
+                    server.into_node().ok_or("invalid subscription node")
+                })
+                .collect::<Result<_, _>>()?,
+            ObjectFeed::Sip008 { .. } => return Err(format_error.into()),
+            ObjectFeed::Clash(c) => c.into_nodes()?,
+        }
     } else {
         serde_yaml_ng::from_str::<Clash>(text)
-            .ok()
-            .and_then(Clash::into_nodes)
+            .map_err(|_| format_error)?
+            .into_nodes()?
     };
-    let nodes = result.ok_or("invalid or unsupported subscription format")?;
     super::subscription::validate_count(nodes.len())?;
     for node in nodes.iter().filter(|node| {
         !node.alpn.is_empty() || node.protocol == Protocol::Vmess || node.grpc_service.is_some()
@@ -383,13 +389,40 @@ impl Proxy {
     }
 }
 impl Clash {
-    fn into_nodes(self) -> Option<Vec<Node>> {
+    fn into_nodes(self) -> Result<Vec<Node>, &'static str> {
         if self.fingerprint.is_some_and(|v| !v.is_empty())
             && self.proxies.iter().any(Proxy::requires_fingerprint)
         {
-            return None;
+            return Err("invalid subscription node");
         }
-        self.proxies.into_iter().map(Proxy::into_node).collect()
+        self.proxies
+            .into_iter()
+            .map(|proxy| {
+                if !matches!(
+                    proxy.r#type.as_str(),
+                    "ss" | "http"
+                        | "https"
+                        | "socks4"
+                        | "socks4a"
+                        | "socks5"
+                        | "trojan"
+                        | "tuic"
+                        | "hysteria2"
+                        | "hy2"
+                        | "anytls"
+                        | "vmess"
+                        | "vless"
+                ) {
+                    return Err("unsupported subscription protocol");
+                }
+                if proxy.r#type == "ss"
+                    && proxy.plugin.as_deref().is_some_and(|name| name != "obfs")
+                {
+                    return Err("unsupported subscription plugin");
+                }
+                proxy.into_node().ok_or("invalid subscription node")
+            })
+            .collect()
     }
 }
 #[derive(Deserialize)]
@@ -1010,6 +1043,29 @@ fn sip(url: &Url) -> Option<Node> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn structured_node_errors_are_specific_and_atomic() {
+        let valid = serde_json::json!({"type":"ss","name":"edge","server":"h.test","port":443,"cipher":"aes-128-gcm","password":"example"});
+        for (field, value, reason) in [
+            ("type", "future-proxy", "unsupported subscription protocol"),
+            ("plugin", "unknown", "unsupported subscription plugin"),
+            ("plugin", "obfs", "invalid subscription node"),
+        ] {
+            let mut bad = valid.clone();
+            bad[field] = value.into();
+            let doc = serde_json::json!({"proxies":[valid,bad]});
+            for text in [doc.to_string(), serde_yaml_ng::to_string(&doc).unwrap()] {
+                assert_eq!(parse_text(&text).unwrap_err(), reason);
+            }
+        }
+        for (plugin, reason) in [
+            ("unknown", "unsupported subscription plugin"),
+            ("obfs-local", "invalid subscription node"),
+        ] {
+            let doc = serde_json::json!({"version":1,"servers":[{"server":"h.test","server_port":443,"method":"aes-128-gcm","password":"example","plugin":plugin,"plugin_opts":"bad"}]});
+            assert_eq!(parse_text(&doc.to_string()).unwrap_err(), reason);
+        }
+    }
     #[test]
     fn ss2022_feed_equivalence() {
         for (method, len) in [

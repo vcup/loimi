@@ -66,35 +66,37 @@ async fn sing_quic_tuic_tcp_native_udp() {
     timeout(
         Duration::from_secs(10),
         with_test_root(cert.cert.der().clone(), async {
-            let gate = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let mut c = connect_tcp(
-                Some(&node),
-                gate.local_addr().unwrap(),
-                Duration::from_secs(3),
-            )
-            .await
-            .unwrap();
-            c.write_all(b"tuic tcp").await.unwrap();
-            let (mut p, _) = gate.accept().await.unwrap();
-            let mut b = [0; 8];
-            p.read_exact(&mut b).await.unwrap();
-            assert_eq!(&b, b"tuic tcp");
-            p.write_all(b"reply").await.unwrap();
-            p.shutdown().await.unwrap();
-            let mut r = Vec::new();
-            c.read_to_end(&mut r).await.unwrap();
-            assert_eq!(r, b"reply");
-            let u = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            let s = connect_udp(Some(&node), u.local_addr().unwrap(), Duration::from_secs(3))
+            for target in ["127.0.0.1:0", "[::1]:0"] {
+                let gate = TcpListener::bind(target).await.unwrap();
+                let mut c = connect_tcp(
+                    Some(&node),
+                    gate.local_addr().unwrap(),
+                    Duration::from_secs(3),
+                )
                 .await
                 .unwrap();
-            s.send(b"tuic udp").await.unwrap();
-            let mut b = [0; 64];
-            let (n, a) = u.recv_from(&mut b).await.unwrap();
-            assert_eq!(&b[..n], b"tuic udp");
-            u.send_to(&b[..n], a).await.unwrap();
-            let n = s.recv(&mut b).await.unwrap();
-            assert_eq!(&b[..n], b"tuic udp");
+                c.write_all(b"tuic tcp").await.unwrap();
+                let (mut p, _) = gate.accept().await.unwrap();
+                let mut b = [0; 8];
+                p.read_exact(&mut b).await.unwrap();
+                assert_eq!(&b, b"tuic tcp");
+                p.write_all(b"reply").await.unwrap();
+                p.shutdown().await.unwrap();
+                let mut r = Vec::new();
+                c.read_to_end(&mut r).await.unwrap();
+                assert_eq!(r, b"reply");
+                let u = UdpSocket::bind(target).await.unwrap();
+                let s = connect_udp(Some(&node), u.local_addr().unwrap(), Duration::from_secs(3))
+                    .await
+                    .unwrap();
+                s.send(b"tuic udp").await.unwrap();
+                let mut b = [0; 64];
+                let (n, a) = u.recv_from(&mut b).await.unwrap();
+                assert_eq!(&b[..n], b"tuic udp");
+                u.send_to(&b[..n], a).await.unwrap();
+                let n = s.recv(&mut b).await.unwrap();
+                assert_eq!(&b[..n], b"tuic udp");
+            }
         }),
     )
     .await

@@ -1235,6 +1235,10 @@ pub async fn select_member(
     member: Option<String>,
     expected: usize,
 ) -> Result<(), String> {
+    let current = CURRENT.lock().unwrap().upgrade().ok_or("proxy offline")?;
+    if expected != current.revision.load(Ordering::Relaxed) {
+        return Err("group revision changed".into());
+    }
     enqueue(
         "select",
         Some(Selection {

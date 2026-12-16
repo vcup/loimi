@@ -85,7 +85,7 @@ impl SourceGuard {
         Ok(events)
     }
 
-    pub(super) fn valid(&self, socket: &UdpSocket) -> bool {
+    pub(super) fn valid(&self, local: impl FnOnce() -> io::Result<SocketAddr>) -> bool {
         // One notification suffices. Leave any further events for subsequent
         // sends rather than draining an unbounded stream on a busy interface.
         if let Some(events) = &self.events
@@ -94,8 +94,7 @@ impl SourceGuard {
         {
             return true;
         }
-        socket
-            .local_addr()
+        local()
             .and_then(|a| check_source(&self.device, a.ip()))
             .is_ok()
     }

@@ -1134,7 +1134,8 @@ impl UdpSession {
                 socket,
                 source: Some(guard),
                 ..
-            } => guard.valid(socket),
+            } => guard.valid(|| socket.local_addr()),
+            Self::Shadowsocks(s) => s.source_valid(),
             _ => true,
         }
     }

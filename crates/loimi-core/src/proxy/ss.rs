@@ -215,6 +215,7 @@ struct Association {
     replay: std::sync::Mutex<super::ss_replay::Replay>,
 }
 pub struct Datagrams {
+    source: Option<super::egress::SourceGuard>,
     association: Option<Association>,
     socket: ProxySocket<shadowsocks::net::UdpSocket>,
     target: Address,
@@ -257,6 +258,7 @@ pub(super) async fn udp_candidates(
     addresses: Vec<SocketAddr>,
 ) -> io::Result<Datagrams> {
     let mut cfg = config(n)?;
+    let source = n.interface.as_deref().map(super::egress::SourceGuard::new);
     let mut remaining = addresses.into_iter().peekable();
     let socket = loop {
         let remote = remaining.next().ok_or(io::ErrorKind::AddrNotAvailable)?;
@@ -278,12 +280,19 @@ pub(super) async fn udp_candidates(
         None
     };
     Ok(Datagrams {
+        source,
         association,
         socket,
         target: target.into(),
     })
 }
 impl Datagrams {
+    pub(super) fn source_valid(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_none_or(|guard| guard.valid(|| self.socket.local_addr()))
+    }
+
     pub(super) async fn send(&self, data: &[u8]) -> io::Result<usize> {
         if let Some(a) = &self.association {
             use std::sync::atomic::Ordering::Relaxed;

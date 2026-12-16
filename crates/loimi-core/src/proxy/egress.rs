@@ -1,3 +1,4 @@
+use super::net_events::NetEvents;
 use hickory_net::proto::{
     op::{Message, MessageType, Query, ResponseCode},
     rr::{DNSClass, Name, RData, RecordType},
@@ -64,50 +65,19 @@ pub(super) fn withdrawal() -> io::Error {
 // changes (or notification loss). Keep the watch local to the socket netns.
 pub struct SourceGuard {
     device: String,
-    events: Option<socket2::Socket>,
+    events: Option<NetEvents>,
 }
 
 impl SourceGuard {
     pub(super) fn new(device: &str) -> Self {
         Self {
             device: device.into(),
-            events: Self::watch().ok(),
+            events: NetEvents::addresses().ok(),
         }
-    }
-
-    fn watch() -> io::Result<socket2::Socket> {
-        use std::os::fd::AsRawFd;
-        let events = socket2::Socket::new(
-            libc::AF_NETLINK.into(),
-            socket2::Type::DGRAM,
-            Some(libc::NETLINK_ROUTE.into()),
-        )?;
-        events.set_nonblocking(true)?;
-        // SAFETY: zero is valid for sockaddr_nl, including the kernel-assigned pid.
-        let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
-        addr.nl_family = libc::AF_NETLINK as _;
-        addr.nl_groups = (libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV6_IFADDR) as _;
-        // SAFETY: bind reads a live sockaddr_nl of the supplied size.
-        if unsafe {
-            libc::bind(
-                events.as_raw_fd(),
-                std::ptr::from_ref(&addr).cast(),
-                std::mem::size_of_val(&addr) as _,
-            )
-        } < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(events)
     }
 
     pub(super) fn valid(&self, local: impl FnOnce() -> io::Result<SocketAddr>) -> bool {
-        // One notification suffices. Leave any further events for subsequent
-        // sends rather than draining an unbounded stream on a busy interface.
-        if let Some(events) = &self.events
-            && let Err(e) = events.recv(&mut [std::mem::MaybeUninit::uninit(); 1])
-            && e.kind() == io::ErrorKind::WouldBlock
-        {
+        if self.events.as_ref().is_some_and(|events| !events.changed()) {
             return true;
         }
         local()

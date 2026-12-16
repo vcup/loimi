@@ -22,7 +22,8 @@ pub struct Capture {
     identity: aya::programs::links::LinkInfo,
     state: std::sync::Mutex<(Ebpf, Addresses)>,
     local: std::sync::Arc<std::sync::RwLock<Addresses>>,
-    _routes: Routes,
+    routes: Routes,
+    route_events: super::net_events::NetEvents,
     tcp: [TcpListener; 2],
     udp: [UdpSocket; 2],
 }
@@ -60,6 +61,8 @@ impl Capture {
             .try_into()
             .map_err(io::Error::other)?;
         classifier.load().map_err(io::Error::other)?;
+        // Subscribe first so changes between installation and run are observed.
+        let route_events = super::net_events::NetEvents::routes()?;
         let routes = Routes::install(lan)?;
         let id = classifier
             .attach(
@@ -87,10 +90,19 @@ impl Capture {
             _link: link,
             identity,
             state: std::sync::Mutex::new((program, addresses)),
-            _routes: routes,
+            routes,
+            route_events,
             tcp,
             udp,
         })
+    }
+    pub async fn monitor_routes(&self) -> io::Result<()> {
+        self.routes
+            .1
+            .as_ref()
+            .expect("installed route lease")
+            .monitor(&self.lan, &self.route_events)
+            .await
     }
     pub fn refresh(&self) -> io::Result<()> {
         // Interface names and even indexes may be reused after deletion.
@@ -287,10 +299,7 @@ fn recvmsg(s: &UdpSocket, buf: &mut [u8]) -> io::Result<Datagram> {
 // The pipe closes on normal shutdown and SIGKILL alike. The child owns
 // installation too, so a crash between two additions still rolls back.
 mod ownership;
-struct Routes(
-    std::process::Child,
-    #[allow(dead_code)] Option<ownership::Lease>,
-);
+struct Routes(std::process::Child, Option<ownership::Lease>);
 const GUARD: &str = r#"
 set -eu
 trap '' INT TERM HUP PIPE

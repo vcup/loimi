@@ -75,6 +75,31 @@ impl Lease {
         }
         Ok(true)
     }
+    // Reuse the exact startup predicate and the committed ownership record.
+    // Do not advance the shared guard descriptor offset or change its contents.
+    pub async fn monitor(
+        &self,
+        lan: &str,
+        events: &super::super::net_events::NetEvents,
+    ) -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        use tokio::time::{Duration, sleep};
+
+        let mut saved = vec![0; usize::try_from(self.file.metadata()?.len().min(8192)).unwrap()];
+        self.file.read_exact_at(&mut saved, 0)?;
+        loop {
+            // Coalesce bursts. Events arriving during inspection stay queued.
+            sleep(Duration::from_millis(250)).await;
+            if !events.changed() {
+                continue;
+            }
+            let lan = lan.to_owned();
+            let current = tokio::task::spawn_blocking(move || inspect(&lan)).await??;
+            if record(&self.id, &current)?.as_bytes() != saved {
+                return Err(unavailable());
+            }
+        }
+    }
     pub fn commit(&self, lan: &str) -> io::Result<()> {
         let data = record(&self.id, &inspect(lan)?)?;
         (&self.file).write_all(data.as_bytes())

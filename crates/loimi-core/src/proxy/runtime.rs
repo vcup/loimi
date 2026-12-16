@@ -1857,6 +1857,8 @@ impl Runtime {
         let mut tick = tokio::time::interval(Duration::from_secs(30));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut refresh_addresses = tokio::time::interval(Duration::from_millis(250));
+        let route_monitor = self.capture.monitor_routes();
+        tokio::pin!(route_monitor);
         loop {
             self.status.tcp.store(streams.len(), Ordering::Relaxed);
             self.status.udp.store(sessions.len(), Ordering::Relaxed);
@@ -1925,6 +1927,7 @@ impl Runtime {
                     });
                     let _ = answer.send(outcome);
                 }
+                result = &mut route_monitor => result?,
                 _ = refresh_addresses.tick() => self.capture.refresh()?,
                 incoming = self.capture.accept(), if streams.len() < TCP_LIMIT => {
                     let (socket, client, target) = incoming?;

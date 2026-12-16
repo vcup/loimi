@@ -32,6 +32,7 @@ mod hy_tests;
 mod hy_udp;
 mod metadata;
 mod meter;
+mod net_events;
 mod node_sources;
 pub mod policy;
 pub mod profile;

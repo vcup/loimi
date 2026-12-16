@@ -610,6 +610,29 @@ async fn multiplex(n: &Node, target: SocketAddr, udp: bool) -> io::Result<Box<dy
     drop(guard);
     session.start(target, udp).await
 }
+pub(super) fn quic_send_error(error: quinn::SendDatagramError) -> io::Error {
+    // The path MTU may shrink between building fragments and sending them.
+    match error {
+        quinn::SendDatagramError::TooLarge => io::Error::from_raw_os_error(libc::EMSGSIZE),
+        other => io::Error::other(other),
+    }
+}
+
+#[test]
+fn quic_size_error_is_not_a_transport_failure() {
+    use quinn::SendDatagramError::{TooLarge, UnsupportedByPeer};
+    assert_eq!(
+        quic_send_error(TooLarge).raw_os_error(),
+        Some(libc::EMSGSIZE)
+    );
+    assert!(matches!(
+        quic_send_error(UnsupportedByPeer)
+            .get_ref()
+            .and_then(|e| e.downcast_ref()),
+        Some(UnsupportedByPeer)
+    ));
+}
+
 async fn quic_connection(n: &Node, udp: bool) -> io::Result<quinn::Connection> {
     n.validate()?;
     let mut err = invalid();

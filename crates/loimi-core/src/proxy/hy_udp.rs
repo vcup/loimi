@@ -36,10 +36,10 @@ fn packets(
 ) -> io::Result<impl Iterator<Item = Vec<u8>>> {
     let chunk = mtu.saturating_sub(9 + addr.len());
     if chunk == 0 || data.len() > MAX_BYTES {
-        return Err(io::ErrorKind::InvalidInput.into());
+        return Err(io::Error::from_raw_os_error(libc::EMSGSIZE));
     }
-    let total =
-        u8::try_from(data.len().div_ceil(chunk).max(1)).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let total = u8::try_from(data.len().div_ceil(chunk).max(1))
+        .map_err(|_| io::Error::from_raw_os_error(libc::EMSGSIZE))?;
     Ok((0..total).map(move |index| {
         let start = usize::from(index) * chunk;
         let body = &data[start..data.len().min(start + chunk)];
@@ -84,7 +84,7 @@ impl Datagrams {
             self.conn
                 .send_datagram_wait(packet.into())
                 .await
-                .map_err(io::Error::other)?;
+                .map_err(super::transport::quic_send_error)?;
         }
         Ok(data.len())
     }
@@ -230,8 +230,11 @@ mod tests {
         assert_eq!(a.push(&last, A, &mut out, now + TTL), None);
         assert_eq!(a.0.len(), 1);
         assert_eq!(a.push(&first, A, &mut out, now + TTL), Some(2));
-        assert!(packets(A, &[0; 256], 0, 22).is_err());
-        assert!(packets(A, &vec![0; 65536], 0, 1200).is_err());
+        assert_eq!(packets(A, &[0; 255], 0, 22).unwrap().count(), 255);
+        for (len, mtu) in [(1, 21), (256, 22), (65536, 1280)] {
+            let error = packets(A, &vec![0; len], 0, mtu).err().unwrap();
+            assert_eq!(error.raw_os_error(), Some(libc::EMSGSIZE));
+        }
     }
     #[test]
     fn conflicting_fragments_and_long_varints() {

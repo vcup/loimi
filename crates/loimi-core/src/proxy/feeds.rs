@@ -40,26 +40,31 @@ pub(super) fn node_list(text: &str) -> bool {
     known_prefix(text) || scheme(text.lines().next().unwrap_or_default()).is_some()
 }
 
+fn quantumult_prefix(text: &str) -> bool {
+    text.strip_prefix("shadowsocks")
+        .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with('='))
+}
+
 fn known_prefix(text: &str) -> bool {
-    [
-        "ss://",
-        "STATUS=",
-        "shadowsocks=",
-        "http://",
-        "https://",
-        "socks4://",
-        "socks4a://",
-        "socks5://",
-        "trojan://",
-        "anytls://",
-        "tuic://",
-        "hy2://",
-        "hysteria2://",
-        "vless://",
-        "vmess://",
-    ]
-    .iter()
-    .any(|prefix| text.starts_with(prefix))
+    quantumult_prefix(text)
+        || [
+            "ss://",
+            "STATUS=",
+            "http://",
+            "https://",
+            "socks4://",
+            "socks4a://",
+            "socks5://",
+            "trojan://",
+            "anytls://",
+            "tuic://",
+            "hy2://",
+            "hysteria2://",
+            "vless://",
+            "vmess://",
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
 }
 pub(super) fn primary(bytes: &[u8]) -> Result<Vec<Node>, String> {
     let raw = text(bytes)?;
@@ -218,7 +223,7 @@ fn links(text: &str) -> impl Iterator<Item = Result<Node, &'static str>> + '_ {
             sip(&url)
         } else if let Some(encoded) = line.strip_prefix("vmess://") {
             vmess(encoded)
-        } else if line.starts_with("shadowsocks=") {
+        } else if quantumult_prefix(line) {
             quantumult(line)
         } else {
             uri(line)
@@ -1323,6 +1328,17 @@ mod tests {
     fn transport_options() {
         let yaml = "proxies: [{name: edge, type: ss, server: example.org, port: 443, cipher: aes-128-gcm, password: example, udp: false, tfo: true}]";
         let q = "shadowsocks=example.org:443,method=aes-128-gcm,password=example,fast-open=true,udp-relay=false,tag=edge";
+        let spaced = q.replacen("shadowsocks=", "shadowsocks = ", 1);
+        for text in [
+            spaced.clone(),
+            STANDARD.encode(&spaced),
+            format!("STATUS=ok\n{spaced}"),
+        ] {
+            assert_eq!(
+                parse(text.as_bytes()).unwrap(),
+                parse(q.as_bytes()).unwrap()
+            );
+        }
         for text in [yaml, q] {
             let n = parse(text.as_bytes()).unwrap().remove(0);
             assert!(!n.supports_udp());

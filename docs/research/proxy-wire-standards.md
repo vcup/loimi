@@ -86,7 +86,7 @@
 
 六位顾问各自分派两位同模型复核员，均为 DeepSeek Flash。起点 `7b8a462`，协议变更截至 `11eafab`，其后 `8433246` 统一 DNS 别名判定。`cargo test --offline --locked --workspace` 与严格 Clippy 通过，核心库 404 项常规测试通过。11 项需额外环境的测试已在协议变更完成后独立运行通过。
 
-独立服务端所需环境变量为 `LOIMI_ANYTLS_SERVER`、`LOIMI_HY_SERVER`、`LOIMI_TUIC_SERVER` 和 `LOIMI_VMESS_SERVER`，运行 `cargo test --offline --locked -p loimi-core --lib -- --ignored`。自建回环、官方向量、第三方服务端与透明转发客机是不同等级的证据。未验证的组合不能从相邻协议的成功推断。
+独立服务端所需环境变量为 `LOIMI_ANYTLS_SERVER`、`LOIMI_HY_SERVER`、`LOIMI_TUIC_SERVER` 和 `LOIMI_VMESS_SERVER`，将四个变量设为各自服务端的绝对路径，运行 `cargo test --offline --locked -p loimi-core --lib -- --ignored --test-threads=1 proxy::`。必须保留 `proxy::` 过滤条件，另两项隔离网络测试不属于回环互通。自建回环、官方向量、第三方服务端与透明转发客机是不同等级的证据。未验证的组合不能从相邻协议的成功推断。
 
 ## 追加核验
 

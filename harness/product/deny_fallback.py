@@ -33,7 +33,7 @@ def resolve(server, address):
         kinds.add(kind)
         answer = b""
         if kind == 28:
-            answer = struct.pack("!HHHIH", 0xc00c, 28, 1, 60, 16) + socket.inet_pton(socket.AF_INET6, address)
+            answer = struct.pack("!HHHIH", 0xc00c, 28, 1, 1, 16) + socket.inet_pton(socket.AF_INET6, address)
         header = struct.pack("!HHHHH", 0x8180, 1, int(bool(answer)), 0, 0)
         server.sendto(query[:2] + header + query[12:end] + answer, addr)
     assert kinds == {1, 28}
@@ -116,6 +116,8 @@ def exchange(deny, expected=b"pong"):
 
 exchange(deny)
 if dynamic and not deny:
+    import time
+    time.sleep(1.25)  # Expire the first AAAA before testing the changed address.
     exchange(False, b"back")
 Path("/probe-done").touch()
 print("CLIENT_OK", flush=True)

@@ -648,17 +648,20 @@ async fn relay(
             _=slow=>{health.report(false);upstream_read.read(&mut buf).await}
         }
         .inspect_err(failed)?;
-        health.report(n > 0);
-        if n == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
+        let replied = n > 0;
+        health.report(replied);
         while n > 0 {
             client_write.write_all(&buf[..n]).await?;
             n = upstream_read.read(&mut buf).await.inspect_err(failed)?;
         }
-        client_write.shutdown().await
+        client_write.shutdown().await.map(|()| replied)
     };
-    tokio::try_join!(upload, download)?;
+    // A clean FIN only ends the download. Defer the empty-reply diagnostic
+    // until upload completes, while real I/O errors still cancel both halves.
+    let ((), replied) = tokio::try_join!(upload, download)?;
+    if !replied {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     Ok(())
 }
 
@@ -2751,6 +2754,28 @@ mod tests {
             };
             let (result, _) = tokio::join!(transfer, peer);
             result.unwrap();
+        }
+        {
+            let (mut client, mut inbound) = tokio::io::duplex(32);
+            let (mut outbound, mut server) = tokio::io::duplex(32);
+            let transfer = relay(&mut inbound, &mut outbound, b"a".to_vec(), &health);
+            let peer = async {
+                assert_eq!(server.read_u8().await.unwrap(), b'a');
+                server.shutdown().await.unwrap();
+                assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+                assert_eq!(preferred(), Action::Node("second".into()));
+                client.write_all(b"tail").await.unwrap();
+                client.shutdown().await.unwrap();
+                let mut tail = Vec::new();
+                server.read_to_end(&mut tail).await.unwrap();
+                assert_eq!(tail, b"tail");
+            };
+            let (result, _) = tokio::time::timeout(Duration::from_secs(1), async {
+                tokio::join!(transfer, peer)
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
         }
         for outcome in ["eof", "reply", "timeout"] {
             let (mut client, mut inbound) = tokio::io::duplex(32);

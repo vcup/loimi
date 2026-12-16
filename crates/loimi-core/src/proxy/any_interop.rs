@@ -120,12 +120,17 @@ async fn exercise_node(ip: std::net::IpAddr) {
                 .unwrap();
             flows.push((target, session, tag));
         }
-        for payload in [&b"one"[..], b"another\x00packet"] {
+        // The address-family tag adds one byte to each datagram.
+        let packets: Vec<_> = (0..32u8).map(|i| [i; 1231]).collect();
+        for payload in [&b"one"[..], b"another\x00packet"]
+            .into_iter()
+            .chain(packets.iter().map(|p| p.as_slice()))
+        {
             for (_, session, tag) in &flows {
                 let request = [&[*tag][..], payload].concat();
                 assert_eq!(session.send(&request).await.unwrap(), request.len());
             }
-            let mut buf = [0u8; 128];
+            let mut buf = [0u8; 2048];
             for (target, _, tag) in flows.iter().rev() {
                 let (n, peer) = target.recv_from(&mut buf).await.unwrap();
                 assert!(peer.ip().is_loopback());

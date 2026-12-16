@@ -41,7 +41,7 @@
 - [Shadowsocks AEAD](https://shadowsocks.org/doc/aead.html) 指定载荷长度为两字节大端，最大 `0x3fff`。Loimi 通过 shadowsocks 库执行分块，不能仅由上层封装判定该上限完整符合。
 - [SIP022 §3.1](https://shadowsocks.org/doc/sip022.html) 要求无初始载荷时必须有非零随机填充。[首包封装](../../crates/loimi-core/src/proxy/ss.rs)在内存中构建并检查长度，填充范围 1–900，至多尝试八次，合并写出。回环使用同一库，尚不足以证明与其他实现的全部组合互通。
 - [Trojan 官方协议](https://trojan-gfw.github.io/trojan/protocol) 定义 TLS 后的 56 字节 SHA224 十六进制认证串、CRLF、请求和 CRLF。[TCP](../../crates/loimi-core/src/proxy/vless.rs)使用 01，[UDP](../../crates/loimi-core/src/proxy/remote_datagram.rs)使用 03，数据包按地址、网络字节序端口、长度、CRLF 和载荷编码。核验范围为 IP 型目标。
-- [V2Fly VMess](https://www.v2fly.org/en_US/developer/protocols/vmess.html) 限定全局填充依赖长度掩码和 AEAD。[分块实现](../../crates/loimi-core/src/proxy/vm_body.rs)先取填充长度模 64，再取长度掩码。[VMess 互通](../../crates/loimi-core/src/proxy/vm_interop.rs)使用 V2Fly v5.57.2 核心，覆盖 AES-GCM 和 ChaCha20-Poly1305 的未掩码、掩码与填充模式。每项分别从 IPv4 和 IPv6 回环节点访问两族 TCP、UDP 目标；验证监听套接字归属参考进程。
+- [V2Fly VMess](https://www.v2fly.org/en_US/developer/protocols/vmess.html) 限定全局填充依赖长度掩码和 AEAD。[分块实现](../../crates/loimi-core/src/proxy/vm_body.rs)先取填充长度模 64，再取长度掩码。[VMess 互通](../../crates/loimi-core/src/proxy/vm_interop.rs)使用 V2Fly v5.57.2 核心，覆盖 AES-GCM 和 ChaCha20-Poly1305 的未掩码、掩码与填充模式。每项分别从 IPv4 和 IPv6 回环节点访问两族 TCP、UDP 目标；验证监听套接字归属参考进程。VMess 和 AnyTLS 在小包及含零字节的报文之后，每个目标另校验 32 个 1232 字节 UDP 往返，AnyTLS 两族并发请求、逆序回复。这是回环数据完整性证据，不是外网路径 MTU 验收。
 
 ## WebSocket 顾问复核
 

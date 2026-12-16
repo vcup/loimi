@@ -157,7 +157,11 @@ async fn check_node(cipher: &str, chunks: Chunks, host: &str) {
             let session = connect_udp(Some(&node), target.local_addr().unwrap(), limit)
                 .await
                 .unwrap();
-            for packet in [&b"one"[..], b"next\x00datagram"] {
+            let packets: Vec<_> = (0..32u8).map(|i| [i; 1232]).collect();
+            for packet in [&b"one"[..], b"next\x00datagram"]
+                .into_iter()
+                .chain(packets.iter().map(|p| p.as_slice()))
+            {
                 assert_eq!(session.send(packet).await.unwrap(), packet.len());
                 let (n, source) = target.recv_from(&mut buf).await.unwrap();
                 assert!(source.ip().is_loopback());

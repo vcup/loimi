@@ -89,13 +89,22 @@ async fn sing_quic_tuic_tcp_native_udp() {
                 let s = connect_udp(Some(&node), u.local_addr().unwrap(), Duration::from_secs(3))
                     .await
                     .unwrap();
-                s.send(b"tuic udp").await.unwrap();
-                let mut b = [0; 64];
-                let (n, a) = u.recv_from(&mut b).await.unwrap();
-                assert_eq!(&b[..n], b"tuic udp");
-                u.send_to(&b[..n], a).await.unwrap();
-                let n = s.recv(&mut b).await.unwrap();
-                assert_eq!(&b[..n], b"tuic udp");
+                for i in 0..32u8 {
+                    let payload = vec![i; 1232];
+                    s.send(&payload).await.unwrap();
+                    let mut b = [0; 2048];
+                    let (n, a) = timeout(Duration::from_secs(3), u.recv_from(&mut b))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(&b[..n], payload);
+                    u.send_to(&b[..n], a).await.unwrap();
+                    let n = timeout(Duration::from_secs(3), s.recv(&mut b))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(&b[..n], payload);
+                }
             }
         }),
     )

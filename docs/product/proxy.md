@@ -172,7 +172,7 @@ loimi proxy-subscription-delete extra --expected-revision "$rev" --config loimi.
 
 ## 探测和传输设置
 
-`loimi proxy-check edge --network tcp --config loimi.kdl` 检查本地节点 `edge`，TCP 使用首个 `probe-http`，UDP 使用首个 `probe-dns`。鉴权 `POST /api/v1/proxy/check` 只接受 `name` 和 `network`。缺少目标、暂停或节点不可用时返回 `check_unavailable`，并发达到四项时返回 `check_busy`，探测失败返回 `check_failed`。
+`loimi proxy-check edge --network tcp --config loimi.kdl` 检查本地节点 `edge`，TCP 使用首个 `probe-http`，UDP 使用首个 `probe-dns`。鉴权 `POST /api/v1/proxy/check` 只接受 `name` 和 `network`。缺少目标、暂停或节点不可用时返回 `check_unavailable`，并发达到四项时返回 `check_busy`，探测失败返回 `check_failed`。SOCKS5 握手成功但无法分配安全的本地 UDP 源端口时，即时检查返回 `check_unavailable`。周期 DNS 探测跳过该节点本次结果，不增加成功或失败次数，也不清除或续期原样本。同轮其他节点的真实失败仍单独计数。
 
 被动 DNS 健康检查记录最多 16 个待匹配问题，按事务 ID、操作码和问题核对回复。首个有效查询等待 20 秒后仍无匹配回复时，`dns_health_timeouts` 加一。关联仍可接收迟到回复。
 

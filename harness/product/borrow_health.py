@@ -131,8 +131,13 @@ else:
 """
 
 
-def run(enabled):
-    lines = wan.run_vm(CONFIG.replace("ENABLED", str(enabled).lower()), INIT,
+def run(setting):
+    enabled = setting is True
+    value = "omitted" if setting is None else str(setting).lower()
+    print("borrow-dns-health", value, flush=True)
+    config = (CONFIG.replace("    borrow-dns-health #ENABLED\n", "") if setting is None
+              else CONFIG.replace("ENABLED", value))
+    lines = wan.run_vm(config, INIT,
                        PEER.replace("ENABLED", str(enabled)), PROBE.replace("ENABLED", str(enabled)))
     if {"PEER_OK", f"UDP_ECHO {enabled}", "LOIMI_VM_RESULT=0"}.difference(lines):
         raise SystemExit("\n".join(line for line in lines[-200:] if "management request" not in line))
@@ -195,5 +200,6 @@ answer = bytes.fromhex("142381800001000100000000 0000020001 00000200010000003c00
 
 if __name__ == "__main__":
     dependency()
+    run(None)
     run(False)
     run(True)

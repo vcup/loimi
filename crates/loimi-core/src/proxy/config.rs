@@ -224,6 +224,72 @@ proxy {
 }
 "#;
     #[test]
+    fn proxy_defaults_round_trip() {
+        for explicit in [false, true] {
+            let mut input = INPUT.to_owned();
+            if explicit {
+                input = input.replace(
+                    "proxy {",
+                    r#"proxy { tcx-order "last"; borrow-dns-health #false; manage-subscriptions #false;"#,
+                );
+            }
+            let config = Config::parse(&input).unwrap();
+            let proxy = config.proxy.as_ref().unwrap();
+            assert_eq!(proxy.tcx_order, crate::config::TcxOrder::Last);
+            assert_eq!(proxy.borrow_dns_health, explicit.then_some(false));
+            assert_eq!(proxy.manage_subscriptions, explicit.then_some(false));
+            assert_eq!(proxy.strict_affinity_secs, None);
+            assert_eq!(Config::parse(&config.to_kdl().unwrap()).unwrap(), config);
+        }
+    }
+
+    #[test]
+    fn strict_affinity_bounds() {
+        for secs in [0, 1, 86400, 86401] {
+            let input = INPUT.replace("proxy {", &format!("proxy {{ strict-affinity-secs {secs};"));
+            let result = Config::parse(&input);
+            if matches!(secs, 1 | 86400) {
+                assert_eq!(
+                    result.unwrap().proxy.unwrap().strict_affinity_secs,
+                    Some(secs)
+                );
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .message()
+                        .contains("strict-affinity-secs")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn chain_requires_distinct_local_nodes_within_hop_limits() {
+        let mut proxy = Config::parse(INPUT).unwrap().proxy.unwrap();
+        let node = proxy.nodes[0].clone();
+        for i in 1..9 {
+            let mut next = node.clone();
+            next.name = format!("n{i}");
+            proxy.nodes.push(next);
+        }
+        for count in [1, 2, 8, 9] {
+            proxy.chains = vec![super::Chain {
+                name: "path".into(),
+                hops: proxy.nodes[..count]
+                    .iter()
+                    .map(|n| n.name.clone())
+                    .collect(),
+            }];
+            assert_eq!(proxy.validate().is_ok(), matches!(count, 2 | 8), "{count}");
+        }
+        for invalid in ["n", "missing", "static"] {
+            proxy.chains[0].hops = vec!["n".into(), invalid.into()];
+            assert!(proxy.validate().is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn source_port_kdl() {
         let text = INPUT
             .replace(
@@ -297,6 +363,10 @@ proxy {
         for (old, new) in [
             ("group:feed", "group:missing"),
             ("group:static", "typo"),
+            ("group:static", "group:n"),
+            ("node:n", "node:static"),
+            ("node:n", "node:missing"),
+            (r#"member "n""#, r#"member "missing""#),
             ("80-443", "443-80"),
             ("username", "unknown"),
             ("https:", "file:"),

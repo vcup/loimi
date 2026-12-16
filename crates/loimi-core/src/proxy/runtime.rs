@@ -966,6 +966,7 @@ struct FeedStatus {
     use_interval: bool,
     interval: u64,
     last_error: Option<&'static str>,
+    last_http_status: Option<u16>,
     choices: Option<Arc<RemoteGroups>>,
     key: Vec<u8>,
     picks: HashMap<String, String>,
@@ -995,6 +996,7 @@ impl FeedStatus {
             interval: feed.interval_secs,
             name: feed.name.clone(),
             last_error: None,
+            last_http_status: None,
             count: 0,
             choices: None,
             key: pick_key(feed),
@@ -1015,7 +1017,19 @@ impl FeedStatus {
             self.interval
         };
         let now = now();
-        json!({"name":self.name,"refresh_attempts":self.refresh_attempts,"last_refresh":self.last_refresh,"content_revision":self.content_revision,"persisted_revision":self.persisted_revision,"interval_secs":interval,"account_blocked":self.enforce_account&&self.metadata.blocked(now),"last_error":self.last_error,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now),"profile":self.profile,"dns_authorized":self.dns_authorized,"node_dns_authorized":self.node_dns_authorized,"dns_declared":self.dns_declared})
+        json!({"name":self.name,"refresh_attempts":self.refresh_attempts,"last_refresh":self.last_refresh,"content_revision":self.content_revision,"persisted_revision":self.persisted_revision,"interval_secs":interval,"account_blocked":self.enforce_account&&self.metadata.blocked(now),"last_error":self.last_error,"last_http_status":self.last_http_status,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now),"profile":self.profile,"dns_authorized":self.dns_authorized,"node_dns_authorized":self.node_dns_authorized,"dns_declared":self.dns_declared})
+    }
+    fn record_failure(&mut self, error: Option<&str>) {
+        self.last_error = Some(
+            error
+                .map(super::subscription::failure_kind)
+                .unwrap_or("policy"),
+        );
+        self.last_http_status = error
+            .and_then(|e| e.strip_prefix("subscription HTTP status "))
+            .filter(|s| s.len() == 3)
+            .and_then(|s| s.parse().ok())
+            .filter(|code| (100..=599).contains(code) && *code != 200);
     }
     fn apply(&mut self, candidate: &Candidate, cached: bool, state: &'static str) {
         if !cached {
@@ -1035,6 +1049,7 @@ impl FeedStatus {
         self.dns.clone_from(&candidate.dns);
         self.count = candidate.nodes.len();
         self.last_error = None;
+        self.last_http_status = None;
         self.state = state;
         self.cached = cached;
         if cached {
@@ -1861,10 +1876,10 @@ impl Runtime {
                 Some((index, result, previous, report)) = feeds.next(), if ready && reloads.is_empty() && writes.is_empty() && selections.is_empty() => {
                     let feed=&self.cfg.subscriptions[index];
                     let candidate_nodes=result.as_ref().ok().map(|c|c.nodes.len());
-                    let failure=result.as_ref().err().map(|e|super::subscription::failure_kind(e)).unwrap_or("policy");
+                    let (candidate,error)=match result { Ok(c)=>(Some(c),None), Err(e)=>(None,Some(e)) };
                     let mut view=DNS_VIEW.write().unwrap();
                     let previous_routes = self.catalog.routes.clone();
-                    let mut accepted=result.ok().filter(|c| self.catalog.update(&self.cfg,index,Ok(c.nodes.clone()),&c.profile).is_ok());
+                    let mut accepted=candidate.filter(|c| self.catalog.update(&self.cfg,index,Ok(c.nodes.clone()),&c.profile).is_ok());
                     let mut delay=feed.interval_secs;
                     if let Some(candidate)=&mut accepted {
                         if feed.use_update_interval==Some(true){delay=candidate.source.metadata.suggested_interval(delay);}
@@ -1902,7 +1917,7 @@ impl Runtime {
                             parsed_nodes:report.parsed,
                             rejected_nodes:report.rejected,
                             candidate_nodes,published:false,persisted:None});
-                        entries[index].last_error=Some(failure);
+                        entries[index].record_failure(error.as_deref());
                         entries[index].state=if entries[index].count==0{"failed"}else{"stale"};
                         tracing::warn!(index,"proxy subscription refresh failed; retaining previous routes");
                     }
@@ -1921,6 +1936,24 @@ mod tests {
         net::TcpListener,
     };
     #[test]
+    fn subscription_http_status_is_redacted_and_replaced() {
+        let feed: Subscription = serde_json::from_value(json!({
+            "name":"sample","interval_secs":3600,"url":"https://feed.invalid/"
+        }))
+        .unwrap();
+        let mut status = FeedStatus::pending(&feed);
+        for code in [429, 403] {
+            status.record_failure(Some(&format!("subscription HTTP status {code}")));
+            assert_eq!(status.view()["last_error"], "download");
+            assert_eq!(status.view()["last_http_status"], code);
+        }
+        status.record_failure(Some("subscription DNS failed"));
+        assert!(status.view()["last_http_status"].is_null());
+        status.record_failure(Some("subscription HTTP status 403 secret"));
+        assert!(status.view()["last_http_status"].is_null());
+        assert!(!status.view().to_string().contains("secret"));
+    }
+    #[test]
     fn subscription_content_revision_ignores_fetch_time() {
         let feed:Subscription=serde_json::from_value(json!({"name":"sample","interval_secs":3600,"url":"https://private.invalid/feed","provider_urls":["https://private.invalid/rules"]})).unwrap();
         let mut status = FeedStatus::pending(&feed);
@@ -1932,12 +1965,14 @@ mod tests {
         ] {
             let source=serde_json::from_value(json!({"fetched_at":time,"metadata":{},"body":body,"providers":{"rules":{"body":rule,"fetched_at":time}}})).unwrap();
             let candidate = feed.prepare(source).unwrap();
+            status.record_failure(Some("subscription HTTP status 429"));
             status.apply(
                 &candidate,
                 time == 1,
                 if time == 1 { "stale" } else { "persisting" },
             );
             let view = status.view();
+            assert!(view["last_http_status"].is_null());
             assert_eq!(view["content_revision"], rev);
             assert_eq!(view["persisted_revision"], 1);
             assert_eq!(view["refresh_attempts"], time - 1);

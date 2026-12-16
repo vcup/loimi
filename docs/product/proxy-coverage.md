@@ -73,7 +73,7 @@
 - D-SUB-01、D-API-01 已在隔离客机验证有效订阅、错误刷新、离线重启、选择成员、刷新后沿用名称和撤销。见[订阅恢复测试](../../harness/product/proxy_smoke.py)和[授权测试](../../harness/product/delegated_proxy.py)。[目录锁客机](../../harness/product/cache_busy.py)验证快照写入等待时新旧连接转发、超时保留和下次恢复。[空间不足客机](../../harness/product/cache_enospc.py)仅留一个可用页，确认 ENOSPC 后旧快照逐字节不变、临时文件回收、释放空间后更新成功。[损坏快照客机](../../harness/product/cache_corrupt.py)验证正文仍可解析但校验不符时，离线重启不发布节点，联网后恢复。[客机异常停机](../../harness/product/cache_cold_boot.py)后离线重启可恢复已落盘缓存。独立测试进程在临时快照同步后、重命名前退出，重启后仍读取旧版，下次写入回收校验通过的同身份暂存文件。截断文件、链接及其他不可验证文件保留。仍需验证写入过程中物理掉电。
 - D-DNS-03 已按客户地址和 DNS 服务代次记录 TTL 与同 IP 多个贡献。单元测试覆盖撤销、迟到应答、冲突 CNAME 和跨客户端满表回收。额外保留最多 4096 个键的摘要和序号，超出时保守抑制不确定提示。
 - EG-12 已按拨号开始顺序分配健康观察序号。HTTP 和 DNS 探测通过回环测试。仍需核对[上游曾出现的风险](../research/proxy-health-risks.md)。
-- D-RULE-01 已支持本地授权的规则源和地理数据。Geo 数据仅验证合成样本。[属性客机](../../harness/product/geo_attr.py)验证获准直连和其他属性拒绝，DNS 单测覆盖正反属性与上游授权交集。已支持本地授权的 Fake IP 子网和订阅域名例外。[客机测试](../../harness/product/fake_proxy.py)覆盖 IPv4 合成、例外、TCP 和 UDP。重建隔离用模拟时钟验证，仍需真实重启验证。字段来源见[六格式统计](../research/subscription-fields.md)。
+- D-RULE-01 已支持本地授权的规则源和地理数据。Geo 数据仅验证合成样本。[属性客机](../../harness/product/geo_attr.py)验证获准直连和其他属性拒绝，DNS 单测覆盖正反属性与上游授权交集。已支持本地授权的 Fake IP 子网和订阅域名例外。[客机测试](../../harness/product/fake_proxy.py)覆盖 IPv4 合成、例外、TCP 和 UDP。[真实断电重启客机](../../harness/product/fake_reboot.py)验证新分配地址与上一轮不重叠、重启后重复查询结果稳定，且 `bypass.test` 仍返回真实地址。该客机尚未验证重启后的 TCP/UDP 转发。字段来源见[六格式统计](../research/subscription-fields.md)。
 
 ## 订阅专项
 

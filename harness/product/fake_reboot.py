@@ -47,7 +47,10 @@ else:
     raise RuntimeError("LAN DNS unavailable")
 addresses.extend(resolve(name) for name in names[1:])
 assert len(set(addresses)) == len(names) and all(a.startswith("198.18.0.") for a in addresses)
-print("CACHE=" + json.dumps(dict(boot=boot, online=first, addresses=addresses)), flush=True)
+if not first:
+    assert [resolve(name) for name in names] == addresses, "unstable Fake IP lease"
+    assert resolve("bypass.test") == "10.13.0.200", "filter lost after reboot"
+print("CACHE=" + json.dumps(dict(boot=boot, online=first, addresses=addresses, names=names)), flush=True)
 server.wait()
 raise RuntimeError("unexpected Loimi exit")
 """

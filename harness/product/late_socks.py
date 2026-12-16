@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""KVM: preserve delayed SOCKS4 and SOCKS4a replies after LAN half-close."""
+"""KVM: verify SOCKS4 and SOCKS4a half-close in both directions."""
+from late_reverse import PROBE as REVERSE_PROBE
 from late_stream import INIT, PROBE
 import wan_smoke as wan
 
@@ -12,7 +13,7 @@ CONFIG = wan.CONFIG + '''proxy {
 }
 '''
 
-PEER = r"""
+HANDSHAKE = r"""
 import socket, time
 
 cases = [
@@ -27,17 +28,34 @@ for name, listener, request in cases:
     with listener, conn, conn.makefile("rb") as stream:
         assert stream.read(len(request)) == request, name
         conn.sendall(bytes.fromhex("005a 0000 00000000"))
+"""
+
+PEER = HANDSHAKE + r"""
         assert stream.read() == name.encode(), name
         print(name, "WAN_EOF", flush=True)
         time.sleep(.25)
         conn.sendall(b"late:" + name.encode())
 """
 
-if __name__ == "__main__":
-    probe = PROBE.replace("HTTP", "SOCKS4").replace("SOCKS5", "SOCKS4a")
-    lines = wan.run_vm(CONFIG, INIT, PEER, probe)
+REVERSE_PEER = HANDSHAKE + r"""
+        assert stream.read(1) == b"?", name
+        conn.sendall(name.encode())
+        conn.shutdown(socket.SHUT_WR)
+        assert stream.read() == b"late:" + name.encode(), name
+        print(name, "WAN_UPLOAD_OK", flush=True)
+"""
+
+
+def check(peer, probe, events):
+    probe = probe.replace("HTTP", "SOCKS4").replace("SOCKS5", "SOCKS4a")
+    lines = wan.run_vm(CONFIG, INIT, peer, probe)
     expected = [f"{name} {event}" for name in ("SOCKS4", "SOCKS4a")
-                for event in ("WAN_EOF", "LAN_LATE_OK")]
+                for event in events]
     if [line for line in lines if line in expected] != expected or "LOIMI_VM_RESULT=0" not in lines:
         raise SystemExit("\n".join(lines[-40:]))
     print(*expected, sep="\n")
+
+
+if __name__ == "__main__":
+    check(PEER, PROBE, ("WAN_EOF", "LAN_LATE_OK"))
+    check(REVERSE_PEER, REVERSE_PROBE, ("LAN_EOF", "WAN_UPLOAD_OK"))

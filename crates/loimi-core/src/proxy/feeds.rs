@@ -27,7 +27,20 @@ pub(super) fn text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, String> {
 pub(super) fn content(raw: &str) -> &str {
     raw.trim_start_matches('\u{feff}').trim()
 }
+fn scheme(line: &str) -> Option<&str> {
+    let (name, _) = line.split_once("://")?;
+    (name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')))
+    .then_some(name)
+}
+
 pub(super) fn node_list(text: &str) -> bool {
+    known_prefix(text) || scheme(text.lines().next().unwrap_or_default()).is_some()
+}
+
+fn known_prefix(text: &str) -> bool {
     [
         "ss://",
         "STATUS=",
@@ -127,7 +140,7 @@ pub(super) fn inspect_entries(
     let raw = text(bytes).ok()?;
     let text = content(&raw);
     if node_list(text) {
-        return links(text).try_for_each(record);
+        return links(text).try_for_each(|node| record(node.ok()));
     }
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -186,7 +199,7 @@ pub(super) fn inspect_entries(
     Some(())
 }
 
-fn links(text: &str) -> impl Iterator<Item = Option<Node>> + '_ {
+fn links(text: &str) -> impl Iterator<Item = Result<Node, &'static str>> + '_ {
     let mut lines = text
         .lines()
         .map(str::trim)
@@ -195,7 +208,14 @@ fn links(text: &str) -> impl Iterator<Item = Option<Node>> + '_ {
     lines.next_if(|s| s.starts_with("STATUS="));
     lines.take(1025).map(|line| {
         if line.starts_with("ss://") {
-            sip(line)
+            let url = Url::parse(line).map_err(|_| "invalid subscription node")?;
+            if url.query_pairs().any(|(key, value)| {
+                let name = value.split(';').next().unwrap_or_default();
+                key == "plugin" && !name.is_empty() && !known_plugin(name)
+            }) {
+                return Err("unsupported subscription plugin");
+            }
+            sip(&url)
         } else if let Some(encoded) = line.strip_prefix("vmess://") {
             vmess(encoded)
         } else if line.starts_with("shadowsocks=") {
@@ -203,6 +223,13 @@ fn links(text: &str) -> impl Iterator<Item = Option<Node>> + '_ {
         } else {
             uri(line)
         }
+        .ok_or_else(|| {
+            if scheme(line).is_some() && !known_prefix(line) {
+                "unsupported subscription protocol"
+            } else {
+                "invalid subscription node"
+            }
+        })
     })
 }
 
@@ -214,7 +241,7 @@ pub(super) fn parse_text(text: &str) -> Result<Vec<Node>, String> {
         check_lists(text)?;
     }
     let result: Option<Vec<Node>> = if node_list(text) {
-        links(text).collect()
+        Some(links(text).collect::<Result<_, _>>()?)
     } else if text.starts_with('{') && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok() {
         serde_json::from_str::<ObjectFeed>(text)
             .ok()
@@ -331,8 +358,11 @@ impl Server {
         )
     }
 }
+fn known_plugin(plugin: &str) -> bool {
+    matches!(plugin, "simple-obfs" | "obfs-local")
+}
 fn plugin_host(plugin: &str, opts: &str) -> Option<String> {
-    if !matches!(plugin, "simple-obfs" | "obfs-local") {
+    if !known_plugin(plugin) {
         return None;
     }
     let mut opts = fields(opts.split(';'))?;
@@ -940,8 +970,7 @@ fn uri(line: &str) -> Option<Node> {
     }
     proxy.into_node()
 }
-fn sip(line: &str) -> Option<Node> {
-    let url = Url::parse(line).ok()?;
+fn sip(url: &Url) -> Option<Node> {
     if !matches!(url.path(), "" | "/") {
         return None;
     }

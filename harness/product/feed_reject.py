@@ -17,7 +17,7 @@ http, old, new = listeners = [socket.create_server(("192.0.2.1", port))
 direct = socket.create_server(("10.13.0.200", 9101))
 listeners.append(direct)
 Path("/tmp/listening").touch()
-for phase in range(4):
+for phase in range(7):
     assert select.select(listeners, [], [], 12)[0] == [http]
     with http.accept()[0] as conn, conn.makefile("rb") as request:
         assert request.readline().startswith(b"GET /private ")
@@ -27,11 +27,14 @@ for phase in range(4):
         body = (json.dumps([relay]).encode(),
                 b"<html><form>Login<input type=password></form></html>",
                 json.dumps([dict(relay, port=0), dict(relay, name="bad", port=65536)]).encode(),
+                b"custom+v1://private.test:443",
+                b"ss://YWVzLTEyOC1nY206aGlkZGVu@private.test:443/?plugin=unknown%3Bx",
+                b"socks5://private.test:99999",
                 json.dumps([dict(relay, port=3129)]).encode())[phase]
         conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
                      + str(len(body)).encode() + b"\r\n\r\n" + body)
     Path(f"/tmp/batch{phase}").touch()
-    proxy = new if phase == 3 else old
+    proxy = new if phase == 6 else old
     assert select.select(listeners, [], [], 8)[0] == [proxy]
     conn, peer = proxy.accept()
     with conn, conn.makefile("rb") as request:
@@ -52,7 +55,7 @@ python3 /probe.py listening
 loimi serve --config /wan.kdl --start-lan &
 pid=$!
 ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
-for phase in 0 1 2 3; do
+for phase in 0 1 2 3 4 5 6; do
     python3 /probe.py status "$phase"
     ip netns exec client python3 /probe.py client "$phase"
 done
@@ -86,21 +89,23 @@ if sys.argv[1] == "status":
         assert response.status == 200
         feed, = json.load(response)["subscriptions"]
         conn.close()
-        if feed["refresh_attempts"] == phase + 1 and feed["state"] == ("stale" if phase in (1, 2) else "ready"):
+        if feed["refresh_attempts"] == phase + 1 and feed["state"] == ("stale" if 0 < phase < 6 else "ready"):
             assert feed["cached"] and feed["nodes"] == 1
-            assert feed["content_revision"] == (2 if phase == 3 else 1)
+            assert feed["content_revision"] == (2 if phase == 6 else 1)
             snapshot, = Path("/tmp/network.toml.subscriptions").glob("*.snapshot")
             baseline = Path("/tmp/original.snapshot")
             data = snapshot.read_bytes()
             assert data
             result = feed["last_refresh"]
-            assert result["published"] is (phase in (0, 3)), feed
+            assert result["published"] is (phase in (0, 6)), feed
             counts = result["parsed_nodes"], result["rejected_nodes"]
-            assert counts == ((1, 0), (None, None), (0, 2), (1, 0))[phase], feed
+            assert counts == ((1, 0), (None, None), (0, 2), (0, 1), (0, 1), (0, 1), (1, 0))[phase], feed
+            if 3 <= phase <= 5:
+                assert feed["last_error"] == ("unsupported_protocol", "unsupported_plugin", "invalid_node")[phase - 3], feed["last_error"]
             if phase == 0:
                 baseline.write_bytes(data)
             else:
-                assert (baseline.read_bytes() != data) == (phase == 3)
+                assert (baseline.read_bytes() != data) == (phase == 6)
             print("FEED", phase, feed["state"], feed["last_refresh"], flush=True)
             break
         assert time.monotonic() < end, feed
@@ -109,13 +114,13 @@ else:
     with socket.create_connection(("10.13.0.200", 9101), timeout=3) as client:
         client.sendall(b"?")
         reply = client.makefile("rb").read(4)
-        assert reply == (b"3129" if phase == 3 else b"3128"), (phase, reply)
+        assert reply == (b"3129" if phase == 6 else b"3128"), (phase, reply)
         print("ROUTE", phase, reply.decode(), flush=True)
 """
 
 if __name__ == "__main__":
     lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
-    expected = {"ROUTE 0 3128", "ROUTE 1 3128", "ROUTE 2 3128", "ROUTE 3 3129", "LOIMI_VM_RESULT=0"}
+    expected = {"ROUTE 0 3128", "ROUTE 1 3128", "ROUTE 2 3128", "ROUTE 3 3128", "ROUTE 4 3128", "ROUTE 5 3128", "ROUTE 6 3129", "LOIMI_VM_RESULT=0"}
     if expected.difference(lines):
         raise SystemExit("\n".join(lines[-40:]))
     print("\n".join(line for line in lines if line in expected or line.startswith("FEED ")))

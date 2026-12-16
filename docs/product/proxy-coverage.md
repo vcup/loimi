@@ -27,7 +27,7 @@
 |D-API-01|P1|鉴权读取、刷新、选择、重载、暂停恢复、本地授权的订阅增删改查与版本冲突拒绝 → 管理|[控制慢盘客机](../../harness/product/control_busy.py)验证手选和重载等待目录锁时转发存活。[并发编辑客机](../../harness/product/manage_race.py)核对两个同版本写入者等待同一目录锁，仅一个成功，另一个 409。等待中外部编辑返回 409，撤权返回 403，保留外部内容。未覆盖不协作写入者在最后检查与重命名之间的竞争|
 |D-OBS-01|P1|会话、流量、健康、最近 TCP 结束原因、链路失败与订阅错误摘要 → 管理|[决策客机](../../harness/product/decision_scope.py)验证直连、拒绝、代理、失败与最近 16 条脱敏记录。[DNS 来源](../../harness/product/decision_dns.py)验证歧义、过期与重载。[脱敏导出](../../harness/product/export_scope.py)验证命令行和鉴权接口一致、匿名访问拒绝|
 |D-CLI-01|P1|状态、配置校验、版本化订阅编辑、选择与运行时控制 → 管理|[本地节点检查](../../harness/product/node_check.py)验证 TCP 出口与权限。[UDP 检查](../../harness/product/check_udp.py)验证 DNS 实际出口、SERVFAIL 退出 1、成功退出 0。[中止检查](../../harness/product/check_pause.py)验证暂停及重载关闭在途请求，恢复后可用|
-|D-UNSUP-01|P1|未知方法和插件拒绝 → feeds|逐个前缀验收，区分未支持、参数无效和运行失败，不静默忽略|
+|D-UNSUP-01|P1|未知方法和插件拒绝 → feeds|[七轮刷新](../../harness/product/feed_reject.py)验证未知 URI 协议、未知 SS 插件和无效端口分别返回 unsupported_protocol、unsupported_plugin、invalid_node，旧快照和出口不变。其他格式仍需逐项核对|
 
 ## 出口模型 §6 的逐项判据
 

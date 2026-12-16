@@ -448,6 +448,8 @@ pub(super) fn failure_kind(error: &str) -> &'static str {
         | "subscription body read failed" => "download",
         e if e.starts_with("subscription HTTP status ") => "download",
         "empty subscription" => "empty",
+        "unsupported subscription protocol" => "unsupported_protocol",
+        "unsupported subscription plugin" => "unsupported_plugin",
         "invalid subscription node"
         | "duplicate subscription node name"
         | "invalid bound subscription node" => "invalid_node",
@@ -502,6 +504,33 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+    #[test]
+    fn link_failure_categories_are_redacted() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        for (text, kind) in [
+            ("custom+v1://private.test:1234", "unsupported_protocol"),
+            (
+                "http://relay.test:80#ok\nunknown://private.test",
+                "unsupported_protocol",
+            ),
+            ("socks5://private.test:bad", "invalid_node"),
+            (
+                "ss://YWVzLTEyOC1nY206aGlkZGVu@private.test:443/?plugin=unknown%3Bx",
+                "unsupported_plugin",
+            ),
+            (
+                "ss://YWVzLTEyOC1nY206aGlkZGVu@private.test:443/?plugin=obfs-local%3Bbad",
+                "invalid_node",
+            ),
+            ("not a node list", "parse"),
+        ] {
+            for body in [text.to_owned(), STANDARD.encode(text)] {
+                let error = parse_nodes(body.as_bytes()).unwrap_err();
+                assert!(!error.contains("private"));
+                assert_eq!(failure_kind(&error), kind);
+            }
+        }
+    }
     const NODE: &str = r#"{"name":"n","protocol":"socks5","host":"::1","port":1080}"#;
 
     #[test]

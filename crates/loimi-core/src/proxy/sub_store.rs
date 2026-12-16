@@ -321,6 +321,38 @@ proxy { default "reject"; /* 留存 */ }
         }
     }
     #[test]
+    fn managed_changes_preserve_local_port_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        let input = BASE.replace(
+            "default",
+            r#"manage-subscriptions #true;
+            rule { exclude-port "80"; exclude-port "440-443"; exclude-port "80"; action "reject"; }
+            rule { action "direct"; }
+            default"#,
+        );
+        fs::write(&path, input).unwrap();
+        let read_rules = || {
+            crate::Config::parse(&fs::read_to_string(&path).unwrap())
+                .unwrap()
+                .proxy
+                .unwrap()
+                .rules
+        };
+        let original = read_rules();
+        assert_eq!(original[0].exclude_ports, ["80", "440-443", "80"]);
+        assert!(original[1].exclude_ports.is_empty());
+        let mut current = managed(&path, TOKEN, None).unwrap();
+        let replacement = FRAGMENT.replace("private", "updated");
+        for change in [Some(FRAGMENT), Some(replacement.as_str()), None] {
+            let revision = current["revision"].as_str().unwrap();
+            let next = managed(&path, TOKEN, Some(("feed", revision, change))).unwrap();
+            assert_ne!(next["revision"].as_str().unwrap(), revision);
+            current = next;
+            assert_eq!(read_rules(), original);
+        }
+    }
+    #[test]
     fn managed_edit_is_atomic_and_redacted() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config");

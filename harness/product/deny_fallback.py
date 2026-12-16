@@ -38,7 +38,7 @@ def resolve(server, address):
         server.sendto(query[:2] + header + query[12:end] + answer, addr)
     assert kinds == {1, 28}
 
-def handshake(server, expected="192.0.2.2"):
+def handshake(server, expected=primary_source):
     conn, client = server.accept()
     assert client[0] == expected
     conn.settimeout(4)
@@ -50,7 +50,7 @@ def handshake(server, expected="192.0.2.2"):
     raise AssertionError("truncated CONNECT")
 
 with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3)) as tap, \
-     socket.create_server(("192.0.2.1", 3128)) as first, \
+     socket.create_server((primary, 3128), family=primary_family) as first, \
      socket.create_server((backup, 3129), family=family) as second:
     tap.bind(("edge", 3))
     if dynamic:
@@ -70,7 +70,7 @@ with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3)) as tap,
             conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
             assert reader.read(4) == b"ping"
             conn.sendall(b"pong")
-    counts = {"192.0.2.1": 0, backup: 0}
+    counts = {primary: 0, backup: 0}
     if dynamic and not deny:
         resolve(dns, changed)
         counts[changed] = 0
@@ -94,7 +94,7 @@ with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3)) as tap,
                 counts[dst] += 1
         elif done.exists():
             break
-    assert done.exists() and counts["192.0.2.1"] > 0, counts
+    assert done.exists() and counts[primary] > 0, counts
     print("UPSTREAM", counts, flush=True)
     assert (counts[backup] == 0) == deny, counts
     if dynamic and not deny:
@@ -123,7 +123,9 @@ Path("/probe-done").touch()
 print("CLIENT_OK", flush=True)
 """
 
-def run(ipv6, dynamic=False):
+def run(ipv6, dynamic=False, primary_v6=False):
+    primary = "2001:db8:15::1" if primary_v6 else "192.0.2.1"
+    primary_source = "2001:db8:15::2" if primary_v6 else "192.0.2.2"
     backup = "2001:db8:14::3" if ipv6 else "192.0.2.3"
     source = "2001:db8:14::2" if ipv6 else "192.0.2.2"
     init = INIT
@@ -135,8 +137,12 @@ def run(ipv6, dynamic=False):
     if dynamic:
         init = init.replace("ip netns exec router python3 /peer.py",
                             f"ip -n router -6 addr add {changed}/64 dev edge nodad\nip netns exec router python3 /peer.py")
+    if primary_v6:
+        init = init.replace("ip netns exec router python3 /peer.py",
+                            f"ip -6 addr add {primary_source}/64 dev wan0 nodad\n"
+                            f"ip -n router -6 addr add {primary}/64 dev edge nodad\nip netns exec router python3 /peer.py")
     for deny in (False, True):
-        config = CONFIG.replace("192.0.2.3", backup)
+        config = CONFIG.replace("192.0.2.3", backup).replace('host "192.0.2.1"', f'host "{primary}"')
         if dynamic:
             config = config.replace(f'host "{backup}"', 'host "proxy.test"; interface "wan0"; resolver "192.0.2.1:5354"')
         if deny:
@@ -145,6 +151,7 @@ def run(ipv6, dynamic=False):
             config = config.replace("proxy {", f'proxy {{\n    deny-endpoint "{changed}/128"')
         flag = f"deny = {deny}\ndynamic = {dynamic}\nchanged = {changed!r}\n"
         peer = f"import socket\nbackup = {backup!r}\nsource = {source!r}\nfamily = socket.AF_INET{6 if ipv6 else ''}\n"
+        peer += f"primary = {primary!r}\nprimary_source = {primary_source!r}\nprimary_family = socket.AF_INET{6 if primary_v6 else ''}\n"
         lines = wan.run_vm(config, init, flag + peer + PEER, flag + PROBE)
         required = {"CLIENT_OK", "PRIMARY_502", "FALLBACK_CAPTURE_OK", "FALLBACK_CLEAN", "LOIMI_VM_RESULT=0"}
         if dynamic and not deny:
@@ -158,3 +165,4 @@ if __name__ == "__main__":
     run(False)
     run(True)
     run(True, dynamic=True)
+    run(False, primary_v6=True)

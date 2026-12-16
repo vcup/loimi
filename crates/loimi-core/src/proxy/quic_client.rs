@@ -72,6 +72,71 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
+// QUIC retransmits independently of application writes. Check the actual
+// socket send, including handshake packets, keepalives and retries.
+struct BoundSocket {
+    inner: Arc<dyn quinn::AsyncUdpSocket>,
+    source: std::sync::Mutex<Option<egress::SourceGuard>>,
+}
+
+impl std::fmt::Debug for BoundSocket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BoundSocket")
+    }
+}
+
+impl quinn::AsyncUdpSocket for BoundSocket {
+    fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn quinn::UdpPoller>> {
+        self.inner.clone().create_io_poller()
+    }
+
+    fn try_send(&self, transmit: &quinn::udp::Transmit<'_>) -> io::Result<()> {
+        let mut source = self.source.lock().unwrap();
+        if source
+            .as_ref()
+            .is_none_or(|guard| !guard.valid(|| self.local_addr()))
+        {
+            *source = None;
+            return Err(io::ErrorKind::AddrNotAvailable.into());
+        }
+        self.inner.try_send(transmit)
+    }
+
+    fn poll_recv(
+        &self,
+        cx: &mut Context<'_>,
+        bufs: &mut [io::IoSliceMut<'_>],
+        meta: &mut [quinn::udp::RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        self.inner.poll_recv(cx, bufs, meta)
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.inner.local_addr()
+    }
+    fn max_transmit_segments(&self) -> usize {
+        self.inner.max_transmit_segments()
+    }
+    fn max_receive_segments(&self) -> usize {
+        self.inner.max_receive_segments()
+    }
+    fn may_fragment(&self) -> bool {
+        self.inner.may_fragment()
+    }
+}
+
+#[derive(Debug)]
+struct Withdrawn;
+impl std::fmt::Display for Withdrawn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("QUIC source withdrawn")
+    }
+}
+impl std::error::Error for Withdrawn {}
+pub(super) fn withdrawn(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<Withdrawn>())
+}
+
 pub(super) async fn connect(n: &Node, addr: SocketAddr, alpn: &[u8]) -> io::Result<Connection> {
     if n.tls == Some(false) || !(1..=255).contains(&alpn.len()) {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -93,22 +158,39 @@ pub(super) async fn connect(n: &Node, addr: SocketAddr, alpn: &[u8]) -> io::Resu
         transport.keep_alive_interval(Some(KEEP_ALIVE));
         config.transport_config(Arc::new(transport));
     }
-    // The connected UDP socket pins the peer and source. egress checks interface ownership.
+    use quinn::Runtime;
+    let guard = n.interface.as_deref().map(egress::SourceGuard::new);
     let socket = egress::udp(addr, n.interface.as_deref())
         .await?
         .into_std()?;
-    let endpoint = Endpoint::new(
-        Default::default(),
-        None,
-        socket,
-        Arc::new(quinn::TokioRuntime),
-    )?;
+    let runtime = Arc::new(quinn::TokioRuntime);
+    let inner = runtime.wrap_udp_socket(socket)?;
+    let bound = guard.map(|guard| {
+        Arc::new(BoundSocket {
+            inner: inner.clone(),
+            source: std::sync::Mutex::new(Some(guard)),
+        })
+    });
+    let udp: Arc<dyn quinn::AsyncUdpSocket> = match &bound {
+        Some(s) => s.clone(),
+        None => inner,
+    };
+    let endpoint = Endpoint::new_with_abstract_socket(Default::default(), None, udp, runtime)?;
     let name = n.sni.as_deref().unwrap_or(&n.host);
     let conn = endpoint
         .connect_with(config, addr, name)
         .map_err(io::Error::other)?
         .await
-        .map_err(io::Error::other)?;
+        .map_err(|e| {
+            if bound
+                .as_ref()
+                .is_some_and(|s| s.source.lock().unwrap().is_none())
+            {
+                io::Error::new(io::ErrorKind::AddrNotAvailable, Withdrawn)
+            } else {
+                io::Error::other(e)
+            }
+        })?;
     let handshake = conn
         .handshake_data()
         .and_then(|h| h.downcast::<HandshakeData>().ok());

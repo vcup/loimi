@@ -501,6 +501,10 @@ impl Routes {
                 reason = "relay_port_unavailable";
                 continue;
             }
+            if result.as_ref().is_err_and(super::quic_client::withdrawn) {
+                reason = "source_withdrawn";
+                continue;
+            }
             if result.as_ref().is_err_and(transport::endpoint_denied) {
                 reason = "endpoint_denied";
                 continue;

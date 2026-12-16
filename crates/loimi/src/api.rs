@@ -856,6 +856,7 @@ fn redacted_diagnostics(snapshot: &Value) -> Value {
                 | "account_blocked"
                 | "udp_unsupported"
                 | "endpoint_denied"
+                | "source_withdrawn"
                 | "relay_port_unavailable"
                 | "transport_failed") => Some(code),
                 _ => return None,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KVM: preserve delayed dual-stack VLESS responses after LAN TCP half-close."""
+"""KVM: preserve dual-stack VLESS traffic after either side half-closes."""
 import dual_connect
 import wan_smoke as wan
 
@@ -26,6 +26,14 @@ with socket.create_server(("192.0.2.1", 8443)) as listener:
         assert source[0] == "192.0.2.2", source
         conn.settimeout(5)
         with conn, conn.makefile("rb") as stream:
+            if reverse:
+                request = header + address + name.encode()
+                assert stream.read(len(request)) == request
+                conn.sendall(b"\x00\x00reply:" + name.encode())
+                conn.shutdown(socket.SHUT_WR)
+                assert stream.read() == b"late:" + name.encode()
+                print(name, "WAN_UPLOAD_OK", flush=True)
+                continue
             assert stream.read() == header + address + name.encode()
             print(name, "WAN_EOF", flush=True)
             time.sleep(.25)
@@ -33,11 +41,19 @@ with socket.create_server(("192.0.2.1", 8443)) as listener:
 """
 
 PROBE = r"""
-import socket
+import socket, time
 
 for name, host in [("VLESS", "10.13.0.200"), ("VLESS6", "2001:db8:2::200")]:
     with socket.create_connection((host, 9090), timeout=7) as client:
         client.sendall(name.encode())
+        if reverse:
+            with client.makefile("rb") as stream:
+                assert stream.read() == b"reply:" + name.encode()
+            print(name, "LAN_EOF", flush=True)
+            time.sleep(.25)
+            client.sendall(b"late:" + name.encode())
+            client.shutdown(socket.SHUT_WR)
+            continue
         client.shutdown(socket.SHUT_WR)
         with client.makefile("rb") as stream:
             reply = stream.read()
@@ -45,10 +61,16 @@ for name, host in [("VLESS", "10.13.0.200"), ("VLESS6", "2001:db8:2::200")]:
         print(name, "LAN_LATE_OK", flush=True)
 """
 
-if __name__ == "__main__":
-    lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
+def run(reverse, events):
+    setup = f"reverse = {reverse!r}\n"
+    lines = wan.run_vm(CONFIG, INIT, setup + PEER, setup + PROBE)
     expected = [f"{name} {event}" for name in ("VLESS", "VLESS6")
-                for event in ("WAN_EOF", "LAN_LATE_OK")]
+                for event in events]
     if [line for line in lines if line in expected] != expected or "LOIMI_VM_RESULT=0" not in lines:
         raise SystemExit("\n".join(lines[-40:]))
     print(*expected, sep="\n")
+
+
+if __name__ == "__main__":
+    run(False, ("WAN_EOF", "LAN_LATE_OK"))
+    run(True, ("LAN_EOF", "WAN_UPLOAD_OK"))

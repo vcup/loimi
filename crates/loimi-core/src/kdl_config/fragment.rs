@@ -1,0 +1,140 @@
+use super::{Config, Error, KdlDocument};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs::{File, OpenOptions},
+    io::Read,
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt},
+    },
+    path::{Path, PathBuf},
+};
+
+const MAX_FILES: usize = 32;
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_FRAGMENT: usize = 1024 * 1024;
+
+fn invalid() -> Error {
+    Error::new(
+        "config_read",
+        "unsafe, unreadable or oversized local configuration file",
+    )
+}
+
+fn read_file(directory: &File, name: &std::ffi::OsStr, limit: usize) -> Result<String, Error> {
+    let path = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd())).join(name);
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|_| invalid())?;
+    let meta = file.metadata().map_err(|_| invalid())?;
+    if !meta.is_file()
+        || meta.uid() != unsafe { libc::geteuid() }
+        || meta.nlink() != 1
+        || meta.mode() & 0o022 != 0
+        || meta.len() > limit as u64
+    {
+        return Err(invalid());
+    }
+    let mut text = String::new();
+    file.take(limit as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| invalid())?;
+    if text.len() > limit {
+        return Err(invalid());
+    }
+    Ok(text)
+}
+
+pub(crate) fn load_path(path: &Path) -> Result<Config, Error> {
+    let original = std::fs::read_to_string(path)
+        .map_err(|error| Error::new("config_read", format!("{}: {error}", path.display())))?;
+    let doc = Config::parse_document(&original)?;
+    let includes = doc
+        .nodes()
+        .iter()
+        .filter(|n| n.name().value() == "proxy")
+        .filter_map(|n| n.children())
+        .any(|body| body.nodes().iter().any(|n| n.name().value() == "include"));
+    if !includes {
+        return Config::decode_document(&original, &doc);
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(parent)
+        .map_err(|_| invalid())?;
+    let text = read_file(&directory, path.file_name().ok_or_else(invalid)?, MAX_BYTES)?;
+    if text != original {
+        return Err(invalid());
+    }
+    Ok(super::load_local(&text, &directory)?.0)
+}
+
+fn record(hash: &mut Sha256, path: &str, text: &str) {
+    for part in [path, text] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+}
+
+pub(crate) fn load_local(text: &str, directory: &File) -> Result<(Config, String, bool), Error> {
+    let mut remaining = MAX_BYTES.checked_sub(text.len()).ok_or_else(invalid)?;
+    let mut doc = Config::parse_document(text)?;
+    let mut paths = HashSet::new();
+    let mut hash = Sha256::new();
+    for proxy in doc
+        .nodes_mut()
+        .iter_mut()
+        .filter(|n| n.name().value() == "proxy")
+    {
+        let Some(body) = proxy.children_mut().as_mut() else {
+            continue;
+        };
+        for node in std::mem::take(body.nodes_mut()) {
+            if node.name().value() != "include" {
+                body.nodes_mut().push(node);
+                continue;
+            }
+            let [entry] = node.entries() else {
+                return Err(invalid());
+            };
+            let name = entry.value().as_string().ok_or_else(invalid)?;
+            if node.ty().is_some()
+                || node.children().is_some()
+                || entry.ty().is_some()
+                || entry.name().is_some()
+                || !name.ends_with(".kdl")
+                || name.contains(['/', '\\', ':'])
+                || name.chars().any(char::is_control)
+                || paths.len() >= MAX_FILES
+                || !paths.insert(name.to_owned())
+            {
+                return Err(invalid());
+            }
+            if paths.len() == 1 {
+                record(&mut hash, "", text);
+            }
+            let fragment = read_file(directory, name.as_ref(), remaining.min(MAX_FRAGMENT))?;
+            remaining -= fragment.len();
+            record(&mut hash, name, &fragment);
+            // Append directly: included nodes never pass through the expander.
+            let mut parsed = KdlDocument::parse_v2(&fragment)
+                .map_err(|_| Error::new("config_parse", "invalid proxy fragment syntax"))?;
+            body.nodes_mut().append(parsed.nodes_mut());
+        }
+    }
+    let config = Config::decode_document(text, &doc);
+    if paths.is_empty() {
+        return Ok((config?, format!("{:x}", Sha256::digest(text)), false));
+    }
+    let config = config
+        .map_err(|_| Error::new("config_parse", "invalid configuration after proxy includes"))?;
+    Ok((config, format!("{:x}", hash.finalize()), true))
+}

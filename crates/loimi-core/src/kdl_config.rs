@@ -1,5 +1,7 @@
+mod fragment;
 use crate::{Config, Error};
 use Kind::*;
+pub(crate) use fragment::{load_local, load_path};
 use kdl::{KdlDocument, KdlValue};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -528,7 +530,10 @@ impl Config {
         Self::parse_kdl(text)
     }
     pub fn parse_kdl(text: &str) -> Result<Self, Error> {
-        let doc = KdlDocument::parse_v2(text).map_err(|e| {
+        Self::decode_document(text, &Self::parse_document(text)?)
+    }
+    fn parse_document(text: &str) -> Result<KdlDocument, Error> {
+        KdlDocument::parse_v2(text).map_err(|e| {
             // Recovery may report the opening brace before the offending child.
             // Keep only coordinates, never parser messages or source snippets.
             let mut positions = e.diagnostics.iter().map(|d| d.span.offset());
@@ -540,11 +545,13 @@ impl Config {
                 message.push_str(location.message());
             }
             err(text, first, "root", &message)
-        })?;
+        })
+    }
+    fn decode_document(text: &str, doc: &KdlDocument) -> Result<Self, Error> {
         if doc.nodes().first().map(|n| n.name().value()) != Some("schema") {
             return Err(err(text, 0, "schema", "expected schema 1 first"));
         }
-        let config: Self = serde_json::from_value(decode(text, &doc, "root", "root")?)
+        let config: Self = serde_json::from_value(decode(text, doc, "root", "root")?)
             .map_err(|_| err(text, 0, "root", "missing or invalid field"))?;
         config.validate()?;
         Ok(config)

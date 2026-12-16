@@ -291,10 +291,7 @@ pub(crate) fn validate_resolvers(addresses: &[SocketAddr]) -> Result<(), Error> 
 
 impl Config {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
-        let path = path.as_ref();
-        let text = std::fs::read_to_string(path)
-            .map_err(|error| Error::new("config_read", format!("{}: {error}", path.display())))?;
-        Self::parse_kdl(&text)
+        crate::kdl_config::load_path(path.as_ref())
     }
 
     pub fn validate(&self) -> Result<(), Error> {

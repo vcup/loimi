@@ -746,6 +746,10 @@ async fn subscription_document(
     })?;
     result.map(Json).map_err(|e| match e {
         "forbidden" => failure(StatusCode::FORBIDDEN, "subscription management disabled"),
+        "configuration with proxy includes is read-only" => failure(
+            StatusCode::FORBIDDEN,
+            "configuration with proxy includes is read-only",
+        ),
         "configuration revision changed" => {
             failure(StatusCode::CONFLICT, "configuration revision changed")
         }

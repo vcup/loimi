@@ -1,7 +1,6 @@
 //! Local subscription edits. The revision covers the entire configuration.
 use crate::Config;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
@@ -13,6 +12,7 @@ use std::{
 };
 const IO: &str = "cannot access local configuration";
 const CONFLICT: &str = "configuration revision changed";
+const READ_ONLY: &str = "configuration with proxy includes is read-only";
 const LIMIT: usize = 8 * 1024 * 1024;
 // Keep all reads and the rename relative to the same locked directory inode.
 struct Target {
@@ -67,11 +67,7 @@ impl Target {
         Ok((text, meta.ino()))
     }
 }
-fn revision(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
-}
-fn summary(text: &str) -> Result<Value, &'static str> {
-    let config = Config::parse_kdl(text).map_err(|_| "invalid configuration")?;
+fn summary(config: Config, revision: String) -> Result<Value, &'static str> {
     let names = config
         .proxy
         .ok_or("missing proxy block")?
@@ -79,10 +75,17 @@ fn summary(text: &str) -> Result<Value, &'static str> {
         .into_iter()
         .map(|s| s.name)
         .collect::<Vec<_>>();
-    Ok(json!({"schema_version":1,"revision":revision(text),"subscriptions":names}))
+    Ok(json!({"schema_version":1,"revision":revision,"subscriptions":names}))
 }
 pub fn list(path: &Path) -> Result<Value, &'static str> {
-    summary(&Target::open(path)?.read()?.0)
+    read_summary(path, None)
+}
+
+fn read_summary(path: &Path, token: Option<&str>) -> Result<Value, &'static str> {
+    let target = Target::open(path)?;
+    let (text, _) = target.read()?;
+    let (config, revision, _) = load(&text, &target.directory, token)?;
+    summary(config, revision)
 }
 pub fn update(
     path: &Path,
@@ -108,19 +111,28 @@ pub fn managed(
             Ok(body.map(str::to_owned))
         });
     }
-    let (text, _) = Target::open(path)?.read()?;
-    authorize(&text, expected_token)?;
-    summary(&text)
+    read_summary(path, Some(expected_token))
 }
 
-fn authorize(text: &str, expected_token: &str) -> Result<(), &'static str> {
-    let config = Config::parse_kdl(text).map_err(|_| "forbidden")?;
-    if config.management.token != expected_token
-        || config.proxy.and_then(|p| p.manage_subscriptions) != Some(true)
+fn load(
+    text: &str,
+    directory: &File,
+    token: Option<&str>,
+) -> Result<(Config, String, bool), &'static str> {
+    let invalid = if token.is_some() {
+        "forbidden"
+    } else {
+        "invalid configuration"
+    };
+    let loaded = crate::kdl_config::load_local(text, directory).map_err(|_| invalid)?;
+    let config = &loaded.0;
+    if let Some(expected) = token
+        && (config.management.token != expected
+            || config.proxy.as_ref().and_then(|p| p.manage_subscriptions) != Some(true))
     {
         return Err("forbidden");
     }
-    Ok(())
+    Ok(loaded)
 }
 
 fn transaction(
@@ -139,10 +151,11 @@ fn transaction(
     directory.lock().map_err(|_| IO)?;
     let (before, inode) = target.read()?;
     // Check the current local authorization under the same lock as the CAS.
-    if let Some(token) = token {
-        authorize(&before, token)?;
+    let (_, revision, included) = load(&before, directory, token)?;
+    if included {
+        return Err(READ_ONLY);
     }
-    if revision(&before) != expected {
+    if revision != expected {
         return Err(CONFLICT);
     }
     let body = input()?;
@@ -151,7 +164,11 @@ fn transaction(
     if after.len() > LIMIT {
         return Err("configuration too large");
     }
-    let result = summary(&after)?;
+    let (config, revision, included) = load(&after, directory, None)?;
+    if included {
+        return Err(READ_ONLY);
+    }
+    let result = summary(config, revision)?;
     let mut temp = tempfile::NamedTempFile::new_in(pinned(directory)).map_err(|_| IO)?;
     temp.as_file()
         .set_permissions(std::fs::Permissions::from_mode(0o600))
@@ -181,6 +198,57 @@ proxy { default "reject"; /* 留存 */ }
     const TOKEN: &str = "01234567890123456789012345678901";
     const FRAGMENT: &str =
         r#"subscription "feed" { url "https://example.org/private"; interval-secs 60; }"#;
+    fn revision(text: &str) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(text))
+    }
+
+    #[test]
+    fn includes_are_merged_authorized_and_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        let part = dir.path().join("part.kdl");
+        let main = BASE.replace(
+            "/* 留存 */",
+            &format!(
+                r#"{}; include "part.kdl";"#,
+                FRAGMENT.replace("feed", "local")
+            ),
+        );
+        let contents = format!("manage-subscriptions #true; {FRAGMENT}\n");
+        fs::write(&path, &main).unwrap();
+        fs::write(&part, &contents).unwrap();
+        let first = list(&path).unwrap();
+        assert_eq!(first["subscriptions"], json!(["local", "feed"]));
+        assert_eq!(managed(&path, TOKEN, None).unwrap(), first);
+        assert!(!first.to_string().contains("private"));
+        assert_eq!(managed(&path, "wrong", None), Err("forbidden"));
+        let rev = first["revision"].as_str().unwrap();
+        for name in ["local", "feed"] {
+            for body in [None, Some(FRAGMENT)] {
+                let change = Some((name, rev, body));
+                assert_eq!(managed(&path, "wrong", change), Err("forbidden"));
+                assert_eq!(managed(&path, TOKEN, change), Err(READ_ONLY));
+                assert_eq!(
+                    update(&path, name, rev, body.map(|_| part.as_path())),
+                    Err(READ_ONLY)
+                );
+            }
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), main);
+        assert_eq!(fs::read_to_string(&part).unwrap(), contents);
+        fs::write(&part, contents.replace("private", "changed")).unwrap();
+        let second = managed(&path, TOKEN, None).unwrap();
+        assert_ne!(second["revision"], first["revision"]);
+        assert_eq!(second, list(&path).unwrap());
+        fs::write(&part, FRAGMENT).unwrap();
+        assert_eq!(managed(&path, TOKEN, None), Err("forbidden"));
+        assert_eq!(
+            managed(&path, TOKEN, Some(("feed", rev, None))),
+            Err("forbidden")
+        );
+    }
+
     #[test]
     fn external_save_after_initial_check_aborts_publication() {
         for replace in [false, true] {

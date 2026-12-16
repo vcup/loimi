@@ -1,0 +1,85 @@
+use loimi_core::Config;
+use std::fs;
+const MAIN: &str = r#"schema 1
+management { listen "127.0.0.1:8787"; token "0123456789abcdef0123456789abcdef"; }
+dns { upstream "192.0.2.1:53"; }
+lan { enabled #true; interface "lan0"; address "192.168.1.1/24"; pool-start "192.168.1.5"; pool-end "192.168.1.50"; lease-path "/tmp/test.leases"; }
+proxy {
+    include "nodes.kdl"
+    default "node:edge"
+}
+"#;
+const NODE: &str = r#"node "edge" { protocol "http"; host "192.0.2.1"; port 3128; }"#;
+
+#[test]
+fn single_file_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("single.kdl");
+    let link = dir.path().join("active.kdl");
+    let inline = MAIN.replace(r#"include "nodes.kdl""#, NODE);
+    fs::write(&path, &inline).unwrap();
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert_eq!(Config::load(link).unwrap(), Config::parse(&inline).unwrap());
+}
+
+#[test]
+fn local_proxy_fragment() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.kdl");
+    let fragment = dir.path().join("nodes.kdl");
+    fs::write(&main, MAIN).unwrap();
+    fs::write(&fragment, NODE).unwrap();
+    assert!(Config::parse(MAIN).is_err());
+    let inline = MAIN.replace(r#"include "nodes.kdl""#, NODE);
+    assert_eq!(
+        Config::load(&main).unwrap(),
+        Config::parse(&inline).unwrap()
+    );
+    fs::write(&fragment, format!("{NODE}\n{NODE}")).unwrap();
+    assert!(Config::load(&main).is_err());
+    fs::write(&fragment, MAIN).unwrap();
+    assert!(Config::load(&main).is_err());
+    let other = dir.path().join("other.kdl");
+    fs::write(&other, NODE).unwrap();
+    fs::remove_file(&fragment).unwrap();
+    std::os::unix::fs::symlink(&other, &fragment).unwrap();
+    assert!(Config::load(&main).is_err());
+}
+
+#[test]
+fn fragment_order_and_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.kdl");
+    let directive = r#"include "nodes.kdl""#;
+    let rule = r#"rule { port "80"; action "node:edge"; }"#;
+    let text = MAIN.replace(
+        directive,
+        r#"include "nodes.kdl"
+    include "rules.kdl"
+    rule { port "80"; action "reject"; }"#,
+    );
+    fs::write(&main, &text).unwrap();
+    fs::write(dir.path().join("nodes.kdl"), NODE).unwrap();
+    fs::write(dir.path().join("rules.kdl"), rule).unwrap();
+    let inline = text
+        .replace(directive, NODE)
+        .replace(r#"include "rules.kdl""#, rule);
+    assert_eq!(
+        Config::load(&main).unwrap(),
+        Config::parse(&inline).unwrap()
+    );
+    for name in [
+        "../nodes.kdl",
+        "./nodes.kdl",
+        "/nodes.kdl",
+        "https://private.test/nodes.kdl",
+    ] {
+        fs::write(&main, MAIN.replace("nodes.kdl", name)).unwrap();
+        let error = Config::load(&main).unwrap_err();
+        assert!(!error.message().contains(name));
+    }
+    fs::write(&main, MAIN).unwrap();
+    fs::write(dir.path().join("nodes.kdl"), r#"include "second.kdl""#).unwrap();
+    fs::write(dir.path().join("second.kdl"), NODE).unwrap();
+    assert!(Config::load(&main).is_err());
+}

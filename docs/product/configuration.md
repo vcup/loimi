@@ -1,6 +1,6 @@
 # Loimi 配置手册 · schema 1
 
-Loimi 只读取 KDL v2 用户配置。默认文件为当前目录的 `loimi.kdl`；指定文件时使用 `--config`。首次运行见[试用与部署](gateway-quickstart.md)。代理规则与订阅见[LAN 透明代理](proxy.md)。
+Loimi 只读取 KDL v2 用户配置。默认文件为当前目录的 `loimi.kdl`；指定文件时使用 `--config`。命令行完整语法见[CLI 命令参考](cli.md)。首次运行见[试用与部署](gateway-quickstart.md)。代理规则与订阅见[LAN 透明代理](proxy.md)。
 
 ## 一份只运行管理服务的配置
 

@@ -774,6 +774,31 @@ mod tests {
     }
 
     #[test]
+    fn operation_status_requires_one_non_blank_query_key() {
+        assert!(Cli::try_parse_from(["loimi", "operation-status"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "loimi",
+                "operation-status",
+                "--id",
+                "x",
+                "--idempotency-key",
+                "y"
+            ])
+            .is_err()
+        );
+        assert!(Cli::try_parse_from(["loimi", "operation-status", "--id", " "]).is_err());
+        assert!(
+            Cli::try_parse_from(["loimi", "operation-status", "--idempotency-key", "\t"]).is_err()
+        );
+        assert!(Cli::try_parse_from(["loimi", "operation-status", "--id", "op-1"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["loimi", "operation-status", "--idempotency-key", "key-1"])
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn proxy_status_reads_the_daemon() {
         let cli = Cli::try_parse_from(["loimi", "proxy-status", "--config", "loimi.kdl"]).unwrap();
         assert!(matches!(cli.command, Command::ProxyStatus));

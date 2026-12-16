@@ -114,11 +114,14 @@ pub enum Command {
     Plan(PlanArgs),
     /// Apply a previously built plan exactly once per idempotency key.
     Apply(ApplyArgs),
-    /// Query an operation by id or idempotency key.
+    /// Query an operation by exactly one non-blank identifier.
+    #[command(group(clap::ArgGroup::new("query").required(true).args(["id", "idempotency_key"])))]
     OperationStatus {
-        #[arg(long, conflicts_with = "idempotency_key")]
+        /// Operation ID returned by the daemon.
+        #[arg(long, value_parser = non_blank)]
         id: Option<String>,
-        #[arg(long, conflicts_with = "id")]
+        /// Idempotency key supplied to apply.
+        #[arg(long, value_parser = non_blank)]
         idempotency_key: Option<String>,
     },
     /// Explicitly converge persisted desired state after restart or drift.
@@ -128,6 +131,14 @@ pub enum Command {
         #[command(subcommand)]
         action: LanAction,
     },
+}
+
+fn non_blank(value: &str) -> Result<String, String> {
+    if value.trim().is_empty() {
+        Err("value must not be blank".into())
+    } else {
+        Ok(value.to_owned())
+    }
 }
 
 #[derive(Debug, Subcommand)]

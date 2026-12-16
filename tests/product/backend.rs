@@ -26,6 +26,26 @@ fn lock_server_lifecycle() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[test]
+fn cli_help_version_and_invalid_operation_query_have_expected_process_contract() {
+    let binary = env!("CARGO_BIN_EXE_loimi");
+    for args in [vec!["--help"], vec!["lan", "--help"], vec!["--version"]] {
+        let output = Command::new(binary).args(&args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {:?}", output);
+        assert!(output.stderr.is_empty(), "{args:?}: {:?}", output.stderr);
+    }
+    for args in [
+        vec!["operation-status"],
+        vec!["operation-status", "--id", " "],
+        vec!["operation-status", "--id", "x", "--idempotency-key", "y"],
+    ] {
+        let output = Command::new(binary).args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {:?}", output.stdout);
+        assert!(!output.stderr.is_empty(), "{args:?} omitted usage error");
+    }
+}
+
 struct Server {
     child: std::process::Child,
     address: String,

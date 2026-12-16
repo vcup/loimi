@@ -32,6 +32,42 @@ impl Drop for Server {
         let _ = self.0.wait();
     }
 }
+// Use a dedicated waker: the surrounding timeout must not re-poll a stuck read
+// and accidentally make a missing wakeup look like a successful withdrawal.
+pub(super) async fn check_tcp_withdrawal(stream: &mut dyn super::transport::Tunnel) {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Context, Wake, Waker},
+    };
+    struct Signal(AtomicBool);
+    impl Wake for Signal {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let signal = Arc::new(Signal(AtomicBool::new(false)));
+    let waker = Waker::from(signal.clone());
+    let mut buf = [0];
+    {
+        let mut read = std::pin::pin!(stream.read(&mut buf));
+        assert!(
+            read.as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        signal.0.store(false, Ordering::SeqCst);
+        quic_client::withdraw_test_source();
+        assert!(signal.0.load(Ordering::SeqCst), "pending read not woken");
+        assert!(super::egress::withdrawn(&read.await.unwrap_err()));
+    }
+    assert!(super::egress::withdrawn(
+        &stream.write(b"stale").await.unwrap_err()
+    ));
+}
+
 #[tokio::test]
 #[ignore = "requires the official Hysteria Go core with test certificate inputs"]
 async fn official_go_tcp_udp() {
@@ -96,8 +132,10 @@ async fn exercise_node(ip: std::net::IpAddr) {
             .unwrap();
             node.validate().unwrap();
             for ip in ["127.0.0.1:0", "[::1]:0"] {
+                let mut bound = node.clone();
+                bound.interface = Some("lo".into());
                 let listener = TcpListener::bind(ip).await.unwrap();
-                let mut stream = connect_tcp(Some(&node), listener.local_addr().unwrap(), limit)
+                let mut stream = connect_tcp(Some(&bound), listener.local_addr().unwrap(), limit)
                     .await
                     .unwrap();
                 stream.write_all(b"hello").await.unwrap();
@@ -109,9 +147,8 @@ async fn exercise_node(ip: std::net::IpAddr) {
                 peer.write_all(b"world").await.unwrap();
                 stream.read_exact(&mut data[..5]).await.unwrap();
                 assert_eq!(&data[..5], b"world");
+                check_tcp_withdrawal(&mut *stream).await;
                 let socket = UdpSocket::bind(ip).await.unwrap();
-                let mut bound = node.clone();
-                bound.interface = Some("lo".into());
                 let target = socket.local_addr().unwrap();
                 let session = connect_udp(Some(&bound), target, limit).await.unwrap();
                 // The pinned Go parser requires a nonempty payload. Verify

@@ -102,6 +102,22 @@ async fn exercise_node(ip: std::net::IpAddr) {
                 let mut r = Vec::new();
                 c.read_to_end(&mut r).await.unwrap();
                 assert_eq!(r, b"reply");
+                // Keep the original EOF check above; use a live peer for the blocked read.
+                let mut live = connect_tcp(
+                    Some(&node),
+                    gate.local_addr().unwrap(),
+                    Duration::from_secs(3),
+                )
+                .await
+                .unwrap();
+                live.write_all(b"ping").await.unwrap();
+                let (mut peer, _) = gate.accept().await.unwrap();
+                peer.read_exact(&mut b[..4]).await.unwrap();
+                assert_eq!(&b[..4], b"ping");
+                peer.write_all(b"pong").await.unwrap();
+                live.read_exact(&mut b[..4]).await.unwrap();
+                assert_eq!(&b[..4], b"pong");
+                super::hy_interop::check_tcp_withdrawal(&mut *live).await;
                 let u = UdpSocket::bind(target).await.unwrap();
                 let s = connect_udp(Some(&node), u.local_addr().unwrap(), Duration::from_secs(3))
                     .await

@@ -616,7 +616,11 @@ async fn relay(
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (mut client_read, mut client_write) = tokio::io::split(inbound);
     let (mut upstream_read, mut upstream_write) = tokio::io::split(outbound);
-    let failed = |_: &io::Error| health.report(false);
+    let failed = |error: &io::Error| {
+        if !super::egress::withdrawn(error) {
+            health.report(false);
+        }
+    };
     let sent = tokio::sync::Notify::new();
     let upload = async {
         let mut first_write = true;
@@ -2807,6 +2811,17 @@ mod tests {
         let addr = "192.0.2.1:443".parse().unwrap();
         let preferred = || routes.policy.route(Network::Tcp, addr, addr, None)[0].clone();
         let health = routes.policy.health("first", Network::Tcp, addr);
+        for write in [false, true] {
+            let meter = std::sync::Arc::new(super::super::meter::Meter::default());
+            let (_client, mut inbound) = tokio::io::duplex(32);
+            let mut outbound = meter.wrap(super::super::active::tests::Withdrawn(write));
+            let result = relay(&mut inbound, &mut outbound, b"query".to_vec(), &health).await;
+            assert!(result.as_ref().is_err_and(super::super::egress::withdrawn));
+            outbound.finish(result);
+            drop(outbound);
+            assert_eq!(preferred(), Action::Node("first".into()));
+            assert_eq!(meter.last_tcp().unwrap()["reason"], "source_withdrawn");
+        }
         {
             let (mut client, mut inbound) = tokio::io::duplex(32);
             let (mut outbound, mut server) = tokio::io::duplex(1);

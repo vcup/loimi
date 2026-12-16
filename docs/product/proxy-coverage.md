@@ -52,7 +52,7 @@
 
 ## 协议回环与互通证据
 
-- [认证后 QUIC 换址客机](../../harness/product/quic_authenticated_wan.py)使用[核心测试入口](../../crates/loimi-core/src/proxy/quic_guest.rs)和本地预构建的 `target/hy-go/hy-dual-server`、`target/tuic-go/dual-server`，可选执行 `python3 -B harness/product/quic_authenticated_wan.py`。隔离路由命名空间的 UDP 转发器只传递密文，Go 服务端仍只监听回环。两协议分别真实撤换 IPv4、IPv6 出口地址，旧会话拒发且保留预置健康样本；重新认证后新源地址交付成功，回显端仅收到 before 和 after，上传两包 11 字节。第二次撤换地址后不发新业务，等待中的接收和再次接收都返回撤址错误，转发端不收旧源数据。测试构建保活间隔 300 毫秒，4 秒等待上限不代表正式构建（保活间隔 10 秒）的退出时限。使用测试证书和核心传输层，不是正式二进制 LAN 透明代理或跨 WAN 在途迁移。
+- [认证后 QUIC 换址客机](../../harness/product/quic_authenticated_wan.py)使用[核心测试入口](../../crates/loimi-core/src/proxy/quic_guest.rs)和本地预构建的 `target/hy-go/hy-dual-server`、`target/tuic-go/dual-server`，可选执行 `python3 -B harness/product/quic_authenticated_wan.py`。隔离路由命名空间的 UDP 转发器只传递密文，Go 服务端仍只监听回环。两协议分别真实撤换 IPv4、IPv6 出口地址，旧 UDP 会话拒发且保留预置健康样本；重新认证后新源地址交付成功，旧 TCP 流写入失败，TCP 与 UDP 回显端各仅收到 before 和 after，UDP 上传两包 11 字节。第二次撤换地址时并发等待 TCP 与 UDP 接收，两者均以撤址错误结束，重读及 TCP 写入也失败，转发端不收旧源数据。测试构建保活间隔 300 毫秒，4 秒等待上限不代表正式构建（保活间隔 10 秒）的退出时限。使用测试证书和核心传输层，不是正式二进制 LAN 透明代理或跨 WAN 在途迁移。
 
 以下增量核对至 `7456ab6`。六份真实订阅均为传统 SS 节点，另见[新增协议的导入字段](../research/subscription-fields.md)。
 

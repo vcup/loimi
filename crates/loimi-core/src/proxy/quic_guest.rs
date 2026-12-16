@@ -6,7 +6,7 @@ use super::{
 };
 use super::{
     quic_client::with_test_root,
-    transport::{Node, connect_udp},
+    transport::{Node, connect_tcp, connect_udp},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{net::SocketAddr, path::Path, time::Duration};
@@ -53,6 +53,8 @@ pub(super) async fn exercise(protocol: &str) {
             policy
                 .health("guest", Network::Udp, target)
                 .record(true, sample);
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = None;
             let mut old = None;
             for (signal, ready, payload) in
                 [("start", "ready", "before"), ("change", "changed", "after")]
@@ -72,18 +74,35 @@ pub(super) async fn exercise(protocol: &str) {
                 let n = session.recv(&mut buf).await.unwrap();
                 assert_eq!(&buf[..n], payload.to_ascii_uppercase().as_bytes());
                 old = Some(session);
+                let mut next = connect_tcp(Some(&node), target, limit).await.unwrap();
+                next.write_all(payload.as_bytes()).await.unwrap();
+                next.read_exact(&mut buf[..payload.len()]).await.unwrap();
+                assert_eq!(
+                    &buf[..payload.len()],
+                    payload.to_ascii_uppercase().as_bytes()
+                );
+                if let Some(mut previous) = stream.replace(next) {
+                    let err = previous.write_all(b"stale").await.unwrap_err();
+                    assert!(super::egress::withdrawn(&err));
+                }
             }
             // No client write: the QUIC driver must wake the pending receive.
             let idle = old.unwrap();
             std::fs::write(dir.join("idle"), []).unwrap();
-            let mut out = [0; 64];
+            let mut stream = stream.unwrap();
             for _ in 0..2 {
-                let error = timeout(Duration::from_secs(4), idle.recv(&mut out))
-                    .await
-                    .expect("idle receive did not terminate")
-                    .unwrap_err();
-                assert!(super::egress::withdrawn(&error));
+                let (mut tcp, mut udp) = ([0; 64], [0; 64]);
+                let (read, recv) = timeout(Duration::from_secs(4), async {
+                    tokio::join!(stream.read(&mut tcp), idle.recv(&mut udp))
+                })
+                .await
+                .expect("idle TCP and UDP reads did not terminate");
+                assert!(super::egress::withdrawn(&read.unwrap_err()));
+                assert!(super::egress::withdrawn(&recv.unwrap_err()));
             }
+            assert!(super::egress::withdrawn(
+                &stream.write_all(b"late").await.unwrap_err()
+            ));
             assert!(dir.join("withdrawn").exists());
             assert!(!idle.source_valid());
             assert_eq!(meter.snapshot()["udp_upload_packets"], 2);

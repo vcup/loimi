@@ -666,15 +666,17 @@ pub async fn connect_tcp(
         return Ok(Box::new(timeout(limit, TcpStream::connect(target)).await??));
     };
     if n.hops.is_empty() {
-        if n.protocol == Protocol::Hysteria2 {
+        if matches!(n.protocol, Protocol::Hysteria2 | Protocol::Tuic) {
             return timeout(limit, async {
-                super::hy_tcp::connect(quic_connection(n, false).await?.0, target).await
-            })
-            .await?;
-        }
-        if n.protocol == Protocol::Tuic {
-            return timeout(limit, async {
-                super::tuic::tcp(quic_connection(n, false).await?.0, target).await
+                let (conn, source) = quic_connection(n, false).await?;
+                super::quic_client::open_tunnel(source, async {
+                    if n.protocol == Protocol::Tuic {
+                        super::tuic::tcp(conn, target).await
+                    } else {
+                        super::hy_tcp::connect(conn, target).await
+                    }
+                })
+                .await
             })
             .await?;
         }

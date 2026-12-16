@@ -96,6 +96,7 @@ impl<T> Metered<T> {
     pub(super) fn finish(&mut self, result: io::Result<()>) {
         self.end.reason = match result {
             Ok(()) => "completed",
+            Err(e) if super::egress::withdrawn(&e) => "source_withdrawn",
             Err(e) => match e.kind() {
                 io::ErrorKind::UnexpectedEof => "unexpected_eof",
                 io::ErrorKind::BrokenPipe => "broken_pipe",

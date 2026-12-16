@@ -91,7 +91,7 @@ pub(super) fn withdraw_test_source() {
 pub struct BoundSocket {
     inner: Arc<dyn quinn::AsyncUdpSocket>,
     source: std::sync::Mutex<Option<egress::SourceGuard>>,
-    withdrawn: tokio::sync::Notify,
+    withdrawn: Arc<tokio::sync::Notify>,
 }
 
 impl BoundSocket {
@@ -127,6 +127,80 @@ pub(super) async fn while_bound<T>(
         biased;
         _ = withdrawn => Err(egress::withdrawal()),
         result = operation => result,
+    }
+}
+
+// split() can poll each half with a different waker. Keep one registration
+// per direction for the lifetime of the stream, not one allocation per poll.
+struct BoundTunnel {
+    inner: Box<dyn super::transport::Tunnel>,
+    socket: Arc<BoundSocket>,
+    read: Pin<Box<tokio::sync::futures::OwnedNotified>>,
+    write: Pin<Box<tokio::sync::futures::OwnedNotified>>,
+}
+
+pub(super) async fn open_tunnel(
+    source: Option<Arc<BoundSocket>>,
+    open: impl Future<Output = io::Result<Box<dyn super::transport::Tunnel>>>,
+) -> io::Result<Box<dyn super::transport::Tunnel>> {
+    let inner = while_bound(&source, open).await?;
+    let Some(socket) = source else {
+        return Ok(inner);
+    };
+    if !socket.valid() {
+        return Err(egress::withdrawal());
+    }
+    Ok(Box::new(BoundTunnel {
+        inner,
+        read: Box::pin(socket.withdrawn.clone().notified_owned()),
+        write: Box::pin(socket.withdrawn.clone().notified_owned()),
+        socket,
+    }))
+}
+
+impl BoundTunnel {
+    fn check(&mut self, cx: &mut Context<'_>, read: bool) -> io::Result<()> {
+        let signal = if read {
+            &mut self.read
+        } else {
+            &mut self.write
+        };
+        if !self.socket.valid() || signal.as_mut().poll(cx).is_ready() {
+            return Err(egress::withdrawal());
+        }
+        Ok(())
+    }
+}
+
+impl tokio::io::AsyncRead for BoundTunnel {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.check(cx, true)?;
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for BoundTunnel {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.check(cx, false)?;
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.check(cx, false)?;
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.check(cx, false)?;
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
@@ -207,7 +281,7 @@ pub(super) async fn connect(
         Arc::new(BoundSocket {
             inner: inner.clone(),
             source: std::sync::Mutex::new(Some(guard)),
-            withdrawn: tokio::sync::Notify::new(),
+            withdrawn: Arc::new(tokio::sync::Notify::new()),
         })
     });
     let udp: Arc<dyn quinn::AsyncUdpSocket> = match &bound {

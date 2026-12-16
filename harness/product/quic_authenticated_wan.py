@@ -59,12 +59,27 @@ edge = socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_DG
 edge.bind((prefix + "1", 8443))
 echo = socket.socket(type=socket.SOCK_DGRAM)
 echo.bind(("127.0.0.1", 9091))
+listener = socket.create_server(("127.0.0.1", 9091))
 Path("/tmp/loimi-quic-guest/ready").touch()
 links, received = {}, []
+streams, delivered = [], []
 deadline = time.monotonic() + 23
 while not Path("/tmp/loimi-quic-guest/done").exists():
     assert time.monotonic() < deadline
-    for sock in select.select([edge, echo, *links.values()], [], [], .05)[0]:
+    for sock in select.select([edge, echo, listener, *streams, *links.values()], [], [], .05)[0]:
+        if sock is listener:
+            conn, peer = listener.accept()
+            assert peer[0] == "127.0.0.1"
+            streams.append(conn)
+            delivered.append(b"")
+            continue
+        if sock in streams:
+            index = streams.index(sock)
+            data = sock.recv(4096)
+            assert data
+            delivered[index] += data
+            sock.sendall(data.upper())
+            continue
         packet, peer = sock.recvfrom(65536)
         if sock is edge:
             assert not Path("/tmp/loimi-quic-guest/withdrawn").exists(), peer
@@ -81,7 +96,8 @@ while not Path("/tmp/loimi-quic-guest/done").exists():
 go.terminate()
 go.wait(timeout=3)
 assert received == [b"before", b"after"], received
-assert [addr[0] for addr in links] == [prefix + "2", prefix + "3"], links
+assert delivered == received, delivered
+assert [addr[0] for addr in links] == [prefix + "2", prefix + "2", prefix + "3", prefix + "3"], links
 print("RENEWED_OK", flush=True)
 """
 

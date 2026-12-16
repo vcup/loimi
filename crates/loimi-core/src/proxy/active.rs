@@ -43,16 +43,32 @@ pub(super) async fn http(node: &Node, target: SocketAddr, limit: Duration) -> Sa
         let mut tunnel = connect_tcp(Some(node), target, limit)
             .await
             .map_err(connect_error)?;
-        let request = format!("GET / HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n");
-        tunnel
-            .write_all(request.as_bytes())
-            .await
-            .map_err(|_| "write")?;
-        super::transport::read_http_success(&mut tunnel)
-            .await
-            .map_err(|_| "invalid-response")
+        http_exchange(&mut tunnel, target).await
     })
     .await
+}
+
+async fn http_exchange(
+    tunnel: &mut impl super::transport::Tunnel,
+    target: SocketAddr,
+) -> Result<(), &'static str> {
+    let request = format!("GET / HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n");
+    tunnel.write_all(request.as_bytes()).await.map_err(|e| {
+        if super::egress::withdrawn(&e) {
+            "source-withdrawn"
+        } else {
+            "write"
+        }
+    })?;
+    super::transport::read_http_success(tunnel)
+        .await
+        .map_err(|e| {
+            if super::egress::withdrawn(&e) {
+                "source-withdrawn"
+            } else {
+                "invalid-response"
+            }
+        })
 }
 
 pub(super) async fn dns(node: &Node, target: SocketAddr, limit: Duration) -> Sample {
@@ -116,6 +132,60 @@ pub(super) mod tests {
     use tokio::io::AsyncReadExt;
     use tokio::net::{TcpListener, UdpSocket};
     const LIMIT: Duration = Duration::from_secs(2);
+
+    use std::{
+        io,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+    pub(in crate::proxy) struct Withdrawn(pub bool);
+    impl tokio::io::AsyncRead for Withdrawn {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            if self.0 {
+                Poll::Pending
+            } else {
+                Poll::Ready(Err(super::super::egress::withdrawal()))
+            }
+        }
+    }
+    impl tokio::io::AsyncWrite for Withdrawn {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(if self.0 {
+                Err(super::super::egress::withdrawal())
+            } else {
+                Ok(bytes.len())
+            })
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn http_source_withdrawn_after_connect() {
+        let target = "192.0.2.1:80".parse().unwrap();
+        for write in [false, true] {
+            assert_eq!(
+                http_exchange(&mut Withdrawn(write), target).await,
+                Err("source-withdrawn")
+            );
+        }
+        assert_eq!(
+            http_exchange(&mut tokio::io::empty(), target).await,
+            Err("invalid-response")
+        );
+    }
     pub(in crate::proxy) async fn dns_peer(server: &TcpListener, wrong_id: bool, servfail: bool) {
         dns_response(server, Some((wrong_id, servfail))).await;
     }

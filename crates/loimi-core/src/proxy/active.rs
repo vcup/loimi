@@ -13,7 +13,7 @@ use tokio::{
 type Sample = Result<Duration, &'static str>;
 
 fn connect_error(error: std::io::Error) -> &'static str {
-    if super::quic_client::withdrawn(&error) {
+    if super::egress::withdrawn(&error) {
         return "source-withdrawn";
     }
     if super::transport::relay_port_unavailable(&error) {
@@ -67,13 +67,22 @@ pub(super) async fn dns(node: &Node, target: SocketAddr, limit: Duration) -> Sam
             .queries
             .push(Query::query(Name::root(), RecordType::NS));
         let bytes = query.to_vec().map_err(|_| "write")?;
-        if !session.source_valid() {
-            return Err("source-withdrawn");
-        }
-        session.send(&bytes).await.map_err(|_| "write")?;
+        session.send(&bytes).await.map_err(|e| {
+            if super::egress::withdrawn(&e) || !session.source_valid() {
+                "source-withdrawn"
+            } else {
+                "write"
+            }
+        })?;
         sent = true;
         let mut packet = vec![0; 65536];
-        let len = session.recv(&mut packet).await.map_err(|_| "read")?;
+        let len = session.recv(&mut packet).await.map_err(|_| {
+            if session.source_valid() {
+                "read"
+            } else {
+                "source-withdrawn"
+            }
+        })?;
         let reply = Message::from_vec(&packet[..len]).map_err(|_| "invalid-response")?;
         let meta = &reply.metadata;
         let valid = meta.id == query.metadata.id

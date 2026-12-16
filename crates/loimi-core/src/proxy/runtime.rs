@@ -501,7 +501,7 @@ impl Routes {
                 reason = "relay_port_unavailable";
                 continue;
             }
-            if result.as_ref().is_err_and(super::quic_client::withdrawn) {
+            if result.as_ref().is_err_and(super::egress::withdrawn) {
                 reason = "source_withdrawn";
                 continue;
             }
@@ -719,10 +719,6 @@ pub(super) async fn send_datagram(
     meter: &super::meter::Meter,
     observer: Option<&policy::Health>,
 ) -> bool {
-    // Source withdrawal is a local lifecycle event, not a node failure.
-    if !session.source_valid() {
-        return false;
-    }
     match timeout(FIRST_REPLY, session.send(packet)).await {
         Ok(Ok(n)) if n == packet.len() => {
             meter.udp_upload(n);
@@ -741,7 +737,11 @@ pub(super) async fn send_datagram(
             meter.udp_message_too_large.fetch_add(1, Ordering::Relaxed);
             false
         }
+        Ok(Err(e)) if super::egress::withdrawn(&e) => false,
         result => {
+            if !session.source_valid() {
+                return false;
+            }
             if let Ok(Err(error)) = result {
                 record_udp_refusal(session, meter, &error);
             }
@@ -828,6 +828,7 @@ async fn udp(
                 let n = match result {
                     Ok(n) => n,
                     Err(error) => {
+                        if !session.source_valid() {break}
                         record_udp_refusal(&session, &meter, &error);
                         if let Some(h)=&observer{h.report(false)}
                         break;
@@ -839,6 +840,7 @@ async fn udp(
             }
             // Ordinary UDP may be unidirectional. Silence is only evidence for DNS.
             _=&mut first, if questions.as_ref().is_some_and(|p|p.waiting())=>{
+                if !session.source_valid(){break}
                 if let Some(h)=health.take(){h.report(false)}
                 meter.dns_health_timeouts.fetch_add(1, Ordering::Relaxed);
                 questions=None;

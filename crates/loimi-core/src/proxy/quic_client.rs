@@ -64,7 +64,9 @@ pub(super) async fn with_test_root<T>(
 ) -> T {
     let mut roots = RootCertStore::empty();
     roots.add(cert).unwrap();
-    TEST_ROOT.scope(Arc::new(roots), future).await
+    TEST_BOUND
+        .scope(Default::default(), TEST_ROOT.scope(Arc::new(roots), future))
+        .await
 }
 
 #[allow(deprecated)]
@@ -74,9 +76,34 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
 
 // QUIC retransmits independently of application writes. Check the actual
 // socket send, including handshake packets, keepalives and retries.
-struct BoundSocket {
+#[cfg(test)]
+tokio::task_local! {static TEST_BOUND:std::sync::Mutex<Vec<std::sync::Weak<BoundSocket>>>;}
+#[cfg(test)]
+pub(super) fn withdraw_test_source() {
+    TEST_BOUND.with(|list| {
+        for socket in list.lock().unwrap().drain(..).filter_map(|s| s.upgrade()) {
+            *socket.source.lock().unwrap() = None;
+        }
+    });
+}
+
+pub struct BoundSocket {
     inner: Arc<dyn quinn::AsyncUdpSocket>,
     source: std::sync::Mutex<Option<egress::SourceGuard>>,
+}
+
+impl BoundSocket {
+    pub(super) fn valid(&self) -> bool {
+        let mut source = self.source.lock().unwrap();
+        if source
+            .as_ref()
+            .is_some_and(|guard| guard.valid(|| self.inner.local_addr()))
+        {
+            return true;
+        }
+        *source = None;
+        false
+    }
 }
 
 impl std::fmt::Debug for BoundSocket {
@@ -91,12 +118,7 @@ impl quinn::AsyncUdpSocket for BoundSocket {
     }
 
     fn try_send(&self, transmit: &quinn::udp::Transmit<'_>) -> io::Result<()> {
-        let mut source = self.source.lock().unwrap();
-        if source
-            .as_ref()
-            .is_none_or(|guard| !guard.valid(|| self.local_addr()))
-        {
-            *source = None;
+        if !self.valid() {
             return Err(io::ErrorKind::AddrNotAvailable.into());
         }
         self.inner.try_send(transmit)
@@ -125,19 +147,11 @@ impl quinn::AsyncUdpSocket for BoundSocket {
     }
 }
 
-#[derive(Debug)]
-struct Withdrawn;
-impl std::fmt::Display for Withdrawn {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("QUIC source withdrawn")
-    }
-}
-impl std::error::Error for Withdrawn {}
-pub(super) fn withdrawn(error: &io::Error) -> bool {
-    error.get_ref().is_some_and(|e| e.is::<Withdrawn>())
-}
-
-pub(super) async fn connect(n: &Node, addr: SocketAddr, alpn: &[u8]) -> io::Result<Connection> {
+pub(super) async fn connect(
+    n: &Node,
+    addr: SocketAddr,
+    alpn: &[u8],
+) -> io::Result<(Connection, Option<Arc<BoundSocket>>)> {
     if n.tls == Some(false) || !(1..=255).contains(&alpn.len()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -186,7 +200,7 @@ pub(super) async fn connect(n: &Node, addr: SocketAddr, alpn: &[u8]) -> io::Resu
                 .as_ref()
                 .is_some_and(|s| s.source.lock().unwrap().is_none())
             {
-                io::Error::new(io::ErrorKind::AddrNotAvailable, Withdrawn)
+                egress::withdrawal()
             } else {
                 io::Error::other(e)
             }
@@ -200,7 +214,11 @@ pub(super) async fn connect(n: &Node, addr: SocketAddr, alpn: &[u8]) -> io::Resu
         conn.close(0u32.into(), b"unexpected QUIC peer or ALPN");
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(conn)
+    #[cfg(test)]
+    if let Some(s) = &bound {
+        let _ = TEST_BOUND.try_with(|list| list.lock().unwrap().push(Arc::downgrade(s)));
+    }
+    Ok((conn, bound))
 }
 
 #[cfg(test)]
@@ -251,7 +269,7 @@ mod tests {
                 if ok {
                     let peer = peer.unwrap();
                     assert_eq!(peer.remote_address().ip(), addr.ip());
-                    let client = client.unwrap();
+                    let (client, _bound) = client.unwrap();
                     client
                         .send_datagram(b"test".as_slice().to_vec().into())
                         .unwrap();

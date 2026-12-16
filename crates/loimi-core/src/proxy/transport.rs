@@ -633,19 +633,20 @@ fn quic_size_error_is_not_a_transport_failure() {
     ));
 }
 
-async fn quic_connection(n: &Node, udp: bool) -> io::Result<quinn::Connection> {
+type QuicSource = Option<std::sync::Arc<super::quic_client::BoundSocket>>;
+async fn quic_connection(n: &Node, udp: bool) -> io::Result<(quinn::Connection, QuicSource)> {
     n.validate()?;
     let mut err = invalid();
     for addr in n.endpoints(&n.host, n.port).await? {
         match super::quic_client::connect(n, addr, b"h3").await {
-            Ok(c) => {
+            Ok((c, source)) => {
                 if n.protocol == Protocol::Tuic {
                     super::tuic::authenticate(n, &c).await?;
                 } else if !super::hy_auth::authenticate(n, &c).await? && udp {
                     c.close(0u32.into(), b"");
                     return Err(io::ErrorKind::Unsupported.into());
                 }
-                return Ok(c);
+                return Ok((c, source));
             }
             Err(e) => err = e,
         }
@@ -663,13 +664,13 @@ pub async fn connect_tcp(
     if n.hops.is_empty() {
         if n.protocol == Protocol::Hysteria2 {
             return timeout(limit, async {
-                super::hy_tcp::connect(quic_connection(n, false).await?, target).await
+                super::hy_tcp::connect(quic_connection(n, false).await?.0, target).await
             })
             .await?;
         }
         if n.protocol == Protocol::Tuic {
             return timeout(limit, async {
-                super::tuic::tcp(quic_connection(n, false).await?, target).await
+                super::tuic::tcp(quic_connection(n, false).await?.0, target).await
             })
             .await?;
         }
@@ -993,8 +994,8 @@ impl Drop for UdpSession {
 }
 
 pub enum UdpSession {
-    Hy(Box<super::hy_udp::Datagrams>),
-    Tuic(Box<super::tuic_udp::Datagrams>),
+    Hy(Box<super::hy_udp::Datagrams>, QuicSource),
+    Tuic(Box<super::tuic_udp::Datagrams>, QuicSource),
     Vmess(Box<super::vm_body::Datagrams>),
     Any(Box<super::any_udp::Datagrams>),
     Remote(Box<super::remote_datagram::Datagrams>),
@@ -1018,16 +1019,18 @@ pub async fn connect_udp(
                 return Err(io::ErrorKind::Unsupported.into());
             }
             if n.protocol == Protocol::Hysteria2 {
-                return Ok(UdpSession::Hy(Box::new(super::hy_udp::new(
-                    quic_connection(n, true).await?,
-                    target,
-                ))));
+                let (conn, source) = quic_connection(n, true).await?;
+                return Ok(UdpSession::Hy(
+                    Box::new(super::hy_udp::new(conn, target)),
+                    source,
+                ));
             }
             if n.protocol == Protocol::Tuic {
-                return Ok(UdpSession::Tuic(Box::new(super::tuic_udp::new(
-                    quic_connection(n, true).await?,
-                    target,
-                ))));
+                let (conn, source) = quic_connection(n, true).await?;
+                return Ok(UdpSession::Tuic(
+                    Box::new(super::tuic_udp::new(conn, target)),
+                    source,
+                ));
             }
             if n.protocol == Protocol::Anytls {
                 let stream = multiplex(n, target, true).await?;
@@ -1135,15 +1138,19 @@ impl UdpSession {
                 source: Some(guard),
                 ..
             } => guard.valid(|| socket.local_addr()),
+            Self::Hy(_, Some(socket)) | Self::Tuic(_, Some(socket)) => socket.valid(),
             Self::Shadowsocks(s) => s.source_valid(),
             _ => true,
         }
     }
     pub async fn send(&self, data: &[u8]) -> io::Result<usize> {
+        if !self.source_valid() {
+            return Err(super::egress::withdrawal());
+        }
         let (socket, control, header) = match self {
             Self::Vmess(s) => return s.send(data).await,
-            Self::Hy(s) => return s.send(data).await,
-            Self::Tuic(s) => return s.send(data).await,
+            Self::Hy(s, _) => return s.send(data).await,
+            Self::Tuic(s, _) => return s.send(data).await,
             Self::Any(s) => return s.send(data).await,
             Self::Remote(s) => return s.send(data).await,
             Self::Shadowsocks(s) => return s.send(data).await,
@@ -1166,8 +1173,8 @@ impl UdpSession {
     pub async fn recv(&self, data: &mut [u8]) -> io::Result<usize> {
         let (socket, control, header) = match self {
             Self::Vmess(s) => return s.recv(data).await,
-            Self::Hy(s) => return s.recv(data).await,
-            Self::Tuic(s) => return s.recv(data).await,
+            Self::Hy(s, _) => return s.recv(data).await,
+            Self::Tuic(s, _) => return s.recv(data).await,
             Self::Any(s) => return s.recv(data).await,
             Self::Remote(s) => return s.recv(data).await,
             Self::Shadowsocks(s) => return s.recv(data).await,

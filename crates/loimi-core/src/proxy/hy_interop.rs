@@ -107,9 +107,10 @@ async fn exercise_node(ip: std::net::IpAddr) {
                 stream.read_exact(&mut data[..5]).await.unwrap();
                 assert_eq!(&data[..5], b"world");
                 let socket = UdpSocket::bind(ip).await.unwrap();
-                let session = connect_udp(Some(&node), socket.local_addr().unwrap(), limit)
-                    .await
-                    .unwrap();
+                let mut bound = node.clone();
+                bound.interface = Some("lo".into());
+                let target = socket.local_addr().unwrap();
+                let session = connect_udp(Some(&bound), target, limit).await.unwrap();
                 // The pinned Go parser requires a nonempty payload. Verify
                 // that the next valid datagram still reaches this same session.
                 assert_eq!(session.send(&[]).await.unwrap(), 0);
@@ -139,6 +140,23 @@ async fn exercise_node(ip: std::net::IpAddr) {
                     let len = session.recv(&mut reply).await.unwrap();
                     assert_eq!(&reply[..len], &data[..n]);
                 }
+                assert!(session.source_valid());
+                quic_client::withdraw_test_source();
+                assert_eq!(
+                    session.send(b"stale").await.unwrap_err().kind(),
+                    std::io::ErrorKind::AddrNotAvailable
+                );
+                assert!(!session.source_valid());
+                let fresh = connect_udp(Some(&bound), target, limit).await.unwrap();
+                assert!(fresh.source_valid());
+                fresh.send(b"retry").await.unwrap();
+                let (n, source) = socket.recv_from(&mut data).await.unwrap();
+                assert!(source.ip().is_loopback());
+                assert_eq!(&data[..n], b"retry");
+                socket.send_to(b"restored", source).await.unwrap();
+                let n = fresh.recv(&mut data).await.unwrap();
+                assert_eq!(&data[..n], b"restored");
+                assert!(!session.source_valid());
             }
             node.password = Some("wrong".into());
             let denied = connect_udp(Some(&node), "127.0.0.1:53".parse().unwrap(), limit).await;

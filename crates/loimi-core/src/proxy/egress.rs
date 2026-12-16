@@ -43,6 +43,22 @@ pub(super) fn source_for(device: &str, target: SocketAddr) -> io::Result<std::ne
     Ok(source)
 }
 
+#[derive(Debug)]
+struct Withdrawn;
+impl std::fmt::Display for Withdrawn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("source withdrawn")
+    }
+}
+impl std::error::Error for Withdrawn {}
+pub(super) fn withdrawn(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<Withdrawn>())
+}
+
+pub(super) fn withdrawal() -> io::Error {
+    io::Error::new(io::ErrorKind::AddrNotAvailable, Withdrawn)
+}
+
 // Linux can keep transmitting from a deleted IPv6 address on a connected
 // socket. Subscribe before selecting the source; recheck ownership only on
 // changes (or notification loss). Keep the watch local to the socket netns.

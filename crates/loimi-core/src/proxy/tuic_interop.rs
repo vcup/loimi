@@ -75,7 +75,7 @@ async fn exercise_node(ip: std::net::IpAddr) {
     .await
     .unwrap();
     assert_eq!(addr.ip(), ip);
-    let node:Node=serde_json::from_value(serde_json::json!({"name":"tuic","protocol":"tuic","host":ip,"port":addr.port(),"username":"00010203-0405-0607-0809-0a0b0c0d0e0f","password":"test","sni":"localhost","alpn":["h3"]})).unwrap();
+    let node:Node=serde_json::from_value(serde_json::json!({"name":"tuic","protocol":"tuic","interface":"lo","host":ip,"port":addr.port(),"username":"00010203-0405-0607-0809-0a0b0c0d0e0f","password":"test","sni":"localhost","alpn":["h3"]})).unwrap();
     node.validate().unwrap();
     timeout(
         Duration::from_secs(10),
@@ -131,6 +131,27 @@ async fn exercise_node(ip: std::net::IpAddr) {
                         .unwrap();
                     assert_eq!(&b[..n], payload);
                 }
+                assert!(s.source_valid());
+                super::quic_client::withdraw_test_source();
+                assert_eq!(
+                    s.send(b"stale").await.unwrap_err().kind(),
+                    std::io::ErrorKind::AddrNotAvailable
+                );
+                assert!(!s.source_valid());
+
+                let fresh =
+                    connect_udp(Some(&node), u.local_addr().unwrap(), Duration::from_secs(3))
+                        .await
+                        .unwrap();
+                assert!(fresh.source_valid());
+                fresh.send(b"renewed").await.unwrap();
+                let mut buf = [0; 64];
+                let (n, peer) = u.recv_from(&mut buf).await.unwrap();
+                assert_eq!(&buf[..n], b"renewed");
+                u.send_to(b"new reply", peer).await.unwrap();
+                let n = fresh.recv(&mut buf).await.unwrap();
+                assert_eq!(&buf[..n], b"new reply");
+                assert!(!s.source_valid());
             }
         }),
     )

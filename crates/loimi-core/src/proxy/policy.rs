@@ -99,7 +99,7 @@ struct Matcher {
     rule: Rule,
     src: Option<Prefix>,
     dst: Option<Prefix>,
-    excluded: Vec<(u16, u16)>,
+    excluded: Box<[(u16, u16)]>,
 }
 impl Matcher {
     fn compile(mut rule: Rule) -> Result<Self, String> {
@@ -130,7 +130,7 @@ impl Matcher {
             true
         });
         Ok(Self {
-            excluded,
+            excluded: excluded.into_boxed_slice(),
             src: rule.source.as_deref().map(Prefix::parse).transpose()?,
             dst: rule.destination.as_deref().map(Prefix::parse).transpose()?,
             rule,
@@ -479,6 +479,28 @@ mod tests {
         "[2001:db8::1]:443".parse().unwrap()
     }
     #[test]
+    fn exclude_port_sparse_and_redundant_sets() {
+        let compile = |exclude_ports| {
+            Matcher::compile(Rule {
+                exclude_ports,
+                ..Default::default()
+            })
+        };
+        let repeated = compile(vec!["443".to_owned(); 10000]).unwrap();
+        assert_eq!(*repeated.excluded, [(443, 443)]);
+        let odds = compile((1..=u16::MAX).step_by(2).map(|p| p.to_string()).collect()).unwrap();
+        assert_eq!(odds.excluded.len(), 32768);
+        for port in 1..=u16::MAX {
+            assert_eq!(
+                odds.matches(Tcp, addr(), SocketAddr::new(addr().ip(), port), None),
+                port % 2 == 0
+            );
+        }
+        for bad in ["0", "65536", "200-100"] {
+            assert!(compile(vec!["1-65535".into(), bad.into()]).is_err());
+        }
+    }
+    #[test]
     fn exclude_port_compiles_disjoint_ranges() {
         let rule = Rule {
             exclude_ports: [
@@ -497,7 +519,7 @@ mod tests {
             ..Default::default()
         };
         let matcher = Matcher::compile(rule).unwrap();
-        assert_eq!(matcher.excluded, [(1, 1), (99, 122), (65534, 65535)]);
+        assert_eq!(*matcher.excluded, [(1, 1), (99, 122), (65534, 65535)]);
         for port in 1..=u16::MAX {
             assert_eq!(
                 matcher.matches(Tcp, addr(), SocketAddr::new(addr().ip(), port), None),

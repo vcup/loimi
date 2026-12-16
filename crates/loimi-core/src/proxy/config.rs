@@ -295,6 +295,21 @@ proxy {
     }
 
     #[test]
+    fn exclude_address_kdl() {
+        let text = INPUT.replace(r#"port "80-443""#,r#"port "80-443"; exclude-source "192.0.2.1"; exclude-source "::/0"; exclude-destination "2001:db8::1"; exclude-destination "198.51.100.0/24""#);
+        let config = Config::parse(&text).unwrap();
+        let saved = config.to_kdl().unwrap();
+        for side in ["exclude-source", "exclude-destination"] {
+            assert_eq!(saved.matches(side).count(), 2);
+        }
+        assert_eq!(Config::parse(&saved).unwrap(), config);
+        for invalid in ["::/129", "192.0.2.1/33", "::/+1", "bad", ""] {
+            for valid in ["::/0", "198.51.100.0/24"] {
+                assert!(Config::parse(&text.replace(valid, invalid)).is_err());
+            }
+        }
+    }
+    #[test]
     fn exclude_port_kdl() {
         let text = INPUT.replace(
             r#"port "80-443""#,

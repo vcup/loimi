@@ -18,6 +18,18 @@ fn check_ports(config: &Config, suffix: &str) {
             Some(suffix),
         );
         assert_eq!(actions, [expected], "port {port}");
+        for (src, dst) in [
+            ("192.0.2.9:5000", "192.0.2.3"),
+            ("192.0.2.2:5000", "192.0.2.128"),
+            ("[2001:db8::1]:5000", "2001:db8::2"),
+            ("[2001:db8::2]:5000", "2001:db8:1::3"),
+        ] {
+            let target = std::net::SocketAddr::new(dst.parse().unwrap(), port);
+            assert_eq!(
+                policy.route(Network::Tcp, src.parse().unwrap(), target, Some(suffix)),
+                [Action::Reject]
+            );
+        }
     }
 }
 
@@ -38,6 +50,10 @@ proxy { include "rules.kdl"; default "reject"; }
     port "80-90"
     exclude-port "82"
     exclude-port "86-88"
+    exclude-source "192.0.2.9"
+    exclude-source "2001:db8::1"
+    exclude-destination "192.0.2.128/25"
+    exclude-destination "2001:db8:1::/48"
     domain-suffix "old.example"
     action "direct"
 }

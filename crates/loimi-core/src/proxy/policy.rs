@@ -49,6 +49,10 @@ pub struct Rule {
     pub port: Option<(u16, u16)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude_ports: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_destinations: Vec<String>,
     pub network: Option<Network>,
     pub domain: Option<String>,
     pub domain_suffix: Option<String>,
@@ -95,10 +99,70 @@ pub(super) fn normalize(name: &str) -> Option<String> {
     .then(|| name.to_ascii_lowercase())
 }
 #[derive(Debug)]
+struct PrefixSet {
+    v4: Box<[(u32, u32)]>,
+    v6: Box<[(u128, u128)]>,
+}
+
+impl PrefixSet {
+    fn compile(values: Vec<String>) -> Result<Self, String> {
+        let mut v4 = Vec::new();
+        let mut v6 = Vec::new();
+        for value in values {
+            let Prefix(ip, length) = Prefix::parse(&value)?;
+            match ip {
+                IpAddr::V4(addr) => {
+                    let mask = u32::MAX.checked_shr(length).unwrap_or(0);
+                    v4.push((addr.to_bits() & !mask, addr.to_bits() | mask));
+                }
+                IpAddr::V6(addr) => {
+                    let mask = u128::MAX.checked_shr(length).unwrap_or(0);
+                    v6.push((addr.to_bits() & !mask, addr.to_bits() | mask));
+                }
+            }
+        }
+        Ok(Self {
+            v4: merge_ranges(v4, |end| end.saturating_add(1)),
+            v6: merge_ranges(v6, |end| end.saturating_add(1)),
+        })
+    }
+
+    fn contains(&self, ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(addr) => in_ranges(&self.v4, addr.to_bits()),
+            IpAddr::V6(addr) => in_ranges(&self.v6, addr.to_bits()),
+        }
+    }
+}
+
+fn merge_ranges<T: Ord + Copy>(
+    mut ranges: Vec<(T, T)>,
+    successor: impl Fn(T) -> T,
+) -> Box<[(T, T)]> {
+    ranges.sort_unstable();
+    ranges.dedup_by(|next, previous| {
+        if next.0 > successor(previous.1) {
+            return false;
+        }
+        previous.1 = previous.1.max(next.1);
+        true
+    });
+    ranges.into_boxed_slice()
+}
+
+fn in_ranges<T: Ord + Copy>(ranges: &[(T, T)], value: T) -> bool {
+    ranges
+        .get(ranges.partition_point(|&(_, end)| end < value))
+        .is_some_and(|&(start, _)| start <= value)
+}
+
+#[derive(Debug)]
 struct Matcher {
     rule: Rule,
     src: Option<Prefix>,
     dst: Option<Prefix>,
+    excluded_src: PrefixSet,
+    excluded_dst: PrefixSet,
     excluded: Box<[(u16, u16)]>,
 }
 impl Matcher {
@@ -117,20 +181,14 @@ impl Matcher {
         {
             *name = normalize(name).ok_or("invalid domain")?;
         }
-        let mut excluded = std::mem::take(&mut rule.exclude_ports)
+        let excluded = std::mem::take(&mut rule.exclude_ports)
             .into_iter()
             .map(|value| super::config::port_range::parse(&value))
             .collect::<Result<Vec<_>, _>>()?;
-        excluded.sort_unstable();
-        excluded.dedup_by(|next, previous| {
-            if next.0 > previous.1.saturating_add(1) {
-                return false;
-            }
-            previous.1 = previous.1.max(next.1);
-            true
-        });
         Ok(Self {
-            excluded: excluded.into_boxed_slice(),
+            excluded: merge_ranges(excluded, |end| end.saturating_add(1)),
+            excluded_src: PrefixSet::compile(std::mem::take(&mut rule.exclude_sources))?,
+            excluded_dst: PrefixSet::compile(std::mem::take(&mut rule.exclude_destinations))?,
             src: rule.source.as_deref().map(Prefix::parse).transpose()?,
             dst: rule.destination.as_deref().map(Prefix::parse).transpose()?,
             rule,
@@ -148,10 +206,9 @@ impl Matcher {
             && r.source_port
                 .is_none_or(|(a, b)| (a..=b).contains(&src.port()))
             && r.port.is_none_or(|(a, b)| (a..=b).contains(&dst.port()))
-            && self
-                .excluded
-                .get(self.excluded.partition_point(|&(_, end)| end < dst.port()))
-                .is_none_or(|&(start, _)| dst.port() < start)
+            && !in_ranges(&self.excluded, dst.port())
+            && !self.excluded_src.contains(src.ip())
+            && !self.excluded_dst.contains(dst.ip())
             && self.src.as_ref().is_none_or(|p| p.contains(src.ip()))
             && self.dst.as_ref().is_none_or(|p| p.contains(dst.ip()))
             && r.domain.as_deref().is_none_or(|d| Some(d) == domain)
@@ -525,6 +582,76 @@ mod tests {
                 matcher.matches(Tcp, addr(), SocketAddr::new(addr().ip(), port), None),
                 !matches!(port,1|99..=122|65534..=65535)
             );
+        }
+    }
+    #[test]
+    fn exclude_address_ranges() {
+        let max = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff";
+        for values in [
+            vec!["::/0", max],
+            vec!["192.0.2.1/0", "255.255.255.255"],
+            vec![
+                max,
+                "ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe",
+                max,
+                "192.0.2.3/31",
+                "192.0.2.1",
+                "192.0.2.2",
+            ],
+        ] {
+            let set = PrefixSet::compile(values.iter().map(|s| s.to_string()).collect()).unwrap();
+            assert!(set.v4.len() <= 1 && set.v6.len() <= 1);
+            for host in [
+                "::",
+                "::1",
+                max,
+                "ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffd",
+                "0.0.0.0",
+                "192.0.2.0",
+                "192.0.2.1",
+                "192.0.2.3",
+                "192.0.2.4",
+                "255.255.255.255",
+            ] {
+                let ip = host.parse().unwrap();
+                assert_eq!(
+                    set.contains(ip),
+                    values
+                        .iter()
+                        .any(|s| Prefix::parse(s).unwrap().contains(ip)),
+                    "{host}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn exclude_address_order_and_domain() {
+        let rule = Rule {
+            source: Some("192.0.2.0/24".into()),
+            destination: Some("2001:db8::/32".into()),
+            exclude_sources: vec!["192.0.2.1".into(), "192.0.2.128/25".into()],
+            exclude_destinations: vec!["2001:db8::1".into(), "2001:db8:1::/48".into()],
+            domain_suffix: Some("example.org".into()),
+            action: Direct,
+            ..Default::default()
+        };
+        let policy = Policy::compile(&[rule, Rule::default()], &Direct, &[], &[]).unwrap();
+        let route = |src: &str, dst: &str, name| {
+            policy.route(
+                Tcp,
+                SocketAddr::new(src.parse().unwrap(), 1234),
+                SocketAddr::new(dst.parse().unwrap(), 443),
+                name,
+            )
+        };
+        let name = Some("www.example.org");
+        assert_eq!(route("192.0.2.2", "2001:db8::2", name), [Direct]);
+        assert_eq!(route("192.0.2.2", "2001:db8::2", None), [Reject]);
+        for src in ["192.0.2.1", "192.0.2.128", "192.0.3.2"] {
+            assert_eq!(route(src, "2001:db8::2", name), [Reject]);
+        }
+        for dst in ["2001:db8::1", "2001:db8:1::2", "2001:db9::2"] {
+            assert_eq!(route("192.0.2.2", dst, name), [Reject]);
         }
     }
     #[test]

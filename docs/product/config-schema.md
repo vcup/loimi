@@ -74,6 +74,8 @@
 | `rule/source-port` | 字符串 | 0..1 |
 | `rule/port` | 字符串 | 0..1 |
 | `rule/exclude-port` | 字符串 | 0..n |
+| `rule/exclude-source` | 字符串 | 0..n |
+| `rule/exclude-destination` | 字符串 | 0..n |
 | `rule/domain` | 字符串 | 0..1 |
 | `rule/domain-suffix` | 字符串 | 0..1 |
 | `rule/action` | 字符串 | 1 |

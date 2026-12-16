@@ -10,12 +10,11 @@ import time
 import uuid
 from pathlib import Path
 
-import cache_failure
 import cold_boot as cold
 import wan_smoke as wan
 
 CONFIG = wan.CONFIG.replace("/tmp/network.toml", "/state/network.toml") + """proxy {
-    subscription "feed" { url "http://127.0.0.1:8088/private"; interval-secs 60; }
+    subscription "feed" { url "http://127.0.0.1:8088/private"; interval-secs 2; }
     default "group:feed"
 }
 """
@@ -34,6 +33,24 @@ ip link set wan0 up
 python3 /probe.py
 """
 
+PEER = r"""
+import json, socket
+from pathlib import Path
+with socket.create_server(("127.0.0.1", 8088)) as listener:
+    Path("/tmp/listening").touch()
+    while True:
+        with listener.accept()[0] as conn, conn.makefile("rb") as request:
+            assert request.readline().startswith(b"GET /private ")
+            while request.readline() not in (b"", b"\r\n"):
+                pass
+            if Path("/tmp/reject").exists():
+                status, body = "429 Too Many Requests", b"private-error"
+            else:
+                status = "200 OK"
+                body = json.dumps([dict(name="relay", protocol="http", host="127.0.0.1", port=3128)]).encode()
+            conn.sendall(f"HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+"""
+
 PROBE = wan.MANAGEMENT.split("mime, html")[0] + r"""
 import hashlib, subprocess, time
 from pathlib import Path
@@ -44,6 +61,7 @@ if online:
     while not Path("/tmp/listening").exists():
         time.sleep(.02)
 server = subprocess.Popen(["loimi", "serve", "--config", "/cache.kdl", "--start-lan"])
+baseline = None
 for _ in range(150):
     time.sleep(.1)
     assert server.poll() is None
@@ -53,15 +71,24 @@ for _ in range(150):
         continue
     status = json.loads(raw)
     feed, = status["subscriptions"]
-    if (feed["state"], feed["last_error"]) != (("ready", None) if online else ("stale", "download")):
+    assert b"private" not in raw
+    if online and baseline is None and feed["state"] == "ready" and feed["cached"]:
+        assert feed["last_http_status"] is None
+        baseline = next(Path("/state/network.toml.subscriptions").glob("*.snapshot")).read_bytes()
+        if reject:
+            Path("/tmp/reject").touch()
+    expected = ("ready", None) if online and not reject else ("stale", "download")
+    if (feed["state"], feed["last_error"]) != expected:
         continue
     assert status["running"] and status["nodes"] == feed["nodes"] == 1
     assert feed["cached"] and feed["name"] == "feed" and feed["fetched_at"] > 0
     snapshot, = Path("/state/network.toml.subscriptions").glob("*.snapshot")
     data = snapshot.read_bytes()
-    assert data
+    assert data and (not online or data == baseline)
+    assert feed["last_http_status"] == (429 if online and reject else None)
+    assert feed["content_revision"] == feed["persisted_revision"] == 1
     print("CACHE=" + json.dumps(dict(boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
-                                   online=online, digest=hashlib.sha256(data).hexdigest(),
+                                   online=online, http=feed["last_http_status"], digest=hashlib.sha256(data).hexdigest(),
                                    fetched=feed["fetched_at"], state=feed["state"])), flush=True)
     server.wait()  # Keep the disk mounted and Loimi running until SIGKILL.
     raise RuntimeError("unexpected Loimi exit")
@@ -104,6 +131,11 @@ def main():
     parser.add_argument("--binary", type=Path, default=cold.ROOT / "target/release/loimi")
     parser.add_argument("--kernel", type=Path, default=Path(f"/usr/lib/modules/{os.uname().release}/vmlinuz"))
     args = parser.parse_args()
+    for reject in (False, True):
+        scenario(args, reject)
+
+
+def scenario(args, reject):
     with tempfile.TemporaryDirectory(dir=cold.ROOT / "target") as tmp:
         work = Path(tmp)
         with (work / "state.raw").open("xb") as disk:
@@ -112,10 +144,8 @@ def main():
         image = work / "guest.img"
         cold.build_initramfs(args.binary.resolve(), image, work)
         root = work / "rootfs"
-        peer = cache_failure.PEER.replace("192.0.2.1", "127.0.0.1").replace(
-            "while True:", 'open("/tmp/listening", "w").close()\nwhile True:')
-        for name, script in (("init.sh", INIT), ("cache.kdl", CONFIG), ("peer.py", peer),
-                             ("probe.py", PROBE)):
+        for name, script in (("init.sh", INIT), ("cache.kdl", CONFIG if reject else CONFIG.replace("interval-secs 2", "interval-secs 60")), ("peer.py", PEER),
+                             ("probe.py", f"reject = {reject!r}\n" + PROBE)):
             (root / name).write_text(script)
         cold.pack(root, image)
         first = boot(work, True, args.kernel.resolve())

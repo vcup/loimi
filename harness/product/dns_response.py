@@ -6,6 +6,7 @@ import wan_smoke as wan
 CONFIG = wan.CONFIG.replace('dns-upstream "10.13.0.200:53"', '''dns-upstream "10.13.0.200:53"
 dns-upstream "10.13.0.200:5354"''').replace('upstream "10.13.0.200:53"', '''upstream "10.13.0.200:53"
 upstream "10.13.0.200:5354"
+route "single.test" { upstream "10.13.0.200:53"; }
 response { domain-suffix "allow.test"; cidr "192.0.2.0/24"; action "accept"; }
 response { domain-suffix "deny.test"; cidr "192.0.2.0/24"; action "reject"; }
 response { cidr "192.0.2.0/24"; action "retry"; }''', 1)
@@ -21,7 +22,7 @@ for port in (53, 5354):
     sock.bind(("10.13.0.200", port))
     servers.append(sock)
 
-for label, order in [("allow", [0]), ("deny", [0, 0]), ("retry", [0, 1]), ("exhaust", [0, 1, 0, 1])]:
+for label, order in [("allow", [0]), ("deny", [0, 0]), ("retry", [0, 1]), ("exhaust", [0, 1, 0, 1]), ("single", [0, 0])]:
     seen = []
     for expected in order:
         ready = select.select(servers, [], [], 15)[0]
@@ -48,7 +49,7 @@ with socket.socket(type=socket.SOCK_DGRAM) as client:
     client.settimeout(5)
     ident = 0
     for label, code, ip in [("allow", 0, "192.0.2.10"), ("deny", 5, None),
-                            ("retry", 0, "198.51.100.20"), ("exhaust", 2, None)]:
+                            ("retry", 0, "198.51.100.20"), ("exhaust", 2, None), ("single", 2, None)]:
         question = bytes([len(label)]) + label.encode() + b"\x04test\x00\x00\x01\x00\x01"
         for _ in range(2):
             ident += 1

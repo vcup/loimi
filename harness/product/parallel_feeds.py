@@ -68,6 +68,12 @@ def wait_for(state, port):
                 and all(f["cached"] for f in feeds.values())):
             files = list(Path("/tmp/network.toml.subscriptions").glob("*.snapshot"))
             if len(files) == 2 and any(str(port).encode() in f.read_bytes() for f in files):
+                slow, fast = feeds["slow"], feeds["fast"]
+                assert fast["last_http_status"] is None and fast["last_error"] is None
+                assert slow["last_http_status"] == (503 if state == "stale" else None)
+                assert slow["last_error"] == ("download" if state == "stale" else None)
+                assert slow["content_revision"] == slow["persisted_revision"] == 1
+                assert fast["content_revision"] == fast["persisted_revision"] == (2 if port == 3130 else 1)
                 check_route(9090, 3128)
                 check_route(9091, port)
                 return

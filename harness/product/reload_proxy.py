@@ -33,6 +33,13 @@ class Echo(socketserver.StreamRequestHandler):
             return
         self.wfile.write(b"HTTP/1.1 200 OK\r\n\r\n")
         for line in self.rfile:
+            if line == b"half-close\n":
+                import socket
+                from pathlib import Path
+                self.request.shutdown(socket.SHUT_WR)
+                assert self.rfile.read() == b"after policy change"
+                Path("/tmp/late-upload-ok").touch()
+                return
             self.wfile.write(b"proxied:" + line)
 
 # A bypassed connection must also make the negative check fail.
@@ -153,13 +160,37 @@ with client() as held:
         time.sleep(.05)
         api("status")
     print("RELOAD_SWITCH_OK", flush=True)
+
+with client() as half:
+    half.sendall(b"half-close\n")
+    assert half.recv(1) == b""
+    expected_traffic["upload_bytes"] += len(b"half-close\n")
+    before = api("status")
+    config.write_text(original.replace('default "node:edge"', 'default "reject"'))
+    assert api("reload") == (before[0] + 1, False)
+    rejected()
+    half.sendall(b"after policy change")
+    half.shutdown(socket.SHUT_WR)
+    expected_traffic["upload_bytes"] += len(b"after policy change")
+    deadline = time.monotonic() + 4
+    while not Path("/tmp/late-upload-ok").exists():
+        assert time.monotonic() < deadline
+        time.sleep(.05)
+    total = len(b"half-close\nafter policy change")
+    while True:
+        api("status")
+        if last_tcp == dict(upload_bytes=total, flushed_upload_bytes=total, download_bytes=0, reason="unexpected_eof"):
+            break
+        assert time.monotonic() < deadline, last_tcp
+        time.sleep(.05)
+    print("HALF_RELOAD_OK", flush=True)
 """
 
 
 if __name__ == "__main__":
     lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
     required = {"CONTROL_AUTH_OK", "PAUSE_RESUME_OK", "RELOAD_ROLLBACK_OK",
-                "RELOAD_SWITCH_OK", "LOIMI_VM_RESULT=0"}
+                "RELOAD_SWITCH_OK", "HALF_RELOAD_OK", "LOIMI_VM_RESULT=0"}
     if required.difference(lines):
         raise SystemExit("\n".join(lines[-30:]))
     print("\n".join(line for line in lines if line in required))

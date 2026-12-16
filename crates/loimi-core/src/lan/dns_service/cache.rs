@@ -19,6 +19,7 @@ struct Entry {
     stored: Instant,
     expires: Instant,
     ttls: Vec<(usize, u32)>,
+    positive_address: bool,
 }
 impl DnsCache {
     pub(super) fn new(capacity: usize) -> Self {
@@ -53,7 +54,9 @@ impl DnsCache {
         let key = query.get(2..)?;
         let entry = self.entries.get(key)?;
         if now >= entry.expires {
-            self.remove(key);
+            if !entry.positive_address {
+                self.remove(key);
+            }
             return None;
         }
         let age = now.checked_duration_since(entry.stored)?.as_secs() as u32;
@@ -64,6 +67,36 @@ impl DnsCache {
         }
         // Preserve the fractional second omitted by wire TTL aging.
         Some((reply, entry.stored + Duration::from_secs(age.into())))
+    }
+    pub(super) fn stale(
+        &mut self,
+        query: &[u8],
+        now: Instant,
+        window: u32,
+        ttl: u32,
+    ) -> Option<Vec<u8>> {
+        if window == 0 || ttl == 0 {
+            return None;
+        }
+        let key = query.get(2..)?;
+        let entry = self.entries.get(key)?;
+        let elapsed = now.checked_duration_since(entry.expires)?;
+        if !entry.positive_address || elapsed.as_secs() >= u64::from(window.min(86400)) {
+            self.remove(key);
+            return None;
+        }
+        // Only rewrite the returned copy. Recovery never resets the window.
+        let mut reply = entry.wire.clone();
+        reply[..2].copy_from_slice(&query[..2]);
+        for &(offset, _) in &entry.ttls {
+            reply[offset..offset + 4].copy_from_slice(&ttl.min(30).to_be_bytes());
+        }
+        Some(reply)
+    }
+    pub(super) fn invalidate(&mut self, query: &[u8]) {
+        if let Some(key) = query.get(2..) {
+            self.remove(key);
+        }
     }
     fn remove(&mut self, key: &[u8]) {
         if let Some((key, entry)) = self.entries.remove_entry(key) {
@@ -233,6 +266,7 @@ fn parse(q: &[u8], r: &[u8], stored: Instant) -> Option<Entry> {
     let lifetime = ttls.iter().map(|x| x.1).min()?;
     Some(Entry {
         wire: r.to_vec(),
+        positive_address: !negative && matches!(question.record_type, 1 | 28),
         stored,
         expires: stored.checked_add(Duration::from_secs(lifetime.into()))?,
         ttls,
@@ -262,6 +296,7 @@ mod tests {
             tls: Default::default(),
             responses: Vec::new(),
             max_reply_ttl: Some(0),
+            stale_if_timeout: 0,
             routes: Default::default(),
             zones: zone::Zones::new(&[]).unwrap(),
             cache: std::sync::Mutex::new(DnsCache::new(2)),
@@ -321,6 +356,44 @@ mod tests {
         assert_eq!(long(&hit, 25), Some(25));
         assert_eq!(long(&hit, 41), Some(3));
         assert!(cache.get(&q, now + Duration::from_secs(8)).is_none());
+        let expired = now + Duration::from_secs(8);
+        assert!(cache.stale(&q, now, 60, 30).is_none());
+        assert!(cache.stale(&q, expired, 0, 30).is_none());
+        assert!(cache.stale(&q, expired, 60, 0).is_none());
+        let reply = cache.stale(&q, expired, 60, 7).unwrap();
+        assert_eq!(&reply[..2], &q[..2]);
+        assert_eq!(long(&reply, 25), Some(7));
+        assert_eq!(long(&reply, 41), Some(7));
+        let end = expired + Duration::from_secs(60);
+        assert!(
+            cache
+                .stale(&q, end - Duration::from_nanos(1), 60, 30)
+                .is_some()
+        );
+        assert!(cache.stale(&q, end, 60, 30).is_none());
+        assert!(cache.expiry.is_empty());
+    }
+    #[test]
+    fn stale_aaaa_respects_view_and_invalidation() {
+        let (mut q, mut r) = pair();
+        q[16] = 28;
+        r[16] = 28;
+        r[22] = 28;
+        r[30] = 16;
+        r.extend([0; 12]);
+        let now = Instant::now();
+        let expired = now + Duration::from_secs(30);
+        let mut cache = DnsCache::new(1);
+        assert!(cache.insert(&q, &r, now));
+        assert_eq!(
+            long(&cache.stale(&q, expired, 60, 90).unwrap(), 25),
+            Some(30)
+        );
+        cache.invalidate(&q);
+        assert!(cache.stale(&q, expired, 60, 30).is_none());
+        assert!(cache.insert(&q, &r, now));
+        assert!(cache.select_view(1));
+        assert!(cache.stale(&q, expired, 60, 30).is_none());
     }
     #[test]
     fn both_negative_codes_require_soa_and_age_minimum() {
@@ -342,6 +415,11 @@ mod tests {
                 long(&cache.get(&q, now + Duration::from_secs(2)).unwrap().0, 25),
                 Some(5)
             );
+            assert!(
+                cache
+                    .stale(&q, now + Duration::from_secs(7), 60, 30)
+                    .is_none()
+            );
             assert!(cache.get(&q, now + Duration::from_secs(7)).is_none());
         }
     }
@@ -359,6 +437,7 @@ mod tests {
             (3, 130),
             (13, 98),
             (20, 19),
+            (22, 46), // RRSIG
             (28, 0),
             (30, 3),
         ] {
@@ -380,6 +459,9 @@ mod tests {
             packet.extend([0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0]);
         }
         assert!(cache.insert(&q, &r, now));
+        q[26] = 0x80; // DO
+        assert!(!cache.insert(&q, &r, now));
+        q[26] = 0;
         r[20] = 0;
         assert!(!cache.insert(&q, &r, now));
         r[20] = 12;

@@ -177,6 +177,7 @@ pub struct DnsService {
     validator: Option<validator::Validator>,
     tls: std::collections::HashMap<SocketAddr, dot::Client>,
     responses: Vec<crate::config::DnsResponseRule>,
+    stale_if_timeout: u32,
     max_reply_ttl: Option<u32>,
     routes: routes::Routes,
     zones: zone::Zones,
@@ -255,6 +256,7 @@ impl DnsService {
                 .map(|cfg| Ok((cfg.address, dot::Client::new(cfg)?)))
                 .collect::<Result<_, Error>>()?,
             responses: config.dns.responses.clone(),
+            stale_if_timeout: config.dns.stale_if_timeout,
             max_reply_ttl: config.dns.max_reply_ttl,
             routes: routes::Routes::new(config),
             zones: zone::Zones::new(&config.dns.zones)?,
@@ -369,7 +371,9 @@ impl DnsService {
                 DnsTransport::Udp => fit_to_client(query, reply),
                 DnsTransport::Tcp => reply,
             };
-            if let Some(t) = &ticket {
+            if outcome != "stale"
+                && let Some(t) = &ticket
+            {
                 if let Some(base) = base {
                     t.record_at(&reply, base);
                 } else {
@@ -509,8 +513,10 @@ impl DnsService {
             }
         }
         let authorization = DnsAuthorization(projection.map(|_| view));
+        let mut only_timeouts = !attempts.is_empty();
         for (upstream, device) in attempts {
             if authorization.check().is_err() {
+                only_timeouts = false;
                 break;
             }
             self.counters
@@ -543,6 +549,7 @@ impl DnsService {
             };
             match result {
                 Ok((mut reply, secure)) => {
+                    only_timeouts = false;
                     // This server is not authoritative for forwarded data.
                     reply[2] &= !0x04;
                     reply[3] = (reply[3] & !0x30) | (query[3] & 0x10);
@@ -586,6 +593,7 @@ impl DnsService {
                     if error.kind() == Some("timeout") {
                         self.counters.timeout.fetch_add(1, Ordering::Relaxed);
                     }
+                    only_timeouts &= error.kind() == Some("timeout");
                     last_error = Some(error);
                 }
             }
@@ -595,10 +603,36 @@ impl DnsService {
             if cacheable && let Ok(mut cache) = self.cache.lock() {
                 let current = crate::proxy::runtime::DNS_VIEW.read().unwrap();
                 if *current == view && cache.select_view(view) {
+                    if self.stale_if_timeout > 0 && !is_servfail(&reply) {
+                        cache.invalidate(query);
+                    }
                     cache.insert(query, &reply, Instant::now());
                 }
             }
             return respond("forwarded", Some(upstream), reply);
+        }
+        // An expired address may answer a query, never renew routing authority.
+        if only_timeouts
+            && cacheable
+            && self.stale_if_timeout > 0
+            && self.max_reply_ttl != Some(0)
+            && matches!(question.record_type, 1 | 28)
+            && !client_opt(query).is_some_and(|opt| opt.do_bit)
+            && crate::proxy::runtime::fake_pool().is_none()
+            && let Some(reply) = self.cache.lock().ok().and_then(|mut cache| {
+                let current = crate::proxy::runtime::DNS_VIEW.read().unwrap();
+                if *current != view || !cache.select_view(view) {
+                    return None;
+                }
+                cache.stale(
+                    query,
+                    Instant::now(),
+                    self.stale_if_timeout,
+                    self.max_reply_ttl.unwrap_or(30).min(30),
+                )
+            })
+        {
+            return respond("stale", None, reply);
         }
         self.counters.servfail.fetch_add(1, Ordering::Relaxed);
         let reason = last_error
@@ -1843,6 +1877,7 @@ lan {
             validator: None,
             tls: Default::default(),
             responses: Vec::new(),
+            stale_if_timeout: 0,
             max_reply_ttl: None,
             routes: Default::default(),
             zones: zone::Zones::new(&[]).unwrap(),
@@ -1886,6 +1921,7 @@ lan {
             validator: None,
             tls: Default::default(),
             responses: Vec::new(),
+            stale_if_timeout: 0,
             max_reply_ttl: None,
             routes: Default::default(),
             zones: zone::Zones::new(&[]).unwrap(),
@@ -1925,6 +1961,7 @@ lan {
                 validator: None,
                 tls: Default::default(),
                 responses: Vec::new(),
+                stale_if_timeout: 0,
                 max_reply_ttl: None,
                 routes: Default::default(),
                 zones: zone::Zones::new(&[]).unwrap(),
@@ -1986,6 +2023,7 @@ lan {
                 validator: None,
                 tls: Default::default(),
                 responses: Vec::new(),
+                stale_if_timeout: 0,
                 max_reply_ttl: None,
                 learned_devices: Default::default(),
                 routes: Default::default(),

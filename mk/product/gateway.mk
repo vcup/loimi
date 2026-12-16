@@ -39,6 +39,7 @@ product-vm-proxy-test: loimi-single
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/response_revoke.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/bootstrap_scope.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dns_response.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
+	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dns_stale.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dns_tls.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dns_tls_proof.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/dns_tls_failures.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"

@@ -251,6 +251,9 @@ pub struct DnsConfig {
     /// Downstream positive answer ceiling in seconds, independent of cache expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_reply_ttl: Option<u32>,
+    /// Seconds after expiry during which upstream timeouts permit stale answers.
+    #[serde(default)]
+    pub stale_if_timeout: u32,
     #[serde(default)]
     pub upstreams: Vec<SocketAddr>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -273,6 +276,7 @@ impl Default for DnsConfig {
             lease_domain: None,
             cache_entries: default_cache_entries(),
             max_reply_ttl: None,
+            stale_if_timeout: 0,
             timeout_ms: default_timeout_ms(),
         }
     }
@@ -383,6 +387,12 @@ impl Config {
             return Err(Error::new(
                 "config_dns_anchor",
                 "dns.dnssec-trust-anchor must be an absolute path",
+            ));
+        }
+        if self.dns.stale_if_timeout > 86_400 {
+            return Err(Error::new(
+                "config_dns_stale_if_timeout",
+                "dns.stale-if-timeout must not exceed 86400 seconds",
             ));
         }
         if self.dns.cache_entries > 65536 {

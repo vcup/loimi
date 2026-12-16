@@ -262,6 +262,14 @@ const FIELDS: &[Field] = &[
     Field::new("dns", "max-reply-ttl", "max_reply_ttl", U32, false, false),
     Field::new(
         "dns",
+        "stale-if-timeout",
+        "stale_if_timeout",
+        U32,
+        false,
+        false,
+    ),
+    Field::new(
+        "dns",
         "dnssec-trust-anchor",
         "dnssec_trust_anchor",
         Text,

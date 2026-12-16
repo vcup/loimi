@@ -10,6 +10,7 @@ from pathlib import Path
 import cache_cold_boot as cache
 import cold_boot as cold
 import fake_proxy
+import wan_smoke as wan
 
 CONFIG = fake_proxy.CONFIG.replace("/tmp/network.toml", "/state/network.toml")
 
@@ -20,22 +21,14 @@ from pathlib import Path
 # Reuse the cache harness phase flag and serial framing. Both boots are offline.
 first = "cache.write=1" in Path("/proc/cmdline").read_text().split()
 boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-import threading
-upstream = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-upstream.bind(("10.13.0.200", 53))
-
-def answer():
-    while True:
-        query, client = upstream.recvfrom(4096)
-        dns.ZONE, _ = dns.decode_name(query, 12)
-        upstream.sendto(dns.build_response(query), client)
-
-threading.Thread(target=answer, daemon=True).start()
+peer = subprocess.Popen(["ip", "netns", "exec", "router", "python3", "/peer.py"])
 server = subprocess.Popen(["loimi", "serve", "--config", "/fake.kdl", "--start-lan"])
 import os
 with open("/var/run/netns/client") as lan:
     os.setns(lan.fileno())
 names = [f"boot{int(first)}-{i}.test" for i in range(3)]
+if not first:
+    names[0] = "origin.test"
 for _ in range(150):
     assert server.poll() is None
     try:
@@ -47,10 +40,22 @@ else:
     raise RuntimeError("LAN DNS unavailable")
 addresses.extend(resolve(name) for name in names[1:])
 assert len(set(addresses)) == len(names) and all(a.startswith("198.18.0.") for a in addresses)
+roundtrip = False
 if not first:
     assert [resolve(name) for name in names] == addresses, "unstable Fake IP lease"
     assert resolve("bypass.test") == "10.13.0.200", "filter lost after reboot"
-print("CACHE=" + json.dumps(dict(boot=boot, online=first, addresses=addresses, names=names)), flush=True)
+    fake = addresses[0]
+    with socket.create_connection((fake, 9090), timeout=5) as conn:
+        conn.sendall(b"tcp")
+        assert conn.makefile("rb").read(10) == b"origin-tcp"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.settimeout(5)
+        udp.sendto(b"udp", (fake, 9090))
+        assert udp.recvfrom(4096) == (b"origin-udp", (fake, 9090))
+    assert peer.wait(timeout=5) == 0
+    roundtrip = True
+print("CACHE=" + json.dumps(dict(boot=boot, online=first, addresses=addresses,
+                                names=names, roundtrip=roundtrip)), flush=True)
 server.wait()
 raise RuntimeError("unexpected Loimi exit")
 """
@@ -69,11 +74,15 @@ def main():
         image = work / "guest.img"
         cold.build_initramfs(args.binary.resolve(), image, work, ("veth",))
         root = work / "rootfs"
-        (root / "init.sh").write_text(cache.INIT.replace("ip link set lo up",
-            "ip link set lo up\nip addr add 10.13.0.200/32 dev lo").replace(
-            "ip link add lan0 type dummy",
-            "mkdir -p /var/run\nip netns add client\nip link add lan0 type veth peer name eth1 netns client\n"
-            "ip -n client addr add 10.14.0.100/24 dev eth1\nip -n client link set eth1 up"))
+        topology = wan.INIT.split("mkdir -p /var/run", 1)[1].split("ip netns exec router", 1)[0]
+        init = cache.INIT.split("ip link set lo up", 1)[0] + "mkdir -p /var/run" + topology
+        (root / "init.sh").write_text(init + """
+ip -n client addr add 10.14.0.100/24 dev eth1
+ip -n client route add default via 10.14.0.1
+python3 /probe.py
+""")
+        (root / "peer.py").write_text(fake_proxy.PEER.replace(
+            'name if name in ("origin.test", "bypass.test") else "missing.invalid"', "name"))
         (root / "fake.kdl").write_text(CONFIG)
         (root / "probe.py").write_text(PROBE)
         (root / "dns_server.py").write_bytes((Path(__file__).parent / "roles/dns_server.py").read_bytes())

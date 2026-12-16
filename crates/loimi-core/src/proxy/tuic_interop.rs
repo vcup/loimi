@@ -1,6 +1,10 @@
 //! Loopback interop with github.com/sagernet/sing-quic/tuic v0.5.3.
-//! Set LOIMI_TUIC_SERVER to the absolute path of target/tuic-go/server.
-//! The fixture accepts certificate and key PEM paths and prints its bound address.
+//! From the repository root with the pinned Go modules cached:
+//! `mkdir -p target/tuic-go`
+//! `GOWORK=off GOPROXY=off go -C harness/product/tuic-loopback build -mod=readonly -o ../../../target/tuic-go/dual-server .`
+//! `export LOIMI_TUIC_SERVER="$PWD/target/tuic-go/dual-server"`
+//! The fixture accepts certificate and key PEM paths, then the loopback endpoint.
+//! Use net.ListenPacket("udp", os.Args[3]) and print the bound address.
 //! Run `cargo test --offline -p loimi-core --lib tuic_interop -- --ignored`.
 use super::{
     quic_client::with_test_root,
@@ -24,8 +28,17 @@ impl Drop for Guard {
     }
 }
 #[tokio::test]
-#[ignore = "requires target/tuic-go/server"]
+#[ignore = "requires the dual-stack sing-quic fixture"]
 async fn sing_quic_tuic_tcp_native_udp() {
+    for ip in [
+        std::net::Ipv4Addr::LOCALHOST.into(),
+        std::net::Ipv6Addr::LOCALHOST.into(),
+    ] {
+        exercise_node(ip).await;
+    }
+}
+
+async fn exercise_node(ip: std::net::IpAddr) {
     let bin = std::env::var_os("LOIMI_TUIC_SERVER").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
@@ -44,6 +57,7 @@ async fn sing_quic_tuic_tcp_native_udp() {
         Command::new(bin)
             .arg(cp)
             .arg(kp)
+            .arg(SocketAddr::new(ip, 0).to_string())
             .stdout(std::fs::File::create(&ready).unwrap())
             .spawn()
             .unwrap(),
@@ -60,8 +74,8 @@ async fn sing_quic_tuic_tcp_native_udp() {
     })
     .await
     .unwrap();
-    assert!(addr.ip().is_loopback());
-    let node:Node=serde_json::from_value(serde_json::json!({"name":"tuic","protocol":"tuic","host":"127.0.0.1","port":addr.port(),"username":"00010203-0405-0607-0809-0a0b0c0d0e0f","password":"test","sni":"localhost","alpn":["h3"]})).unwrap();
+    assert_eq!(addr.ip(), ip);
+    let node:Node=serde_json::from_value(serde_json::json!({"name":"tuic","protocol":"tuic","host":ip,"port":addr.port(),"username":"00010203-0405-0607-0809-0a0b0c0d0e0f","password":"test","sni":"localhost","alpn":["h3"]})).unwrap();
     node.validate().unwrap();
     timeout(
         Duration::from_secs(10),

@@ -56,7 +56,7 @@
 
 - [VMess AEAD](../../crates/loimi-core/src/proxy/vm_interop.rs) 的 V2Fly 互通测试使用 IPv4 回环入口，目标覆盖 IPv4、IPv6 的 TCP 和 UDP。设置 `LOIMI_VMESS_SERVER` 后运行 `cargo test -p loimi-core --lib vm_interop -- --ignored`。该用例未覆盖 TLS 与 WebSocket 组合。
 - [SS2022 回环](../../crates/loimi-core/src/proxy/ss2022_tests.rs)覆盖 TCP 收发、UDP 重放和会话错配，尚需独立服务端互通及长时密钥变更验证。
-- [TUIC v5](../../crates/loimi-core/src/proxy/tuic_tests.rs) 和 [Hysteria2](../../crates/loimi-core/src/proxy/hy_tests.rs) 使用本地模拟服务端验证 QUIC 上的 TCP 半关闭和 UDP 收发。前者检查错误关联和来源，后者检查 HTTP/3 认证状态 233、UDP 授权及乱序回复。每次拨号独占连接，暂不支持代理链。另以 sing-quic v0.5.3 [验证 TUIC](../../crates/loimi-core/src/proxy/tuic_interop.rs) 的 IPv4 回环入口及 IPv4、IPv6 目标的 TCP 与原生 UDP 收发（每个地址族目标连续往返 32 个 1232 字节报文），以[官方 Go 核心](../../crates/loimi-core/src/proxy/hy_interop.rs)分别监听 IPv4 和 IPv6 回环地址，每个 Hysteria2 节点验证双栈目标、2000 字节 UDP 和错误凭据。旧测试服务端若限定 `udp4`，需按测试源码中的 `udp` 监听方式重新构建。仍需双栈外网、丢包与跨 WAN 验证。
+- [TUIC v5](../../crates/loimi-core/src/proxy/tuic_tests.rs) 和 [Hysteria2](../../crates/loimi-core/src/proxy/hy_tests.rs) 使用本地模拟服务端验证 QUIC 上的 TCP 半关闭和 UDP 收发。前者检查错误关联和来源，后者检查 HTTP/3 认证状态 233、UDP 授权及乱序回复。每次拨号独占连接，暂不支持代理链。另以 sing-quic v0.5.3 [验证 TUIC](../../crates/loimi-core/src/proxy/tuic_interop.rs) 的 IPv4、IPv6 [回环入口](../../harness/product/tuic-loopback/main.go)及双栈目标的 TCP 与原生 UDP 收发（每个地址族目标连续往返 32 个 1232 字节报文），以[官方 Go 核心](../../crates/loimi-core/src/proxy/hy_interop.rs)分别监听 IPv4 和 IPv6 回环地址，每个 Hysteria2 节点验证双栈目标、2000 字节 UDP 和错误凭据。旧测试服务端若限定 `udp4`，需按测试源码中的 `udp` 监听方式重新构建。仍需双栈外网、丢包与跨 WAN 验证。
 
 ## 后续验证
 

@@ -235,6 +235,14 @@ const FIELDS: &[Field] = &[
     Field::new("rule", "destination", "destination", Text, false, false),
     Field::new("rule", "network", "network", Text, false, false),
     Field::new("rule", "source-port", "source_port", Text, false, false),
+    Field::new(
+        "rule",
+        "exclude-source-port",
+        "exclude_source_ports",
+        Text,
+        true,
+        false,
+    ),
     Field::new("rule", "port", "port", Text, false, false),
     Field::new("rule", "exclude-port", "exclude_ports", Text, true, false),
     Field::new(

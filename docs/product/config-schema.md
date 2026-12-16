@@ -72,6 +72,7 @@
 | `rule/destination` | 字符串 | 0..1 |
 | `rule/network` | 字符串 | 0..1 |
 | `rule/source-port` | 字符串 | 0..1 |
+| `rule/exclude-source-port` | 字符串 | 0..n |
 | `rule/port` | 字符串 | 0..1 |
 | `rule/exclude-port` | 字符串 | 0..n |
 | `rule/exclude-source` | 字符串 | 0..n |

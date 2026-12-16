@@ -324,6 +324,17 @@ proxy {
         }
     }
     #[test]
+    fn exclude_source_port_kdl() {
+        let text=INPUT.replace(r#"port "80-443""#,r#"source-port "100-65535"; exclude-source-port "65535"; exclude-source-port "120-125"; port "80-443""#);
+        let cfg = Config::parse(&text).unwrap();
+        let saved = cfg.to_kdl().unwrap();
+        assert_eq!(saved.matches("exclude-source-port").count(), 2);
+        assert_eq!(Config::parse(&saved).unwrap(), cfg);
+        for invalid in ["0", "65536", "125-120", "1-2-3", ""] {
+            assert!(Config::parse(&text.replace("120-125", invalid)).is_err());
+        }
+    }
+    #[test]
     fn source_port_kdl() {
         let text = INPUT
             .replace(

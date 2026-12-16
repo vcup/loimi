@@ -44,6 +44,8 @@ pub struct Rule {
     pub source: Option<String>,
     #[serde(default, with = "crate::proxy::config::port_range")]
     pub source_port: Option<(u16, u16)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_source_ports: Vec<String>,
     pub destination: Option<String>,
     #[serde(default, with = "crate::proxy::config::port_range")]
     pub port: Option<(u16, u16)>,
@@ -163,7 +165,15 @@ struct Matcher {
     dst: Option<Prefix>,
     excluded_src: PrefixSet,
     excluded_dst: PrefixSet,
+    excluded_source_ports: Box<[(u16, u16)]>,
     excluded: Box<[(u16, u16)]>,
+}
+fn compile_ports(values: Vec<String>) -> Result<Box<[(u16, u16)]>, String> {
+    let ranges = values
+        .into_iter()
+        .map(|value| super::config::port_range::parse(&value))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(merge_ranges(ranges, |end| end.saturating_add(1)))
 }
 impl Matcher {
     fn compile(mut rule: Rule) -> Result<Self, String> {
@@ -181,12 +191,9 @@ impl Matcher {
         {
             *name = normalize(name).ok_or("invalid domain")?;
         }
-        let excluded = std::mem::take(&mut rule.exclude_ports)
-            .into_iter()
-            .map(|value| super::config::port_range::parse(&value))
-            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
-            excluded: merge_ranges(excluded, |end| end.saturating_add(1)),
+            excluded: compile_ports(std::mem::take(&mut rule.exclude_ports))?,
+            excluded_source_ports: compile_ports(std::mem::take(&mut rule.exclude_source_ports))?,
             excluded_src: PrefixSet::compile(std::mem::take(&mut rule.exclude_sources))?,
             excluded_dst: PrefixSet::compile(std::mem::take(&mut rule.exclude_destinations))?,
             src: rule.source.as_deref().map(Prefix::parse).transpose()?,
@@ -206,6 +213,7 @@ impl Matcher {
             && r.source_port
                 .is_none_or(|(a, b)| (a..=b).contains(&src.port()))
             && r.port.is_none_or(|(a, b)| (a..=b).contains(&dst.port()))
+            && !in_ranges(&self.excluded_source_ports, src.port())
             && !in_ranges(&self.excluded, dst.port())
             && !self.excluded_src.contains(src.ip())
             && !self.excluded_dst.contains(dst.ip())
@@ -671,6 +679,34 @@ mod tests {
         for port in [81, 442, 446, 500] {
             assert_eq!(route(Tcp, port), [Direct]);
             assert_eq!(route(Udp, port), [Reject]);
+        }
+    }
+    #[test]
+    fn exclude_source_port_falls_through() {
+        let rule = Rule {
+            source_port: Some((100, 65535)),
+            exclude_source_ports: vec!["120-124".into(), "125".into(), "65535".into()],
+            exclude_ports: vec!["443".into()],
+            action: Direct,
+            ..Default::default()
+        };
+        let policy = Policy::compile(&[rule, Rule::default()], &Direct, &[], &[]).unwrap();
+        for net in [Tcp, Udp] {
+            let route = |s, d| {
+                policy.route(
+                    net,
+                    SocketAddr::new(addr().ip(), s),
+                    SocketAddr::new(addr().ip(), d),
+                    None,
+                )
+            };
+            for s in [99, 120, 123, 125, 65535] {
+                assert_eq!(route(s, 80), [Reject]);
+            }
+            for s in [100, 119, 126, 443, 65534] {
+                assert_eq!(route(s, 120), [Direct]);
+                assert_eq!(route(s, 443), [Reject]);
+            }
         }
     }
     #[test]

@@ -128,13 +128,20 @@ fn verified(mut file: &File, key: &[u8; 32]) -> io::Result<Vec<u8>> {
 /// Only prune checksum-verified snapshots belonging to this private directory.
 /// Unknown files and damaged snapshots are left untouched.
 pub(super) fn retain(dir: &Path, identities: &[Vec<u8>]) -> io::Result<()> {
+    retain_with_sync(dir, identities, File::sync_all)
+}
+
+fn retain_with_sync(
+    dir: &Path,
+    identities: &[Vec<u8>],
+    sync: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<()> {
     let root = match directory(dir, false) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         result => result?,
     };
     lock_subscription(&root)?;
     let keep: std::collections::HashSet<_> = identities.iter().map(|id| filename(id)).collect();
-    let mut changed = false;
     for entry in fs::read_dir(pinned(&root))? {
         let entry = entry?;
         let name = entry.file_name();
@@ -179,12 +186,9 @@ pub(super) fn retain(dir: &Path, identities: &[Vec<u8>]) -> io::Result<()> {
             continue;
         }
         fs::remove_file(path)?;
-        changed = true;
     }
-    if changed {
-        root.sync_all()?;
-    }
-    Ok(())
+    // A previous attempt may have unlinked snapshots but failed to sync.
+    sync(&root)
 }
 
 pub(super) fn store(dir: &Path, identity: &[u8], bytes: &[u8]) -> io::Result<()> {
@@ -317,6 +321,26 @@ mod tests {
         assert_eq!(load(&dir, key).unwrap().unwrap(), b"known");
         assert_eq!(encode(&"a").unwrap(), b"\"a\"");
     }
+    #[test]
+    fn retry_revocation_syncs_even_after_unlink() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("private");
+        store(&dir, b"a", b"secret").unwrap();
+        for _ in 0..2 {
+            let err = retain_with_sync(&dir, &[], |_| {
+                assert!(matches!(
+                    File::open(&dir).unwrap().try_lock(),
+                    Err(fs::TryLockError::WouldBlock)
+                ));
+                Err(io::Error::from_raw_os_error(libc::EIO))
+            })
+            .unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::EIO));
+            assert!(load(&dir, b"a").unwrap().is_none());
+        }
+        retain(&dir, &[]).unwrap();
+    }
+
     #[test]
     fn prune_only_revoked_snapshots() {
         let root = tempfile::tempdir().unwrap();

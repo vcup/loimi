@@ -28,7 +28,7 @@ proxy {
 
 本地 UDP 规则可按客户端原始报文的 DSCP 选路，例如 `rule { network "udp"; dscp 46; action "group:remote"; }`。`dscp` 接受 0 到 63 的整数，必须显式指定 `network "udp"`。IPv4 和 IPv6 均忽略 ECN 两位。启用此条件后，同一客户端向同一目标发送不同 DSCP 的数据报时分别选路；缺少标记时拒绝该报文。客户端可以自行设置标记，请勿将其作为身份凭据。
 
-TCP 可从 HTTP Host 或 TLS ClientHello SNI 获取域名。QUIC v1/v2 Initial 最多合并四个数据报里的 CRYPTO 片段，总等待上限 40 毫秒。检测到 ECH 扩展时忽略外层 SNI，包括无法区分的 GREASE。`domain` 匹配完整名称，`domain-suffix` 匹配域及其子域。没有可识别域名时，TCP 和 UDP 均可使用当前客户端的 DNS 记录。域名由客户端提供，不宜作为访问授权依据。
+TCP 可从 HTTP Host 或 TLS ClientHello SNI 获取域名。QUIC v1/v2 Initial 最多合并四个数据报里的 CRYPTO 片段，总等待上限 40 毫秒。检测到 ECH 扩展时忽略外层 SNI，包括无法区分的 GREASE。TCP 收齐首个 ClientHello 后即结束域名探测，即使没有可用名称也不等待下一条握手。`domain` 匹配完整名称，`domain-suffix` 匹配域及其子域。没有可识别域名时，TCP 和 UDP 均可使用当前客户端的 DNS 记录。域名由客户端提供，不宜作为访问授权依据。
 
 HTTP CONNECT 仅用于 TCP。SOCKS5 支持 TCP 和 UDP，UDP 需要上游支持 UDP ASSOCIATE。认证时在节点内同时指定 `username` 和 `password`。两种代理握手均不提供传输加密，应使用可信网络。`fallback` 按顺序选择成员，`round-robin` 轮换起点，失败节点按传输协议暂时降级。
 

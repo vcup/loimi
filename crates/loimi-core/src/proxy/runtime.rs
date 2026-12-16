@@ -559,11 +559,8 @@ async fn tcp(
                     {
                         break;
                     }
-                    if let Some(domain) = policy::sniff_domain(&prefix) {
-                        return Some(domain);
-                    }
-                    if prefix.windows(4).any(|w| w == b"\r\n\r\n") && prefix[0] != 22 {
-                        break;
+                    if let Some(domain) = super::sniff::completed(&prefix) {
+                        return domain;
                     }
                 }
                 None

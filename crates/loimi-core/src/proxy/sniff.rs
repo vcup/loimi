@@ -4,12 +4,22 @@ pub(super) const LIMIT: usize = 16 * 1024;
 
 /// Inspect a bounded prefix. Missing or encrypted names yield no match.
 pub fn sniff_domain(data: &[u8]) -> Option<String> {
+    completed(data).flatten()
+}
+
+/// Outer None means we still lack a complete message. Once the first
+/// ClientHello or HTTP header ends, never wait for a second routing hint.
+pub(super) fn completed(data: &[u8]) -> Option<Option<String>> {
     let data = &data[..data.len().min(LIMIT)];
     if data.first() == Some(&22) {
         return sni(data);
     }
     let end = data.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let mut lines = std::str::from_utf8(&data[..end]).ok()?.split("\r\n");
+    Some(http_host(&data[..end]))
+}
+
+fn http_host(header: &[u8]) -> Option<String> {
+    let mut lines = std::str::from_utf8(header).ok()?.split("\r\n");
     let request = lines.next()?;
     if !request.ends_with(" HTTP/1.1") && !request.ends_with(" HTTP/1.0") {
         return None;
@@ -40,7 +50,7 @@ fn vector<'a>(data: &mut &'a [u8], width: usize) -> Option<&'a [u8]> {
         .fold(0usize, |n, b| n * 256 + usize::from(*b));
     data.split_off(..size)
 }
-fn sni(mut data: &[u8]) -> Option<String> {
+fn sni(mut data: &[u8]) -> Option<Option<String>> {
     // Even the four-byte handshake header may span multiple records.
     let mut handshake = Vec::new();
     loop {
@@ -55,14 +65,14 @@ fn sni(mut data: &[u8]) -> Option<String> {
         if handshake.is_empty() && record.len() >= 4 {
             let size = hello_size(record)?;
             if size <= record.len() {
-                return parse_hello(&record[4..size]);
+                return Some(parse_hello(&record[4..size]));
             }
         }
         handshake.extend_from_slice(record);
         if handshake.len() >= 4 {
             let size = hello_size(&handshake)?;
             if size <= handshake.len() {
-                return parse_hello(&handshake[4..size]);
+                return Some(parse_hello(&handshake[4..size]));
             }
         }
     }
@@ -150,6 +160,21 @@ mod tests {
         }
         let wire: Vec<_> = h.chunks(1).flat_map(record).collect();
         assert_eq!(sniff_domain(&wire).as_deref(), Some("a.b"));
+    }
+    #[test]
+    fn complete_cover_name_does_not_wait_for_another_record() {
+        let mut h = hello();
+        h[3] += 5;
+        h[46] += 5;
+        let mut wire = record(&h);
+        let end = record(&[0xfe, 0x0d, 0, 1, 0]);
+        for byte in end {
+            assert_eq!(completed(&wire), None);
+            wire.push(byte);
+        }
+        assert_eq!(completed(&wire), Some(None));
+        wire.extend(record(&hello()));
+        assert_eq!(completed(&wire), Some(None));
     }
     #[test]
     fn ech_outer_name_is_not_a_routing_hint() {

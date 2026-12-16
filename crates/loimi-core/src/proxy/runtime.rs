@@ -683,7 +683,7 @@ async fn udp_domain(
     result.ok().flatten()
 }
 
-async fn send_datagram(
+pub(super) async fn send_datagram(
     session: &transport::UdpSession,
     packet: &[u8],
     meter: &super::meter::Meter,

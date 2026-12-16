@@ -357,9 +357,8 @@ mod tests {
         let bytes = std::array::from_fn(|i| i as u8);
         Cipher::new(bytes, bytes, false, false, false)
     }
-    #[tokio::test]
-    async fn datagrams_survive_cancelled_partial_send() {
-        let (local, mut peer) = duplex(3);
+    fn local_datagrams() -> (Datagrams, tokio::io::DuplexStream) {
+        let (local, peer) = duplex(3);
         let (_, writer) = tokio::io::split(Box::new(local) as Stream);
         let socket = Datagrams {
             reader: Mutex::new(stream::iter([Ok(vec![1, 2]), Ok(vec![3])]).boxed()),
@@ -371,6 +370,50 @@ mod tests {
                 ended: false,
             }),
         };
+        (socket, peer)
+    }
+
+    #[tokio::test]
+    async fn local_datagram_limits_do_not_cool_down_a_node() {
+        use crate::proxy::{
+            meter::Meter,
+            policy::{Action, Group, Network::Udp, Policy, Strategy},
+            runtime::send_datagram,
+            transport::UdpSession,
+        };
+        use std::sync::atomic::Ordering::Relaxed;
+        let nodes = vec!["primary".to_owned(), "backup".to_owned()];
+        let group = Group {
+            name: "pool".into(),
+            members: nodes.clone(),
+            strategy: Strategy::Fallback,
+        };
+        let policy = Policy::compile(&[], &Action::Group("pool".into()), &[group], &nodes).unwrap();
+        let dst = "127.0.0.1:9090".parse().unwrap();
+        let preferred = || policy.route(Udp, dst, dst, None).remove(0);
+        let meter = Meter::default();
+        for packet in [&[][..], &[0; MAX + 1]] {
+            let (socket, _peer) = local_datagrams();
+            let session = UdpSession::Vmess(Box::new(socket));
+            let health = policy.health("primary", Udp, dst);
+            assert!(!send_datagram(&session, packet, &meter, Some(&health)).await);
+            assert_eq!(preferred(), Action::Node(nodes[0].clone()));
+        }
+        assert_eq!(meter.udp_empty_unsupported.load(Relaxed), 1);
+        assert_eq!(meter.udp_message_too_large.load(Relaxed), 1);
+        let (socket, peer) = local_datagrams();
+        drop(peer);
+        let session = UdpSession::Vmess(Box::new(socket));
+        let health = policy.health("primary", Udp, dst);
+        assert!(!send_datagram(&session, b"real failure", &meter, Some(&health)).await);
+        assert_eq!(preferred(), Action::Node(nodes[1].clone()));
+        assert_eq!(meter.snapshot()["udp_upload_packets"], 0);
+        assert_eq!(meter.snapshot()["upload_bytes"], 0);
+    }
+
+    #[tokio::test]
+    async fn datagrams_survive_cancelled_partial_send() {
+        let (socket, mut peer) = local_datagrams();
         assert_eq!(
             socket.send(&[]).await.unwrap_err().kind(),
             ErrorKind::Unsupported

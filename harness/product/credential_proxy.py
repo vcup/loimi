@@ -9,11 +9,14 @@ CONFIG = wan.CONFIG + '''proxy {
 '''
 
 INIT = wan.INIT.split("ip netns exec router python3")[0] + """
+ip -6 addr add 2001:db8:1::1/64 dev lan0 nodad
 ip netns exec router python3 /peer.py &
 observer=$!
 loimi serve --config /wan.kdl --start-lan &
 pid=$!
 ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
+ip -n client -6 addr add 2001:db8:1::2/64 dev eth1 nodad
+ip -n client -6 route add default via 2001:db8:1::1
 ip netns exec client python3 /probe.py
 wait "$observer"
 kill "$pid"
@@ -56,7 +59,7 @@ def publish():
                 conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
                              + str(len(body)).encode() + b"\r\n\r\n" + body)
 
-def tunnel(password):
+def tunnel(password, target):
     if protocol == "socks5":
         conn, addr = proxy.accept()
         assert addr[0] == "192.0.2.2"
@@ -67,11 +70,15 @@ def tunnel(password):
         conn.sendall(bytes.fromhex("0502"))
         expect(b"\x01\x07fixture\x03" + password)
         conn.sendall(bytes.fromhex("0100"))
-        expect(bytes.fromhex("050100010a0d00c82382"))
+        import ipaddress
+        ip = ipaddress.ip_address(target)
+        atyp = 1 if ip.version == 4 else 4
+        expect(bytes([5, 1, 0, atyp]) + ip.packed + (9090).to_bytes(2, "big"))
         conn.sendall(bytes.fromhex("05000001000000000000"))
         return conn
     conn, lines = request(proxy)
-    assert lines[0] == b"CONNECT 10.13.0.200:9090 HTTP/1.1"
+    host = f"[{target}]" if ":" in target else target
+    assert lines[0] == f"CONNECT {host}:9090 HTTP/1.1".encode(), lines[0]
     auth = [line for line in lines if line.lower().startswith(b"proxy-authorization:")]
     assert auth == [b"Proxy-Authorization: Basic " + base64.b64encode(b"fixture:" + password)]
     conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
@@ -79,10 +86,10 @@ def tunnel(password):
 
 with socket.create_server(("192.0.2.1", 3128)) as proxy:
     threading.Thread(target=publish, daemon=True).start()
-    with tunnel(b"old") as old:
+    with tunnel(b"old", targets[0]) as old:
         assert old.recv(1) == b"a"
         old.sendall(b"A")
-        with tunnel(b"new") as new:
+        with tunnel(b"new", targets[1]) as new:
             assert new.recv(1) == b"b"
             new.sendall(b"B")
             assert old.recv(1) == b"c"
@@ -99,7 +106,7 @@ def connect(generation):
     while not os.path.exists("/tmp/served-" + generation):
         assert time.monotonic() < deadline, generation
         time.sleep(0.05)
-    return socket.create_connection(("10.13.0.200", 9090), timeout=5)
+    return socket.create_connection((targets[int(generation == "new")], 9090), timeout=5)
 
 with connect("old") as old:
     old.sendall(b"a")
@@ -116,8 +123,12 @@ with connect("old") as old:
 
 
 if __name__ == "__main__":
+    v4, v6 = "10.13.0.200", "2001:db8:2::1"
     for protocol in ("http", "socks5"):
-        lines = wan.run_vm(CONFIG, INIT, f"protocol = {protocol!r}\n" + PEER, PROBE)
-        if not {"CREDENTIAL_ROTATION_OK", "LOIMI_VM_RESULT=0"}.issubset(lines):
-            raise SystemExit("\n".join(lines[-30:]))
-        print("CREDENTIAL_ROTATION_OK", protocol, "same node, old tunnel preserved")
+        for targets in ((v4, v4), (v4, v6), (v6, v4), (v6, v6)):
+            setup = f"targets = {targets!r}\n"
+            peer = f"protocol = {protocol!r}\n" + setup + PEER
+            lines = wan.run_vm(CONFIG, INIT, peer, setup + PROBE)
+            if not {"CREDENTIAL_ROTATION_OK", "LOIMI_VM_RESULT=0"}.issubset(lines):
+                raise SystemExit("\n".join(lines[-30:]))
+            print("CREDENTIAL_ROTATION_OK", protocol, targets, flush=True)

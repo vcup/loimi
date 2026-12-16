@@ -625,6 +625,69 @@ proxy-providers:
         }
     }
     #[test]
+    fn six_formats_prepare_same_shadowsocks_endpoint() {
+        use base64::{Engine, engine::general_purpose::*};
+
+        let feed = source("https://feed.invalid/");
+        let auth = URL_SAFE_NO_PAD.encode("aes-128-gcm:fixture");
+        let uri = format!(
+            "ss://{auth}@edge.test:8443/?plugin=simple-obfs%3Bobfs%3Dhttp%3Bobfs-host%3Dmask.test#edge%201"
+        );
+        let quantum = "shadowsocks=edge.test:8443,method=aes-128-gcm,password=fixture,obfs=http,obfs-host=mask.test,fast-open=false,udp-relay=true,tag=edge 1";
+        let yaml = "proxies:\n  - {name: edge 1, type: ss, server: edge.test, port: 8443, cipher: aes-128-gcm, password: fixture, plugin: obfs, plugin-opts: {mode: http, host: mask.test}, udp: true}";
+        let status = format!("STATUS=upload=1;download=2;total=5\n{uri}");
+        for (target, body, udp, tfo) in [
+            ("Raw", STANDARD.encode(&uri), None, None),
+            ("Shadowrocket", STANDARD.encode(status), None, None),
+            (
+                "Quantumult X",
+                STANDARD.encode(quantum),
+                Some(true),
+                Some(false),
+            ),
+            (
+                "Clash Meta",
+                format!("{yaml}\nrule-providers: {{}}"),
+                Some(true),
+                None,
+            ),
+            (
+                "Stash",
+                format!("{yaml}\nrules: ['MATCH,DIRECT']"),
+                Some(true),
+                None,
+            ),
+            (
+                "OpenClash",
+                format!(
+                    "{yaml}\nrule-providers:\n  sites: {{type: http, behavior: domain, url: https://rules.invalid/sites, interval: 86400}}"
+                ),
+                Some(true),
+                None,
+            ),
+        ] {
+            let candidate = feed
+                .prepare(Source {
+                    body,
+                    fetched_at: 1,
+                    providers: Default::default(),
+                    node_sources: Default::default(),
+                    metadata: Default::default(),
+                })
+                .expect(target);
+            let mut expected: Node = serde_json::from_value(serde_json::json!({
+                "name": "edge 1", "protocol": "shadowsocks", "host": "edge.test",
+                "port": 8443, "cipher": "aes-128-gcm", "password": "fixture",
+                "obfs_host": "mask.test"
+            }))
+            .unwrap();
+            expected.udp = udp;
+            expected.tfo = tfo;
+            assert_eq!(candidate.nodes, [expected], "{target}");
+        }
+    }
+
+    #[test]
     fn wrapped_feeds_share_one_decoding_boundary() {
         use base64::{Engine, engine::general_purpose::*};
         let native = format!("[{NODE}]");

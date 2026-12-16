@@ -92,7 +92,8 @@ pub(super) async fn connect(
 }
 impl Datagrams {
     pub(super) async fn send(&self, data: &[u8]) -> io::Result<usize> {
-        let size = u16::try_from(data.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let size =
+            u16::try_from(data.len()).map_err(|_| io::Error::from_raw_os_error(libc::EMSGSIZE))?;
         let mut packet = Vec::with_capacity(self.address.len() + 4 + data.len());
         packet.extend(&self.address);
         packet.extend(size.to_be_bytes());
@@ -174,6 +175,10 @@ mod tests {
             handshake.extend([0, 2, 0, 53, 3]);
             handshake.extend(1u128.to_be_bytes());
             expect(&mut peer, &handshake).await;
+            assert_eq!(
+                s.send(&vec![0; 65536]).await.unwrap_err().raw_os_error(),
+                Some(libc::EMSGSIZE)
+            );
             assert_eq!(s.send(b"abc").await.unwrap(), 3);
             expect(&mut peer, b"\0\x03abc").await;
             let mut buf = [0; 2];
@@ -190,10 +195,6 @@ mod tests {
             assert_eq!(&buf, b"ab");
             assert_eq!(s.recv(&mut buf).await.unwrap(), 1);
             assert_eq!(buf[0], b'z');
-            assert_eq!(
-                s.send(&vec![0; 65536]).await.unwrap_err().kind(),
-                io::ErrorKind::InvalidInput
-            );
             peer.write_all(&[0, 2, 1]).await.unwrap();
             peer.shutdown().await.unwrap();
             assert_eq!(
@@ -219,6 +220,10 @@ mod tests {
                 expect(&mut peer, b"\r\n").await;
                 let mut packet = addr.to_vec();
                 packet.extend(b"\0\x02\r\nok");
+                assert_eq!(
+                    s.send(&vec![0; 65536]).await.unwrap_err().raw_os_error(),
+                    Some(libc::EMSGSIZE)
+                );
                 s.send(b"ok").await.unwrap();
                 expect(&mut peer, &packet).await;
                 peer.write_all(&packet).await.unwrap();

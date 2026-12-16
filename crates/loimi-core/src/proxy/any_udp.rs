@@ -101,7 +101,8 @@ impl Reader {
 
 impl Datagrams {
     pub(super) async fn send(&self, data: &[u8]) -> io::Result<usize> {
-        let len = u16::try_from(data.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let len =
+            u16::try_from(data.len()).map_err(|_| io::Error::from_raw_os_error(libc::EMSGSIZE))?;
         let mut w = self.writer.lock().await;
         if !w.pending.is_empty() {
             w.drain().await?;
@@ -193,15 +194,15 @@ mod tests {
     async fn partial_send() {
         let (io, mut peer) = duplex(3);
         let d = new(Box::new(io), target());
+        assert_eq!(
+            d.send(&vec![0; 65536]).await.unwrap_err().raw_os_error(),
+            Some(libc::EMSGSIZE)
+        );
         assert!(futures::poll!(Box::pin(d.send(b"abc"))).is_pending());
         let mut buf = [0; 24];
         let (tx, rx) = tokio::join!(d.send(b"abc"), peer.read_exact(&mut buf));
         assert_eq!(tx.unwrap(), 3);
         rx.unwrap();
         assert_eq!(buf.as_slice(), [A, A].concat());
-        assert_eq!(
-            d.send(&vec![0; 65536]).await.unwrap_err().kind(),
-            io::ErrorKind::InvalidInput
-        );
     }
 }

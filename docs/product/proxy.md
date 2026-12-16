@@ -45,6 +45,8 @@ subscription "remote" {
 
 UDP 传输接口接收时，如果调用方缓冲区不足，会消费当前报文并返回 `EMSGSIZE`，不会交付截断前缀。调用方可以继续读取下一包。接收缓冲不足不计入下述发送计数。
 
+代理状态顶层的 `udp_direct_refused` 和 `udp_relay_refused` 分别统计直连 UDP 与 SOCKS5 中继关联在发送或接收时返回的 `ECONNREFUSED`。异步错误可能在后续操作才报告，计数不等于 ICMP 报文数。中继拒绝不代表原目标拒绝；当前关联结束，已发送的报文不重放。
+
 代理状态顶层的 `udp_message_too_large` 统计 UDP 发送明确返回 `EMSGSIZE` 的次数。超限报文不计上传、不重放，当前关联结束，不据此降低节点健康。该计数包括 Hysteria2 和 TUIC 的分片容量超限、QUIC 发送时返回的 `TooLarge`、AnyTLS、VLESS 和 Trojan 的 16 位长度超限，以及 VMess 本地帧容量超限（普通与掩码模式最多 2030 字节，启用填充时最多 1966 字节），不能推断静默丢包原因，也不代表网关已向客户端发送 ICMP。VMess 的空帧表示结束，空 UDP 发送在本地拒绝，单独计入 `udp_empty_unsupported`，结束当前关联，不计上传或节点失败。
 
 ## 本地组严格亲和

@@ -683,6 +683,25 @@ async fn udp_domain(
     result.ok().flatten()
 }
 
+// Connected UDP may surface an asynchronous error on either send or receive.
+// Do not infer the original destination from a proxy relay socket error.
+fn record_udp_refusal(
+    session: &transport::UdpSession,
+    meter: &super::meter::Meter,
+    error: &io::Error,
+) {
+    if error.raw_os_error() == Some(libc::ECONNREFUSED)
+        && let transport::UdpSession::Plain { control, .. } = session
+    {
+        let counter = if control.is_some() {
+            &meter.udp_relay_refused
+        } else {
+            &meter.udp_direct_refused
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 pub(super) async fn send_datagram(
     session: &transport::UdpSession,
     packet: &[u8],
@@ -707,7 +726,10 @@ pub(super) async fn send_datagram(
             meter.udp_message_too_large.fetch_add(1, Ordering::Relaxed);
             false
         }
-        _ => {
+        result => {
+            if let Ok(Err(error)) = result {
+                record_udp_refusal(session, meter, &error);
+            }
             if let Some(h) = observer {
                 h.report(false);
             }
@@ -788,11 +810,15 @@ async fn udp(
 
             }
             result=session.recv(&mut buffer)=>{
-                if let Ok(n)=&result{meter.udp_download(*n);}
-                let Ok(n)=result else{
-                    if let Some(h)=&observer{h.report(false)}
-                    break;
+                let n = match result {
+                    Ok(n) => n,
+                    Err(error) => {
+                        record_udp_refusal(&session, &meter, &error);
+                        if let Some(h)=&observer{h.report(false)}
+                        break;
+                    }
                 };
+                meter.udp_download(n);
                 if questions.as_ref().is_none_or(|p|p.matched(&buffer[..n])) && let Some(h)=health.take(){h.report(true);questions=None;}
                 if capture.reply(flow.1,flow.0,&buffer[..n]).await.is_err(){break}
             }
@@ -1431,7 +1457,7 @@ pub fn snapshot() -> Value {
         .lock()
         .unwrap()
         .map(|(hop, stage)| json!({"hop":hop,"stage":stage}));
-    let mut view = json!({"last_dial_failure":status.meter.last_dial_failure(),"last_tcp_end":status.meter.last_tcp(),"udp_message_too_large":status.meter.udp_message_too_large.load(Ordering::Relaxed),"udp_empty_unsupported":status.meter.udp_empty_unsupported.load(Ordering::Relaxed),"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds});
+    let mut view = json!({"last_dial_failure":status.meter.last_dial_failure(),"last_tcp_end":status.meter.last_tcp(),"udp_message_too_large":status.meter.udp_message_too_large.load(Ordering::Relaxed),"udp_empty_unsupported":status.meter.udp_empty_unsupported.load(Ordering::Relaxed),"udp_direct_refused":status.meter.udp_direct_refused.load(Ordering::Relaxed),"udp_relay_refused":status.meter.udp_relay_refused.load(Ordering::Relaxed),"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds});
     let decisions = status.decisions.lock().unwrap().clone();
     decision_snapshot(&decisions, &mut view);
     if running {

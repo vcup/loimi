@@ -83,6 +83,7 @@ pub(super) fn withdraw_test_source() {
     TEST_BOUND.with(|list| {
         for socket in list.lock().unwrap().drain(..).filter_map(|s| s.upgrade()) {
             *socket.source.lock().unwrap() = None;
+            socket.withdrawn.notify_waiters();
         }
     });
 }
@@ -90,6 +91,7 @@ pub(super) fn withdraw_test_source() {
 pub struct BoundSocket {
     inner: Arc<dyn quinn::AsyncUdpSocket>,
     source: std::sync::Mutex<Option<egress::SourceGuard>>,
+    withdrawn: tokio::sync::Notify,
 }
 
 impl BoundSocket {
@@ -101,8 +103,30 @@ impl BoundSocket {
         {
             return true;
         }
-        *source = None;
+        if source.take().is_some() {
+            self.withdrawn.notify_waiters();
+        }
         false
+    }
+}
+
+// A driver I/O failure can end QUIC transmission without waking a pending
+// read_datagram. Register before checking sticky state to cover both orders.
+pub(super) async fn while_bound<T>(
+    source: &Option<Arc<BoundSocket>>,
+    operation: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    let Some(socket) = source else {
+        return operation.await;
+    };
+    let withdrawn = socket.withdrawn.notified();
+    if socket.source.lock().unwrap().is_none() {
+        return Err(egress::withdrawal());
+    }
+    tokio::select! {
+        biased;
+        _ = withdrawn => Err(egress::withdrawal()),
+        result = operation => result,
     }
 }
 
@@ -183,6 +207,7 @@ pub(super) async fn connect(
         Arc::new(BoundSocket {
             inner: inner.clone(),
             source: std::sync::Mutex::new(Some(guard)),
+            withdrawn: tokio::sync::Notify::new(),
         })
     });
     let udp: Arc<dyn quinn::AsyncUdpSocket> = match &bound {

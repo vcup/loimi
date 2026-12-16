@@ -32,11 +32,12 @@ PROBE = COMMON + r"""
 import os
 os.environ["LOIMI_QUIC_GUEST"] = "v6" if ipv6 else "v4"
 test = subprocess.Popen(["/usr/bin/quic-test", "--ignored", "--exact", case])
-wait("change")
 mask = "/64" if ipv6 else "/24"
-subprocess.run(["ip", "addr", "del", prefix + "2" + mask, "dev", "wan0"], check=True)
-subprocess.run(["ip", "addr", "add", prefix + "3" + mask, "dev", "wan0"] + (["nodad"] if ipv6 else []), check=True)
-Path("/tmp/loimi-quic-guest/changed").touch()
+for signal, ready, old, new in [("change", "changed", "2", "3"), ("idle", "withdrawn", "3", "4")]:
+    wait(signal)
+    subprocess.run(["ip", "addr", "del", prefix + old + mask, "dev", "wan0"], check=True)
+    subprocess.run(["ip", "addr", "add", prefix + new + mask, "dev", "wan0"] + (["nodad"] if ipv6 else []), check=True)
+    Path("/tmp/loimi-quic-guest/" + ready).touch()
 assert test.wait(timeout=20) == 0
 Path("/tmp/loimi-quic-guest/done").touch()
 """
@@ -66,6 +67,7 @@ while not Path("/tmp/loimi-quic-guest/done").exists():
     for sock in select.select([edge, echo, *links.values()], [], [], .05)[0]:
         packet, peer = sock.recvfrom(65536)
         if sock is edge:
+            assert not Path("/tmp/loimi-quic-guest/withdrawn").exists(), peer
             assert peer[0] == prefix + ("3" if Path("/tmp/loimi-quic-guest/changed").exists() else "2"), peer
             if peer not in links:
                 links[peer] = socket.socket(type=socket.SOCK_DGRAM)

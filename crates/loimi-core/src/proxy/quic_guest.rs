@@ -73,6 +73,19 @@ pub(super) async fn exercise(protocol: &str) {
                 assert_eq!(&buf[..n], payload.to_ascii_uppercase().as_bytes());
                 old = Some(session);
             }
+            // No client write: the QUIC driver must wake the pending receive.
+            let idle = old.unwrap();
+            std::fs::write(dir.join("idle"), []).unwrap();
+            let mut out = [0; 64];
+            for _ in 0..2 {
+                let error = timeout(Duration::from_secs(4), idle.recv(&mut out))
+                    .await
+                    .expect("idle receive did not terminate")
+                    .unwrap_err();
+                assert!(super::egress::withdrawn(&error));
+            }
+            assert!(dir.join("withdrawn").exists());
+            assert!(!idle.source_valid());
             assert_eq!(meter.snapshot()["udp_upload_packets"], 2);
             assert_eq!(meter.snapshot()["upload_bytes"], 11);
         }),

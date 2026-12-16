@@ -640,12 +640,16 @@ async fn quic_connection(n: &Node, udp: bool) -> io::Result<(quinn::Connection, 
     for addr in n.endpoints(&n.host, n.port).await? {
         match super::quic_client::connect(n, addr, b"h3").await {
             Ok((c, source)) => {
-                if n.protocol == Protocol::Tuic {
-                    super::tuic::authenticate(n, &c).await?;
-                } else if !super::hy_auth::authenticate(n, &c).await? && udp {
-                    c.close(0u32.into(), b"");
-                    return Err(io::ErrorKind::Unsupported.into());
-                }
+                super::quic_client::while_bound(&source, async {
+                    if n.protocol == Protocol::Tuic {
+                        super::tuic::authenticate(n, &c).await?;
+                    } else if !super::hy_auth::authenticate(n, &c).await? && udp {
+                        c.close(0u32.into(), b"");
+                        return Err(io::ErrorKind::Unsupported.into());
+                    }
+                    Ok(())
+                })
+                .await?;
                 return Ok((c, source));
             }
             Err(e) => err = e,
@@ -1173,8 +1177,12 @@ impl UdpSession {
     pub async fn recv(&self, data: &mut [u8]) -> io::Result<usize> {
         let (socket, control, header) = match self {
             Self::Vmess(s) => return s.recv(data).await,
-            Self::Hy(s, _) => return s.recv(data).await,
-            Self::Tuic(s, _) => return s.recv(data).await,
+            Self::Hy(s, bound) => {
+                return super::quic_client::while_bound(bound, s.recv(data)).await;
+            }
+            Self::Tuic(s, bound) => {
+                return super::quic_client::while_bound(bound, s.recv(data)).await;
+            }
             Self::Any(s) => return s.recv(data).await,
             Self::Remote(s) => return s.recv(data).await,
             Self::Shadowsocks(s) => return s.recv(data).await,

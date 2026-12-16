@@ -210,6 +210,15 @@ pub struct DnsRoute {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct DnsResponseRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain_suffix: Option<String>,
+    pub cidr: String,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DnsConfig {
     #[serde(skip)]
     pub learned_devices: Vec<(SocketAddr, String)>,
@@ -222,6 +231,8 @@ pub struct DnsConfig {
     pub lease_domain: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<DnsRoute>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub responses: Vec<DnsResponseRule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<DnsZone>,
     #[serde(default = "default_cache_entries")]
@@ -243,6 +254,7 @@ impl Default for DnsConfig {
             upstreams: Vec::new(),
             zones: Vec::new(),
             routes: Vec::new(),
+            responses: Vec::new(),
             dnssec_trust_anchor: None,
             lease_domain: None,
             cache_entries: default_cache_entries(),
@@ -379,6 +391,27 @@ impl Config {
                 ));
             }
             validate_resolvers(&route.upstreams)?;
+        }
+        for rule in &self.dns.responses {
+            if let Some(domain) = &rule.domain_suffix {
+                validate_domain(domain, 253)?;
+            }
+            if !matches!(rule.action.as_str(), "accept" | "reject" | "retry") {
+                return Err(Error::new(
+                    "config_dns_response",
+                    "dns.response.action must be accept, reject or retry",
+                ));
+            }
+            let invalid = || Error::new("config_dns_response", "invalid dns.response.cidr network");
+            let (ip, prefix) = rule.cidr.split_once('/').ok_or_else(invalid)?;
+            let prefix = prefix.parse::<u32>().map_err(|_| invalid())?;
+            let (width, zeros) = match ip.parse().map_err(|_| invalid())? {
+                std::net::IpAddr::V4(addr) => (32, addr.to_bits().trailing_zeros()),
+                std::net::IpAddr::V6(addr) => (128, addr.to_bits().trailing_zeros()),
+            };
+            if prefix > width || zeros < width - prefix {
+                return Err(invalid());
+            }
         }
         if self.dns.upstreams.is_empty()
             && self.dns.routes.is_empty()

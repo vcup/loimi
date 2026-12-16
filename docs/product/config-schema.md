@@ -89,6 +89,10 @@
 | `dns/dnssec-trust-anchor` | 字符串 | 0..1 |
 | `dns/lease-domain` | 字符串 | 0..1 |
 | `dns/route` | 域名 + 子节点块 | 0..n |
+| `dns/response` | 子节点块 | 0..n |
+| `response/domain-suffix` | 文本 | 0..1 |
+| `response/cidr` | 文本 | 1 |
+| `response/action` | 文本 | 1 |
 | `dns/zone` | 名称 + 子节点块 | 0..n |
 | `route/upstream` | IP:端口 | 1..n |
 | `zone/client` | 字符串 | 0..n |

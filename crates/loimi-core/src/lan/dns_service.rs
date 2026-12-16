@@ -36,6 +36,7 @@ mod fake;
 #[cfg(test)]
 mod fallback_tests;
 mod privacy;
+mod response;
 pub(crate) mod routes;
 mod validator;
 pub(crate) use validator::Validator;
@@ -173,6 +174,7 @@ pub struct DnsCounters {
 pub struct DnsService {
     projection: Option<crate::proxy::projection::Producer>,
     validator: Option<validator::Validator>,
+    responses: Vec<crate::config::DnsResponseRule>,
     max_reply_ttl: Option<u32>,
     routes: routes::Routes,
     zones: zone::Zones,
@@ -244,6 +246,7 @@ impl DnsService {
         }
         Ok(Self {
             validator: load_validator(config)?,
+            responses: config.dns.responses.clone(),
             max_reply_ttl: config.dns.max_reply_ttl,
             routes: routes::Routes::new(config),
             zones: zone::Zones::new(&config.dns.zones)?,
@@ -539,6 +542,22 @@ impl DnsService {
                     // Keep the upstream error (including any EDNS diagnostics) if
                     // later resolvers are unreachable. Negative answers are final.
                     let retry = is_servfail(&reply);
+                    if !retry && !self.responses.is_empty() {
+                        match response::decide(&self.responses, &question.labels, &reply) {
+                            response::Action::Accept => {}
+                            response::Action::Reject => {
+                                self.counters.rejected.fetch_add(1, Ordering::Relaxed);
+                                let denied =
+                                    Self::local_reply(query, 5, Some(&question), "response policy");
+                                return respond("refused", None, denied);
+                            }
+                            response::Action::Retry => {
+                                // Never publish a discarded answer, even on exhaustion.
+                                answer = None;
+                                continue;
+                            }
+                        }
+                    }
                     answer = Some((upstream, reply));
                     if !retry {
                         break;
@@ -1789,6 +1808,7 @@ lan {
         let forwarder = DnsService {
             projection: None,
             validator: None,
+            responses: Vec::new(),
             max_reply_ttl: None,
             routes: Default::default(),
             zones: zone::Zones::new(&[]).unwrap(),
@@ -1830,6 +1850,7 @@ lan {
         let forwarder = DnsService {
             projection: None,
             validator: None,
+            responses: Vec::new(),
             max_reply_ttl: None,
             routes: Default::default(),
             zones: zone::Zones::new(&[]).unwrap(),
@@ -1867,6 +1888,7 @@ lan {
             let forwarder = DnsService {
                 projection: None,
                 validator: None,
+                responses: Vec::new(),
                 max_reply_ttl: None,
                 routes: Default::default(),
                 zones: zone::Zones::new(&[]).unwrap(),
@@ -1926,6 +1948,7 @@ lan {
             let forwarder = DnsService {
                 projection: None,
                 validator: None,
+                responses: Vec::new(),
                 max_reply_ttl: None,
                 learned_devices: Default::default(),
                 routes: Default::default(),

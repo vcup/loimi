@@ -7,7 +7,7 @@
 //! func (auth) Authenticate(_ net.Addr, password string, _ uint64)(bool,string){return password=="fixture","local"}
 //! func main(){
 //! cert,e:=tls.LoadX509KeyPair(os.Args[1],os.Args[2]);if e!=nil{log.Fatal(e)}
-//! sock,e:=net.ListenPacket("udp4",os.Args[3]);if e!=nil{log.Fatal(e)}
+//! sock,e:=net.ListenPacket("udp",os.Args[3]);if e!=nil{log.Fatal(e)}
 //! s,e:=server.NewServer(&server.Config{Conn:sock,TLSConfig:server.TLSConfig{Certificates:[]tls.Certificate{cert}},Authenticator:auth{}});if e!=nil{log.Fatal(e)}
 //! if e=os.WriteFile(os.Args[4],[]byte(sock.LocalAddr().String()),0600);e!=nil{log.Fatal(e)}
 //! log.Fatal(s.Serve())
@@ -35,6 +35,15 @@ impl Drop for Server {
 #[tokio::test]
 #[ignore = "requires the official Hysteria Go core with test certificate inputs"]
 async fn official_go_tcp_udp() {
+    for ip in [
+        std::net::Ipv4Addr::LOCALHOST.into(),
+        std::net::Ipv6Addr::LOCALHOST.into(),
+    ] {
+        exercise_node(ip).await;
+    }
+}
+
+async fn exercise_node(ip: std::net::IpAddr) {
     let bin = std::path::PathBuf::from(std::env::var_os("LOIMI_HY_SERVER").unwrap());
     let dir = tempfile::tempdir_in(bin.parent().unwrap()).unwrap();
     let cert = rcgen::generate_simple_self_signed(vec!["proxy.invalid".into()]).unwrap();
@@ -58,7 +67,7 @@ async fn official_go_tcp_udp() {
         Command::new(bin)
             .arg(pem)
             .arg(key)
-            .arg("127.0.0.1:0")
+            .arg(std::net::SocketAddr::new(ip, 0).to_string())
             .arg(&ready)
             .spawn()
             .unwrap(),
@@ -77,8 +86,9 @@ async fn official_go_tcp_udp() {
                 }
                 sleep(Duration::from_millis(10)).await;
             };
+            assert_eq!(addr.ip(), ip);
             let mut node: Node = serde_json::from_value(serde_json::json!({
-"protocol":"hysteria2","name":"fixture","host":"127.0.0.1","port":addr.port(),
+"protocol":"hysteria2","name":"fixture","host":ip,"port":addr.port(),
 "password":"fixture","sni":"proxy.invalid","alpn":["h3"]}))
             .unwrap();
             node.validate().unwrap();

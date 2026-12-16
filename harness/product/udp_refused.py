@@ -18,7 +18,8 @@ COMMON = r"""
 import socket, time
 from pathlib import Path
 v4, v6 = "10.13.0.200", "2001:db8:2::1"
-target, other = (v6, v4) if ipv6 else (v4, v6)
+direct_ip = v6 if ipv6 else v4
+target, other = (v6, v4) if target_v6 else (v4, v6)
 family = socket.AF_INET6 if ipv6 else socket.AF_INET
 flows = [(target, b"next"), (other, b"other"), (target, b"again")]
 def wait(name):
@@ -45,7 +46,7 @@ def address(ip, port):
     return bytes([4 if addr.version == 6 else 1]) + addr.packed + struct.pack("!H", port)
 # Keep successful associations open: a control EOF would be another failure.
 controls = ExitStack()
-expected = [(target, 9091, b"direct")]
+expected = [(direct_ip, 9091, b"direct")]
 for index, (ip, body) in enumerate([(target, b"lost")] + flows):
     server = primary if index in (0, 2) else backup
     port = 1081 if index == 0 else 1080
@@ -80,7 +81,7 @@ def parse(packet):
     return packet[9], packet[12:16], packet[16:20], packet[(packet[0] & 15) * 4:]
 def outgoing(fields):
     proto, src, dst, payload = fields
-    if proto == 17 and socket.inet_ntop(family, src) == wan and socket.inet_ntop(family, dst) in (target, host):
+    if proto == 17 and socket.inet_ntop(family, src) == wan and socket.inet_ntop(family, dst) in (direct_ip, host):
         return (src, dst, payload[:4])
 while select.select([tap], [], [], 0)[0]:
     packet, meta = tap.recvfrom(2048)
@@ -105,7 +106,7 @@ import sys
 if sys.argv[1] == "direct":
     wait("tap-ready")
     with socket.socket(family, socket.SOCK_DGRAM) as direct:
-        direct.sendto(b"direct", (target, 9091))
+        direct.sendto(b"direct", (direct_ip, 9091))
 elif sys.argv[1] == "check":
     deadline = time.monotonic() + 4
     while True:
@@ -116,7 +117,7 @@ elif sys.argv[1] == "check":
         time.sleep(.05)
     assert status["udp_relay_refused"] == 0
 elif sys.argv[1] == "client":
-    with socket.socket(family, socket.SOCK_DGRAM) as old:
+    with socket.socket(socket.AF_INET6 if target_v6 else socket.AF_INET, socket.SOCK_DGRAM) as old:
         old.bind(("", 41000))
         old.sendto(b"lost", (target, 9090))
         wait("closed")
@@ -138,11 +139,12 @@ else:
 """
 
 if __name__ == "__main__":
-    for ipv6 in (False, True):
-        setup = f"ipv6 = {ipv6}\n"
+    from itertools import product
+    for ipv6, target_v6 in product((False, True), repeat=2):
+        setup = f"ipv6, target_v6 = {ipv6}, {target_v6}\n"
         config = CONFIG.replace('host "192.0.2.1"', 'host "2001:db8:2::3"') if ipv6 else CONFIG
         lines = wan.run_vm(config, INIT, setup + PEER, setup + PROBE)
         if not {"RELAY_ICMP_OK", "REFUSED_COUNT_OK", "LOIMI_VM_RESULT=0"}.issubset(lines):
             raise SystemExit("\n".join(lines[-30:]))
-        print("UDP_REFUSED_OK", "IPv6" if ipv6 else "IPv4")
+        print("UDP_REFUSED_OK", "relay_v6", ipv6, "target_v6", target_v6)
         print("\n".join(line for line in lines if line.startswith("ROUTE ")))

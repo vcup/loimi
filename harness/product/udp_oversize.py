@@ -39,6 +39,13 @@ for stage in ("first", "later", "final"):
             assert stream.read(1) == b""
             assert not select.select([relay, backup], [], [], .1)[0]
             Path("/tmp/closed-" + stage).touch()
+        else:
+            # Keep the association alive until the final UDP reply reaches the LAN.
+            import time
+            deadline = time.monotonic() + 6
+            while not Path("/tmp/delivered").exists():
+                assert time.monotonic() < deadline
+                time.sleep(.02)
 print("PRIMARY_ONLY", flush=True)
 """
 
@@ -53,6 +60,8 @@ if sys.argv[1] == "client":
             if stage != "first":
                 client.send(b"ping")
                 assert client.recv(32) == b"PING"
+                if stage == "final":
+                    Path("/tmp/delivered").touch()
             if stage != "final":
                 assert client.send(bytes(65500)) == 65500
                 deadline = time.monotonic() + 6

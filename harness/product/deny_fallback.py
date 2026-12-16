@@ -32,8 +32,9 @@ def resolve(server, address):
         assert cls == 1 and kind in (1, 28)
         kinds.add(kind)
         answer = b""
-        if kind == 28:
-            answer = struct.pack("!HHHIH", 0xc00c, 28, 1, 1, 16) + socket.inet_pton(socket.AF_INET6, address)
+        if kind == (28 if family == socket.AF_INET6 else 1):
+            packed = socket.inet_pton(family, address)
+            answer = struct.pack("!HHHIH", 0xc00c, kind, 1, 1, len(packed)) + packed
         header = struct.pack("!HHHHH", 0x8180, 1, int(bool(answer)), 0, 0)
         server.sendto(query[:2] + header + query[12:end] + answer, addr)
     assert kinds == {1, 28}
@@ -117,7 +118,7 @@ def exchange(deny, expected=b"pong"):
 exchange(deny)
 if dynamic and not deny:
     import time
-    time.sleep(1.25)  # Expire the first AAAA before testing the changed address.
+    time.sleep(1.25)  # Expire the first address before testing the changed address.
     exchange(False, b"back")
 Path("/probe-done").touch()
 print("CLIENT_OK", flush=True)
@@ -133,10 +134,11 @@ def run(ipv6, dynamic=False, primary_v6=False):
         init = init.replace("ip -n router addr add 192.0.2.3/32 dev edge",
                             f"ip -6 addr add {source}/64 dev wan0 nodad\n"
                             f"ip -n router -6 addr add {backup}/64 dev edge nodad")
-    changed = "2001:db8:14::4"
+    changed = "2001:db8:14::4" if ipv6 else "192.0.2.4"
     if dynamic:
-        init = init.replace("ip netns exec router python3 /peer.py",
-                            f"ip -n router -6 addr add {changed}/64 dev edge nodad\nip netns exec router python3 /peer.py")
+        add = (f"ip -n router -6 addr add {changed}/64 dev edge nodad" if ipv6
+               else f"ip -n router addr add {changed}/32 dev edge")
+        init = init.replace("ip netns exec router python3 /peer.py", add + "\nip netns exec router python3 /peer.py")
     if primary_v6:
         init = init.replace("ip netns exec router python3 /peer.py",
                             f"ip -6 addr add {primary_source}/64 dev wan0 nodad\n"
@@ -148,7 +150,7 @@ def run(ipv6, dynamic=False, primary_v6=False):
         if deny:
             config = config.replace("proxy {", f'proxy {{\n    deny-endpoint "{backup}/{128 if ipv6 else 32}"')
         if dynamic and not deny:
-            config = config.replace("proxy {", f'proxy {{\n    deny-endpoint "{changed}/128"')
+            config = config.replace("proxy {", f'proxy {{\n    deny-endpoint "{changed}/{128 if ipv6 else 32}"')
         flag = f"deny = {deny}\ndynamic = {dynamic}\nchanged = {changed!r}\n"
         peer = f"import socket\nbackup = {backup!r}\nsource = {source!r}\nfamily = socket.AF_INET{6 if ipv6 else ''}\n"
         peer += f"primary = {primary!r}\nprimary_source = {primary_source!r}\nprimary_family = socket.AF_INET{6 if primary_v6 else ''}\n"
@@ -166,3 +168,4 @@ if __name__ == "__main__":
     run(True)
     run(True, dynamic=True)
     run(False, primary_v6=True)
+    run(False, dynamic=True, primary_v6=True)

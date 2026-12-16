@@ -260,6 +260,13 @@ struct Observations {
     until: Option<Instant>,
     sample: Option<(Instant, Duration)>,
 }
+impl Observations {
+    fn latency_at(&self, now: Instant) -> Option<Duration> {
+        self.sample
+            .filter(|(when, _)| now.duration_since(*when) < Duration::from_secs(120))
+            .map(|(_, d)| d)
+    }
+}
 #[derive(Clone, Debug)]
 pub(super) struct Health {
     state: Arc<Mutex<Observations>>,
@@ -531,9 +538,7 @@ impl Policy {
         self.failed[node][lane(net, dst)]
             .lock()
             .unwrap()
-            .sample
-            .filter(|(when, _)| when.elapsed() < Duration::from_secs(120))
-            .map(|(_, d)| d)
+            .latency_at(Instant::now())
     }
     // Every active UDP probe speaks DNS, including probes sent to custom ports.
     pub(super) fn probe_health(&self, node: &str, net: Network, mut dst: SocketAddr) -> Health {
@@ -912,6 +917,64 @@ mod tests {
             p.probe_health(n, Udp, dns).invalidate_sample();
         }
         assert_eq!(p.route(Udp, addr(), dns, None), [Reject]);
+    }
+    #[test]
+    fn inherited_dns_sample_expires_without_passive_renewal() {
+        let nodes = vec!["a".to_owned(), "b".to_owned()];
+        let make = || {
+            let mut p = Policy::compile(
+                &[],
+                &Group("g".into()),
+                &[super::Group {
+                    name: "g".into(),
+                    members: nodes.clone(),
+                    strategy: Strategy::Fallback,
+                }],
+                &nodes,
+            )
+            .unwrap();
+            p.borrow_dns_health = true;
+            p
+        };
+        for dst in
+            ["192.0.2.1:9000", "[2001:db8::1]:9000"].map(|s| s.parse::<SocketAddr>().unwrap())
+        {
+            let dns = SocketAddr::new(dst.ip(), 53);
+            let old = make();
+            let rtt = Duration::from_millis(8);
+            old.probe_health("b", Udp, dns).record(true, Some(rtt));
+            let state = &old.failed["b"][lane(Udp, dns)];
+            let measured = state.lock().unwrap().sample.unwrap().0;
+            let mut live = make();
+            live.inherit(&old, |_| true);
+            live.health("b", Udp, dns).report(true);
+            let limit = measured + Duration::from_secs(120);
+            {
+                let observed = live.failed["b"][lane(Udp, dns)].lock().unwrap();
+                assert_eq!(observed.sample, Some((measured, rtt)));
+                assert_eq!(
+                    observed.latency_at(limit - Duration::from_nanos(1)),
+                    Some(rtt)
+                );
+                assert_eq!(observed.latency_at(limit), None);
+            }
+            state.lock().unwrap().sample = Some((Instant::now() - Duration::from_secs(120), rtt));
+            for name in &nodes {
+                live.health(name, Udp, dst).report(false);
+            }
+            live.health("b", Udp, dns).report(true);
+            let imported =
+                || live.rank_imported(vec![Node("a".into()), Node("b".into()), Direct], Udp, dst);
+            assert_eq!(
+                live.expand(&Group("g".into()), Udp, dst),
+                (vec![Reject], false)
+            );
+            assert_eq!(imported(), (vec![Reject], false));
+            assert_eq!(live.no_alive.load(Ordering::Relaxed), 2);
+            assert_eq!(live.borrowed_dns_routes.load(Ordering::Relaxed), 0);
+            live.probe_health("b", Udp, dns).record(true, Some(rtt));
+            assert_eq!(imported(), (vec![Node("b".into())], true));
+        }
     }
     #[test]
     fn borrowed_dns_does_not_mark_data_healthy() {

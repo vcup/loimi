@@ -3081,6 +3081,69 @@ mod tests {
         };
         (cfg, node)
     }
+    #[test]
+    fn subscription_dns_sample_follows_dial_identity_not_position_or_usage() {
+        let (mut cfg, mut one) = subscription_fixture();
+        cfg.borrow_dns_health = Some(true);
+        one.username = Some("user".into());
+        one.password = Some("initial".into());
+        let mut two = one.clone();
+        two.name = "two".into();
+        two.port += 1;
+        let addr = "192.0.2.1:9000".parse().unwrap();
+        let dns = "192.0.2.1:53".parse().unwrap();
+        let name = "subscription-0-one";
+        let group = Action::Group("feed".into());
+        let route = |c: &Catalog| c.routes.policy.expand(&group, Network::Udp, addr);
+        let borrowed = (vec![Action::Node(name.into())], true);
+        let publish =
+            |c: &mut Catalog, nodes| c.update(&cfg, 0, Ok(nodes), &Profile::default()).unwrap();
+        for rotate_password in [false, true] {
+            let mut catalog = Catalog::new(&cfg).unwrap();
+            publish(&mut catalog, vec![one.clone(), two.clone()]);
+            let old = catalog.routes.clone();
+            for key in [name, "subscription-0-two"] {
+                old.policy.health(key, Network::Udp, addr).report(false);
+            }
+            old.policy
+                .probe_health(name, Network::Udp, dns)
+                .record(true, Some(Duration::from_millis(5)));
+            assert_eq!(route(&catalog), borrowed);
+            let mut changed = one.clone();
+            changed.account = Some(Arc::new(
+                serde_json::from_str(r#"{"used_bytes":42}"#).unwrap(),
+            ));
+            publish(&mut catalog, vec![two.clone(), changed.clone()]);
+            assert!(!Arc::ptr_eq(&old, &catalog.routes));
+            assert_eq!(route(&catalog), borrowed);
+            let pending = catalog.routes.policy.probe_health(name, Network::Udp, dns);
+            if rotate_password {
+                changed.password = Some("rotated".into());
+            } else {
+                changed.port += 2;
+            }
+            publish(&mut catalog, vec![two.clone(), changed]);
+            let (actions, used_sample) = route(&catalog);
+            assert!(!used_sample);
+            assert_eq!(actions[0], Action::Node(name.into()));
+            catalog
+                .routes
+                .policy
+                .health(name, Network::Udp, addr)
+                .report(false);
+            assert_eq!(route(&catalog), (vec![Action::Reject], false));
+            pending.record(true, Some(Duration::from_millis(1)));
+            assert_eq!(route(&catalog), (vec![Action::Reject], false));
+            assert_eq!(
+                catalog
+                    .routes
+                    .policy
+                    .borrowed_dns_routes
+                    .load(Ordering::Relaxed),
+                2
+            );
+        }
+    }
     #[tokio::test]
     async fn subscription_swap_keeps_only_established_socks_stream() {
         async fn open(routes: Arc<Routes>, exit: &TcpListener) -> (TcpStream, TcpStream) {

@@ -144,9 +144,9 @@ def salt_size(method):
     return 16 if method == "aes-128-gcm" else 32
 
 
-def aead(method, salt):
-    block = hashlib.md5(b"fixture").digest()
-    master = (block + hashlib.md5(block + b"fixture").digest())[:len(salt)]
+def aead(method, salt, password=b"fixture"):
+    block = hashlib.md5(password).digest()
+    master = (block + hashlib.md5(block + password).digest())[:len(salt)]
     prk = hmac.digest(salt, master, "sha1")
     first = hmac.digest(prk, b"ss-subkey\x01", "sha1")
     second = hmac.digest(prk, first + b"ss-subkey\x02", "sha1")

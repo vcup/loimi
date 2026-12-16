@@ -23,6 +23,8 @@ COMMON = r"""
 import socket, struct
 target = "10.13.0.200"
 def payload(i, path):
+    if i == 35:
+        return b""
     length = 1462 if i in (0, 34) else 1242 if i == 33 else 1232
     return bytes([i, path]) + bytes([i ^ path]) * (length - 2)
 """
@@ -47,7 +49,7 @@ for addr, _, interface, mtu in paths:
     relay.settimeout(5)
     relays.append(relay)
 sources = {}
-for i in range(35):
+for i in range(37):
     for path, (addr, source, interface, mtu) in enumerate(paths):
         if not i:
             control, remote = listeners[path].accept()
@@ -78,16 +80,16 @@ for path, tap in enumerate(taps):
         assert not int.from_bytes(ip[6:8], "big") & 0x3fff
         lengths[meta[2] == socket.PACKET_OUTGOING].append(int.from_bytes(ip[2:4], "big"))
     for observed in lengths.values():
-        assert observed == [1500] + [1270] * 32 + [1280, 1500], observed
+        assert observed == [1500] + [1270] * 32 + [1280, 1500, 38, 1270], observed
 print("WAN_MTU_PEER_OK", flush=True)
 """
-PROBE = COMMON + r"""
+PROBE = COMMON + wan.MANAGEMENT.split("mime, html")[0] + r"""
 import os, subprocess
 with open("/proc/self/ns/net") as gateway, open("/var/run/netns/client") as lan:
     os.setns(lan.fileno())
     clients = [socket.socket(type=socket.SOCK_DGRAM) for _ in range(2)]
     os.setns(gateway.fileno())
-for i in range(35):
+for i in range(37):
     if i in (1, 34):
         mtu = "1280" if i == 1 else "1500"
         subprocess.run(["ip", "link", "set", "wan1", "mtu", mtu], check=True)
@@ -95,9 +97,15 @@ for i in range(35):
     for path, client in enumerate(clients):
         client.settimeout(5)
         dest = (target, 9090 + path)
-        client.sendto(payload(i, path), dest)
+        request = payload(i, path)
+        assert client.sendto(request, dest) == len(request)
         result, source = client.recvfrom(2048)
         assert source == dest and result == payload(i, path)[::-1]
+    if i >= 34:
+        traffic = json.loads(get("/api/v1/proxy/status", 200, True)[1])["traffic"]
+        total = 2 * sum(len(payload(k, 0)) for k in range(i + 1))
+        assert traffic["udp_upload_packets"] == traffic["udp_download_packets"] == 2 * (i + 1), traffic
+        assert traffic["upload_bytes"] == traffic["download_bytes"] == total, traffic
 print("WAN_MTU_CLIENT_OK", flush=True)
 """
 

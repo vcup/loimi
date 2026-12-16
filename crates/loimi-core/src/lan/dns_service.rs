@@ -656,7 +656,10 @@ impl DnsService {
                     query,
                     Instant::now(),
                     self.stale_if_timeout,
-                    self.max_reply_ttl.unwrap_or(30).min(30),
+                    self.max_reply_ttl
+                        .unwrap_or(30)
+                        .min(fixed.unwrap_or(30))
+                        .min(30),
                 )
             })
         {

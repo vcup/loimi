@@ -596,6 +596,61 @@ mod tests {
         assert!(!Prefix::parse("0.0.0.0/0").unwrap().contains(addr().ip()));
     }
     #[test]
+    fn six_lanes_isolate_late_reports_across_refresh() {
+        let names = vec!["a".to_owned(), "b".to_owned()];
+        let compile = || {
+            Policy::compile(
+                &[],
+                &Group("g".into()),
+                &[super::Group {
+                    name: "g".into(),
+                    members: names.clone(),
+                    strategy: Strategy::Fallback,
+                }],
+                &names,
+            )
+            .unwrap()
+        };
+        let lanes = [
+            (Tcp, "192.0.2.1:53"),
+            (Udp, "192.0.2.1:53"),
+            (Udp, "192.0.2.1:443"),
+            (Tcp, "[2001:db8::1]:53"),
+            (Udp, "[2001:db8::1]:53"),
+            (Udp, "[2001:db8::1]:443"),
+        ]
+        .map(|(n, d)| (n, d.parse::<SocketAddr>().unwrap()));
+        for failed in 0..lanes.len() {
+            let old = compile();
+            let pending = lanes.map(|(n, d)| old.health("a", n, d));
+            let mut live = compile();
+            live.inherit(&old, |_| true);
+            for (i, (n, d)) in lanes.into_iter().enumerate() {
+                live.health("a", n, d)
+                    .record(true, Some(Duration::from_millis(i as u64 + 1)));
+                pending[i].report(false);
+            }
+            let (net, dst) = lanes[failed];
+            old.health("a", net, dst).report(false);
+            let mut replaced = compile();
+            replaced.inherit(&live, |_| false);
+            for (i, (n, d)) in lanes.into_iter().enumerate() {
+                let preferred = if i == failed { "b" } else { "a" };
+                assert_eq!(live.route(n, addr(), d, None)[0], Node(preferred.into()));
+                assert_eq!(replaced.route(n, addr(), d, None)[0], Node("a".into()));
+                assert_eq!(
+                    live.latency("a", n, d),
+                    (i != failed).then_some(Duration::from_millis(i as u64 + 1))
+                );
+                replaced
+                    .health("a", n, d)
+                    .record(true, Some(Duration::from_millis(20)));
+                live.health("a", n, d).report(false);
+                assert_eq!(replaced.latency("a", n, d), Some(Duration::from_millis(20)));
+            }
+        }
+    }
+    #[test]
     fn failed_dns_dependency_preserves_node_admission() {
         let names = vec!["a".to_owned(), "b".to_owned()];
         let p = Policy::compile(

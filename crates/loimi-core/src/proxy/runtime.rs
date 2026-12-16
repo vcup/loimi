@@ -494,6 +494,13 @@ impl Routes {
             {
                 *self.last_chain_failure.lock().unwrap() = Some(failure);
             }
+            if result
+                .as_ref()
+                .is_err_and(transport::relay_port_unavailable)
+            {
+                reason = "relay_port_unavailable";
+                continue;
+            }
             if result.as_ref().is_err_and(transport::endpoint_denied) {
                 reason = "endpoint_denied";
                 continue;
@@ -1182,7 +1189,7 @@ pub async fn check_node(name: &str, network: &str) -> Result<Value, String> {
     };
     match result {
         Some(Ok(_)) => Ok(json!({"network":network,"ok":true})),
-        None | Some(Err("endpoint-denied")) => Err(UNAVAILABLE.into()),
+        None | Some(Err("endpoint-denied" | "relay-port-unavailable")) => Err(UNAVAILABLE.into()),
         Some(Err(_)) => Err("check_failed".into()),
     }
 }
@@ -1605,7 +1612,7 @@ async fn probe_round(
     while let Some((key, node, health, result)) = probes.next().await {
         let mut group = key.and_then(|id| groups.get_mut(&id));
         match result {
-            None | Some(Err("endpoint-denied")) => {}
+            None | Some(Err("endpoint-denied" | "relay-port-unavailable")) => {}
             Some(Err("dns-silence")) => {
                 health.invalidate_sample();
                 group

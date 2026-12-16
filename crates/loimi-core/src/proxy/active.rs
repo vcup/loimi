@@ -13,6 +13,9 @@ use tokio::{
 type Sample = Result<Duration, &'static str>;
 
 fn connect_error(error: std::io::Error) -> &'static str {
+    if super::transport::relay_port_unavailable(&error) {
+        return "relay-port-unavailable";
+    }
     if super::transport::endpoint_denied(&error) {
         return "endpoint-denied";
     }

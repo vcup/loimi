@@ -924,6 +924,20 @@ async fn socks(
     Ok(SocketAddr::new(ip, s.read_u16().await?))
 }
 
+#[derive(Debug)]
+struct RelayPortUnavailable;
+impl fmt::Display for RelayPortUnavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("no safe local UDP relay port")
+    }
+}
+impl std::error::Error for RelayPortUnavailable {}
+pub(super) fn relay_port_unavailable(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|e| e.is::<RelayPortUnavailable>())
+}
+
 // SOCKS UDP replies carry no association ID. Avoid immediate reuse of a
 // recently closed port even if the relay and client tuple stay identical.
 type RelayPair = (SocketAddr, SocketAddr);
@@ -1074,8 +1088,16 @@ pub async fn connect_udp(
         };
         let mut skipped = Vec::new();
         let socket = loop {
-            let socket =
-                super::egress::udp(remote, node.and_then(|n| n.interface.as_deref())).await?;
+            let socket = super::egress::udp(remote, node.and_then(|n| n.interface.as_deref()))
+                .await
+                .map_err(|error| {
+                    // Held candidates can exhaust the bind range before the eighth try.
+                    if control.is_some() && error.kind() == io::ErrorKind::AddrInUse {
+                        io::Error::new(error.kind(), RelayPortUnavailable)
+                    } else {
+                        error
+                    }
+                })?;
             if control.is_none()
                 || !RETIRED_PORTS.lock().unwrap().blocked(
                     (socket.local_addr()?, socket.peer_addr()?),
@@ -1085,7 +1107,10 @@ pub async fn connect_udp(
                 break socket;
             }
             if skipped.len() >= 7 {
-                return Err(io::ErrorKind::AddrNotAvailable.into());
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrNotAvailable,
+                    RelayPortUnavailable,
+                ));
             }
             skipped.push(socket);
         };

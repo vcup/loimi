@@ -846,10 +846,18 @@ fn redacted_diagnostics(snapshot: &Value) -> Value {
         let reason = match &row["reason"] {
             Value::Null => None,
             value => match value.as_str()? {
-                code @ ("interrupted" | "invalid_mapping" | "target_denied"
-                | "no_eligible_node" | "direct_failed" | "policy_denied"
-                | "unknown_node" | "account_blocked" | "udp_unsupported"
-                | "endpoint_denied" | "transport_failed") => Some(code),
+                code @ ("interrupted"
+                | "invalid_mapping"
+                | "target_denied"
+                | "no_eligible_node"
+                | "direct_failed"
+                | "policy_denied"
+                | "unknown_node"
+                | "account_blocked"
+                | "udp_unsupported"
+                | "endpoint_denied"
+                | "relay_port_unavailable"
+                | "transport_failed") => Some(code),
                 _ => return None,
             },
         };
@@ -2143,6 +2151,8 @@ dns { upstream "192.0.2.1:53"; }
             json!({
                 "schema_version": 1, "running": false, "nodes": 0,
                 "recent_decisions": [], "decisions_evicted": 0,
+                "udp_message_too_large": 0, "udp_empty_unsupported": 0,
+                "udp_direct_refused": 0, "udp_relay_refused": 0,
                 "paused": false, "generation": 0,"last_chain_failure":null,"last_dial_failure":null,"dns_health_timeouts":0,"last_tcp_end":null,
                 "traffic":{"upload_bytes":0,"download_bytes":0,"udp_upload_packets":0,"udp_download_packets":0,
                     "udp_capacity_rejections":0,"udp_queue_full_drops":0},

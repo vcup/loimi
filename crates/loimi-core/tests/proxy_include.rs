@@ -12,6 +12,28 @@ proxy {
 const NODE: &str = r#"node "edge" { protocol "http"; host "192.0.2.1"; port 3128; }"#;
 
 #[test]
+fn aggregate_limit_and_fragment_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.kdl");
+    let fragment = dir.path().join("nodes.kdl");
+    fs::write(&fragment, NODE).unwrap();
+    let mut text = format!("{MAIN}//");
+    text.push_str(&"x".repeat(4 * 1024 * 1024 - text.len() - NODE.len()));
+    fs::write(&main, &text).unwrap();
+    Config::load(&main).unwrap();
+    fs::write(&fragment, format!("{NODE} ")).unwrap();
+    assert!(Config::load(&main).is_err());
+    fs::write(&main, MAIN).unwrap();
+    fs::set_permissions(&fragment, fs::Permissions::from_mode(0o660)).unwrap();
+    assert!(Config::load(&main).is_err());
+    fs::set_permissions(&fragment, fs::Permissions::from_mode(0o600)).unwrap();
+    Config::load(&main).unwrap();
+    fs::hard_link(&fragment, dir.path().join("alias.kdl")).unwrap();
+    assert!(Config::load(&main).is_err());
+}
+
+#[test]
 fn fragment_limits() {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("main.kdl");

@@ -30,6 +30,9 @@ impl Drop for Guard {
 #[tokio::test]
 #[ignore = "requires the dual-stack sing-quic fixture"]
 async fn sing_quic_tuic_tcp_native_udp() {
+    if std::env::var_os("LOIMI_QUIC_GUEST").is_some() {
+        return super::quic_guest::exercise("tuic").await;
+    }
     for ip in [
         std::net::Ipv4Addr::LOCALHOST.into(),
         std::net::Ipv6Addr::LOCALHOST.into(),

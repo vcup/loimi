@@ -35,6 +35,9 @@ impl Drop for Server {
 #[tokio::test]
 #[ignore = "requires the official Hysteria Go core with test certificate inputs"]
 async fn official_go_tcp_udp() {
+    if std::env::var_os("LOIMI_QUIC_GUEST").is_some() {
+        return super::quic_guest::exercise("hysteria2").await;
+    }
     for ip in [
         std::net::Ipv4Addr::LOCALHOST.into(),
         std::net::Ipv6Addr::LOCALHOST.into(),

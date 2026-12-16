@@ -52,6 +52,8 @@
 
 ## 协议回环与互通证据
 
+- [认证后 QUIC 换址客机](../../harness/product/quic_authenticated_wan.py)使用[核心测试入口](../../crates/loimi-core/src/proxy/quic_guest.rs)和本地预构建的 `target/hy-go/hy-dual-server`、`target/tuic-go/dual-server`，可选执行 `python3 -B harness/product/quic_authenticated_wan.py`。隔离路由命名空间的 UDP 转发器只传递密文，Go 服务端仍只监听回环。两协议分别真实撤换 IPv4、IPv6 出口地址，旧会话拒发且保留预置健康样本；重新认证后新源地址交付成功，回显端仅收到 before 和 after，上传两包 11 字节。使用测试证书和核心传输层，不是正式二进制 LAN 透明代理或跨 WAN 在途迁移。
+
 以下增量核对至 `7456ab6`。六份真实订阅均为传统 SS 节点，另见[新增协议的导入字段](../research/subscription-fields.md)。
 
 - [VMess AEAD](../../crates/loimi-core/src/proxy/vm_interop.rs) 的 V2Fly 互通测试使用 IPv4 回环入口，目标覆盖 IPv4、IPv6 的 TCP 和 UDP。设置 `LOIMI_VMESS_SERVER` 后运行 `cargo test -p loimi-core --lib vm_interop -- --ignored`。该用例未覆盖 TLS 与 WebSocket 组合。

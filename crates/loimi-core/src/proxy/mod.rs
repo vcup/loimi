@@ -39,6 +39,8 @@ pub mod projection;
 mod providers;
 mod quic;
 mod quic_client;
+#[cfg(test)]
+mod quic_guest;
 mod remote_datagram;
 pub mod remote_dns;
 pub mod remote_groups;

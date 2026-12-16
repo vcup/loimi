@@ -156,6 +156,7 @@ product-vm-proxy-test: loimi-single
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/mptcp_failover.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/mark_overlap.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/mark_dynamic.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
+	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/mark_table.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/proxy_tcx.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/proxy_device.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/client_dns.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"

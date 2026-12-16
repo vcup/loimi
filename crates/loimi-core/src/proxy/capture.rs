@@ -308,13 +308,30 @@ rule() { ip "$1" rule "$2" priority 100 iif "$lan" fwmark 0x4c50 lookup 19536 pr
 lan=$1
 done_count=0
 evidence=${3:-}
+# Deletion selectors do not cover attributes such as MTU. After setup,
+# re-read each object independently so a foreign replacement survives.
+snapshot() {
+    if [ "$2" = route ]; then
+        ip "$1" -N -o route show table 19536 exact default
+    else
+        ip "$1" -N -o -d rule show priority 100
+    fi
+}
+committed=false
+remove() {
+    if [ "$committed" = true ]; then
+        current=$(snapshot "$1" "$2") || return 1
+        [ "$current" = "$3" ] || return 1
+    fi
+    "$2" "$1" del
+}
 cleanup() {
     status=$?
     if [ -n "$evidence" ]; then : > "$evidence"; fi
-    if [ "$done_count" -ge 4 ]; then rule -6 del || status=1; fi
-    if [ "$done_count" -ge 3 ]; then route -6 del || status=1; fi
-    if [ "$done_count" -ge 2 ]; then rule -4 del || status=1; fi
-    if [ "$done_count" -ge 1 ]; then route -4 del || status=1; fi
+    if [ "$done_count" -ge 4 ]; then remove -6 rule "${rule6:-}" || status=1; fi
+    if [ "$done_count" -ge 3 ]; then remove -6 route "${route6:-}" || status=1; fi
+    if [ "$done_count" -ge 2 ]; then remove -4 rule "${rule4:-}" || status=1; fi
+    if [ "$done_count" -ge 1 ]; then remove -4 route "${route4:-}" || status=1; fi
     exit "$status"
 }
 trap cleanup EXIT
@@ -328,6 +345,12 @@ for family in -4 -6; do
     done_count=$((done_count+1))
 done
 fi
+route4=$(snapshot -4 route)
+rule4=$(snapshot -4 rule)
+route6=$(snapshot -6 route)
+rule6=$(snapshot -6 rule)
+[ -n "$route4" ] && [ -n "$rule4" ] && [ -n "$route6" ] && [ -n "$rule6" ] || exit 1
+committed=true
 echo ready
 read -r unused || :
 "#;
@@ -567,13 +590,40 @@ fn protect_external_tables() {
     assert!(!conflict("1100: from all lookup 195360"));
 }
 #[test]
+fn failed_cleanup_inspection_preserves_only_the_unverified_entry() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("ip");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+case "$*" in
+    *" show "*)
+        if [ -e failed ] && [ "$1" = -6 ] && [ "$4" = route ]; then exit 1; fi
+        echo snapshot;;
+    *" del "*) echo "$*" >> deleted;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut cmd = Command::new("/bin/sh");
+    cmd.current_dir(dir.path()).env("PATH", dir.path());
+    let guard = Routes::spawn("lan0", cmd, None, false).unwrap();
+    std::fs::write(dir.path().join("failed"), "").unwrap();
+    drop(guard);
+    let deleted = std::fs::read_to_string(dir.path().join("deleted")).unwrap();
+    assert_eq!(deleted.lines().count(), 3);
+    assert!(!deleted.contains("-6 route del"));
+}
+#[test]
 fn rollback_only_successful_additions() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("ip");
     std::fs::write(
         &script,
-        "#!/bin/sh\necho \"$*\" >> calls\n[ \"$*\" != \"$FAIL\" ]\n",
+        "#!/bin/sh\ncase \"$*\" in *\" show \"*) echo snapshot; exit 0;; esac\necho \"$*\" >> calls\n[ \"$*\" != \"$FAIL\" ]\n",
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();

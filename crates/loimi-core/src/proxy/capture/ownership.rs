@@ -187,6 +187,7 @@ fn adopted_guard_invalidates_before_cleanup() {
     std::fs::write(
         &script,
         "#!/bin/sh
+case \"$*\" in *\" show \"*) echo snapshot; exit 0;; esac
 [ ! -s state ] || exit 1
 echo $* >> calls
 ",

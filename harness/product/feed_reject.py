@@ -8,7 +8,7 @@ CONFIG = wan.CONFIG + """proxy {
 }
 """
 
-PEER = r"""
+PEER_BODY = r"""
 import json, select, socket
 from pathlib import Path
 
@@ -31,7 +31,10 @@ for phase in range(7):
                 b"ss://YWVzLTEyOC1nY206aGlkZGVu@private.test:443/?plugin=unknown%3Bx",
                 b"socks5://private.test:99999",
                 json.dumps([dict(relay, port=3129)]).encode())[phase]
-        conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+        status = statuses[phase] if statuses else 200
+        if status != 200:
+            body = b"private-http-body"
+        conn.sendall(f"HTTP/1.1 {status} Response\r\nConnection: close\r\nContent-Length: ".encode()
                      + str(len(body)).encode() + b"\r\n\r\n" + body)
     Path(f"/tmp/batch{phase}").touch()
     proxy = new if phase == 6 else old
@@ -65,7 +68,7 @@ wait "$pid"
 python3 /tcx.py lan0 ingress 0
 """
 
-PROBE = f"TOKEN = {wan.TOKEN!r}\n" + r"""
+PROBE_BODY = f"TOKEN = {wan.TOKEN!r}\n" + r"""
 import http.client, json, socket, sys, time
 from pathlib import Path
 
@@ -98,9 +101,17 @@ if sys.argv[1] == "status":
             assert data
             result = feed["last_refresh"]
             assert result["published"] is (phase in (0, 6)), feed
+            assert "private" not in json.dumps(feed)
+            if statuses:
+                code = statuses[phase]
+                assert feed["last_http_status"] == (None if code == 200 else code)
+                assert feed["last_error"] == (None if code == 200 else "download")
             counts = result["parsed_nodes"], result["rejected_nodes"]
-            assert counts == ((1, 0), (None, None), (0, 2), (0, 1), (0, 1), (0, 1), (1, 0))[phase], feed
-            if 3 <= phase <= 5:
+            if statuses and 0 < phase < 6:
+                assert counts == (None, None)
+            else:
+                assert counts == ((1, 0), (None, None), (0, 2), (0, 1), (0, 1), (0, 1), (1, 0))[phase], feed
+            if not statuses and 3 <= phase <= 5:
                 assert feed["last_error"] == ("unsupported_protocol", "unsupported_plugin", "invalid_node")[phase - 3], feed["last_error"]
             if phase == 0:
                 baseline.write_bytes(data)
@@ -118,9 +129,19 @@ else:
         print("ROUTE", phase, reply.decode(), flush=True)
 """
 
-if __name__ == "__main__":
-    lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
+PEER = "statuses = None\n" + PEER_BODY
+PROBE = "statuses = None\n" + PROBE_BODY
+
+
+def run(statuses=None):
+    setup = f"statuses = {statuses!r}\n"
+    lines = wan.run_vm(CONFIG, INIT, setup + PEER_BODY, setup + PROBE_BODY)
     expected = {"ROUTE 0 3128", "ROUTE 1 3128", "ROUTE 2 3128", "ROUTE 3 3128", "ROUTE 4 3128", "ROUTE 5 3128", "ROUTE 6 3129", "LOIMI_VM_RESULT=0"}
     if expected.difference(lines):
         raise SystemExit("\n".join(lines[-40:]))
     print("\n".join(line for line in lines if line in expected or line.startswith("FEED ")))
+
+
+if __name__ == "__main__":
+    run()
+    run((200, 403, 429, 503, 302, 401, 200))

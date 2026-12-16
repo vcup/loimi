@@ -145,6 +145,26 @@ mod tests {
     }
     #[tokio::test]
     async fn https_connect_reads_response_after_write_shutdown() {
+        https_close(Close::Client).await;
+    }
+
+    #[tokio::test]
+    async fn https_connect_upload_after_peer_shutdown() {
+        https_close(Close::Server).await;
+    }
+
+    #[tokio::test]
+    async fn https_connect_reports_truncated_response() {
+        https_close(Close::Truncated).await;
+    }
+
+    enum Close {
+        Client,
+        Server,
+        Truncated,
+    }
+
+    async fn https_close(close: Close) {
         let cert = rcgen::generate_simple_self_signed(vec!["proxy.example".into()]).unwrap();
         let der = cert.cert.der().clone();
         let cfg = ServerConfig::builder_with_provider(provider())
@@ -169,6 +189,21 @@ mod tests {
             )
             .await
             .unwrap();
+            if matches!(close, Close::Truncated) {
+                let mut reply = Vec::new();
+                let error = stream.read_to_end(&mut reply).await.unwrap_err();
+                assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+                assert_eq!(reply, b"partial");
+                return;
+            }
+            if matches!(close, Close::Server) {
+                let mut reply = Vec::new();
+                stream.read_to_end(&mut reply).await.unwrap();
+                assert_eq!(reply, b"early response");
+                stream.write_all(b"late upload").await.unwrap();
+                stream.shutdown().await.unwrap();
+                return;
+            }
             stream.write_all(b"request").await.unwrap();
             stream.shutdown().await.unwrap();
             let mut result = Vec::new();
@@ -186,6 +221,20 @@ mod tests {
             stream.read_exact(&mut header).await.unwrap();
             assert_eq!(header, expected);
             stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+            if matches!(close, Close::Truncated) {
+                stream.write_all(b"partial").await.unwrap();
+                stream.flush().await.unwrap();
+                stream.get_mut().0.shutdown().await.unwrap();
+                return;
+            }
+            if matches!(close, Close::Server) {
+                stream.write_all(b"early response").await.unwrap();
+                stream.shutdown().await.unwrap();
+                let mut upload = Vec::new();
+                stream.read_to_end(&mut upload).await.unwrap();
+                assert_eq!(upload, b"late upload");
+                return;
+            }
             let mut request = Vec::new();
             stream.read_to_end(&mut request).await.unwrap();
             assert_eq!(request, b"request");

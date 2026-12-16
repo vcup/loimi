@@ -491,6 +491,19 @@ impl Routes {
     }
 }
 
+async fn sniff_until_retired(
+    admission: &tokio::sync::watch::Receiver<bool>,
+    sniff: impl Future<Output = Option<String>>,
+) -> Option<String> {
+    // Preserve the original receiver so dial still reports route_retired.
+    let mut retired = admission.clone();
+    tokio::select! {
+        biased;
+        _ = retired.changed() => None,
+        domain = sniff => domain,
+    }
+}
+
 async fn tcp(
     admission: tokio::sync::watch::Receiver<bool>,
     meter: Arc<super::meter::Meter>,
@@ -504,29 +517,32 @@ async fn tcp(
         || routes.imported.values().any(|r| r.rules.needs_domain())
     {
         prefix.reserve(super::sniff::LIMIT);
-        timeout(Duration::from_millis(750), async {
-            while prefix.len() < super::sniff::LIMIT {
-                let remaining = super::sniff::LIMIT - prefix.len();
-                if (&mut inbound)
-                    .take(remaining as u64)
-                    .read_buf(&mut prefix)
-                    .await
-                    .ok()?
-                    == 0
-                {
-                    break;
+        sniff_until_retired(&admission, async {
+            timeout(Duration::from_millis(750), async {
+                while prefix.len() < super::sniff::LIMIT {
+                    let remaining = super::sniff::LIMIT - prefix.len();
+                    if (&mut inbound)
+                        .take(remaining as u64)
+                        .read_buf(&mut prefix)
+                        .await
+                        .ok()?
+                        == 0
+                    {
+                        break;
+                    }
+                    if let Some(domain) = policy::sniff_domain(&prefix) {
+                        return Some(domain);
+                    }
+                    if prefix.windows(4).any(|w| w == b"\r\n\r\n") && prefix[0] != 22 {
+                        break;
+                    }
                 }
-                if let Some(domain) = policy::sniff_domain(&prefix) {
-                    return Some(domain);
-                }
-                if prefix.windows(4).any(|w| w == b"\r\n\r\n") && prefix[0] != 22 {
-                    break;
-                }
-            }
-            None
+                None
+            })
+            .await
+            .unwrap_or(None)
         })
         .await
-        .unwrap_or(None)
     } else {
         None
     };
@@ -661,7 +677,11 @@ async fn udp(
         || routes.imported.values().any(|r| r.rules.needs_domain())
     {
         let mut initial = super::quic::Initial::default();
-        udp_domain(&packet, &mut queue, &mut pending, |data| initial.push(data)).await
+        sniff_until_retired(
+            &admission,
+            udp_domain(&packet, &mut queue, &mut pending, |data| initial.push(data)),
+        )
+        .await
     } else {
         None
     };
@@ -2335,6 +2355,24 @@ mod tests {
         );
         assert_eq!(rx.len(), 1);
     }
+    #[tokio::test(start_paused = true)]
+    async fn retirement_interrupts_pending_sniff() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let start = tokio::time::Instant::now();
+        let sniff = async {
+            sleep(Duration::from_millis(750)).await;
+            Some(String::from("unused.test"))
+        };
+        let retire = async {
+            tokio::task::yield_now().await;
+            tx.send_replace(true);
+            tx.send_replace(false);
+        };
+        let (domain, _) = tokio::join!(sniff_until_retired(&rx, sniff), retire);
+        assert!(domain.is_none());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(rx.has_changed().unwrap());
+    }
     #[tokio::test]
     async fn deny_before_dial() {
         // A policy denial must never run the transport.
@@ -2816,6 +2854,7 @@ mod tests {
                 ..Default::default()
             });
             let routes = Catalog::new(&cfg).unwrap().routes;
+            let old_routes = Arc::downgrade(&routes);
             let relay = tcp(
                 routes.retired.subscribe(),
                 Default::default(),
@@ -2837,6 +2876,7 @@ mod tests {
                 let mut request = vec![];
                 peer.read_to_end(&mut request).await.unwrap();
                 assert_eq!(request, b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n");
+                assert!(old_routes.upgrade().is_none(), "relay retained routes");
                 peer.write_all(b"world").await.unwrap();
             };
             tokio::join!(relay, request, reply);

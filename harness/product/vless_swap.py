@@ -56,7 +56,7 @@ with socket.create_server(("192.0.2.1", 8443)) as listener:
 
 
 if __name__ == "__main__":
-    lines = wan.run_vm(rotation.CONFIG, INIT, PEER, rotation.PROBE)
+    lines = wan.run_vm(rotation.CONFIG, INIT, PEER, rotation.probe(("10.13.0.200", "10.13.0.200")))
     if not {"VLESS_SWAP_OK", "LOIMI_VM_RESULT=0"}.issubset(lines):
         raise SystemExit("\n".join(lines[-40:]))
     print("VLESS_SWAP_OK same node, new UUID, old stream preserved")

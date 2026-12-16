@@ -104,7 +104,8 @@ with socket.create_server((node, 3128), family=family) as proxy:
             new.sendall(b"D")
 """
 
-PROBE = r"""
+def probe(targets):
+    return f"targets = {targets!r}\n" + r"""
 import os, socket, time
 
 def connect(generation):
@@ -136,7 +137,7 @@ if __name__ == "__main__":
         for ipv6, targets in cases:
             setup = f"targets = {targets!r}\n"
             peer = f"ipv6 = {ipv6!r}\nprotocol = {protocol!r}\n" + setup + PEER
-            lines = wan.run_vm(CONFIG, INIT, peer, setup + PROBE)
+            lines = wan.run_vm(CONFIG, INIT, peer, probe(targets))
             if not {"CREDENTIAL_ROTATION_OK", "LOIMI_VM_RESULT=0"}.issubset(lines):
                 raise SystemExit("\n".join(lines[-30:]))
             print("CREDENTIAL_ROTATION_OK", protocol, "IPv6" if ipv6 else "IPv4", targets, flush=True)

@@ -21,6 +21,7 @@ for mode in wan wrong; do
     pid=$!
     ip netns exec client python3 /dhcp_client.py --interface eth1 --mac 02:00:00:00:14:64 --timeout 12 --apply
     ip netns exec client python3 /probe.py "$mode"
+    python3 /probe.py "$mode" management
     kill "$pid"
     wait "$pid"
 done
@@ -28,7 +29,21 @@ done
 wait "$peer"
 """
 
-CLIENT = WIRE + r"""
+CLIENT = WIRE + f"TOKEN = {wan.TOKEN!r}\n" + r"""
+if len(sys.argv) == 3:
+    import http.client, json
+    conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=8)
+    conn.request("POST", "/api/v1/dns/resolve", json.dumps({"name":"answer.test", "record_type":"A"}),
+                 {"Authorization":"Bearer " + TOKEN, "Content-Type":"application/json"})
+    response = conn.getresponse()
+    data = json.loads(response.read())
+    conn.close()
+    print("MANAGEMENT", sys.argv[1], response.status, flush=True)
+    if sys.argv[1] == "wan":
+        assert response.status == 200 and data["answers"][0]["address"] == "192.0.2.40"
+    else:
+        assert response.status >= 400 and not data.get("answers")
+    sys.exit(0)
 question = dns.encode_name("answer.test") + struct.pack("!HH", 1, 1)
 with socket.socket(type=socket.SOCK_DGRAM) as client:
     client.settimeout(8)
@@ -106,7 +121,7 @@ while True:
             reply += struct.pack("!HHHIH", 0xc00c, 1, 1, 60, 4) + socket.inet_aton("192.0.2.40")
             send(stream, reply)
             answered += 1
-assert answered == 1 and rejected >= 1, (answered, rejected)
+assert answered == 2 and rejected >= 2, (answered, rejected)
 print("DOT_OK", names, "answered", answered, "rejected", rejected, "plaintext 0")
 """
 
@@ -140,5 +155,5 @@ if __name__ == "__main__":
     if "LOIMI_VM_RESULT=0" not in lines or not any(line.startswith("DOT_OK ") for line in lines):
         raise SystemExit("\n".join(lines[-50:]))
     for line in lines:
-        if line.startswith(("LAN ", "TLS rejection ", "DOT_OK ")):
+        if line.startswith(("LAN ", "MANAGEMENT ", "TLS rejection ", "DOT_OK ")):
             print(line)

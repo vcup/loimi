@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
 """KVM: a closed SOCKS5 relay port cools the node without replaying payloads."""
-import partial_close
+import dual_connect
 import udp_oversize
 import wan_smoke as wan
 
 CONFIG = udp_oversize.CONFIG.replace('default "group:pool"', 'rule { port "9091"; action "direct"; }\n    default "group:pool"')
-INIT = partial_close.INIT.replace('ip netns exec client python3 /probe.py client', '''
+INIT = dual_connect.INIT.replace("ip netns exec router python3 /peer.py", """
+ip -6 addr add 2001:db8:2::2/64 dev wan0 nodad
+ip -n router -6 addr add 2001:db8:2::1/64 dev edge nodad
+ip -n router -6 addr add 2001:db8:2::3/64 dev edge nodad
+ip netns exec router python3 /peer.py""").replace("ip netns exec client python3 /probe.py", """
 ip netns exec client python3 /probe.py direct
 python3 /probe.py check
-ip netns exec client python3 /probe.py client''')
+ip netns exec client python3 /probe.py client""").replace('wait "$observer"', 'wait "$observer"\npython3 /probe.py status')
 
 COMMON = r"""
 import socket, time
 from pathlib import Path
+v4, v6 = "10.13.0.200", "2001:db8:2::1"
+target, other = (v6, v4) if ipv6 else (v4, v6)
+family = socket.AF_INET6 if ipv6 else socket.AF_INET
+flows = [(target, b"next"), (other, b"other"), (target, b"again")]
 def wait(name):
     deadline = time.monotonic() + 6
     while not Path("/tmp/" + name).exists():
@@ -21,54 +29,73 @@ def wait(name):
 """
 
 PEER = COMMON + r"""
-import select, struct
-host = "192.0.2.1"
-wan = "192.0.2.2"
-primary, backup = [socket.create_server((host, p)) for p in (3128, 3129)]
-relay = socket.socket(type=socket.SOCK_DGRAM)
+import ipaddress, select, struct
+from contextlib import ExitStack
+host = "2001:db8:2::3" if ipv6 else "192.0.2.1"
+wan = "2001:db8:2::2" if ipv6 else "192.0.2.2"
+primary, backup = [socket.create_server((host, p), family=family) for p in (3128, 3129)]
+relay = socket.socket(family, socket.SOCK_DGRAM)
 relay.bind((host, 1080))
 relay.settimeout(5)
 tap = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3))
 tap.bind(("edge", 3))
 Path("/tmp/tap-ready").touch()
-head = bytes([0,0,0,1]) + socket.inet_aton("10.13.0.200") + struct.pack("!H",9090)
-for server, port in [(primary, 1081), (backup, 1080)]:
+def address(ip, port):
+    addr = ipaddress.ip_address(ip)
+    return bytes([4 if addr.version == 6 else 1]) + addr.packed + struct.pack("!H", port)
+# Keep successful associations open: a control EOF would be another failure.
+controls = ExitStack()
+expected = [(target, 9091, b"direct")]
+for index, (ip, body) in enumerate([(target, b"lost")] + flows):
+    server = primary if index in (0, 2) else backup
+    port = 1081 if index == 0 else 1080
+    head = bytes(3) + address(ip, 9090)
+    expected.append((host, port, head + body))
     assert select.select([primary, backup, relay], [], [], 8)[0] == [server]
     control, peer = server.accept()
     assert peer[0] == wan
     control.settimeout(5)
-    with control, control.makefile("rb") as stream:
+    controls.enter_context(control)
+    with control.makefile("rb") as stream:
         assert stream.read(3) == bytes([5,1,0])
         control.sendall(bytes([5,0]))
-        assert stream.read(4) == bytes([5,3,0,1])
-        assert len(stream.read(6)) == 6
-        control.sendall(bytes([5,0,0,1]) + socket.inet_aton(host) + struct.pack("!H",port))
-        if server is primary:
+        request = bytes([5, 3, 0]) + address("::" if ipv6 else "0.0.0.0", 0)
+        assert stream.read(len(request)) == request
+        control.sendall(bytes([5,0,0]) + address(host, port))
+        if index == 0:
             assert stream.read(1) == b""
             assert not select.select([primary, backup, relay], [], [], .1)[0]
             Path("/tmp/closed").touch()
         else:
+            print("ROUTE", index, ip, server.getsockname(), flush=True)
             packet, remote = relay.recvfrom(1024)
-            assert remote[0] == wan and packet == head + b"next"
-            relay.sendto(head + b"NEXT", remote)
-            wait("delivered")
+            assert remote[0] == wan and packet == head + body
+            relay.sendto(head + body.upper(), remote)
+            wait("delivered" + str(index))
+controls.close()
 uploads, errors = [], []
-peers = {socket.inet_aton(ip) for ip in (host, "10.13.0.200")}
+def parse(packet):
+    if ipv6:
+        return packet[6], packet[8:24], packet[24:40], packet[40:]
+    return packet[9], packet[12:16], packet[16:20], packet[(packet[0] & 15) * 4:]
+def outgoing(fields):
+    proto, src, dst, payload = fields
+    if proto == 17 and socket.inet_ntop(family, src) == wan and socket.inet_ntop(family, dst) in (target, host):
+        return (src, dst, payload[:4])
 while select.select([tap], [], [], 0)[0]:
     packet, meta = tap.recvfrom(2048)
-    if meta[1] != 0x0800:
+    if meta[1] != (0x86dd if ipv6 else 0x0800):
         continue
-    offset = (packet[0] & 15) * 4
-    if packet[9] == 17 and packet[12:16] == socket.inet_aton(wan) and packet[16:20] in peers:
-        uploads.append((packet[12:20] + packet[offset:offset+4], packet[offset+8:]))
-    if packet[9] == 1 and packet[offset:offset+2] == bytes([3,3]):
-        quoted = packet[offset+8:]
-        if quoted[9] == 17 and quoted[12:16] == socket.inet_aton(wan) and quoted[16:20] in peers:
-            start = (quoted[0] & 15) * 4
-            errors.append(quoted[12:20] + quoted[start:start+4])
-assert [(socket.inet_ntoa(p[4:8]), int.from_bytes(p[-2:], "big"), body) for p, body in uploads] == [
-    ("10.13.0.200", 9091, b"direct"), (host, 1081, head + b"lost"), (host, 1080, head + b"next")
-], uploads
+    fields = parse(packet)
+    proto, src, dst, payload = fields
+    if key := outgoing(fields):
+        uploads.append((key, payload[8:]))
+    if (proto, payload[:2]) == ((58, bytes([1,4])) if ipv6 else (1, bytes([3,3]))):
+        if key := outgoing(parse(payload[8:])):
+            assert dst == key[0] and src == key[1]
+            errors.append(key)
+assert [(socket.inet_ntop(family, dst), int.from_bytes(ports[2:], "big"), body)
+        for (_, dst, ports), body in uploads] == expected, uploads
 assert errors == [uploads[0][0], uploads[1][0]], errors
 print("RELAY_ICMP_OK", flush=True)
 """
@@ -77,8 +104,8 @@ PROBE = COMMON + wan.MANAGEMENT.split("mime, html")[0] + r"""
 import sys
 if sys.argv[1] == "direct":
     wait("tap-ready")
-    with socket.socket(type=socket.SOCK_DGRAM) as direct:
-        direct.sendto(b"direct", ("10.13.0.200", 9091))
+    with socket.socket(family, socket.SOCK_DGRAM) as direct:
+        direct.sendto(b"direct", (target, 9091))
 elif sys.argv[1] == "check":
     deadline = time.monotonic() + 4
     while True:
@@ -89,24 +116,33 @@ elif sys.argv[1] == "check":
         time.sleep(.05)
     assert status["udp_relay_refused"] == 0
 elif sys.argv[1] == "client":
-    with socket.socket(type=socket.SOCK_DGRAM) as old, socket.socket(type=socket.SOCK_DGRAM) as new:
-        target = ("10.13.0.200", 9090)
-        old.sendto(b"lost", target)
+    with socket.socket(family, socket.SOCK_DGRAM) as old:
+        old.bind(("", 41000))
+        old.sendto(b"lost", (target, 9090))
         wait("closed")
-        new.settimeout(5)
-        new.sendto(b"next", target)
-        assert new.recvfrom(128) == (b"NEXT", target)
-        Path("/tmp/delivered").touch()
+        for index, (ip, body) in enumerate(flows, 1):
+            af = socket.AF_INET6 if ":" in ip else socket.AF_INET
+            with socket.socket(af, socket.SOCK_DGRAM) as new:
+                new.bind(("", 41000 + index))
+                new.settimeout(5)
+                new.sendto(body, (ip, 9090))
+                data, peer = new.recvfrom(128)
+                assert data == body.upper() and peer[:2] == (ip, 9090)
+                Path("/tmp/delivered" + str(index)).touch()
 else:
     status = json.loads(get("/api/v1/proxy/status", 200, True)[1])
     traffic = status["traffic"]
-    assert traffic["udp_upload_packets"] == 3 and traffic["udp_download_packets"] == 1, traffic
+    assert traffic["udp_upload_packets"] == 5 and traffic["udp_download_packets"] == 3, traffic
     assert status["udp_direct_refused"] == status["udp_relay_refused"] == 1
     print("REFUSED_COUNT_OK", flush=True)
 """
 
 if __name__ == "__main__":
-    lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
-    if not {"RELAY_ICMP_OK", "REFUSED_COUNT_OK", "LOIMI_VM_RESULT=0"}.issubset(lines):
-        raise SystemExit("\n".join(lines[-30:]))
-    print("UDP_REFUSED_OK")
+    for ipv6 in (False, True):
+        setup = f"ipv6 = {ipv6}\n"
+        config = CONFIG.replace('host "192.0.2.1"', 'host "2001:db8:2::3"') if ipv6 else CONFIG
+        lines = wan.run_vm(config, INIT, setup + PEER, setup + PROBE)
+        if not {"RELAY_ICMP_OK", "REFUSED_COUNT_OK", "LOIMI_VM_RESULT=0"}.issubset(lines):
+            raise SystemExit("\n".join(lines[-30:]))
+        print("UDP_REFUSED_OK", "IPv6" if ipv6 else "IPv4")
+        print("\n".join(line for line in lines if line.startswith("ROUTE ")))

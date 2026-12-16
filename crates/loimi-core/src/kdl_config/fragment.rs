@@ -74,7 +74,7 @@ pub(crate) fn load_path(path: &Path) -> Result<Config, Error> {
     if text != original {
         return Err(invalid());
     }
-    Ok(super::load_local(&text, &directory)?.0)
+    Ok(expand(&text, &directory, doc)?.0)
 }
 
 fn record(hash: &mut Sha256, path: &str, text: &str) {
@@ -85,8 +85,15 @@ fn record(hash: &mut Sha256, path: &str, text: &str) {
 }
 
 pub(crate) fn load_local(text: &str, directory: &File) -> Result<(Config, String, bool), Error> {
+    expand(text, directory, Config::parse_document(text)?)
+}
+
+fn expand(
+    text: &str,
+    directory: &File,
+    mut doc: KdlDocument,
+) -> Result<(Config, String, bool), Error> {
     let mut remaining = MAX_BYTES;
-    let mut doc = Config::parse_document(text)?;
     let mut paths = HashSet::new();
     let mut hash = Sha256::new();
     for proxy in doc

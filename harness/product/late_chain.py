@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KVM: a delayed origin reply survives FIN across two HTTP CONNECT hops."""
+"""KVM: delayed data survives FIN in either direction across two HTTP CONNECT hops."""
 from chain_proxy import CONFIG
 from late_stream import INIT
 import wan_smoke as wan
@@ -44,34 +44,59 @@ with first.accept()[0] as incoming, socket.create_connection(last.getsockname())
     verify(second, b"10.13.0.200:9090", b"two:last-key")
     second.sendall(ok)
     incoming.sendall(header(forward))
+    if reverse:
+        assert incoming.recv(1) == b"?"
+        forward.sendall(b"?")
+        out.sendall(second.recv(1))
+        assert endpoint.recv(1) == b"?"
+        endpoint.sendall(b"chain")
+        endpoint.shutdown(socket.SHUT_WR)
+        relay(out, second)
+        relay(forward, incoming)
     relay(incoming, forward)
     relay(second, out)
     with endpoint.makefile("rb") as stream:
-        assert stream.read() == b"chain"
-    print("CHAIN_ORIGIN_EOF", flush=True)
-    time.sleep(.25)
-    endpoint.sendall(b"late:chain")
-    endpoint.shutdown(socket.SHUT_WR)
-    relay(out, second)
-    relay(forward, incoming)
+        assert stream.read() == (b"late:chain" if reverse else b"chain")
+    if reverse:
+        print("CHAIN_ORIGIN_LATE_OK", flush=True)
+    else:
+        print("CHAIN_ORIGIN_EOF", flush=True)
+        time.sleep(.25)
+        endpoint.sendall(b"late:chain")
+        endpoint.shutdown(socket.SHUT_WR)
+        relay(out, second)
+        relay(forward, incoming)
 assert not select.select([first, last, target], [], [], .5)[0]
 print("CHAIN_PATH_OK", flush=True)
 """
 
 PROBE = r"""
-import socket
+import socket, time
 with socket.create_connection(("10.13.0.200", 9090), timeout=6) as conn:
-    conn.sendall(b"chain")
-    conn.shutdown(socket.SHUT_WR)
-    with conn.makefile("rb") as stream:
-        assert stream.read() == b"late:chain"
-print("CHAIN_LAN_LATE_OK", flush=True)
+    if reverse:
+        conn.sendall(b"?")
+        with conn.makefile("rb") as stream:
+            assert stream.read() == b"chain"
+        print("CHAIN_LAN_EOF", flush=True)
+        time.sleep(.25)
+        conn.sendall(b"late:chain")
+        conn.shutdown(socket.SHUT_WR)
+    else:
+        conn.sendall(b"chain")
+        conn.shutdown(socket.SHUT_WR)
+        with conn.makefile("rb") as stream:
+            assert stream.read() == b"late:chain"
+        print("CHAIN_LAN_LATE_OK", flush=True)
 """
 
-if __name__ == "__main__":
-    lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
-    expected = ["CHAIN_ORIGIN_EOF", "CHAIN_LAN_LATE_OK"]
+def run(reverse, expected):
+    setup = f"reverse = {reverse!r}\n"
+    lines = wan.run_vm(CONFIG, INIT, setup + PEER, setup + PROBE)
     if ([line for line in lines if line in expected] != expected
             or "CHAIN_PATH_OK" not in lines or "LOIMI_VM_RESULT=0" not in lines):
         raise SystemExit("\n".join(lines[-40:]))
     print(*expected, "CHAIN_PATH_OK", sep="\n")
+
+if __name__ == "__main__":
+    run(False, ["CHAIN_ORIGIN_EOF", "CHAIN_LAN_LATE_OK"])
+    run(True, ["CHAIN_LAN_EOF", "CHAIN_ORIGIN_LATE_OK"])

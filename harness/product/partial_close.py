@@ -25,6 +25,8 @@ with conn, conn.makefile("rb") as stream:
         pass
     conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
     assert stream.read(7) == b"partial"
+    if half_close:
+        assert stream.read(1) == b""
     conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
 assert not select.select(watch, [], [], 1)[0]
 print("NO_REPLAY", flush=True)
@@ -34,6 +36,8 @@ import socket, sys
 if sys.argv[1] == "client":
     with socket.create_connection(("10.13.0.200", 9090), timeout=5) as client:
         client.sendall(b"partial")
+        if half_close:
+            client.shutdown(socket.SHUT_WR)
         try:
             assert not client.recv(1)
         except ConnectionResetError:
@@ -41,8 +45,8 @@ if sys.argv[1] == "client":
 else:
     status = json.loads(get("/api/v1/proxy/status", 200, True)[1])
     end = status["last_tcp_end"]
-    # The client keeps its write half open. No flush or shutdown was requested.
-    assert end["upload_bytes"] == 7 and end["flushed_upload_bytes"] == 0, end
+    # Only shutdown requests a flush; it does not imply remote application receipt.
+    assert end["upload_bytes"] == 7 and end["flushed_upload_bytes"] == (7 if half_close else 0), end
     assert end["download_bytes"] == 0 and end["reason"] == "reset", end
     decision, = status["recent_decisions"]
     assert decision["attempts"] == 1 and decision["result"] == "connected"
@@ -50,7 +54,10 @@ else:
 """
 
 if __name__ == "__main__":
-    lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
-    if "NO_REPLAY" not in lines or "LOIMI_VM_RESULT=0" not in lines:
-        raise SystemExit("\n".join(lines[-25:]))
-    print(*(line for line in lines if line.startswith(("NO_REPLAY", "PARTIAL_RESET_OK"))))
+    for half_close in (False, True):
+        setup = f"half_close = {half_close!r}\n"
+        lines = wan.run_vm(CONFIG, INIT, setup + PEER, setup + PROBE)
+        if (not {"NO_REPLAY", "LOIMI_VM_RESULT=0"}.issubset(lines)
+                or not any(line.startswith("PARTIAL_RESET_OK") for line in lines)):
+            raise SystemExit("\n".join(lines[-25:]))
+        print("half_close", half_close, *(line for line in lines if line.startswith(("NO_REPLAY", "PARTIAL_RESET_OK"))))

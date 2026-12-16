@@ -15,9 +15,20 @@ struct Server(Child);
 impl Server {
     // A successful connect could be another concurrent test using the ephemeral
     // port between the initial address selection and the reference server bind.
-    fn listening(&self, port: u16) -> bool {
-        let expected = format!("0100007F:{port:04X}");
-        let table = std::fs::read_to_string("/proc/net/tcp").unwrap();
+    fn listening(&self, addr: std::net::SocketAddr) -> bool {
+        let (path, bytes) = match addr.ip() {
+            std::net::IpAddr::V4(ip) => ("/proc/net/tcp", ip.octets().to_vec()),
+            std::net::IpAddr::V6(ip) => ("/proc/net/tcp6", ip.octets().to_vec()),
+        };
+        // Linux exposes each address as native-endian 32-bit words.
+        let host: String = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| format!("{:08X}", u32::from_ne_bytes(*word)))
+            .collect();
+        let expected = format!("{host}:{:04X}", addr.port());
+        let table = std::fs::read_to_string(path).unwrap();
         let Some(inode) = table.lines().find_map(|row| {
             let mut fields = row.split_whitespace();
             if fields.nth(1)? != expected || fields.nth(1)? != "0A" {
@@ -84,16 +95,22 @@ async fn chacha20_poly1305_padded_loopback() {
 }
 
 async fn vmess_aead_loopback(cipher: &str, chunks: Chunks) {
+    for host in ["127.0.0.1", "::1"] {
+        check_node(cipher, chunks, host).await;
+    }
+}
+
+async fn check_node(cipher: &str, chunks: Chunks, host: &str) {
     let bin = std::env::var_os("LOIMI_VMESS_SERVER").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("server.json");
-    let addr = TcpListener::bind("127.0.0.1:0")
+    let addr = TcpListener::bind((host, 0))
         .await
         .unwrap()
         .local_addr()
         .unwrap();
     let id = "c7a10c14-dc1f-4998-a3a9-bc97d8948b11";
-    let settings = serde_json::json!({"inbounds":[{"listen":"127.0.0.1","port":addr.port(),"protocol":"vmess","settings":{"clients":[{"id":id,"alterId":0}],"disableInsecureEncryption":true}}],"outbounds":[{"protocol":"freedom"}]});
+    let settings = serde_json::json!({"inbounds":[{"listen":host,"port":addr.port(),"protocol":"vmess","settings":{"clients":[{"id":id,"alterId":0}],"disableInsecureEncryption":true}}],"outbounds":[{"protocol":"freedom"}]});
     std::fs::write(&config, settings.to_string()).unwrap();
     let mut server = Server(
         Command::new(bin)
@@ -103,7 +120,7 @@ async fn vmess_aead_loopback(cipher: &str, chunks: Chunks) {
             .unwrap(),
     );
     let mut settings = serde_json::json!({
-        "name": "official", "protocol": "vmess", "host": "127.0.0.1",
+        "name": "official", "protocol": "vmess", "host": host,
         "port": addr.port(), "password": id, "cipher": cipher
     });
     if !matches!(chunks, Chunks::Default) {
@@ -115,7 +132,7 @@ async fn vmess_aead_loopback(cipher: &str, chunks: Chunks) {
     timeout(Duration::from_secs(15), async {
         loop {
             assert!(server.0.try_wait().unwrap().is_none());
-            if server.listening(addr.port()) {
+            if server.listening(addr) {
                 break;
             }
             sleep(Duration::from_millis(10)).await;

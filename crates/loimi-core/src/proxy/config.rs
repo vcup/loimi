@@ -335,6 +335,21 @@ proxy {
         }
     }
     #[test]
+    fn dscp_kdl() {
+        let parse = |fields: &str| Config::parse(&INPUT.replace(r#"network "udp""#, fields));
+        for value in [0, 46, 63] {
+            let config = parse(&format!(r#"network "udp"; dscp {value}"#)).unwrap();
+            let saved = config.to_kdl().unwrap();
+            assert!(saved.contains(&format!("dscp {value}")));
+            assert_eq!(Config::parse(&saved).unwrap(), config);
+        }
+        for invalid in ["-1", "64", "256", "1.5", r#""1""#, "1 2", "1; dscp 2"] {
+            assert!(parse(&format!(r#"network "udp"; dscp {invalid}"#)).is_err());
+        }
+        assert!(parse("dscp 1").is_err());
+        assert!(parse(r#"network "tcp"; dscp 1"#).is_err());
+    }
+    #[test]
     fn source_port_kdl() {
         let text = INPUT
             .replace(

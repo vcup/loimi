@@ -19,6 +19,12 @@ const CONNECT: Duration = Duration::from_secs(5);
 const TCP_LIMIT: usize = 1024;
 const UDP_LIMIT: usize = 256;
 type Flow = (SocketAddr, SocketAddr);
+type UdpKey = (Flow, Option<u8>);
+
+fn udp_key(flow: Flow, required: bool, dscp: Option<u8>) -> Option<UdpKey> {
+    let mark = if required { Some(dscp?) } else { None };
+    Some((flow, mark))
+}
 
 use super::{profile::Profile, remote_groups::RemoteGroups, remote_rules::RemoteRules};
 struct Imported {
@@ -250,8 +256,11 @@ impl Routes {
         client: SocketAddr,
         target: SocketAddr,
         domain: Option<&str>,
+        dscp: Option<u8>,
     ) -> (Vec<Action>, bool) {
-        let action = self.policy.selected(net, client, target, domain);
+        let action = self
+            .policy
+            .selected_with_dscp(net, client, target, domain, dscp);
         if let Action::Group(g) = action
             && let Some(remote) = self.imported.get(g)
         {
@@ -315,6 +324,7 @@ impl Routes {
         net: Network,
         flow: Flow,
         domain: Option<&str>,
+        dscp: Option<u8>,
         connect: impl AsyncFn(Option<&Node>, SocketAddr, Duration) -> io::Result<T>,
     ) -> Result<(T, Option<policy::Health>), &'static str> {
         // The receiver is captured at admission, before sniffing. A pause remains
@@ -322,7 +332,7 @@ impl Routes {
         tokio::select! {
             biased;
             _=retired.changed()=>Err("route_retired"),
-            result=self.dial_current(net,flow,domain,connect)=>result,
+            result=self.dial_current(net,flow,domain,dscp,connect)=>result,
         }
     }
     async fn dial_current<T>(
@@ -330,6 +340,7 @@ impl Routes {
         net: Network,
         (client, target): Flow,
         domain: Option<&str>,
+        dscp: Option<u8>,
         connect: impl AsyncFn(Option<&Node>, SocketAddr, Duration) -> io::Result<T>,
     ) -> Result<(T, Option<policy::Health>), &'static str> {
         let mut pending = PendingDecision(
@@ -347,7 +358,7 @@ impl Routes {
         );
         let decision = &mut pending.1;
         let result = self
-            .dial_recorded(net, (client, target), domain, connect, decision)
+            .dial_recorded(net, (client, target), domain, dscp, connect, decision)
             .await;
         decision.reason = result.as_ref().err().copied();
         if matches!(decision.reason, Some("target_denied" | "invalid_mapping"))
@@ -363,6 +374,7 @@ impl Routes {
         net: Network,
         (client, target): Flow,
         domain: Option<&str>,
+        dscp: Option<u8>,
         connect: impl AsyncFn(Option<&Node>, SocketAddr, Duration) -> io::Result<T>,
         decision: &mut Decision,
     ) -> Result<(T, Option<policy::Health>), &'static str> {
@@ -431,7 +443,7 @@ impl Routes {
             }
         };
 
-        let (actions, borrowed) = self.route(net, client, target, domain);
+        let (actions, borrowed) = self.route(net, client, target, domain, dscp);
         decision.borrowed_dns_health = borrowed;
         for action in actions {
             let name = match action {
@@ -561,6 +573,7 @@ async fn tcp(
                 Network::Tcp,
                 flow,
                 domain.as_deref(),
+                None,
                 transport::connect_tcp,
             ),
         )
@@ -672,11 +685,12 @@ async fn udp(
     meter: Arc<super::meter::Meter>,
     capture: &Capture,
     routes: Arc<Routes>,
-    flow: Flow,
+    key: UdpKey,
     mut queue: mpsc::Receiver<Vec<u8>>,
-) -> Flow {
+) -> UdpKey {
+    let (flow, dscp) = key;
     let Some(packet) = queue.recv().await else {
-        return flow;
+        return key;
     };
     let mut pending = std::collections::VecDeque::new();
     let domain = if routes.policy.needs_domain()
@@ -700,12 +714,13 @@ async fn udp(
                 Network::Udp,
                 flow,
                 domain.as_deref(),
+                dscp,
                 transport::connect_udp,
             ),
         )
         .await,
     ) else {
-        return flow;
+        return key;
     };
     drop(routes);
     let mut buffer = vec![0; 65536];
@@ -718,7 +733,7 @@ async fn udp(
             if let Some(h) = &observer {
                 h.report(false)
             }
-            return flow;
+            return key;
         }
     }
     let first = sleep(FIRST_REPLY);
@@ -763,7 +778,7 @@ async fn udp(
         idle.as_mut()
             .reset(tokio::time::Instant::now() + Duration::from_secs(60));
     }
-    flow
+    key
 }
 
 async fn refresh(
@@ -1132,13 +1147,40 @@ fn pick_key(feed: &Subscription) -> Vec<u8> {
     key
 }
 #[test]
+fn udp_dscp_queue_isolation() {
+    let status = Status::default();
+    let mut queues = HashMap::new();
+    let flow = (
+        "192.0.2.1:1234".parse().unwrap(),
+        "192.0.2.2:53".parse().unwrap(),
+    );
+    let plain = udp_key(flow, false, None).unwrap();
+    assert_eq!(udp_key(flow, false, Some(46)), Some(plain));
+    assert_eq!(udp_key(flow, true, None), None);
+    let zero = udp_key(flow, true, Some(0)).unwrap();
+    let ef = udp_key(flow, true, Some(46)).unwrap();
+    let mut old = status.enqueue_udp(&mut queues, plain, b"plain").unwrap();
+    let mut a = status.enqueue_udp(&mut queues, zero, b"zero").unwrap();
+    let mut b = status.enqueue_udp(&mut queues, ef, b"ef").unwrap();
+    queues.remove(&zero);
+    status.enqueue_udp(&mut queues, ef, b"next");
+    assert_eq!(old.try_recv().unwrap(), b"plain");
+    assert_eq!(a.try_recv().unwrap(), b"zero");
+    assert_eq!(b.try_recv().unwrap(), b"ef");
+    assert_eq!(b.try_recv().unwrap(), b"next");
+}
+
+#[test]
 fn udp_overload_across_pause_and_reload() {
     let old = Status::default();
     let mut queues = HashMap::new();
     let flow = |port| {
         (
-            SocketAddr::from(([127, 0, 0, 1], port)),
-            SocketAddr::from(([127, 0, 0, 1], 53)),
+            (
+                SocketAddr::from(([127, 0, 0, 1], port)),
+                SocketAddr::from(([127, 0, 0, 1], 53)),
+            ),
+            None,
         )
     };
     let mut receivers: Vec<_> = (1..=256)
@@ -1166,8 +1208,8 @@ fn udp_overload_across_pause_and_reload() {
 impl Status {
     fn enqueue_udp(
         &self,
-        queues: &mut HashMap<Flow, mpsc::Sender<Vec<u8>>>,
-        flow: Flow,
+        queues: &mut HashMap<UdpKey, mpsc::Sender<Vec<u8>>>,
+        flow: UdpKey,
         packet: &[u8],
     ) -> Option<mpsc::Receiver<Vec<u8>>> {
         if let Some(tx) = queues.get(&flow) {
@@ -1711,7 +1753,7 @@ impl Runtime {
         }
         let mut streams = FuturesUnordered::new();
         let mut sessions = FuturesUnordered::new();
-        let mut queues = HashMap::<Flow, mpsc::Sender<Vec<u8>>>::new();
+        let mut queues = HashMap::<UdpKey, mpsc::Sender<Vec<u8>>>::new();
         let mut buf = vec![0; 65536];
         // Serialize snapshot commits with refresh publication and cache reconciliation,
         // never with packet forwarding or session progress.
@@ -1771,6 +1813,11 @@ impl Runtime {
                         self.status.checks.as_ref().unwrap().paused.send_replace(true);
                         self.cfg = cfg;
                         super::transport::clear_sessions();
+                        // Retire both sides together: an old completion must not remove a new queue.
+                        if self.catalog.routes.policy.needs_dscp() || catalog.routes.policy.needs_dscp() {
+                            sessions.clear();
+                            queues.clear();
+                        }
                         if catalog.routes.strict==self.catalog.routes.strict{Arc::get_mut(&mut catalog.routes).expect("unpublished routes").bindings.clone_from(&self.catalog.routes.bindings);}
                         self.catalog.routes.retired.send_replace(true);
                         self.catalog = catalog;
@@ -1795,8 +1842,8 @@ impl Runtime {
                 }
                 Some(()) = streams.next() => {}
                 packet = self.capture.recv(&mut buf) => {
-                    let (n, client, target) = packet?;
-                    let flow = (client, target);
+                    let (n, client, target, dscp) = packet?;
+                    let Some(flow) = udp_key((client, target), self.catalog.routes.policy.needs_dscp(), dscp) else { continue };
                     if let Some(rx) = self.status.enqueue_udp(&mut queues, flow, &buf[..n]) {
                         sessions.push(udp(self.catalog.routes.retired.subscribe(),self.status.meter.clone(),&self.capture, self.catalog.routes.clone(), flow, rx));
                     }
@@ -2000,7 +2047,8 @@ mod tests {
                 .policy
                 .health("edge", Network::Tcp, flow.1)
                 .report(false);
-            let attempt = routes.dial_current(Network::Tcp, flow, None, transport::connect_tcp);
+            let attempt =
+                routes.dial_current(Network::Tcp, flow, None, None, transport::connect_tcp);
             if denied {
                 assert!(matches!(attempt.await, Err("endpoint_denied")));
                 assert!(
@@ -2052,7 +2100,7 @@ mod tests {
         let sample = routes.policy.latency("edge", Network::Udp, dns).unwrap();
         let flow = ("192.0.2.1:3456".parse().unwrap(), dns);
         let result = routes
-            .dial_current::<()>(Network::Udp, flow, None, async |_, _, _| {
+            .dial_current::<()>(Network::Udp, flow, None, None, async |_, _, _| {
                 panic!("denied client dialed")
             })
             .await;
@@ -2081,6 +2129,7 @@ mod tests {
                         Network::Tcp,
                         flow,
                         Some("private.test"),
+                        None,
                         async |_, _, _| Err(io::Error::other("secret"))
                     )
                     .await
@@ -2091,7 +2140,7 @@ mod tests {
         status.publish(&next);
         assert!(
             routes
-                .dial_current(Network::Udp, flow, None, async |_, _, _| Ok(()))
+                .dial_current(Network::Udp, flow, None, None, async |_, _, _| Ok(()))
                 .await
                 .is_ok()
         );
@@ -2110,7 +2159,7 @@ mod tests {
             json!({"sequence":17,"borrowed_dns_health":false,"domain_source":"sniff","reason":"direct_failed","network":"tcp","action":"direct","result":"failed","attempts":1})
         );
         assert!(
-            next.dial_current(Network::Udp, flow, None, async |_, _, _| Ok(()))
+            next.dial_current(Network::Udp, flow, None, None, async |_, _, _| Ok(()))
                 .await
                 .is_err()
         );
@@ -2138,7 +2187,7 @@ mod tests {
         let flow = (client, SocketAddr::new(fake.into(), 443));
         let started = tokio::time::Instant::now();
         let shortened = routes
-            .dial_current(Network::Tcp, flow, None, async |_, _, _| {
+            .dial_current(Network::Tcp, flow, None, None, async |_, _, _| {
                 assert_eq!(allocate(1), fake);
                 sleep(Duration::from_secs(3)).await;
                 Ok(())
@@ -2148,7 +2197,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
         assert_eq!(allocate(1), fake);
         let result = routes
-            .dial_current(Network::Tcp, flow, None, async |_, _, _| {
+            .dial_current(Network::Tcp, flow, None, None, async |_, _, _| {
                 assert_eq!(allocate(10), fake);
                 sleep(Duration::from_secs(2)).await;
                 Ok(())
@@ -2157,7 +2206,7 @@ mod tests {
         assert!(matches!(result, Err("invalid_mapping")));
         assert!(
             routes
-                .dial_current(Network::Tcp, flow, None, async |_, _, _| Ok(()))
+                .dial_current(Network::Tcp, flow, None, None, async |_, _, _| Ok(()))
                 .await
                 .is_ok()
         );
@@ -2194,6 +2243,7 @@ mod tests {
                     .dial_current(
                         net,
                         (client, SocketAddr::new(fake.into(), 443)),
+                        None,
                         None,
                         async |_, _, _| {
                             if calls.fetch_add(1, Ordering::Relaxed) == 0 {
@@ -2236,7 +2286,7 @@ mod tests {
         };
         let (result, _socket) = timeout(CONNECT + Duration::from_secs(2), async {
             tokio::join!(
-                routes.dial_current(Network::Tcp, flow, None, transport::connect_tcp),
+                routes.dial_current(Network::Tcp, flow, None, None, transport::connect_tcp),
                 handshake
             )
         })
@@ -2271,6 +2321,7 @@ mod tests {
                     network,
                     (client, target),
                     None,
+                    None,
                     async |_, _, _| panic!("policy rejection dialed"),
                 ));
                 assert!(matches!(result, Err("policy_denied")));
@@ -2292,7 +2343,7 @@ mod tests {
         });
         let old = Catalog::new(&cfg).unwrap().routes;
         let addr = "192.0.2.3:80".parse().unwrap();
-        let choose = |r: &Routes| r.route(Network::Tcp, addr, addr, None).0;
+        let choose = |r: &Routes| r.route(Network::Tcp, addr, addr, None, None).0;
         let first = choose(&old);
         assert_eq!(first.len(), 1);
         assert_eq!(choose(&old), first);
@@ -2332,9 +2383,15 @@ mod tests {
             .clone_from(&old.bindings);
         assert!(choose(&new).is_empty());
         assert_eq!(
-            new.route(Network::Tcp, "192.0.2.4:80".parse().unwrap(), addr, None)
-                .0
-                .len(),
+            new.route(
+                Network::Tcp,
+                "192.0.2.4:80".parse().unwrap(),
+                addr,
+                None,
+                None
+            )
+            .0
+            .len(),
             1
         );
     }
@@ -2397,6 +2454,7 @@ mod tests {
                 routes.retired.subscribe(),
                 Network::Tcp,
                 (addr, addr),
+                None,
                 None,
                 async |_, _, _| panic!("unexpected dial"),
             )
@@ -2595,7 +2653,7 @@ mod tests {
         .unwrap();
         let mut catalog = Catalog::new(&cfg).unwrap();
         let addr = "127.0.0.1:443".parse().unwrap();
-        let route = |c: &Catalog| c.routes.route(Network::Tcp, addr, addr, None).0;
+        let route = |c: &Catalog| c.routes.route(Network::Tcp, addr, addr, None, None).0;
         let apply = |c: &mut Catalog, action: &str| {
             let profile=Profile::parse(format!("proxy-groups: [{{name: edge, type: select, proxies: [a]}}]\nrules: ['MATCH,{action}']").as_bytes()).unwrap();
             c.update(&cfg, 0, Ok(vec![node.clone()]), &profile)
@@ -2656,10 +2714,10 @@ mod tests {
             .health(name, Network::Tcp, flow.1)
             .report(false);
         assert_eq!(
-            routes.route(Network::Tcp, flow.0, flow.1, None).0,
+            routes.route(Network::Tcp, flow.0, flow.1, None, None).0,
             [Action::Node(name.into())]
         );
-        let attempt = routes.dial_current(Network::Tcp, flow, None, transport::connect_tcp);
+        let attempt = routes.dial_current(Network::Tcp, flow, None, None, transport::connect_tcp);
         assert!(matches!(attempt.await, Err("endpoint_denied")));
         assert!(
             timeout(Duration::from_millis(100), async {

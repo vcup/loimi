@@ -15,7 +15,7 @@ use std::{
     process::Command,
 };
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-type Datagram = (usize, SocketAddr, SocketAddr);
+type Datagram = (usize, SocketAddr, SocketAddr, Option<u8>);
 pub struct Capture {
     lan: String,
     _link: aya::programs::links::FdLink,
@@ -166,12 +166,43 @@ fn listener(addr: SocketAddr) -> io::Result<TcpListener> {
 fn receiver(addr: SocketAddr) -> io::Result<UdpSocket> {
     let s = socket(addr, Type::DGRAM)?;
     if addr.is_ipv6() {
-        option(&s, libc::IPPROTO_IPV6, libc::IPV6_ORIGDSTADDR)?
+        option(&s, libc::IPPROTO_IPV6, libc::IPV6_ORIGDSTADDR)?;
+        option(&s, libc::IPPROTO_IPV6, libc::IPV6_RECVTCLASS)?
     } else {
-        option(&s, libc::IPPROTO_IP, libc::IP_ORIGDSTADDR)?
+        option(&s, libc::IPPROTO_IP, libc::IP_ORIGDSTADDR)?;
+        option(&s, libc::IPPROTO_IP, libc::IP_RECVTOS)?
     }
     UdpSocket::from_std(s.into())
 }
+// Linux supplies IP_TOS as one byte and IPV6_TCLASS as a native int.
+fn decode_dscp(v6: bool, bytes: &[u8]) -> io::Result<u8> {
+    let invalid = || io::Error::other("invalid UDP traffic class");
+    let raw = match (v6, bytes) {
+        (false, [tos]) => *tos,
+        (true, value) => {
+            let class = libc::c_int::from_ne_bytes(value.try_into().map_err(|_| invalid())?);
+            u8::try_from(class).map_err(|_| invalid())?
+        }
+        _ => return Err(invalid()),
+    };
+    Ok(raw >> 2)
+}
+
+#[test]
+fn dscp_wire_formats_and_ecn() {
+    for class in 0..=255_i32 {
+        let expected = (class / 4) as u8;
+        assert_eq!(decode_dscp(false, &[class as u8]).unwrap(), expected);
+        assert_eq!(decode_dscp(true, &class.to_ne_bytes()).unwrap(), expected);
+    }
+    for invalid in [-1_i32, 256] {
+        assert!(decode_dscp(true, &invalid.to_ne_bytes()).is_err());
+    }
+    assert!(decode_dscp(true, &[0]).is_err());
+    assert!(decode_dscp(false, &[0, 0]).is_err());
+    assert!(decode_dscp(false, &[]).is_err());
+}
+
 fn recvmsg(s: &UdpSocket, buf: &mut [u8]) -> io::Result<Datagram> {
     // recvmsg writes the peer and IP_ORIGDSTADDR in one syscall, preserving datagram boundaries.
     unsafe {
@@ -205,14 +236,24 @@ fn recvmsg(s: &UdpSocket, buf: &mut [u8]) -> io::Result<Datagram> {
         .as_socket()
         .ok_or_else(|| io::Error::other("invalid peer"))?;
         let mut h = libc::CMSG_FIRSTHDR(&msg);
+        let mut dst_addr = None;
+        let mut traffic_class = None;
         while !h.is_null() {
+            let header = &*h;
+            let base = libc::CMSG_LEN(0) as usize;
+            let remaining = msg
+                .msg_controllen
+                .saturating_sub((h as usize).saturating_sub(msg.msg_control as usize));
+            if header.cmsg_len < base || header.cmsg_len > remaining {
+                return Err(io::Error::other("malformed proxy control message"));
+            }
             let key = ((*h).cmsg_level, (*h).cmsg_type);
             if matches!(
                 key,
                 (libc::IPPROTO_IP, libc::IP_ORIGDSTADDR)
                     | (libc::IPPROTO_IPV6, libc::IPV6_ORIGDSTADDR)
             ) {
-                let len = (*h).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
+                let len = (*h).cmsg_len as usize - base;
                 let mut dst: libc::sockaddr_storage = std::mem::zeroed();
                 if len <= size_of_val(&dst) {
                     std::ptr::copy_nonoverlapping(libc::CMSG_DATA(h), (&raw mut dst).cast(), len);
@@ -224,13 +265,22 @@ fn recvmsg(s: &UdpSocket, buf: &mut [u8]) -> io::Result<Datagram> {
                     )
                     .as_socket()
                     {
-                        return Ok((n as _, client, addr));
+                        dst_addr = Some(addr);
                     }
                 }
+            } else if matches!(
+                key,
+                (libc::IPPROTO_IP, libc::IP_TOS) | (libc::IPPROTO_IPV6, libc::IPV6_TCLASS)
+            ) {
+                let len = header.cmsg_len as usize - base;
+                let bytes = std::slice::from_raw_parts(libc::CMSG_DATA(h), len);
+                traffic_class = Some(decode_dscp(key.0 == libc::IPPROTO_IPV6, bytes)?);
             }
             h = libc::CMSG_NXTHDR(&msg, h);
         }
-        Err(io::Error::other("missing original destination"))
+        dst_addr
+            .map(|addr| (n as _, client, addr, traffic_class))
+            .ok_or_else(|| io::Error::other("missing original destination"))
     }
 }
 

@@ -328,6 +328,8 @@ proxy { default "reject"; /* 留存 */ }
             "default",
             r#"manage-subscriptions #true;
             rule {
+                network "udp"; dscp 0
+                exclude-source-port "5000-5010"; exclude-source-port "65535"
                 exclude-port "80"; exclude-port "440-443"; exclude-port "80"
                 exclude-source "192.0.2.1"; exclude-source "2001:db8::/32"
                 exclude-destination "198.51.100.0/24"; exclude-destination "2001:db8:1::1"
@@ -347,6 +349,9 @@ proxy { default "reject"; /* 留存 */ }
         let original = read_rules();
         assert_eq!(original[0].exclude_ports, ["80", "440-443", "80"]);
         assert!(original[1].exclude_ports.is_empty());
+        assert_eq!(original[0].dscp, Some(0));
+        assert_eq!(original[1].dscp, None);
+        assert_eq!(original[0].exclude_source_ports, ["5000-5010", "65535"]);
         assert_eq!(original[0].exclude_sources, ["192.0.2.1", "2001:db8::/32"]);
         assert_eq!(
             original[0].exclude_destinations,

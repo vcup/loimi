@@ -56,6 +56,7 @@ pub struct Rule {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude_destinations: Vec<String>,
     pub network: Option<Network>,
+    pub dscp: Option<u8>,
     pub domain: Option<String>,
     pub domain_suffix: Option<String>,
     pub action: Action,
@@ -177,6 +178,14 @@ fn compile_ports(values: Vec<String>) -> Result<Box<[(u16, u16)]>, String> {
 }
 impl Matcher {
     fn compile(mut rule: Rule) -> Result<Self, String> {
+        if let Some(dscp) = rule.dscp {
+            if rule.network != Some(Network::Udp) {
+                return Err("dscp requires explicit network udp".into());
+            }
+            if dscp > 63 {
+                return Err("dscp must be in 0..=63".into());
+            }
+        }
         for (side, range) in [("source", rule.source_port), ("destination", rule.port)] {
             if range.is_some_and(|(a, b)| a == 0 || a > b) {
                 return Err(format!("invalid {side} port range"));
@@ -207,9 +216,11 @@ impl Matcher {
         src: SocketAddr,
         dst: SocketAddr,
         domain: Option<&str>,
+        dscp: Option<u8>,
     ) -> bool {
         let r = &self.rule;
         r.network.is_none_or(|n| n == net)
+            && r.dscp.is_none_or(|value| dscp == Some(value))
             && r.source_port
                 .is_none_or(|(a, b)| (a..=b).contains(&src.port()))
             && r.port.is_none_or(|(a, b)| (a..=b).contains(&dst.port()))
@@ -286,6 +297,7 @@ pub struct Policy {
     pub(super) borrow_dns_health: bool,
     pub(super) borrowed_dns_routes: Arc<AtomicUsize>,
     rules: Vec<Matcher>,
+    needs_dscp: bool,
     default: Action,
     groups: HashMap<String, Pool>,
     failed: HashMap<String, [Arc<Mutex<Observations>>; 6]>,
@@ -335,6 +347,7 @@ impl Policy {
             }
         }
         Ok(Self {
+            needs_dscp: rules.iter().any(|r| r.dscp.is_some()),
             rules: rules
                 .iter()
                 .cloned()
@@ -387,10 +400,26 @@ impl Policy {
         destination: SocketAddr,
         domain: Option<&str>,
     ) -> &Action {
+        self.selected_with_dscp(network, source, destination, domain, None)
+    }
+    pub(super) fn needs_dscp(&self) -> bool {
+        self.needs_dscp
+    }
+    pub(super) fn selected_with_dscp(
+        &self,
+        network: Network,
+        source: SocketAddr,
+        destination: SocketAddr,
+        domain: Option<&str>,
+        dscp: Option<u8>,
+    ) -> &Action {
+        if network == Network::Udp && self.needs_dscp() && !matches!(dscp, Some(0..=63)) {
+            return &Action::Reject;
+        }
         let domain = domain.and_then(normalize);
         self.rules
             .iter()
-            .find(|m| m.matches(network, source, destination, domain.as_deref()))
+            .find(|m| m.matches(network, source, destination, domain.as_deref(), dscp))
             .map_or(&self.default, |m| &m.rule.action)
     }
     pub(super) fn expand(
@@ -557,7 +586,7 @@ mod tests {
         assert_eq!(odds.excluded.len(), 32768);
         for port in 1..=u16::MAX {
             assert_eq!(
-                odds.matches(Tcp, addr(), SocketAddr::new(addr().ip(), port), None),
+                odds.matches(Tcp, addr(), SocketAddr::new(addr().ip(), port), None, None),
                 port % 2 == 0
             );
         }
@@ -587,7 +616,7 @@ mod tests {
         assert_eq!(*matcher.excluded, [(1, 1), (99, 122), (65534, 65535)]);
         for port in 1..=u16::MAX {
             assert_eq!(
-                matcher.matches(Tcp, addr(), SocketAddr::new(addr().ip(), port), None),
+                matcher.matches(Tcp, addr(), SocketAddr::new(addr().ip(), port), None, None),
                 !matches!(port,1|99..=122|65534..=65535)
             );
         }
@@ -708,6 +737,43 @@ mod tests {
                 assert_eq!(route(s, 443), [Reject]);
             }
         }
+    }
+    #[test]
+    fn dscp_ordered_rules() {
+        let allow = Rule {
+            port: Some((53, 53)),
+            action: Direct,
+            ..Rule::default()
+        };
+        let deny = Rule {
+            network: Some(Udp),
+            dscp: Some(0),
+            source_port: Some((5000, 5000)),
+            ..Rule::default()
+        };
+        let policy = Policy::compile(&[allow, deny], &Direct, &[], &[]).unwrap();
+        assert!(policy.needs_dscp());
+        let select = |net, src, dst, mark| {
+            policy.selected_with_dscp(
+                net,
+                SocketAddr::new(addr().ip(), src),
+                SocketAddr::new(addr().ip(), dst),
+                None,
+                mark,
+            )
+        };
+        assert_eq!(select(Udp, 5000, 53, Some(0)), &Direct);
+        assert_eq!(select(Udp, 5000, 443, Some(0)), &Reject);
+        assert_eq!(select(Udp, 5001, 443, Some(0)), &Direct);
+        assert_eq!(select(Udp, 5000, 443, Some(63)), &Direct);
+        for mark in [None, Some(64), Some(255)] {
+            assert_eq!(select(Udp, 5000, 53, mark), &Reject);
+            assert_eq!(select(Tcp, 5000, 53, mark), &Direct);
+        }
+        assert_eq!(policy.selected(Udp, addr(), addr(), None), &Reject);
+        let plain = Policy::compile(&[], &Direct, &[], &[]).unwrap();
+        assert!(!plain.needs_dscp());
+        assert_eq!(plain.selected(Udp, addr(), addr(), None), &Direct);
     }
     #[test]
     fn source_port_ordered_rules() {

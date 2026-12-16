@@ -117,12 +117,20 @@ impl Matcher {
         {
             *name = normalize(name).ok_or("invalid domain")?;
         }
+        let mut excluded = std::mem::take(&mut rule.exclude_ports)
+            .into_iter()
+            .map(|value| super::config::port_range::parse(&value))
+            .collect::<Result<Vec<_>, _>>()?;
+        excluded.sort_unstable();
+        excluded.dedup_by(|next, previous| {
+            if next.0 > previous.1.saturating_add(1) {
+                return false;
+            }
+            previous.1 = previous.1.max(next.1);
+            true
+        });
         Ok(Self {
-            excluded: rule
-                .exclude_ports
-                .iter()
-                .map(|value| super::config::port_range::parse(value))
-                .collect::<Result<_, _>>()?,
+            excluded,
             src: rule.source.as_deref().map(Prefix::parse).transpose()?,
             dst: rule.destination.as_deref().map(Prefix::parse).transpose()?,
             rule,
@@ -140,10 +148,10 @@ impl Matcher {
             && r.source_port
                 .is_none_or(|(a, b)| (a..=b).contains(&src.port()))
             && r.port.is_none_or(|(a, b)| (a..=b).contains(&dst.port()))
-            && !self
+            && self
                 .excluded
-                .iter()
-                .any(|&(a, b)| (a..=b).contains(&dst.port()))
+                .get(self.excluded.partition_point(|&(_, end)| end < dst.port()))
+                .is_none_or(|&(start, _)| dst.port() < start)
             && self.src.as_ref().is_none_or(|p| p.contains(src.ip()))
             && self.dst.as_ref().is_none_or(|p| p.contains(dst.ip()))
             && r.domain.as_deref().is_none_or(|d| Some(d) == domain)
@@ -469,6 +477,33 @@ mod tests {
     use Network::*;
     fn addr() -> SocketAddr {
         "[2001:db8::1]:443".parse().unwrap()
+    }
+    #[test]
+    fn exclude_port_compiles_disjoint_ranges() {
+        let rule = Rule {
+            exclude_ports: [
+                "65535",
+                "100-110",
+                "101",
+                "99",
+                "109-120",
+                "121-122",
+                "65534-65535",
+                "1",
+                "1",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            ..Default::default()
+        };
+        let matcher = Matcher::compile(rule).unwrap();
+        assert_eq!(matcher.excluded, [(1, 1), (99, 122), (65534, 65535)]);
+        for port in 1..=u16::MAX {
+            assert_eq!(
+                matcher.matches(Tcp, addr(), SocketAddr::new(addr().ip(), port), None),
+                !matches!(port,1|99..=122|65534..=65535)
+            );
+        }
     }
     #[test]
     fn exclude_port_union_preserves_order() {

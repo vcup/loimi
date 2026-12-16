@@ -108,7 +108,9 @@ if not initial:
 assert len(rows) == len(expected), len(rows)
 for sequence, (row, decision) in enumerate(zip(reversed(rows), expected), evicted + 1):
     fields = {"sequence", "network", "action", "result", "attempts", "reason", "domain_source"}
+    fields.add("borrowed_dns_health")
     assert set(row) == fields, "unexpected decision fields"
+    assert row["borrowed_dns_health"] is False, sequence
     assert row["reason"] == {"rejected": "policy_denied", "failed": "transport_failed"}.get(decision[2])
     assert row["attempts"] == int(decision[1] != "reject")
     assert type(row["sequence"]) is int and row["sequence"] == sequence

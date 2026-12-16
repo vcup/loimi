@@ -64,6 +64,8 @@ struct Decision {
     reason: Option<String>,
     domain_source: String,
     attempts: u64,
+    #[serde(default)]
+    borrowed_dns_health: bool,
 }
 fn decision_lines(mut rows: Vec<Decision>) -> Vec<String> {
     rows.sort_by_key(|d| std::cmp::Reverse(d.sequence));
@@ -95,8 +97,13 @@ fn decision_lines(mut rows: Vec<Decision>) -> Vec<String> {
                 .as_deref()
                 .map(|r| format!(" · {}", dial_reason(r)))
                 .unwrap_or_default();
+            let borrowed = if d.borrowed_dns_health {
+                " · 借用 DNS 健康样本"
+            } else {
+                ""
+            };
             format!(
-                "#{} · {} · {action} · {result}{reason} · 域名来源：{source} · 尝试 {} 次",
+                "#{} · {} · {action} · {result}{reason} · 域名来源：{source} · 尝试 {} 次{borrowed}",
                 d.sequence,
                 network_label(&d.network),
                 d.attempts
@@ -946,6 +953,21 @@ fn diagnostics_redact_unknown_values() {
         serde_json::from_str(r#"{"network":"tcp","reason":"deadline"}"#).unwrap();
     assert_eq!(failure.summary(), "最近拨号失败 · TCP · 超时");
 }
+#[test]
+fn decision_shows_only_explicit_dns_health_borrowing() {
+    let mut row = serde_json::json!({
+        "sequence": 1, "network": "tcp", "action": "proxy",
+        "result": "connected", "domain_source": "dns", "attempts": 1
+    });
+    for flag in [None, Some(false), Some(true)] {
+        if let Some(value) = flag {
+            row["borrowed_dns_health"] = value.into();
+        }
+        let lines = decision_lines(vec![serde_json::from_value(row.clone()).unwrap()]);
+        assert_eq!(lines[0].contains("借用 DNS 健康样本"), flag == Some(true));
+    }
+}
+
 #[test]
 fn recent_decisions_are_bounded_and_redacted() {
     let mut row:Decision=serde_json::from_str(r#"{"network":"secret","action":"secret","result":"secret","domain_source":"secret","sequence":0,"reason":"secret","attempts":1}"#).unwrap();

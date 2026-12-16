@@ -154,7 +154,7 @@ loimi proxy-subscription-delete extra --expected-revision "$rev" --config loimi.
 
 被动 DNS 健康检查记录最多 16 个待匹配问题，按事务 ID、操作码和问题核对回复。首个有效查询等待 20 秒后仍无匹配回复时，`dns_health_timeouts` 加一。关联仍可接收迟到回复。
 
-`borrow-dns-health #true` 允许多节点自动组在全部节点暂时失败时，借用同地址族 120 秒内的主动 DNS 成功样本尝试普通 UDP。默认关闭。`borrowed_dns_routes` 统计借用选路次数。探测使用自定义端口时仍计入 DNS 样本。
+`borrow-dns-health #true` 允许多节点自动组在全部节点暂时失败时，借用同地址族 120 秒内的主动 DNS 成功样本尝试普通 UDP。默认关闭。`borrowed_dns_routes` 统计借用选路次数。最近决策和脱敏导出中的 `borrowed_dns_health` 标明本次选路是否借用 DNS 健康样本。借用不代表普通 UDP 已收到回复。探测使用自定义端口时仍计入 DNS 样本。
 
 在 `proxy` 中添加 `probe-http "192.0.2.8:80"` 或 `probe-dns "192.0.2.53:53"`，用可访问的测试目标替换文档地址。每类可分别指定一个 IPv4 和 IPv6 目标。未配置时不发起主动探测。HTTP 探测通过节点访问 `/`，跳过除 101 外的中间响应并要求最终状态为 2xx，所有响应头合计最多 16 KiB。DNS 探测查询根域 NS 并校验应答。匹配查询的 SERVFAIL 计入探测失败并清除该通道的旧延迟样本，保留原有节点冷却状态。同批至多 8 个节点中，若至少两个不同主机或端口的节点向同一 DNS 目标发出查询后超时，且没有成功应答，则只清除相应延迟样本并计失败，不因此新增节点冷却。该判定无法证明底层网络路径独立。握手超时仍算节点故障。每 30 秒调度一轮，最多同时执行 8 个请求。代理状态的 `probe_success` 和 `probe_failure` 为本次运行的累计值。
 

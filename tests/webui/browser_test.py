@@ -664,7 +664,8 @@ class Api:
     def proxy_status():
         decisions = [
             {"sequence": seq, "network": "tcp", "action": "proxy", "result": "failed",
-             "reason": "interrupted", "domain_source": source, "attempts": 1}
+             "reason": "interrupted", "domain_source": source, "attempts": 1,
+             "borrowed_dns_health": seq == 8}
             for seq, source in enumerate(("none", "ambiguous", "dns", "fake_ip", "sniff"), start=4)
         ]
         decisions.append({"sequence": 9, "attempts": 2, "network": "PRIVATE_NETWORK",
@@ -3946,6 +3947,8 @@ def main():
             sources = ("未知", "协议探测", "Fake IP", "唯一 DNS 记录", "共享地址歧义", "无记录")
             check(f"proxy decision sources newest first at {width}px",
                   len(rows) == len(sources) and all(label in row.text for label, row in zip(sources, rows)))
+            check(f"proxy decision DNS health borrowing at {width}px",
+                  [row.text.split()[0] for row in rows if "借用 DNS 健康样本" in row.text] == ["#8"])
             check(f"proxy decisions redact unknown values at {width}px",
                   "PRIVATE_" not in panel.get_property("outerHTML"))
             counters = panel.text

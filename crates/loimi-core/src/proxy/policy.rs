@@ -293,7 +293,7 @@ impl Policy {
         domain: Option<&str>,
     ) -> Vec<Action> {
         let action = self.selected(network, source, destination, domain);
-        self.expand(action, network, destination)
+        self.expand(action, network, destination).0
     }
     pub(super) fn selected(
         &self,
@@ -313,13 +313,13 @@ impl Policy {
         action: &Action,
         network: Network,
         destination: SocketAddr,
-    ) -> Vec<Action> {
+    ) -> (Vec<Action>, bool) {
         let Action::Group(name) = action else {
-            return vec![action.clone()];
+            return (vec![action.clone()], false);
         };
         let pool = &self.groups[name];
         if pool.group.members.is_empty() {
-            return vec![Action::Reject];
+            return (vec![Action::Reject], false);
         }
         let now = Instant::now();
         let (mut ready, mut deferred): (Vec<_>, Vec<_>) =
@@ -349,14 +349,17 @@ impl Policy {
             );
         }
         ready.append(&mut deferred);
-        ready.into_iter().cloned().map(Action::Node).collect()
+        (
+            ready.into_iter().cloned().map(Action::Node).collect(),
+            false,
+        )
     }
     fn unavailable<'a>(
         &self,
         names: impl Iterator<Item = &'a str>,
         network: Network,
         dst: SocketAddr,
-    ) -> Vec<Action> {
+    ) -> (Vec<Action>, bool) {
         if self.borrow_dns_health && network == Network::Udp && dst.port() != 53 {
             let dns = SocketAddr::new(dst.ip(), 53);
             let borrowed: Vec<_> = names
@@ -365,18 +368,18 @@ impl Policy {
                 .collect();
             if !borrowed.is_empty() {
                 self.borrowed_dns_routes.fetch_add(1, Ordering::Relaxed);
-                return borrowed;
+                return (borrowed, true);
             }
         }
         self.no_alive.fetch_add(1, Ordering::Relaxed);
-        vec![Action::Reject]
+        (vec![Action::Reject], false)
     }
     pub(super) fn rank_imported(
         &self,
         mut actions: Vec<Action>,
         net: Network,
         dst: SocketAddr,
-    ) -> Vec<Action> {
+    ) -> (Vec<Action>, bool) {
         let count = actions
             .iter()
             .take_while(|a| matches!(a, Action::Node(_)))
@@ -408,7 +411,7 @@ impl Policy {
                 );
             }
         }
-        actions
+        (actions, false)
     }
     pub(super) fn latency(&self, node: &str, net: Network, dst: SocketAddr) -> Option<Duration> {
         self.failed[node][lane(net, dst)]
@@ -552,7 +555,7 @@ mod tests {
             &nodes,
         )
         .unwrap();
-        let route = |p: &Policy| p.route(Udp, addr(), addr(), None);
+        let route = |p: &Policy| p.expand(&Group("g".into()), Udp, addr());
         for n in &nodes {
             p.health(n, Udp, addr()).report(false);
         }
@@ -560,36 +563,38 @@ mod tests {
         p.probe_health("a", Udp, "192.0.2.1:5353".parse().unwrap())
             .record(true, Some(sample));
         p.borrow_dns_health = true;
-        assert_eq!(route(&p), [Reject]);
+        assert_eq!(route(&p), (vec![Reject], false));
         p.probe_health("b", Udp, "[2001:db8::2]:5353".parse().unwrap())
             .record(true, Some(sample));
         p.borrow_dns_health = false;
-        assert_eq!(route(&p), [Reject]);
+        assert_eq!(route(&p), (vec![Reject], false));
         p.borrow_dns_health = true;
-        assert_eq!(route(&p), [Node("b".into())]);
+        assert_eq!(route(&p), (vec![Node("b".into())], true));
         assert_eq!(
             p.rank_imported(
                 vec![Node("a".into()), Node("b".into()), Direct],
                 Udp,
                 addr()
             ),
-            [Node("b".into())]
+            (vec![Node("b".into())], true)
         );
         assert_eq!(p.borrowed_dns_routes.load(Ordering::Relaxed), 2);
         assert_eq!(p.latency("b", Udp, addr()), None);
         let dns = "[2001:db8::2]:53".parse().unwrap();
         p.probe_health("b", Udp, dns).report(false);
-        assert_eq!(route(&p), [Reject]);
+        assert_eq!(route(&p), (vec![Reject], false));
         p.health("b", Udp, dns).report(true);
-        assert_eq!(route(&p), [Reject]);
+        assert_eq!(route(&p), (vec![Reject], false));
         assert_eq!(p.borrowed_dns_routes.load(Ordering::Relaxed), 2);
         p.probe_health("b", Udp, dns).record(true, Some(sample));
-        assert_eq!(route(&p), [Node("b".into())]);
+        assert_eq!(route(&p), (vec![Node("b".into())], true));
         p.failed["b"][4].lock().unwrap().sample =
             Some((Instant::now() - Duration::from_secs(121), sample));
-        assert_eq!(route(&p), [Reject]);
+        assert_eq!(route(&p), (vec![Reject], false));
         p.health("b", Udp, addr()).report(true);
-        assert_eq!(route(&p)[0], Node("b".into()));
+        let (actions, borrowed) = route(&p);
+        assert!(!borrowed);
+        assert_eq!(actions[0], Node("b".into()));
     }
     #[test]
     fn pools() {
@@ -646,7 +651,7 @@ mod tests {
                 Tcp,
                 addr()
             ),
-            vec![Reject]
+            (vec![Reject], false)
         );
         assert_eq!(fastest.no_alive.load(Ordering::Relaxed), 2);
         let only = make(vec!["a".into()], Strategy::Fallback);
@@ -654,7 +659,7 @@ mod tests {
         assert_eq!(first(&only, Tcp), Node("a".into()));
         assert_eq!(
             fastest.expand(&Node("a".into()), Tcp, addr()),
-            vec![Node("a".into())]
+            (vec![Node("a".into())], false)
         );
         let rr = make(nodes.clone(), Strategy::RoundRobin);
         assert_ne!(first(&rr, Tcp), first(&rr, Tcp));

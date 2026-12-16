@@ -121,6 +121,7 @@ struct Decision {
     domain_source: &'static str,
     sequence: u64,
     attempts: usize,
+    borrowed_dns_health: bool,
 }
 // Also finish a pending decision when the outer dial deadline expires.
 struct PendingDecision<'a>(&'a Decisions, Decision);
@@ -249,7 +250,7 @@ impl Routes {
         client: SocketAddr,
         target: SocketAddr,
         domain: Option<&str>,
-    ) -> Vec<Action> {
+    ) -> (Vec<Action>, bool) {
         let action = self.policy.selected(net, client, target, domain);
         if let Action::Group(g) = action
             && let Some(remote) = self.imported.get(g)
@@ -260,9 +261,9 @@ impl Routes {
                 target,
             );
         }
-        let actions = self.policy.expand(action, net, target);
+        let (actions, borrowed) = self.policy.expand(action, net, target);
         let (Some(ttl), Action::Group(group)) = (self.strict, action) else {
-            return actions;
+            return (actions, borrowed);
         };
         use super::affinity::{Choice, Request, Ttl};
         let choices = actions
@@ -295,10 +296,12 @@ impl Routes {
             ttl: Ttl::Fixed(ttl),
             expected_revision: None,
         };
-        self.bindings
+        let bound = self
+            .bindings
             .bind(request, &choices)
             .map(|b| vec![Action::Node(b.choice.node)])
-            .unwrap_or_default()
+            .unwrap_or_default();
+        (bound, borrowed)
     }
     fn allowed(&self, target: SocketAddr) -> bool {
         !self
@@ -339,6 +342,7 @@ impl Routes {
                 domain_source: "none",
                 sequence: 0,
                 attempts: 0,
+                borrowed_dns_health: false,
             },
         );
         let decision = &mut pending.1;
@@ -427,7 +431,9 @@ impl Routes {
             }
         };
 
-        for action in self.route(net, client, target, domain) {
+        let (actions, borrowed) = self.route(net, client, target, domain);
+        decision.borrowed_dns_health = borrowed;
+        for action in actions {
             let name = match action {
                 Action::Direct => {
                     decision.action = "direct";
@@ -2093,11 +2099,11 @@ mod tests {
         assert_eq!(view["recent_decisions"][15]["sequence"], 3);
         assert_eq!(
             json!(log[0]),
-            json!({"sequence":18,"domain_source":"none","reason":null,"network":"udp","action":"direct","result":"connected","attempts":1})
+            json!({"sequence":18,"borrowed_dns_health":false,"domain_source":"none","reason":null,"network":"udp","action":"direct","result":"connected","attempts":1})
         );
         assert_eq!(
             json!(log[1]),
-            json!({"sequence":17,"domain_source":"sniff","reason":"direct_failed","network":"tcp","action":"direct","result":"failed","attempts":1})
+            json!({"sequence":17,"borrowed_dns_health":false,"domain_source":"sniff","reason":"direct_failed","network":"tcp","action":"direct","result":"failed","attempts":1})
         );
         assert!(
             next.dial_current(Network::Udp, flow, None, async |_, _, _| Ok(()))
@@ -2107,7 +2113,7 @@ mod tests {
         let current = status.decisions.lock().unwrap().clone();
         assert_eq!(
             json!(*current.lock().unwrap()),
-            json!([{"sequence":1,"domain_source":"none","reason":"policy_denied","network":"udp","action":"reject","result":"rejected","attempts":0}])
+            json!([{"sequence":1,"borrowed_dns_health":false,"domain_source":"none","reason":"policy_denied","network":"udp","action":"reject","result":"rejected","attempts":0}])
         );
     }
     #[tokio::test(start_paused = true)]
@@ -2282,7 +2288,7 @@ mod tests {
         });
         let old = Catalog::new(&cfg).unwrap().routes;
         let addr = "192.0.2.3:80".parse().unwrap();
-        let choose = |r: &Routes| r.route(Network::Tcp, addr, addr, None);
+        let choose = |r: &Routes| r.route(Network::Tcp, addr, addr, None).0;
         let first = choose(&old);
         assert_eq!(first.len(), 1);
         assert_eq!(choose(&old), first);
@@ -2323,6 +2329,7 @@ mod tests {
         assert!(choose(&new).is_empty());
         assert_eq!(
             new.route(Network::Tcp, "192.0.2.4:80".parse().unwrap(), addr, None)
+                .0
                 .len(),
             1
         );
@@ -2584,7 +2591,7 @@ mod tests {
         .unwrap();
         let mut catalog = Catalog::new(&cfg).unwrap();
         let addr = "127.0.0.1:443".parse().unwrap();
-        let route = |c: &Catalog| c.routes.route(Network::Tcp, addr, addr, None);
+        let route = |c: &Catalog| c.routes.route(Network::Tcp, addr, addr, None).0;
         let apply = |c: &mut Catalog, action: &str| {
             let profile=Profile::parse(format!("proxy-groups: [{{name: edge, type: select, proxies: [a]}}]\nrules: ['MATCH,{action}']").as_bytes()).unwrap();
             c.update(&cfg, 0, Ok(vec![node.clone()]), &profile)
@@ -2645,7 +2652,7 @@ mod tests {
             .health(name, Network::Tcp, flow.1)
             .report(false);
         assert_eq!(
-            routes.route(Network::Tcp, flow.0, flow.1, None),
+            routes.route(Network::Tcp, flow.0, flow.1, None).0,
             [Action::Node(name.into())]
         );
         let attempt = routes.dial_current(Network::Tcp, flow, None, transport::connect_tcp);

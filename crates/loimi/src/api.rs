@@ -853,6 +853,7 @@ fn redacted_diagnostics(snapshot: &Value) -> Value {
             "sequence": row["sequence"].as_u64()?, "attempts": row["attempts"].as_u64()?,
             "network": network, "action": action, "result": result,
             "domain_source": domain_source, "reason": reason,
+            "borrowed_dns_health": row["borrowed_dns_health"].as_bool()?,
         }))
     }
     let decisions: Vec<_> = snapshot["recent_decisions"]
@@ -1868,14 +1869,17 @@ mod tests {
     #[test]
     fn diagnostics_only_export_known_fields_and_codes() {
         let safe = json!({"network":"udp","action":"reject","result":"rejected",
-            "reason":"policy_denied","domain_source":"dns","sequence":2,"attempts":0});
+            "reason":"policy_denied","domain_source":"dns","sequence":2,"attempts":0,
+            "borrowed_dns_health":false});
         let mut row = safe.clone();
         row["client"] = json!("192.0.2.1");
+        let mut malformed = row.clone();
+        malformed["borrowed_dns_health"] = json!("private");
         let mut invalid = row.clone();
         invalid["reason"] = json!("failed at https://example.invalid");
         let report = redacted_diagnostics(&json!({
             "generation":3,"running":true,"decisions_evicted":1,
-            "recent_decisions":[row,invalid],"subscriptions":["private"],
+            "recent_decisions":[row,invalid,malformed],"subscriptions":["private"],
             "endpoint_cache":{"hits":4,"misses":2,"expired":1,"invalidated":0,"host":"private"}
         }));
         assert_eq!(

@@ -115,6 +115,18 @@ else:
             break
         assert time.monotonic() < deadline, (actual, expected, status)
         time.sleep(.05)
+    if phase == "final":
+        import subprocess
+        rows = status["recent_decisions"]
+        assert len(rows) == 2, rows
+        retry, first = rows
+        assert first["network"] == retry["network"] == "udp", rows
+        assert first["borrowed_dns_health"] is False, first
+        assert retry["borrowed_dns_health"] is enabled, retry
+        report = json.loads(subprocess.check_output(
+            ["loimi", "proxy-diagnostics", "--config", "/wan.kdl"], timeout=5))
+        exported = report["recent_decisions"]
+        assert exported == rows and all(type(row["borrowed_dns_health"]) is bool for row in exported)
     print(phase, dict(zip(keys, actual)), flush=True)
 """
 

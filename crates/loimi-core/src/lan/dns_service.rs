@@ -398,6 +398,13 @@ impl DnsService {
                 DnsTransport::Udp => fit_to_client(query, reply),
                 DnsTransport::Tcp => reply,
             };
+            // Apply the same domain lifetime to fresh and cached routing evidence.
+            if !synthetic
+                && matches!(outcome, "forwarded" | "cached")
+                && let Some(limit) = fixed
+            {
+                cap_reply(&mut reply, limit);
+            }
             if outcome != "stale"
                 && let Some(t) = &ticket
             {
@@ -408,8 +415,7 @@ impl DnsService {
                 }
             }
             // Preserve cache, projection and synthetic mapping lifetimes.
-            let domain_cap = fixed.filter(|_| matches!(outcome, "forwarded" | "cached"));
-            if let Some(cap) = self.max_reply_ttl.into_iter().chain(domain_cap).min()
+            if let Some(cap) = self.max_reply_ttl
                 && !synthetic
                 && self.validator.is_none()
                 && query[3] & 0x10 == 0

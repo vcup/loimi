@@ -57,7 +57,7 @@ subscription "remote" {
 
 `dns { max-reply-ttl 7; }` 将普通正答中超过 7 秒的 TTL 缩短到 7 秒。省略时保留原值。设为 0 时客户端收到零 TTL，网关仍按原记录寿命缓存。地址投影和 Fake IP 租期独立计算。DNSSEC 验证、带 DO 或 CD 的查询、负缓存和 Fake IP 合成答复不应用这一上限。
 
-`dns { fixed-ttl { domain-suffix "example.test"; seconds 7; } }` 将该域和子域的普通 A、AAAA 正答及缓存期限缩短至最多 7 秒。最长匹配后缀优先。0 秒禁用这类正答的缓存；原始 TTL 更短时沿用原值。
+`dns { fixed-ttl { domain-suffix "example.test"; seconds 7; } }` 将该域和子域的普通 A、AAAA 正答及缓存期限缩短至最多 7 秒。最长匹配后缀优先。0 秒禁用这类正答的缓存；原始 TTL 更短时沿用原值。 首次转发和缓存命中都按域名上限限制地址投影寿命，零秒不建立新的地址授权。
 
 `dns { stale-if-timeout 60; }` 允许在缓存到期后 60 秒内恢复普通 A 或 AAAA 正答。默认关闭，最大窗口为 86400 秒。每次先查询上游，仅当所有候选都超时才返回旧答复。回复 TTL 最多 30 秒，并受 `max-reply-ttl` 和匹配的 `fixed-ttl` 限制。零上限、DNSSEC 验证、DO 或 CD 查询、订阅选定的上游和 Fake IP 均禁用恢复。过期答复不会延长地址路由授权。
 

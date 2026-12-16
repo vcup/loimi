@@ -34,7 +34,7 @@ CHECK = r"""
             assert isinstance(report["recent_decisions"], list)
             assert isinstance(report["endpoint_cache"], dict)
             assert all(report[key] == status[key] for key in fields), "diagnostics differ from status"
-        print("EXPORT", state, flush=True)
+        print("EXPORT", state, attempt, flush=True)
 """
 
 
@@ -45,6 +45,6 @@ if __name__ == "__main__":
     lines = wan.run_vm(secret.CONFIG, secret.INIT, secret.PEER, before + CHECK + anchor + after)
     if any(marker in line for line in lines for marker in secret.MARKERS):
         raise SystemExit("secret in guest console")
-    if not {"EXPORT ready", "EXPORT stale", "LOIMI_VM_RESULT=0"}.issubset(lines):
+    if not {"EXPORT ready 1", "EXPORT stale 2", "EXPORT stale 3", "LOIMI_VM_RESULT=0"}.issubset(lines):
         raise SystemExit("\n".join(lines[-20:]))
     print("EXPORT_SCOPE_OK ready stale schema=1 redacted=true anonymous=401")

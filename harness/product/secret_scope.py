@@ -36,13 +36,16 @@ from pathlib import Path
 with socket.create_server(("192.0.2.1", 8088)) as server:
     server.settimeout(12)
     Path("/tmp/listening").touch()
-    for name, port in [("relay", 3128), (invalid, 0)]:
+    for name, port in [("relay", 3128), (invalid, 0), (invalid, None)]:
         conn, addr = server.accept()
         with conn, conn.makefile("rb") as request:
             assert addr[0] == "192.0.2.2"
             assert request.readline().split()[:2] == [b"GET", path.encode()]
             while request.readline() not in (b"", b"\r\n"):
                 pass
+            if port is None:
+                conn.sendall(f"HTTP/1.1 503 {invalid}\r\nX-Private: {password}\r\nConnection: close\r\n\r\n{invalid}".encode())
+                continue
             node = dict(name=name, protocol="http", host="192.0.2.1", port=port,
                         username="fixture", password=password)
             body = json.dumps([node]).encode()
@@ -61,7 +64,7 @@ if sys.argv[1] == "wait":
         time.sleep(.05)
     sys.exit(0)
 
-for attempt, state in enumerate(("ready", "stale"), 1):
+for attempt, state in enumerate(("ready", "stale", "stale"), 1):
     while time.monotonic() < deadline:
         time.sleep(.1)
         conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=2)
@@ -81,6 +84,10 @@ for attempt, state in enumerate(("ready", "stale"), 1):
             continue
         assert feed["nodes"] == 1
         assert feed["last_refresh"]["published"] is (attempt == 1)
+        assert feed["last_http_status"] == (503 if attempt == 3 else None)
+        if attempt == 3:
+            assert feed["last_error"] == "download"
+            print("HTTP_STATUS_SAFE", flush=True)
         if attempt == 2:
             assert feed["last_error"] and feed["last_refresh"]["rejected_nodes"] == 1
         print("CLEAN", state, flush=True)
@@ -99,6 +106,6 @@ if __name__ == "__main__":
                     line = line.replace(m, "<redacted>")
                 print(line[:180])
         raise SystemExit("secret in guest console")
-    if not {"CLEAN ready", "CLEAN stale", "LOIMI_VM_RESULT=0"}.issubset(lines):
+    if not {"CLEAN ready", "CLEAN stale", "HTTP_STATUS_SAFE", "LOIMI_VM_RESULT=0"}.issubset(lines):
         raise SystemExit("\n".join(lines[-20:]))
     print("SECRET_SCOPE_OK ready stale rejected=1 console=clean")

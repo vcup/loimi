@@ -25,6 +25,15 @@ impl Drop for Server {
 #[tokio::test]
 #[ignore = "requires the official Go server with test certificate inputs"]
 async fn tcp_and_udp_share_one_tls_session() {
+    for ip in [
+        std::net::Ipv4Addr::LOCALHOST.into(),
+        std::net::Ipv6Addr::LOCALHOST.into(),
+    ] {
+        exercise_node(ip).await;
+    }
+}
+
+async fn exercise_node(ip: std::net::IpAddr) {
     let bin = std::path::PathBuf::from(std::env::var_os("LOIMI_ANYTLS_SERVER").unwrap());
     let dir = tempfile::tempdir_in(bin.parent().unwrap()).unwrap();
     let cert = rcgen::generate_simple_self_signed(vec!["proxy.invalid".into()]).unwrap();
@@ -43,7 +52,7 @@ async fn tcp_and_udp_share_one_tls_session() {
         encode("PRIVATE KEY", &cert.signing_key.serialize_der()),
     )
     .unwrap();
-    let addr = TcpListener::bind("127.0.0.1:0")
+    let addr = TcpListener::bind((ip, 0))
         .await
         .unwrap()
         .local_addr()
@@ -56,10 +65,12 @@ async fn tcp_and_udp_share_one_tls_session() {
             .spawn()
             .unwrap(),
     );
-    let gate = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let node:Node=serde_json::from_value(serde_json::json!({"protocol":"anytls","name":"go","host":"127.0.0.1","port":gate.local_addr().unwrap().port(),"password":"synthetic","sni":"proxy.invalid"})).unwrap();
+    let gate = TcpListener::bind((ip, 0)).await.unwrap();
+    let node:Node=serde_json::from_value(serde_json::json!({"protocol":"anytls","name":"go","host":ip,"port":gate.local_addr().unwrap().port(),"password":"synthetic","sni":"proxy.invalid"})).unwrap();
     let bridge = async {
-        let (mut local, _) = gate.accept().await.unwrap();
+        let (mut local, source) = gate.accept().await.unwrap();
+        assert_eq!(source.ip(), ip);
+        assert_eq!(local.local_addr().unwrap().ip(), ip);
         // Only one TLS connection can reach the Go server.
         drop(gate);
         let mut remote = loop {
@@ -72,6 +83,8 @@ async fn tcp_and_udp_share_one_tls_session() {
                 Err(e) => panic!("{e}"),
             }
         };
+        assert_eq!(remote.peer_addr().unwrap(), addr);
+        assert_eq!(remote.local_addr().unwrap().ip(), ip);
         tokio::io::copy_bidirectional(&mut local, &mut remote)
             .await
             .unwrap();

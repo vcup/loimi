@@ -318,6 +318,19 @@ impl LanPlan {
         } else {
             lan.dns_upstreams.clone()
         };
+        // Compare effective endpoints, including IPv4-mapped IPv6 aliases.
+        if dns_upstreams
+            .iter()
+            .chain(config.dns.routes.iter().flat_map(|route| &route.upstreams))
+            .chain(config.dns.learned_devices.iter().map(|(addr, _)| addr))
+            .any(|addr| {
+                addr.port() == dns_listen.port() && addr.ip().to_canonical() == dns_listen.ip()
+            })
+        {
+            return Err(lan_error(
+                "DNS upstream must not point to the LAN DNS listener",
+            ));
+        }
         let netns = probe.identity()?;
         Ok(Some(Self {
             interface: lan
@@ -576,6 +589,40 @@ uplink "wan2" {
 "#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn dns_rejects_listener_upstreams() {
+        let mut cfg = weighted_config();
+        let listen = LanPlan::from_config(&cfg).unwrap().unwrap().dns_listen();
+        let mut other = listen;
+        other.set_port(if listen.port() == 5353 { 5354 } else { 5353 });
+        cfg.dns.upstreams = vec![listen];
+        assert!(LanPlan::from_config(&cfg).is_err());
+        cfg.lan.dns_upstreams = vec![other];
+        assert!(LanPlan::from_config(&cfg).is_ok());
+        cfg.dns.upstreams = vec![other];
+        cfg.lan.dns_upstreams = vec![listen];
+        assert!(LanPlan::from_config(&cfg).is_err());
+        cfg.lan.dns_upstreams.clear();
+        cfg.dns.routes.push(crate::config::DnsRoute {
+            domain: "example.test".into(),
+            upstreams: vec![other, listen],
+        });
+        assert!(LanPlan::from_config(&cfg).is_err());
+        cfg.dns.routes[0].upstreams = vec![other];
+        assert!(LanPlan::from_config(&cfg).is_ok());
+        let mapped = SocketAddr::new(
+            format!("::ffff:{}", listen.ip()).parse().unwrap(),
+            listen.port(),
+        );
+        cfg.dns.routes[0].upstreams = vec![mapped];
+        assert!(LanPlan::from_config(&cfg).is_err());
+        cfg.dns.routes.clear();
+        cfg.dns.learned_devices.push((listen, "wan1".into()));
+        assert!(LanPlan::from_config(&cfg).is_err());
+        cfg.dns.learned_devices[0].0 = other;
+        assert!(LanPlan::from_config(&cfg).is_ok());
     }
 
     #[test]

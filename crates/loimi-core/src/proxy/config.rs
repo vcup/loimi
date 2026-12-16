@@ -199,11 +199,16 @@ pub(crate) mod port_range {
         let Some(value) = Option::<String>::deserialize(d)? else {
             return Ok(None);
         };
-        let (a, b) = value.split_once('-').unwrap_or((&value, &value));
-        Ok(Some((
-            a.parse().map_err(D::Error::custom)?,
-            b.parse().map_err(D::Error::custom)?,
-        )))
+        parse(&value).map(Some).map_err(D::Error::custom)
+    }
+    pub(crate) fn parse(value: &str) -> Result<(u16, u16), &'static str> {
+        let (a, b) = value.split_once('-').unwrap_or((value, value));
+        let a = a.parse().map_err(|_| "invalid port")?;
+        let b = b.parse().map_err(|_| "invalid port")?;
+        if a == 0 || a > b {
+            return Err("invalid port range");
+        }
+        Ok((a, b))
     }
 }
 
@@ -289,6 +294,20 @@ proxy {
         }
     }
 
+    #[test]
+    fn exclude_port_kdl() {
+        let text = INPUT.replace(
+            r#"port "80-443""#,
+            r#"port "80-443"; exclude-port "80"; exclude-port "440-443""#,
+        );
+        let config = Config::parse(&text).unwrap();
+        let saved = config.to_kdl().unwrap();
+        assert_eq!(saved.matches("exclude-port").count(), 2);
+        assert_eq!(Config::parse(&saved).unwrap(), config);
+        for bad in ["0", "65536", "443-440", "1-2-3", ""] {
+            assert!(Config::parse(&text.replace("440-443", bad)).is_err());
+        }
+    }
     #[test]
     fn source_port_kdl() {
         let text = INPUT

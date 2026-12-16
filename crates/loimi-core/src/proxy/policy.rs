@@ -47,6 +47,8 @@ pub struct Rule {
     pub destination: Option<String>,
     #[serde(default, with = "crate::proxy::config::port_range")]
     pub port: Option<(u16, u16)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_ports: Vec<String>,
     pub network: Option<Network>,
     pub domain: Option<String>,
     pub domain_suffix: Option<String>,
@@ -97,6 +99,7 @@ struct Matcher {
     rule: Rule,
     src: Option<Prefix>,
     dst: Option<Prefix>,
+    excluded: Vec<(u16, u16)>,
 }
 impl Matcher {
     fn compile(mut rule: Rule) -> Result<Self, String> {
@@ -115,6 +118,11 @@ impl Matcher {
             *name = normalize(name).ok_or("invalid domain")?;
         }
         Ok(Self {
+            excluded: rule
+                .exclude_ports
+                .iter()
+                .map(|value| super::config::port_range::parse(value))
+                .collect::<Result<_, _>>()?,
             src: rule.source.as_deref().map(Prefix::parse).transpose()?,
             dst: rule.destination.as_deref().map(Prefix::parse).transpose()?,
             rule,
@@ -132,6 +140,10 @@ impl Matcher {
             && r.source_port
                 .is_none_or(|(a, b)| (a..=b).contains(&src.port()))
             && r.port.is_none_or(|(a, b)| (a..=b).contains(&dst.port()))
+            && !self
+                .excluded
+                .iter()
+                .any(|&(a, b)| (a..=b).contains(&dst.port()))
             && self.src.as_ref().is_none_or(|p| p.contains(src.ip()))
             && self.dst.as_ref().is_none_or(|p| p.contains(dst.ip()))
             && r.domain.as_deref().is_none_or(|d| Some(d) == domain)
@@ -457,6 +469,25 @@ mod tests {
     use Network::*;
     fn addr() -> SocketAddr {
         "[2001:db8::1]:443".parse().unwrap()
+    }
+    #[test]
+    fn exclude_port_union_preserves_order() {
+        let rule = Rule {
+            network: Some(Tcp),
+            port: Some((80, 500)),
+            exclude_ports: vec!["443-445".into(), "80".into(), "444".into()],
+            action: Direct,
+            ..Default::default()
+        };
+        let policy = Policy::compile(&[rule, Rule::default()], &Direct, &[], &[]).unwrap();
+        let route = |net, port| policy.route(net, addr(), SocketAddr::new(addr().ip(), port), None);
+        for port in [79, 80, 443, 444, 445, 501] {
+            assert_eq!(route(Tcp, port), [Reject]);
+        }
+        for port in [81, 442, 446, 500] {
+            assert_eq!(route(Tcp, port), [Direct]);
+            assert_eq!(route(Udp, port), [Reject]);
+        }
     }
     #[test]
     fn source_port_ordered_rules() {

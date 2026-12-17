@@ -1,13 +1,11 @@
 mod bootstrap;
-mod local;
-mod wan;
-mod watch;
+use std::path::Path;
 
 use clap::Parser;
 use loimi::{
     api,
     cli::{Cli, Command, InterfaceConfigAction, LanAction, PlanAction},
-    client, policy, quota,
+    client, maintenance, quota, state,
 };
 use loimi_core::{Error, config::Config, network_config::Ipv4Address};
 use serde_json::{Value, json};
@@ -241,13 +239,38 @@ fn observe_wan(wan: &loimi_core::config::WanConfig) -> Result<Value, Error> {
     }
 }
 
-async fn run(cli: Cli) -> Result<Outcome, Error> {
-    if let Command::WatchRoute { state_dir, seconds } = &cli.command {
-        watch::run(state_dir, *seconds).await?;
-        return Ok(Outcome::Success);
+fn ledger(
+    config: &Path,
+    state_dir: Option<&Path>,
+) -> Result<(std::fs::File, std::path::PathBuf), Error> {
+    match state_dir {
+        Some(dir) => state::private_dir(dir),
+        None => state::governance(&Config::load(config)?.network.state_path),
     }
-    if let Command::Local { action, state_dir } = &cli.command {
-        println!("{}", local::execute(*action, state_dir)?);
+    .map_err(|e| {
+        Error::new(
+            "governance_state",
+            format!("cannot lock private state directory: {e}"),
+        )
+    })
+}
+
+async fn run(cli: Cli) -> Result<Outcome, Error> {
+    let path = &cli.config.config;
+    let result = match &cli.command {
+        Command::Quota(args) => Some({
+            let (_guard, dir) = ledger(path, args.state_dir.as_deref())?;
+            quota::run(args.action.request(), &dir).map_err(|e| Error::new("quota", e))?
+        }),
+        Command::Maintenance(args) => Some({
+            let (_guard, dir) = ledger(path, args.state_dir.as_deref())?;
+            maintenance::run(args.action.request(), &dir)
+                .map_err(|e| Error::new("maintenance", e))?
+        }),
+        _ => None,
+    };
+    if let Some(value) = result {
+        println!("{value}");
         return Ok(Outcome::Success);
     }
     use loimi_core::proxy::sub_store;
@@ -561,8 +584,8 @@ fn execute_command(
                 client::request(address, token, "POST", "/api/v1/lan/stop", Some(json!({})))
             }
         },
-        Command::Local { .. }
-        | Command::WatchRoute { .. }
+        Command::Quota(_)
+        | Command::Maintenance(_)
         | Command::Serve { .. }
         | Command::ProxySubscriptions
         | Command::ProxySubscriptionPut { .. }

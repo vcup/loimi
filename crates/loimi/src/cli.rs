@@ -17,33 +17,15 @@ pub struct ConfigArgs {
     pub config: PathBuf,
 }
 
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
-pub enum LocalAction {
-    Quota,
-    Policy,
-    /// Exercise one route per address family in a disposable veth namespace.
-    WanLab,
-    /// Preview or apply a scoped route inside a dedicated network namespace.
-    WanRoute,
-    Maintenance,
-}
+mod governance;
+pub use governance::*;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Process one JSON request from stdin locally; no management server required.
-    Local {
-        #[arg(value_enum)]
-        action: LocalAction,
-        #[arg(long)]
-        state_dir: PathBuf,
-    },
-    /// Sample WAN quota counters and reconcile a confirmed namespace route.
-    WatchRoute {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long,value_parser=clap::value_parser!(u64).range(1..=3600))]
-        seconds: u64,
-    },
+    /// Set limits and track WAN usage on this host.
+    Quota(QuotaArgs),
+    /// Manage manual WAN maintenance windows on this host.
+    Maintenance(MaintenanceArgs),
     /// Run the management API.
     Serve {
         /// Start the configured LAN slice before serving and stop it on shutdown.

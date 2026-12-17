@@ -5,7 +5,6 @@ mod embedded_ui;
 pub mod lan_api;
 pub mod maintenance;
 pub mod maintenance_api;
-pub mod policy;
 pub mod quota;
 pub mod state;
 pub mod wan_api;

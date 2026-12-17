@@ -2,6 +2,33 @@
 
 由 git-cliff 按 Git 标签生成。早期手写发布记录见[历史存档](docs/product/changelog-archive.md)。
 
+## [0.6.3]
+
+### 修复
+
+- **AGENTS.md** · falsy instruction
+- **governance** · resolve relative ledger paths before locking state
+- **client** · preserve DNS, WAN and proxy check diagnostics
+
+### 文档
+
+- **cli** · document gateway workflows and shell setup
+- **wan** · distinguish operator workflows from isolated lab scenarios
+- **product** · define command line acceptance criteria
+
+### 新增
+
+- **cli** · replace local JSON requests with quota and maintenance commands
+- **cli** · group gateway commands and provide terminal and JSON views
+- **cli** · generate and install native completions for six shells
+- **packaging** · deploy shell completions alongside the gateway
+
+### 测试
+
+- **wan** · isolate routing experiments in a dedicated lab driver
+- **completion** · exercise native candidates and installation rollback
+- **governance** · verify quota and maintenance workflows without stdin
+- **cli** · exercise grouped gateway commands and explicit quickstart
 ## [0.6.2]
 
 ### 修复

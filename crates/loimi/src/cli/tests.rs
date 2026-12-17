@@ -39,6 +39,20 @@ fn every_help_page_shows_the_command_in_context() {
 }
 
 #[test]
+fn completion_without_a_shell_lists_the_choices() {
+    let error = Cli::try_parse_from(["loimi", "completion"]).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    );
+    let help = error.to_string();
+    for shell in Shell::value_variants() {
+        let value = shell.to_possible_value().unwrap();
+        assert!(help.contains(value.get_name()), "{help}");
+    }
+}
+
+#[test]
 fn globals_work_at_any_depth() {
     let cli = Cli::try_parse_from([
         "loimi",

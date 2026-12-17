@@ -22,6 +22,7 @@ pub use proxy::{GroupAction, ProxyAction, SubscriptionAction};
   loimi quickstart
   loimi config check -c gateway.kdl
   loimi status -o json
+  loimi completion bash --install
 
 Auto output uses text on a terminal and JSON in pipes.
 Add --help at any level. Try loimi interface plan --help."
@@ -58,6 +59,16 @@ pub enum Output {
     Auto,
     Text,
     Json,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+    Powershell,
+    Elvish,
+    Nushell,
 }
 
 #[derive(Debug, Subcommand)]
@@ -139,6 +150,23 @@ Use the ID from list and the current config revision from get."
     Quota(QuotaArgs),
     /// Manage manual WAN maintenance windows on this host.
     Maintenance(MaintenanceArgs),
+    /// Print a shell completion script or install it for this user.
+    #[command(
+        arg_required_else_help = true,
+        after_help = "Examples
+  loimi completion bash --install
+  loimi completion zsh > _loimi
+  loimi completion fish | source
+
+Without --install, stdout contains only the script."
+    )]
+    Completion {
+        #[arg(value_enum)]
+        shell: Shell,
+        /// Write the user completion file and show activation steps.
+        #[arg(long)]
+        install: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

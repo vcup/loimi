@@ -128,7 +128,7 @@ pub fn text(command: &Command, v: &Value) -> String {
         Command::Proxy(action) => proxy(action, v),
         Command::Quota(args) => quota(&args.action, v),
         Command::Maintenance(_) => maintenance(v),
-        Command::Quickstart | Command::Serve { .. } => DETAILS.into(),
+        Command::Quickstart | Command::Serve { .. } | Command::Completion { .. } => DETAILS.into(),
     }
 }
 

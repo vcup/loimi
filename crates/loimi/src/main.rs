@@ -1,4 +1,5 @@
 mod bootstrap;
+mod completion;
 mod output;
 
 use clap::{CommandFactory, Parser};
@@ -72,7 +73,13 @@ fn main() -> ExitCode {
         Output::Json => false,
         Output::Text => true,
     };
-    let result = run(&cli, text);
+    // Help and shell integration need neither a runtime nor gateway configuration.
+    let result = match cli.command {
+        Command::Completion { shell, install } => {
+            completion::run(shell, install).map(|()| Outcome::Success)
+        }
+        _ => run(&cli, text),
+    };
     finish(result, text)
 }
 
@@ -522,6 +529,7 @@ fn execute_command(
         | Command::Quickstart
         | Command::Serve { .. }
         | Command::Config(_)
+        | Command::Completion { .. }
         | Command::Wan(WanAction::Inspect) => {
             unreachable!("local commands handled before contacting the gateway")
         }

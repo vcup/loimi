@@ -22,6 +22,8 @@ libc.workspace = true
 loimi-core.workspace = true
 axum.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
+clap_complete_nushell.workspace = true
 hyper = { version = "=1.13.0", features = ["http1", "server"] }
 hyper-util = { version = "=0.1.21", features = ["service", "tokio"] }
 serde.workspace = true

@@ -1,18 +1,30 @@
 # 三路同网段 WAN 隔离实验
 
-在仓库根目录用普通用户运行 `cargo build --bin loimi && python3 -B tests/wan_isolation.py`。需要 Linux 开放非特权用户命名空间，支持网络命名空间和 veth，并安装 Python 3.12+、util-linux 的 `unshare` 和 iproute2 的 `ip`。环境不支持时命令失败，不能计为通过。
+本实验用发布程序的 `loimi quota add` 配置限额，用 `loimi quota show` 读回账本。离线策略、合成样本、批量采集和实验路由由单独构建的 `wan_lab` 示例执行。**实验路由结果不计入发布二进制的路由验收。**
 
-脚本通过 `unshare -Urnpf --mount-proc` 创建临时用户和网络命名空间。三对 veth 的六端各占独立网络命名空间，只通过进程和文件描述符保留，退出后释放。无宿主网络接入或外部服务，默认路由只在实验命名空间中设置。
+在仓库根目录用普通用户运行调试构建与隔离脚本。
+
+```sh
+cargo build --locked -p loimi --bin loimi --example wan_lab && python3 -B tests/wan_isolation.py
+```
+
+脚本默认使用 `target/debug/loimi` 和 `target/debug/examples/wan_lab`，可用 `LOIMI_TEST_BINARY` 和 `LOIMI_WAN_LAB` 分别指定绝对路径。`make product-wan-isolation` 构建并使用两者的 release 版本。需要 Linux 开放非特权用户命名空间，支持网络命名空间和 veth，并安装 Python 3.12+、util-linux 的 `unshare`、`mount`、`umount` 和 iproute2 的 `ip`。环境不支持时命令失败，不能计为通过。
+
+另有可选的 KVM 外部对照。执行 `make loimi-single && cargo build --locked --release -p loimi --example wan_lab` 后运行 `python3 -B harness/product/multi_wan.py --external-baseline`。该模式将示例放入虚拟机，逐阶段离线选路并重启 `loimi serve`。默认的 `multi_wan.py` 不加载示例，验证同一服务进程的故障切换和恢复。
+
+## 同网段直连实验
+
+`tests/wan_isolation.py` 通过 `unshare -Urnpf --mount-proc` 创建临时用户和网络命名空间。三对 veth 的六端各占独立网络命名空间，只通过进程和文件描述符保留，退出后释放。无宿主网络接入或外部服务，默认路由只在实验命名空间中设置。
 
 每路均从 `wan` 的 `192.0.2.2:40000` 发往 `gw` 的 `192.0.2.1:5300`，前缀均为 `/24`。每轮先发出全部 UDP 请求，再核对到达的接口所属端点、源地址、轮次和链路编号及回包。收完预期报文后再监听 200 毫秒，出现额外报文即失败。
 
 先验证三路同时在线，再依次关闭每路客户端虚拟接口并恢复。断开的客户端发送必须返回 `ENETUNREACH`，另两路继续往返。恢复后复用原地址和套接字，三路重新通过。只关闭对端时曾观察到恢复后收到上一轮报文，因此本实验限定为客户端接口关闭，不覆盖远端黑洞或延迟报文处理。
 
-每条线路轮流作为主路，调用 `loimi local policy` 检查允许备用与禁止回退的行为。测试程序按选择结果发送探测报文，核对唯一接收方。内核转发路径另行验收。
+每条线路轮流作为主路，调用 `wan_lab --state-dir "$state" policy` 检查允许备用与禁止回退的行为。测试程序按选择结果发送探测报文，核对唯一接收方。内核转发路径另行验收。
 
 ## 独立网络命名空间中的策略路由
 
-在已配置好的独立 Linux 网络命名空间内运行 `loimi local wan-route --state-dir /absolute/private/path`。需要 `/usr/bin/ip`、当前命名空间的网络管理权限，以及可读取的 `/proc/1/ns/net`。进程与 PID 1 的网络命名空间必须不同。请先确认设备、接口地址、链路可达性、上游回程与转发设置，选用专用状态目录。Loimi 不在此入口创建接口、配置 NAT、拨号或修改主表。
+以下为脚本内部协议。`wan_lab` 指上述示例路径，`$state` 是实验专用的绝对路径目录，权限为 `0700`。仅在已配置好的独立 Linux 网络命名空间内运行 `wan_lab --state-dir "$state" route`。需要 `/usr/bin/ip`、当前命名空间的网络管理权限，以及可读取的 `/proc/1/ns/net`。进程与 PID 1 的网络命名空间必须不同。请先确认设备、接口地址、链路可达性、上游回程与转发设置。此入口不创建接口、配置 NAT、拨号或修改主表。
 
 标准输入是一个 JSON 对象。`op` 为 `preview` 时只读网络状态。`policy` 使用[策略输入](policy-usage.md)。`interfaces` 按策略槽位列出网卡名称。可选的 `gateways` 按同一顺序给出下一跳，直连槽位填写 `null`。`instance` 取 0 至 255，默认 0。实例 n 使用表号与查表优先级 24100 + 2n，下一优先级拒绝未命中流量。每个实例每个地址族管理一组精确源地址和目标地址。内核规则匹配整个主机地址对，同地址对上的不同业务类别或端口不能分开转发。
 
@@ -24,7 +36,21 @@
 
 ## 周期配额重算
 
-先通过[批量采样](quota-usage.md)建立基线，将 `quota_at`、每条线路的 `generation` 和 `quota` 绑定填入策略。核对预览后，将完整 `apply` 请求作为标准输入交给 `loimi watch-route --state-dir /absolute/private/path --seconds 5`。每次计算完成后等待指定秒数（1 至 3600），每轮输出一行 JSON。此命令持续按已确认的主备策略调整整对地址的转发，可能影响已有连接。仅在管理员确认允许持续重算时使用。
+实验脚本先用 `loimi quota add` 配置每条线路的 SIM、出口和组限额，再用 `wan_lab --state-dir "$state" quota` 写入合成样本或读取模拟 USB 计数器。两个请求分别作为单个 JSON 对象输入。请使用独立实验账本，避免将合成流量写入生产目录。
+
+```json
+{"op":"sample","sim":1,"outlet":1,"group":1,"generation":1,"bits":32,"at":100,"up":70,"down":10}
+```
+
+```json
+{"op":"collect_batch","lines":[
+  {"interface":"wan2","sim":11,"outlet":11,"group":11},
+  {"interface":"wan0","sim":12,"outlet":12,"group":12},
+  {"interface":"wan1","sim":13,"outlet":13,"group":13}
+]}
+```
+
+批量请求中接口、SIM、出口和计数器来源各自不能重复。用返回的 `at` 作为 `quota_at`，按接口顺序填写每条线路的 `generation`（来自返回的 `lines`）和 `quota`（由请求中的 `sim`、`outlet`、`group` 组成）。核对预览后，将完整 `apply` 请求作为标准输入交给 `wan_lab --state-dir "$state" watch-route --seconds 5`。每次计算完成后等待指定秒数（1 至 3600），每轮输出一行 JSON。此命令持续按已确认的主备策略调整整对地址的转发，可能影响已有连接。仅在管理员确认允许持续重算时使用。
 
 每轮锁内重新检查路由和接口，采集 USB 计数，再核对代际和设备状态。短时锁竞争最多重试十次。设备变化、持续锁冲突或存储故障会中止监测。停止进程时保留最后的内核规则，检查后用独立清理流程移除。监测中断后无法保证继续执行硬限，采样间流量也可能超量。实验使用私有挂载空间里的模拟计数器，验证真实进程跨过硬限后阻断下一次 DNS 报文。
 
@@ -32,11 +58,13 @@
 
 ## 启动和恢复边界
 
-`wan-lab` 核对临时 PID 命名空间中的启动脚本、PID 2 持有的路由节点网络命名空间描述符和当前网络命名空间。缺少绑定或误用 LAN 描述符时拒绝执行。这些检查用于防止实验误操作，假设启动器和状态目录可信。
+`isolated-route` 核对临时 PID 命名空间中的启动脚本、PID 2 持有的路由节点网络命名空间描述符和当前网络命名空间。缺少绑定或误用 LAN 描述符时拒绝执行。这些检查用于防止实验误操作，假设启动器和状态目录可信。
 
 首次写入先安装拒绝规则，再配置路由和查表规则。提交时按 `ip -j -N` 逐项比对主机地址、规则优先级、表号、拒绝动作和路由出口。不同版本输出额外字段时会拒绝提交。清理先持久化 `clearing` 标志，再依次删除查表规则、目标路由和拒绝规则。中断后在同一实验环境重试清理，未知状态须人工核对。
 
 ## 历史结果（非发布验收）
+
+以下记录来自分拆前的旧命令，未据此推断独立示例的运行结果。
 
 2026-12-13，开发树基线 `b1748f6`，调试版 Loimi 0.3.0，Linux 7.3.8-arch1-1、Python 3.14.10、iproute2 7.3.0。`python3 -B tests/wan_isolation.py` 退出 0。直连七轮完成 18 次 UDP 往返和 3 次预期不可达。
 

@@ -1,74 +1,66 @@
-# 本地配额账本
+# 本机配额账本
 
-当期风险估算示例：`{"op":"exposure","scope":"sim","id":1,"rate_bps":8000000,"reaction_seconds":2}`。双向合计峰值须覆盖所有相关线路。上界按采样延迟和反应时间计算，依赖实际速率不超过输入值、且在指定时间内停止全部流量。若只禁止新流，持续的已有流量不受该上界保证。缺测或跨期时按未知处理。共享组若有最新样本仍归属该组、但本账期尚未采样的已知出口，也按缺测处理。
+网关管理员用 `loimi quota` 登记限额、查看用量、估算超额风险并对账。命令直接读写本机账本，无需正在运行的网关。绑定配额的网关会使用同一账本选线。
 
-查看当期总览时，CLI 输入 `{"op":"overview"}`。同一次读取按各自账期列出 SIM、出口和共享组，依次显示达到硬限、预警、未采样和正常。三种范围可能统计同一笔流量，不可相加。未采样的条目不返回上下行字节数。刷新只读取账本，不触发流量采集。
+## 状态目录
 
-用已安装的 `loimi` 和 Bash 运行以下离线示例。每次调用从标准输入读一个对象。使用新的私有目录，实际运行时保留该目录并备份。
+默认读取当前工作目录中的 `loimi.kdl`。用 `-c` 或 `LOIMI_CONFIG` 指定其他配置。CLI 和网关都使用 `network` 的 `state-path` 同级目录 `governance`。例如，`/var/lib/loimi/network.toml` 对应 `/var/lib/loimi/governance`。相对状态路径以进程工作目录为准，部署时建议用绝对路径。
 
-```bash
-state=$(mktemp -d "${TMPDIR:-/tmp}/loimi-quota.XXXXXXXX") || exit 1
-quota_request() { loimi local quota --state-dir "$state" <<< "$1"; }
-for scope in sim outlet group; do
-  quota_request '{"op":"configure","scope":"'"$scope"'","id":1,"day":1,"offset_minutes":480,"soft":80,"hard":100}'
-done
-quota_request '{"op":"sample","sim":1,"outlet":1,"group":1,"generation":1,"at":1704038400,"bits":32,"up":60,"down":20}'
-quota_request '{"op":"sample","sim":1,"outlet":1,"group":1,"generation":1,"at":1704038410,"bits":32,"up":70,"down":30}'
-quota_request '{"op":"report","scope":"group","id":1,"at":1704038410}'
+```sh
+loimi -c /etc/loimi/loimi.kdl quota list
+loimi quota list --state-dir /var/lib/loimi/governance
 ```
 
-预期输出按调用顺序排列，JSON 键顺序不限。
+显式 `--state-dir` 直接指定私有目录的绝对路径，跳过配置读取。参数可放在动作前或后。目录须归当前用户所有，只有该用户能访问（建议权限 `0700`）。父目录须已存在。请使用与网关相同的系统用户和目录。练习时用独立的空目录，每条命令都指定该目录。
 
-```jsonl
-{"changed":true}
-{"changed":true}
-{"changed":true}
-{"changed":true,"group":"warn","outlet":"warn","sim":"warn"}
-{"changed":true,"group":"exclude_new_flows","outlet":"exclude_new_flows","sim":"exclude_new_flows"}
-{"action":"exclude_new_flows","coverage_gap":false,"crossed_period":false,"down":30,"hard":100,"last_sample":1704038410,"oldest_sample":1704038410,"local_estimate":true,"offset_minutes":480,"overshoot_bound":null,"period_start":1704038400,"soft":80,"up":70}
+## 为线路登记限额
+
+以下命令使用默认配置。先核对 [上联配置](gateway-quickstart.md) 中 `quota` 的 `sim`、`outlet`、`group` 编号，再为三者分别建账。编号在各自范围内为正整数。有线线路也用 `sim` 作为本地线路编号。不要使用真实卡号或设备序列号。多条线路可共用同一 `group`。
+
+```sh
+loimi quota add sim 1 --soft 800000000 --hard 1000000000 --offset-minutes 480
+loimi quota add outlet 1 --soft 800000000 --hard 1000000000 --offset-minutes 480
+loimi quota add group 1 --soft 1600000000 --hard 2000000000 --offset-minutes 480
+loimi quota list
 ```
 
-## 单卡账单对账
+- 阈值按上下行合计字节设置，必须满足 `0 < soft < hard`。`add` 只新建策略，重复相同值不会重复登记，已有编号的设置冲突时拒绝覆盖。
+- 每月从 `--day` 指定日期的零点起算，可选 1–28，默认 1。`--offset-minutes` 指定 UTC 固定偏移，范围为 −840 到 840，默认 0。示例为 UTC+8，不随夏令时变化。
+- `list` 仅读账本，依次列出达到硬限（`exclude_new_flows`）、预警（`warn`）、当期未采样（`unobserved`）和正常（`allow`）的条目。未采样不代表零用量。三种范围可能包含同一笔流量，不能相加。
 
-向 `loimi local quota` 提交已脱敏的周期累计字节数。以下为合成示例，沿用上面的账本。
+## 采集并检查用量
 
-```json
-{"op":"reconcile","sim":1,"period_start":1704038400,"at":1704038405,"billed_bytes":105}
+配置了配额的上联由网关监督器约每两秒采样。任一范围达到硬限或配额不可用时，监督器会排除绑定线路。用 `loimi wan status` 查看实际选线。配额检查有延迟，无法保证逐包限速。
+
+若未启用自动采样，可用 `ip -brief link` 确认 Linux 接口名，再手动采集一次。把 `enp1s0` 换成实际接口。
+
+```sh
+loimi quota collect enp1s0 --sim 1 --outlet 1 --group 1
+loimi quota show sim 1
+loimi quota show group 1
 ```
 
-`at` 是运营商统计截止的 Unix 秒（含），不能晚于当前时间。账期起点必须与 SIM 的本地策略一致。示例本机合计 80 字节，运营商高出 25 字节，最近一次采样距截止时间 5 秒。`higher` 标记较高方，`difference_bytes` 为绝对差值。`local_at_limit` 和 `carrier_at_limit` 均按本机硬限判断。对账不保存账单、不修改策略。采样空档、跨期及统计延迟会影响差值，不能据此认定账单错误。
+- 首次采集、系统重启、设备身份变化或计数下降时重新建立基线。已入账的用量保留，设备此前的累计值不补计。`coverage_gap` 表示当期出现过基线，之前的用量可能缺失。接口计数包含管理流量。
+- 采集器在读取收发字节数前后核对系统启动标识、接口索引和适用的 USB 设备编号。两次身份不同会拒绝采样。可附加 `--expected-generation 1`，将 `1` 换成上次采集返回的代次，代次变化时拒绝入账。
+- 两次手动采样应间隔超过一秒。完全相同的最新样本不会再次计费，迟到或同秒冲突的样本会被拒绝。增量计入采样结束时所在账期，`crossed_period` 表示已知同代采样跨期。需要准确分月时应在边界前补采。
+- `show` 默认查看当期。`--at` 接受 Unix 秒，用于选择整个账期，报告包括该期内时间晚于 `--at` 的已入账样本。无观测时报错，可先用 `list` 确认策略。共享组的 `oldest_sample` 是本期已上报出口各自最新样本中最早的时间。
 
-## 采集有线 WAN 接口
+## 估算超额风险和对账
 
-先配置三个维度，再将下面的请求发送到 `loimi local quota --state-dir /absolute/private/path`。接口名由 `ip -brief link` 获取。
-
-```json
-{"op":"collect","interface":"enp1s0","sim":1,"outlet":1,"group":1}
+```sh
+loimi quota exposure group 1 --rate-bps 8000000 --reaction-seconds 2
 ```
 
-每次调用只读一次 Linux 网卡累计计数。首次采集、主机重启、网卡重新枚举或计数下降时建立基线，之前已计入的流量继续保留。`coverage_gap` 表示周期内出现基线，无法确认基线之前的用量。采样间隔应超过一秒。接口流量包含管理流量。普通网卡无需 USB 设备信息。采集器在读取收发字节数前后核对启动代次和接口索引；USB 网卡另核对设备编号。两次身份不一致时拒绝采样。有线线路用 `sim` 作为本地线路编号，无需实体卡。
+输入所有相关线路双向合计峰值（比特/秒）和停止全部流量所需的秒数。估算包含采样延迟，依赖实际速率和反应时间不超过输入值。只禁止新流时，现有流量可能继续增长。缺测、跨期或反应时间跨账期时上界未知。已知仍属该组的出口当期未上报也算缺测。
 
+单卡对账时，从 `quota show sim 1` 获取账期起点。下例假定 UTC+8 的 2024 年 1 月账期已有样本，请替换为实际账期起点、运营商统计截止时间和该期截至此时的累计字节数。
 
-批量采集时，逐条列出已配置的线路。以下示例共用组 1。
-
-```json
-{"op":"collect_batch","lines":[{"interface":"enp1s0","sim":1,"outlet":1,"group":1},{"interface":"enp2s0","sim":2,"outlet":2,"group":1}]}
+```sh
+loimi quota reconcile 1 --period-start 1704038400 --at 1704124800 --billed-bytes 12000000
 ```
 
-`lines` 不能为空，接口、SIM 和出口各自不得重复。采集器逐个读取接口，整批使用同一个本机 Unix 秒。接口身份与已有绑定冲突、读取失败、缺策略、时间倒退或同秒数据冲突都会拒绝整批。完全相同的最新样本跳过。仅在有变更时一次原子替换账本。返回 `changed`、`at` 和按输入顺序排列的 `lines`，每项包含 `outlet_id` 和单次采集结果，组动作按整批入账后的总量计算。
+两项时间均为 Unix 秒。截止时间含该秒，不能晚于当前时间。命令只比较截至该秒的账本记录和申报值，显示差额、较高方及双方是否达到本机硬限，不保存账单或修改策略。采样空档、跨期和统计延迟都可能造成差异。
 
-整批按采集前的绑定校验，不允许通过调整行顺序复用刚释放的设备，也不允许不同接口名指向同一计数器。线路迁移到新设备后，先单独采集并核对新绑定，再将原设备交给另一条线路。历史用量和硬限状态分别保留在原 SIM、出口和共享组；建立新基线不补计设备原有的累计值。
+## 保存与恢复
 
-
-## 计费约定
-
-- `configure` 分别为 SIM、逻辑出口和组登记策略。ID 是各范围内的正 u32 本地编号，禁止使用真实卡号或设备序列号。策略固定，重复配置同值返回 `changed:false`，冲突或未知字段报错。周期从每月 `day`（1–28）当地零点开始，UTC 偏移固定为 `offset_minutes`（−840 至 840），不跟随夏令时。
-- `sample` 由可信采集者指定三个已配置的编号。多条线路共享同一个 `group` 即可汇总。`at` 为 Unix 秒，同一 SIM 或出口必须严格递增。完全重复最新样本不重复计费，迟到或同秒冲突拒绝。
-- `generation` 为正 u64。重连、换卡、迁移、换组、计数器复位时使用大于相关 SIM 和出口历史代际的新编号，建议全局递增。每代从零开始计数，首样本全额入账。之后按 `bits`（32 或 64）对上下行累计字节分别取模求差。两次采样之间每方向增量须小于一个计数空间。未标记复位可能被当作回绕，跨多圈或断线前缺样可能漏计。
-- 增量归入采样结束所在周期，已知同代跨界时 `crossed_period` 为真。需要准确分月时应在边界前补采。`report` 按 `at` 选择整个周期，包含该周期已入账的后续样本，无观测时报错。
-- 暂按上下行合计字节比较正整数阈值 `soft < hard`。低于软线返回 `allow`，达到软线返回 `warn`，达到硬线返回 `exclude_new_flows`。任一维度到达硬线即建议排除该出口的新流。仅返回建议，不改路由或断开连接。
-- `local_estimate` 提醒本机估算会因计费口径、漏采及跨周期归属与运营商账单不同。当前时间减 `last_sample` 是最近观测距今秒数，共享组的 `oldest_sample` 是该账期已上报出口各自最新样本中最早的时间，不代表未上报出口。单个 SIM 或出口的两个字段相同。采样和执行延迟、速率、已有流持续时间均无保证，`overshoot_bound:null` 表示超量没有已知上界。
-
-账本使用 `quota.json` 保存策略和样本，每次重放并在变更时原子替换。适用于小规模离线验证，上限 16 MiB，无自动清理。损坏、溢出或写入失败报错，调用方应暂停放行并核查账本。崩溃后若遗留 `.quota.tmp`，先停用写入并备份核查，移走临时文件再重试最近请求。
-
-`local policy` 可用 `quota_at` 只读重放同一账本，详见[策略用法](policy-usage.md)。它只评估当前绑定，不重建历史连接，也不预留额度。同周期内没有采样时效上限，评估前请核对最后采样时间。
+定期备份私有目录中的 `quota.json`。账本上限为 16 MiB，无自动清理。Loimi 在持有目录锁时重放账本，变更通过原子替换保存。损坏、溢出或写入失败时应先核查账本和线路是否已被排除，勿删除账本来恢复放行。

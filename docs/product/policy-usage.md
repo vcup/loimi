@@ -1,12 +1,13 @@
-# 离线评估网络成本与可用性
+# 开发实验 · 离线评估网络成本与可用性
 
-本页介绍离线 CLI 评估，不是生产网关的实时选路或配额执行入口。
+`wan_lab` 是仓库内的 Cargo 示例，供开发者和隔离脚本使用，发布包不含该工具。网关管理员请参阅[配额管理](quota-usage.md)。
 
-在支持本地 CLI 的环境中执行（`loimi` 已在 PATH）。标准输入为一个 JSON 对象，最多 16 MiB。只计算一次选择，不探测网络、不更改路由、不扣减配额、不保存流绑定。不传账号、凭据或设备标识。
+从仓库根目录运行。`policy` 从标准输入读取一个 JSON 对象，最多 16 MiB。只计算一次选择，不探测网络、不更改路由、不扣减配额、不保存流绑定。不传账号、凭据或设备标识。
 
 ```sh
+cargo build --locked -p loimi --example wan_lab || exit 1
 state=$(mktemp -d) || exit 1
-loimi local policy --state-dir "$state" <<'JSON'
+target/debug/examples/wan_lab --state-dir "$state" policy <<'JSON'
 {
   "source": "192.168.1.9",
   "target": "203.0.113.7",
@@ -39,6 +40,8 @@ JSON
 
 ## 从本地账本评估
 
-使用与 `local quota` 相同的状态目录。在上述输入顶层添加 `"quota_at":1704038410`（有符号 64 位 Unix 秒），将每条线路的 `remaining_bytes` 替换为 `"quota":{"sim":1,"outlet":1,"group":1}`，按各自最新样本填写正整数 32 位编号和 `generation`。出口不得重复。两种模式不能混用。
+使用[隔离实验](wan-isolation.md)的私有目录。先用 `loimi quota add` 配好各维度限额，再用 `target/debug/examples/wan_lab --state-dir "$state" quota` 写入实验样本。所有步骤指定同一绝对路径 `--state-dir "$state"`，勿使用生产状态目录。
+
+在上述输入顶层添加 `quota_at`（有符号 64 位 Unix 秒），例如实验样本时间为 100 时设置 `"quota_at":100`。将每条线路的 `remaining_bytes` 替换为 `"quota":{"sim":1,"outlet":1,"group":1}`，按各自最新样本填写正整数 32 位编号和 `generation`。出口不得重复。两种模式不能混用。
 
 任一线路绑定不符、评估时间早于相关最新采样、当期缺样或账本异常时整次报错，调用方应拒绝放行。各维度按自己的计费周期计算，取三个硬限额剩余字节的最小值。软告警仍可用，硬限额耗尽按余额为零处理，沿用原回退和已有流规则。

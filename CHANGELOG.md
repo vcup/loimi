@@ -2,6 +2,436 @@
 
 由 git-cliff 按 Git 标签生成。早期手写发布记录见[历史存档](docs/product/changelog-archive.md)。
 
+## [0.6.2]
+
+### 修复
+
+- **proxy** · discard superseded connection health observations
+- **proxy** · reject exhausted automatic groups and count no-alive decisions
+- **proxy** · restore undated provider snapshots with authorization checks
+- **proxy** · cap encoded subscription snapshots before route publication
+- **proxy** · retain path health across account metadata updates
+- **proxy** · cancel outstanding probes on subscription replacement
+- **proxy** · correlate passive DNS health without closing active UDP flows
+- **proxy** · start reply timeout after the first successful upstream write
+- **proxy** · bound expanded rule work and reject unresolved domain regexes
+- **proxy** · verify bound source addresses and refresh due node providers independently
+- **dns** · activate projections on publish and revoke filtered synthetic addresses
+- **proxy** · retry bound downloads across address families before HTTP delivery
+- **proxy** · validate Shadowsocks 2022 greeting padding before transmission
+- **cli** · cap detailed logging for credential-bearing transports
+- **proxy** · enforce local GeoSite DNS policy and time replies after send
+- **proxy** · fence DNS cache, projections and fake replies across route changes
+- **dns** · enforce authorized rule sets and reject empty upstream intersections
+- **proxy** · disregard ECH outer names in TLS and QUIC routing
+- **proxy** · cancel pending dials on route retirement
+- **proxy** · fence pending dials across rapid pause and resume
+- **proxy** · cancel pending dials and probes at account expiry
+- **proxy** · select compatible permitted next hops for SOCKS4 chains
+- **proxy** · retry permitted Shadowsocks UDP endpoints before sending
+- **proxy** · identify unsupported UDP chain hops before dialing
+- **dns** · preserve projection deadlines and suppress ambiguous overflow hints
+- **proxy** · reject MPTCP when subflows could bypass egress restrictions
+- **proxy** · reject overlapping mark rules before route installation
+- **proxy** · check earlier default routes and exclude output-only rules
+- **proxy** · stop when the LAN capture link disappears
+- **proxy** · isolate DNS projection retirement and reject ambiguous aliases
+- **proxy** · include authorized resolver alternatives in affinity paths
+- **proxy** · keep forwarding while subscription snapshots persist
+- **proxy** · isolate group selection and reload storage from forwarding
+- **proxy** · keep existing fake address lookups independent of bitmap writes
+- **proxy** · fail closed on busy fake address reservation storage
+- **proxy** · preserve management conflict categories in API and CLI
+- **vm** · bind embedded proxy and WebUI inputs to gateway evidence
+- **proxy** · handle interim HTTP responses before CONNECT tunnel establishment
+- **proxy** · ignore both IDs on unfragmented Hysteria 2 datagrams
+- **proxy** · match WebSocket upgrade tokens and flush close replies before EOF
+- **proxy** · enforce RFC 7617 credential syntax and verify CONNECT authority bytes
+- **proxy** · inspect coalesced QUIC Initials and ACK ranges and reject literal SNI
+- **proxy** · start SIP022 packet IDs at zero and isolate unrelated replies
+- **dns** · reject ambiguous alias chains before assigning fake addresses
+- **webui** · retain busy proxy selections and reread only on revision conflicts
+- **proxy** · isolate node-only DNS parsing from ungranted LAN settings
+- **proxy** · validate resource grants and incompatible MPTCP binding before refresh
+- **proxy** · validate delegated fake IP filters before publishing DNS policies
+- **proxy** · count only authorized node sources against refresh limits
+- **proxy** · scope rule resource parsing and limits to local grants
+- **proxy** · bracket IPv6 literals in HTTP transport authorities
+- **proxy** · keep idle TUIC and Hysteria tunnels alive across stream lifetimes
+- **proxy** · recover verified staging files after interrupted snapshot publication
+- **proxy** · prevent immediate SOCKS UDP relay tuple reuse after control close
+- **proxy** · keep DNS health timeouts from resetting UDP idle deadlines
+- **proxy** · retry due resource batches without refetching the parent feed
+- **proxy** · preserve SIP008 remaining quota with partial account headers
+- **proxy** · combine header usage with standalone SIP008 remaining bytes
+- **proxy** · normalize subscription envelopes before dispatching native JSON and profiles
+- **proxy** · distinguish nonempty filename parameters from quoted metadata
+- **proxy** · reserve retained rule bytes before downloading due providers
+- **proxy** · require complete authorized rule sets on snapshot restore
+- **proxy** · validate cached rule payloads before restoring offline feeds
+- **proxy** · wait for gateway readiness before the first active probe round
+- **proxy** · isolate DNS probe SERVFAIL from node cooldown
+- **proxy** · evaluate HTTP probe success on the final response
+- **proxy** · reject embedded controls in HTTP response status lines
+- **proxy** · defer initial online subscription refresh until gateway readiness
+- **proxy** · bound node lists during subscription decoding
+- **proxy** · stop pending fallback when the fake address lease expires
+- **proxy** · shorten pending dial deadlines on fake lease updates
+- **proxy** · preflight node budgets before profile decoding
+- **proxy** · align Clash fingerprint handling in parse diagnostics
+- **dns** · isolate gateway bootstrap from subscription DNS projections
+- **proxy** · correlate silent DNS probes across distinct endpoints
+- **proxy** · correlate UDP observers without blocking probe admission
+- **dns** · recheck policy before upstream retry and TCP fallback
+- **proxy** · resume active probes after the last admitted job across reloads
+- **dns** · recognize gateway source addresses across interface changes
+- **proxy** · cap HTTP transport tracing to protect subscription hosts
+- **proxy** · cap QUIC and resolver tracing and verify nested direct revocation
+- **proxy** · require current group revisions for selection and reset
+- **proxy** · recover verified dual-stack routes after losing both guard and gateway
+- **proxy** · cancel pending domain sniffing on route retirement
+- **proxy** · enforce known quota exhaustion despite partial or overflowing usage
+- **config** · apply the aggregate size limit only to multi-file configurations
+- **proxy** · bound subscription directory lock contention before CAS
+- **proxy** · reject stale group revisions before the control queue
+- **dns** · limit local CA reads to bounded regular files
+- **dns** · honor domain TTL ceilings on stale recovery
+- **dns** · apply domain lifetime before recording fresh routing evidence
+- **dns** · reject upstream endpoints that point to the LAN listener
+- **dns** · retire conflicting address evidence on negative answers
+- **proxy** · distinguish unsupported structured feed nodes from malformed documents
+- **proxy** · accept horizontal spacing in Quantumult Shadowsocks feeds
+- **proxy** · accept explicit h3 for local TUIC and Hysteria2 nodes
+- **cli** · require exactly one nonblank operation lookup key
+- **cli** · reject blank proxy identifiers and subscription revisions
+- **proxy** · preserve uploads when upstream half-closes without a reply
+- **proxy** · retry directory sync after snapshot revocation
+- **harness** · pass explicit targets to shared rotation client
+- **proxy** · keep UDP message size errors out of node health
+- **proxy** · classify unsupported VMess datagrams without penalizing nodes
+- **proxy** · preserve QUIC datagram size failures through fragmentation and send
+- **proxy** · classify oversized stream-framed UDP payloads before writing
+- **proxy** · report truncated UDP receives without delivering partial payloads
+- **proxy** · keep SOCKS5 nodes healthy on local UDP port exhaustion
+- **proxy** · retire bound SOCKS5 UDP on source address withdrawal
+- **proxy** · retire bound Shadowsocks UDP on source withdrawal
+- **proxy** · stop bound QUIC retransmits after source withdrawal
+- **proxy** · reject authenticated QUIC datagrams before enqueue on source withdrawal
+- **proxy** · wake pending QUIC receives on source withdrawal
+- **proxy** · recheck owned policy routes on live rule and route changes
+- **proxy** · finish TCP sniffing on a complete nameless ClientHello
+- **proxy** · require IN-class root NS answers for DNS health
+- **proxy** · preserve replaced policy objects during guard teardown
+- **proxy** · end bound QUIC streams on local address withdrawal without penalizing nodes
+
+### 变更
+
+- **proxy** · release deadline guard before lease validation
+
+### 性能
+
+- **proxy** · avoid repeated scans of exhausted and quarantined fake pools
+- **config** · reuse the validated main document for local includes
+- **proxy** · merge excluded port intervals and search them by endpoint
+
+### 文档
+
+- **proxy** · map design commitments to acceptance gaps
+- **proxy** · explain subscription permissions, storage and refresh
+- **proxy** · track health check regressions found in upstream history
+- **proxy** · record health probes, geographic rules and member selection
+- **proxy** · explain protocol limits and live route controls
+- **proxy** · record chain, transport and DNS policy coverage
+- **proxy** · track policy enforcement and runtime verification
+- **proxy** · verify AnyTLS framing and session lifecycle against upstream
+- **proxy** · reconcile coverage with subscription controls and AnyTLS tests
+- **proxy** · verify TUIC v5 and Hysteria2 transport requirements
+- **proxy** · distinguish release guest coverage from protocol interop
+- **proxy** · record offline release gate and DNS follow-up evidence
+- **proxy** · distinguish transport fixtures from V2Fly interop
+- **proxy** · distinguish release gate from incremental review fixes
+- **proxy** · map wire behavior to RFC vectors and upstream specifications
+- **proxy** · clarify DNS client isolation and delegated rule fallthrough
+- **proxy** · record six protocol reviews and independent test boundaries
+- **proxy** · record 43 isolated gateway checks for the audited binary
+- **proxy** · record five parallel reviews and adjudicate findings
+- **proxy** · capture 45 guest checks and quantified idle recovery evidence
+- **proxy** · record independent feed and recovery gate results
+- **proxy** · record final relay tuple and idle tunnel verification
+- **proxy** · record 52 guest checks after probe readiness fix
+- **proxy** · record subscription revision and gateway release checks
+- **proxy** · record 69 isolated guest scenarios and release digest
+- **proxy** · record 76 guest scenarios for subscription isolation
+- **proxy** · record 89 release scenarios and two manual check regressions
+- **proxy** · record 98 guest scenarios and reset evidence
+- **dns** · record isolated TLS and DNSSEC verification
+- **proxy** · record single-binary gateway acceptance
+- **proxy** · regenerate configuration reference for port exclusions
+- **proxy** · record 109 distinct guest checks for the 9197548 binary
+- **proxy** · isolate loopback interop from privileged network tests
+
+### 新增
+
+- **proxy** · retain private subscription snapshots and expose account and profile summaries
+- **webui** · display subscription quota, expiry and profile summaries
+- **proxy** · delegate local routes to isolated subscription groups and rules
+- **proxy** · accept plain HTTP and SOCKS5 nodes from Clash feeds
+- **proxy** · publish authorized rule sets and DNS resources on subscription refresh
+- **cli** · request authenticated subscription refresh
+- **proxy** · measure node latency through configured transports and honor feed capabilities
+- **proxy** · restore delegated group selections and compile local geographic data
+- **cli** · expose authenticated group selection and reset
+- **webui** · manage group selections and trigger subscription refresh
+- **proxy** · isolate synthetic IPv4 leases by client and guard restart reuse
+- **proxy** · enforce target and relay constraints and classify feed failures
+- **proxy** · reload validated routes while existing sessions continue
+- **webui** · pause, resume and reload live proxy routes
+- **proxy** · negotiate verified TLS, SOCKS4, VLESS and Trojan streams and additional SS ciphers
+- **proxy** · compose upstream hops, WebSocket streams and remote datagrams
+- **dns** · apply approved subscription defaults after scoped policies
+- **proxy** · bound fake address selection and retain leases across reload
+- **proxy** · expand subscription nodes and guard direct routes after unavailable process rules
+- **proxy** · refresh authorized rule providers on individual schedules
+- **proxy** · inspect QUIC Initial names and meter forwarded payload
+- **proxy** · opt into account admission and bounded refresh hints
+- **webui** · show proxy traffic, account blocks and refresh intervals
+- **proxy** · serialize selections with reload and reject stale group edits
+- **proxy** · report redacted chain failure stage and hop
+- **proxy** · import locally authorized node sources into delegated groups
+- **proxy** · evaluate bounded logical subscription rules with unknown operands
+- **proxy** · constrain subscription node DNS to locally approved resolvers
+- **proxy** · enforce delegated UDP restrictions across nested groups
+- **proxy** · stabilize delegated group choices by flow and latency tolerance
+- **proxy** · allow bounded DNS evidence fallback for failed UDP groups
+- **proxy** · report last TCP termination and transferred payload sizes
+- **webui** · show redacted proxy health and termination diagnostics
+- **cli** · guard proxy selection and reset with expected revision
+- **proxy** · edit local subscriptions with revision checks and atomic replacement
+- **proxy** · match bounded domain wildcards in delegated rules
+- **proxy** · gate subscription management API and UI on local authorization
+- **proxy** · carry TCP streams over bounded multiplexed AnyTLS sessions
+- **proxy** · scope AnyTLS padding to sessions and verify Go server interop
+- **proxy** · multiplex source-checked AnyTLS UDP v2 with TCP
+- **proxy** · add VMess AEAD TCP and UDP with authenticated chunk streams
+- **proxy** · support Shadowsocks 2022 with per-association replay protection
+- **proxy** · support TUIC v5 over verified QUIC with native datagrams
+- **proxy** · authenticate Hysteria 2 over HTTP/3 and relay streams and datagrams
+- **proxy** · record flushed TCP payload at session close
+- **proxy** · enforce opt-in strict client affinity for local groups
+- **proxy** · report dial rejection reasons and verify strict routing in guests
+- **proxy** · expose subscription group expansion and default member kinds
+- **webui** · show dial failures, flushed bytes and group expansion
+- **proxy** · reassemble bounded QUIC Initial fragments before UDP routing
+- **proxy** · support HTTPUpgrade for VLESS VMess and Trojan
+- **proxy** · carry VLESS VMess and Trojan over single-stream gRPC
+- **proxy** · filter GeoSite attributes for routing and authorized DNS
+- **proxy** · support VMess ChaCha20-Poly1305 with V2Fly interop
+- **proxy** · honor ordered TLS ALPN across local and imported nodes
+- **proxy** · distinguish declared DNS settings from local authorization
+- **proxy** · support masked and padded VMess chunks
+- **proxy** · negotiate MPTCP with explicit subscription authorization
+- **proxy** · configure LAN TCX insertion independently of WAN hooks
+- **proxy** · retry authorized node resolvers on bound DNS failures
+- **proxy** · expose UDP admission and queue drop counters
+- **proxy** · distinguish completed refresh attempts from published content revisions
+- **proxy** · expose last confirmed persisted subscription revision
+- **proxy** · separate candidate publication from snapshot write outcomes
+- **webui** · show refresh attempts and persisted subscription versions
+- **proxy** · report accepted and rejected entries without partial publication
+- **webui** · distinguish rejected subscription counts from active nodes
+- **proxy** · support locally gated transport flags on HTTP and SOCKS URIs
+- **proxy** · match LAN source ports alongside destination ranges
+- **dns** · cap ordinary LAN answer TTLs without extending leases
+- **proxy** · isolate dialer endpoint TTLs and invalidate failed resolutions
+- **proxy** · report endpoint cache events and discard invalid high-bit TTLs
+- **proxy** · expose bounded redacted dial decisions per route generation
+- **proxy** · distinguish DNS attribution in redacted decisions
+- **webui** · show redacted proxy decisions and cache counters
+- **proxy** · export authenticated redacted diagnostics via CLI and API
+- **proxy** · check local nodes against configured probe targets
+- **proxy** · attribute DNS health borrowing to individual routing decisions
+- **proxy** · distinguish unsupported subscription links and plugin names
+- **config** · load local proxy fragments with read-only aggregate revisions
+- **dns** · apply local response policy before caching and projection
+- **dns** · authenticate configured TLS endpoints for LAN and management queries
+- **dns** · serve bounded stale addresses only after all upstreams time out
+- **dns** · cap address cache lifetimes by longest domain suffix
+- **proxy** · subtract destination port sets from ordered local rules
+- **proxy** · subtract source and destination IP sets from local routing rules
+- **proxy** · exclude source port ranges independently of destination ports
+- **proxy** · route UDP by original DSCP and isolate marked sessions
+- **proxy** · expose sanitized subscription HTTP failure status
+- **proxy** · distinguish direct UDP refusals from SOCKS5 relay errors
+
+### 测试
+
+- **proxy** · inventory six subscription formats without exposing credentials
+- **proxy** · verify offline restore and account continuity in KVM
+- **proxy** · exercise delegation and direct permissions in the VM gate
+- **proxy** · verify member overrides across refresh and restart
+- **proxy** · exercise synthetic DNS and transparent return paths in KVM
+- **proxy** · keep old tunnels alive across credential rotation
+- **proxy** · verify live reload rollback and pause semantics
+- **proxy** · distinguish offline refresh failures from cached snapshot data
+- **proxy** · verify both hop credentials and suppress fallback leakage
+- **proxy** · verify subscription DNS policy across authorized resolvers
+- **proxy** · exercise provider rotation independent of feed downloads
+- **proxy** · check traffic across reload and identify unsupported UDP hops
+- **proxy** · verify account suspension and recovery from WAN observer
+- **proxy** · verify node provider authorization and offline restoration
+- **proxy** · exercise VLESS streams and datagrams over WebSocket
+- **proxy** · prevent revoked provider snapshots from resurfacing offline
+- **proxy** · verify logical rule decisions on intercepted traffic
+- **proxy** · verify DNS timeout evidence and late UDP replies in KVM
+- **proxy** · exercise Trojan over verified TLS and WebSocket
+- **proxy** · gate half-close, authorized node DNS and cache write recovery
+- **proxy** · gate cold WAN startup, independent refresh and stale downloads
+- **proxy** · verify VMess dual-stack streams against V2Fly core
+- **proxy** · verify TUIC and Hysteria against independent QUIC servers
+- **proxy** · assert no fallback for unauthorized DNS policies
+- **proxy** · preserve subscription snapshots on partial ENOSPC writes
+- **proxy** · reject corrupt subscription snapshots on offline restart
+- **webui** · exercise embedded proxy status against the real gateway
+- **proxy** · verify QUIC Initial inspection against RFC 9001 and 9369 packets
+- **proxy** · verify RFC 6455 masking and ping within fragmented data
+- **proxy** · verify V2Fly KDF vector and document fixed-source UDP scope
+- **proxy** · verify Hysteria empty datagram behavior against Go core
+- **proxy** · verify persistent guest recovery and UDP flows across two reloads
+- **proxy** · verify independent subscription routing during stalled refresh
+- **proxy** · verify policy rejection skips dialing and health observations
+- **proxy** · isolate late SOCKS datagrams after client tuple reuse
+- **proxy** · exercise late packets from the same SOCKS relay socket
+- **proxy** · verify SOCKS5 credentials rotate without breaking live streams
+- **proxy** · share guest management API without rewriting assertions
+- **proxy** · verify upstream socket release across three route generations
+- **proxy** · verify persistent Fake IP reservations across abrupt guest restarts
+- **proxy** · hold SOCKS control until final DNS delivery and record 49 guest checks
+- **proxy** · require V2Fly listener ownership before loopback checks
+- **proxy** · verify atomic rollback for either failed provider and unchanged cache
+- **proxy** · verify live credential rotation across subscription encoding changes
+- **proxy** · verify node provider revocation across three subscription generations
+- **proxy** · isolate rule and node grants across four feed generations
+- **proxy** · enforce endpoint denial for explicit nodes during cooldown
+- **proxy** · require fresh active DNS evidence after a failed probe
+- **proxy** · verify TCP and UDP pool rejection and cooldown recovery
+- **proxy** · prevent fallback around denied manual selections
+- **proxy** · recheck persisted selections against updated endpoint restrictions
+- **dns** · reserve a shared loopback port for TCP and UDP fixtures
+- **proxy** · capture IPv6 fallback traffic after an IPv4 CONNECT failure
+- **proxy** · check resolved IPv6 fallback against local endpoint policy
+- **proxy** · revalidate changed AAAA answers before reconnecting
+- **proxy** · keep client DNS usable after shared probe SERVFAIL
+- **proxy** · reserve shared IPv4 and IPv6 ports before download fallback
+- **proxy** · keep independent probe evidence intact on client rejection
+- **proxy** · rule out direct retries after SOCKS handshake timeout
+- **proxy** · isolate refresh outcomes across revoked generations
+- **proxy** · compare restored snapshots independently of refresh attempts
+- **proxy** · verify mixed node rejection keeps the live route and cache
+- **proxy** · verify target proof and same-name subscription isolation
+- **proxy** · verify AnyTLS streams survive credential rotation
+- **proxy** · invalidate strict affinity after password-only changes
+- **proxy** · cover external saves and UDP authentication across reload
+- **proxy** · preserve external edits after initial revision validation
+- **proxy** · verify four URI transports in isolated guests
+- **proxy** · verify host scope and rejected refresh recovery
+- **proxy** · decouple unauthenticated drain fixture from credential rotation
+- **proxy** · compare URI and Clash proxy credentials
+- **proxy** · verify no traffic on unsupported UDP chains
+- **proxy** · verify DNS cache scope and probe progress across reloads
+- **proxy** · query persistent fake leases from a separate LAN client
+- **proxy** · verify HTTPS handshake errors keep feed hosts private
+- **proxy** · verify cross-protocol DNS health and selection replay isolation
+- **proxy** · verify WAN boundary and late UDP replies after idle expiry
+- **proxy** · return to primary resolver after fallback TTL expires
+- **proxy** · expire cached AAAA before asserting fallback address change
+- **proxy** · verify manual UDP checks and cancellation on pause or reload
+- **proxy** · verify delayed replies and reverse TCP half-close
+- **proxy** · verify endpoint cache sharing across health rounds
+- **proxy** · verify competing subscription edits and queued permission revocation
+- **proxy** · verify one winning selection and matching egress under contention
+- **proxy** · distinguish accepted bytes from flush evidence after relay reset
+- **proxy** · preserve active routes on conflicting configuration reloads
+- **proxy** · verify default behavior, references and affinity limits
+- **config** · verify aggregate include size, write modes and hard links
+- **dns** · restrict response retries to live authorized routes
+- **dns** · verify management TLS resolution and certificate rejection
+- **dns** · verify TLS proof traffic, CA rejection and handshake deadlines
+- **proxy** · prove candidate release and live SOCKS stream survival across refresh
+- **proxy** · preserve late replies through chained and TLS CONNECT
+- **proxy** · verify dual-stack CONNECT targets and VLESS identity rotation
+- **proxy** · cover sparse port sets and retain only merged intervals
+- **proxy** · preserve local port lists across managed feed edits
+- **proxy** · preserve port exclusions when editing expanded configurations
+- **proxy** · specify decoded name conflicts and provider merge order
+- **proxy** · verify six independent health lanes across route refresh
+- **proxy** · verify snapshot retention on decoded name collisions
+- **proxy** · isolate dual-stack fallback across six traffic classes
+- **proxy** · verify stable Fake IP leases and bypass after cold boot
+- **proxy** · verify Fake IP TCP and UDP delivery after abrupt power loss
+- **proxy** · reject pre-crash Fake IP mappings after same-name resolution
+- **proxy** · cover dual-stack targets across subscription credential rotation
+- **proxy** · verify credential rotation through IPv6 nodes
+- **proxy** · compare Shadowsocks node settings across six feed formats
+- **proxy** · distinguish truncated transport responses from refusal and oversized headers
+- **proxy** · exercise dual-stack TUIC targets against sing-quic
+- **proxy** · exchange consecutive UDP payloads over dual-stack TUIC
+- **proxy** · verify AnyTLS multiplexing over IPv4 and IPv6 loopback nodes
+- **proxy** · exercise Hysteria2 over both loopback address families
+- **proxy** · verify TUIC over both node families with a loopback-only fixture
+- **proxy** · verify HTTP rate limit reporting and recovery over loopback
+- **proxy** · verify subscription HTTP failures preserve active relay in KVM
+- **proxy** · distinguish resource failures from feed HTTP status
+- **proxy** · recover persisted subscriptions after rate limits and abrupt shutdown
+- **proxy** · isolate HTTP failure status across parallel feeds
+- **proxy** · keep HTTP failure details out of diagnostic exports and logs
+- **proxy** · verify reset after upload flush does not replay data
+- **proxy** · cover reverse SOCKS4 shutdown and dual-stack VLESS late replies
+- **proxy** · preserve dual-stack VLESS uploads after upstream EOF
+- **proxy** · keep two-hop CONNECT uploads open after origin EOF
+- **proxy** · distinguish HTTPS half-close from a truncated TLS stream
+- **proxy** · reject truncated VLESS responses without replaying uploads
+- **proxy** · verify shutdown releases a half-closed flow on a retained path
+- **proxy** · preserve half-closed uploads across policy reload
+- **proxy** · verify late TCP health reports cannot reverse newer routing decisions
+- **proxy** · verify feed publication cancels pending probes without failure
+- **proxy** · preserve in-flight probes when feed updates are rejected
+- **proxy** · enforce IPv4 fallback limits after IPv6 primary failure
+- **proxy** · recheck IPv4 endpoint constraints after fallback DNS changes
+- **proxy** · reject revoked snapshots across offline cold boots
+- **proxy** · prevent revoked group selections from returning after resubscription
+- **proxy** · preserve selected egress across offline cold boot
+- **proxy** · exercise VMess AEAD over both loopback node families
+- **proxy** · verify repeated 1232-byte datagrams across VMess and AnyTLS
+- **proxy** · verify SOCKS5 relay tuples at the smaller WAN MTU boundary
+- **proxy** · capture unfragmented datagrams across live WAN MTU changes
+- **proxy** · verify zero-byte UDP delivery and accounting on both WANs
+- **proxy** · retain SOCKS5 control channel until the final reply arrives
+- **proxy** · contrast VMess local UDP limits with broken tunnel health
+- **proxy** · verify QUIC UDP recovery after short receives
+- **proxy** · verify ICMPv6 relay refusal and cross-family cooldown isolation
+- **proxy** · separate relay family from UDP health destination family
+- **proxy** · isolate DNS and ordinary UDP after relay port refusals
+- **proxy** · gate DNS health borrowing after UDP relay refusals
+- **proxy** · withdraw borrowed UDP routes on DNS sample invalidation
+- **proxy** · pin DNS sample expiry and inheritance to dial identity
+- **proxy** · discard old DNS samples on reload without active probes
+- **proxy** · isolate late TCP failures across subscription password rotation
+- **proxy** · track UDP relay ownership and late failure order across rotation
+- **proxy** · distinguish UDP handshake retirement from feed-only refresh
+- **proxy** · pin UDP admission boundaries across address policy reload
+- **proxy** · verify atomic UDP queue retirement on DSCP reload
+- **proxy** · verify shared UDP capacity and cross-family slot recovery
+- **proxy** · preserve DNS samples during local UDP port pressure
+- **proxy** · verify SS2022 session renewal and stale reply rejection after WAN renumbering
+- **proxy** · exercise authenticated QUIC UDP over real guest address withdrawal
+- **proxy** · cover dual-stack VLAN ingress and fragmented UDP drop boundaries
+- **proxy** · distinguish marked local sockets from dual-stack LAN ingress
+- **proxy** · distinguish outer names from unique and ambiguous DNS evidence
+- **proxy** · verify Shadowsocks UDP key rotation across live sessions
+- **proxy** · verify Shadowsocks stream framing across live credential rotation
+- **proxy** · exercise simultaneous SS2022 TCP and UDP key rotation
+- **proxy** · verify HTTP probe outcomes against live fallback choices
+- **proxy** · separate routed IPv6 WAN ingress from LAN capture
 ## [0.6.1]
 
 ### 修复

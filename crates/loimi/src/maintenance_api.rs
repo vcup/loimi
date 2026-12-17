@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 /// Merge before applying the management authentication layer.
-pub(crate) fn routes(dir: PathBuf) -> Router<AppState> {
+pub(crate) fn routes(network_state: PathBuf) -> Router<AppState> {
     Router::new().route(
         "/api/v1/governance/maintenance",
         post(move |body: Result<Json<Value>, JsonRejection>| async move {
@@ -22,7 +22,8 @@ pub(crate) fn routes(dir: PathBuf) -> Router<AppState> {
                 ));
             }
             tokio::task::spawn_blocking(move || {
-                let (_lock, pinned) = crate::state::private_dir(&dir).map_err(|_| unavailable())?;
+                let (_lock, pinned) =
+                    crate::state::governance(&network_state).map_err(|_| unavailable())?;
                 crate::maintenance::run(input, &pinned)
                     .map(Json)
                     .map_err(|message| match message.as_str() {

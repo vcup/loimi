@@ -21,6 +21,12 @@ pub(crate) fn staging_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// The supervisor, the authenticated HTTP handler and the CLI share one ledger.
+/// Relative network state paths follow the process working directory.
+pub fn governance(network_state: &Path) -> io::Result<(File, PathBuf)> {
+    private_dir(&std::path::absolute(network_state)?.with_file_name("governance"))
+}
+
 pub fn private_dir(path: &Path) -> io::Result<(File, PathBuf)> {
     if !path.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());

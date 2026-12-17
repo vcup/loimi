@@ -38,14 +38,14 @@ struct Line {
     quota: Option<(String, Binding)>,
 }
 struct Policy {
-    dir: PathBuf,
+    network_state: PathBuf,
     lines: Vec<Line>,
 }
 
 impl Policy {
     fn new(config: &Config) -> Self {
         Self {
-            dir: config.network.state_path.with_file_name("governance"),
+            network_state: config.network.state_path.clone(),
             lines: config
                 .uplinks
                 .iter()
@@ -88,7 +88,7 @@ impl Policy {
         if gates.iter().all(|gate| *gate == Gate::Open) {
             return Snapshot(gates.into());
         }
-        let Ok((_lock, pinned)) = crate::state::private_dir(&self.dir) else {
+        let Ok((_lock, pinned)) = crate::state::governance(&self.network_state) else {
             return Snapshot(gates.into());
         };
         let at = time::OffsetDateTime::now_utc().unix_timestamp();

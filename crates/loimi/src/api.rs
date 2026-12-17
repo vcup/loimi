@@ -477,7 +477,7 @@ fn management_router(
         .route("/api/v1/lan/start", post(lan_start))
         .route("/api/v1/lan/stop", post(lan_stop))
         .merge(crate::maintenance_api::routes(
-            config.network.state_path.with_file_name("governance"),
+            config.network.state_path.clone(),
         ))
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(64 * 1024))

@@ -7,7 +7,7 @@ fn main() {
         "由 `cargo run --quiet -p loimi-core --example config_reference` 生成，不手工编辑。见[配置手册](configuration.md)。\n"
     );
     println!(
-        "路径表示直接父节点与子节点。`root` 指文档顶层。次数按每个父节点单独计算；跨字段约束以 `check-config` 为准。\n"
+        "路径表示直接父节点与子节点。`root` 指文档顶层。次数按每个父节点单独计算；跨字段约束以 `loimi config check` 为准。\n"
     );
     println!("| 父节点 / 子节点 | 参数或结构 | 次数 |\n| --- | --- | --- |");
     for line in Config::kdl_reference().lines() {

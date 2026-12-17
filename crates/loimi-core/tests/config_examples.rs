@@ -1,4 +1,4 @@
-//! Exercise published examples through the same parser as check-config.
+//! Exercise published examples through the same parser as `loimi config check`.
 use loimi_core::config::Config;
 
 fn examples(markdown: &str) -> impl Iterator<Item = &str> {

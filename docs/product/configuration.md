@@ -1,6 +1,6 @@
 # Loimi 配置手册 · schema 1
 
-Loimi 只读取 KDL v2 用户配置。默认文件为当前目录的 `loimi.kdl`；指定文件时使用 `--config`。命令行完整语法见[CLI 命令参考](cli.md)。首次运行见[试用与部署](gateway-quickstart.md)。代理规则与订阅见[LAN 透明代理](proxy.md)。
+Loimi 只读取 KDL v2 用户配置。配置路径按 `-c/--config`、`LOIMI_CONFIG`、当前目录的 `loimi.kdl` 依次选取。命令行完整语法见[CLI 命令参考](cli.md)。首次运行见[试用与部署](gateway-quickstart.md)。代理规则与订阅见[LAN 透明代理](proxy.md)。
 
 ## 一份只运行管理服务的配置
 
@@ -25,7 +25,7 @@ network {
 ```
 
 ```sh
-loimi --config ./loimi.kdl check-config
+loimi --config ./loimi.kdl config check
 loimi --config ./loimi.kdl serve
 ```
 
@@ -64,8 +64,8 @@ loimi --config ./loimi.kdl serve
 ## 修改并验证配置
 
 1. 保留独立控制台，备份当前 KDL 和私有状态。修改前确认服务实际使用的配置路径，避免在另一个目录中生成新配置。
-2. 运行 `loimi --config /etc/loimi/loimi.kdl check-config`，按实际路径替换参数。检查通过后，正常停止并重新启动对应服务。
-3. 用同一路径运行 `status`，网关另查 `lan status`、`wan-status`，再从客户端实测取址、解析和访问。失败时正常停止服务、恢复备份并重新预检。
+2. 运行 `loimi --config /etc/loimi/loimi.kdl config check`，按实际路径替换参数。检查通过后，正常停止并重新启动对应服务。
+3. 用同一路径运行 `status`，网关另查 `lan status`、`wan status`，再从客户端实测取址、解析和访问。失败时正常停止服务、恢复备份并重新预检。
 
 ## 排查顺序
 

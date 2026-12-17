@@ -4,7 +4,7 @@
 
 ## 单文件试用
 
-在当前用户拥有的空私有目录中放入 `loimi`，运行 `./loimi`。打开 `http://127.0.0.1:8787/`，从自动生成的 `0600` 文件 `loimi.kdl` 读取管理令牌。不要分享文件或令牌。再次启动沿用原令牌。修改配置后使用 `./loimi serve`，需要接管网络时在核对接口后显式使用 `./loimi serve --start-lan`。
+在当前用户拥有的空私有目录中放入 `loimi`，运行 `./loimi quickstart`。`./loimi` 只显示帮助。打开 `http://127.0.0.1:8787/`，从自动生成的 `0600` 文件 `loimi.kdl` 读取管理令牌。不要分享文件或令牌。再次启动沿用原令牌。修改配置后使用 `./loimi serve`，需要接管网络时在核对接口后显式使用 `./loimi serve --start-lan`。
 
 交付物不需要外置页面、Wasm、BPF 对象或反向代理。当前 Linux 构建仍使用系统 C 运行库；WAN 管理需要 `ip`，ownct NAT 需要支持 TCX 的 Linux 6.6+。升级前先用旧版停止网关，确认旧挂载已清理，保留其他程序的过滤器。启用托管 PPPoE 还需要 pppd 和对应插件。只为实际启用的协议提供内核能力，无需为管理页面加载转发模块。旧版启用 netfilter 时先用旧程序停止服务并确认旧规则已清理，再替换二进制。
 
@@ -31,7 +31,7 @@ network {
 }
 ```
 
-3. 运行 `target/release/loimi --config /etc/loimi/loimi.kdl check-config`。成功返回 `status: valid`；同时报告管理监听地址和是否配置 LAN，不输出令牌。此命令不绑定端口、不启动服务或验证实际 DNS 连通性。
+3. 运行 `target/release/loimi --config /etc/loimi/loimi.kdl config check`。成功显示 `Config valid`（`-o json` 返回 `"status":"valid"`）；同时报告管理监听地址和是否配置 LAN，不输出令牌。此命令不绑定端口、不启动服务或验证实际 DNS 连通性。
 4. 用同一配置运行 `target/release/loimi --config /etc/loimi/loimi.kdl serve`；另一个终端运行 `target/release/loimi --config /etc/loimi/loimi.kdl status` 验证管理 API。`config_read` 表示配置文件无法读取；`config_parse` 表示不能解析；`listen` 表示服务无法绑定配置的管理地址。 在本机浏览器打开 `http://127.0.0.1:8787/` 检查内嵌页面。切换到 systemd 前停止前台服务。
 
 ## 安装管理服务
@@ -42,14 +42,14 @@ network {
 set -e
 stage=$(mktemp -d)
 DESTDIR="$stage" sh packaging/install.sh target/release/loimi
-"$stage/usr/local/bin/loimi" --config "$stage/etc/loimi/loimi.kdl" check-config
+"$stage/usr/local/bin/loimi" --config "$stage/etc/loimi/loimi.kdl" config check
 ```
 
-目标 Linux 主机需要 systemd 247 或更新版本和 GNU coreutils。确认安装路径后，在目标机以管理员身份执行 `DESTDIR=/ sh packaging/install.sh target/release/loimi`。安装器保留已有配置，不启动服务。再显式执行 `systemctl daemon-reload` 和 `systemctl start loimi`。用 `journalctl -u loimi -b` 诊断启动失败，或用 `systemctl stop loimi` 停止。该单元提供管理 API 和 WebUI，不获得配置 LAN 所需的网络管理权限。不要将带有生成令牌的暂存目录打包分发。
+目标 Linux 主机需要 systemd 247 或更新版本和 GNU coreutils。确认安装路径后，在目标机以管理员身份执行 `DESTDIR=/ sh packaging/install.sh target/release/loimi`。安装器同时部署[六种 shell 的补全](cli.md#shell-补全)，不改用户启动文件，不启动服务。再显式执行 `systemctl daemon-reload` 和 `systemctl start loimi`。用 `journalctl -u loimi -b` 诊断启动失败，或用 `systemctl stop loimi` 停止。该单元提供管理 API 和 WebUI，不获得配置 LAN 所需的网络管理权限。不要将带有生成令牌的暂存目录打包分发。
 
 ## 升级与回滚
 
-从旧版回滚所需的外置资源也应随旧版保存。升级前保留当前二进制、systemd 单元和私有状态备份。安装器使用已有 KDL 配置预检候选二进制，成功后才替换文件；二进制和单元分别原子替换，不构成跨文件事务。安装后执行 `systemctl daemon-reload` 和 `systemctl restart loimi`（网关模式改用 `systemctl restart loimi-gateway`），再用 `loimi --config /etc/loimi/loimi.kdl status` 确认 API 实际可用。失败时停止服务、恢复上一版二进制及单元，然后重新加载并启动；若升级改变了状态格式，需先确认兼容性或恢复对应备份。
+从旧版回滚所需的外置资源也应随旧版保存。升级前备份当前二进制、shell 补全、systemd 单元和私有状态。安装器使用已有 KDL 配置预检候选二进制，成功后才替换文件；二进制、补全和单元分别原子替换，不构成跨文件事务。安装后执行 `systemctl daemon-reload` 和 `systemctl restart loimi`（网关模式改用 `systemctl restart loimi-gateway`），再用 `loimi --config /etc/loimi/loimi.kdl status` 确认 API 实际可用。失败时停止服务、恢复上一版二进制、补全及单元，然后重新加载并启动；若升级改变了状态格式，需先确认兼容性或恢复对应备份。
 
 ## 与其他网络服务共存
 
@@ -84,7 +84,7 @@ wan {
 }
 ```
 
-`loimi --config /etc/loimi/loimi.kdl wan-status` 在当前网络命名空间只读检查链路、IPv4 和主路由表默认路由，不依赖运行中的管理服务。`configured` 只表示本地状态相符，`reachability` 为 `null`；`default_missing` 或 `default_conflict` 表示默认路由缺失或冲突。网关运行期间会定期检查静态配置，自动补回缺失的默认路由，无需重启。如有冲突，请检查其他网络管理器和网关日志。
+`loimi --config /etc/loimi/loimi.kdl wan inspect` 在当前网络命名空间只读检查链路、IPv4 和主路由表默认路由，不依赖运行中的管理服务。`configured` 只表示本地状态相符，`reachability` 为 `null`；`default_missing` 或 `default_conflict` 表示默认路由缺失或冲突。网关运行期间会定期检查静态配置，自动补回缺失的默认路由，无需重启。如有冲突，请检查其他网络管理器和网关日志。
 
 ## DHCP 上联
 
@@ -123,7 +123,7 @@ lan {
 ```
 
 ```sh
-loimi --config /etc/loimi/loimi.kdl check-config
+loimi --config /etc/loimi/loimi.kdl config check
 systemctl disable --now loimi
 systemctl start loimi-gateway
 loimi --config /etc/loimi/loimi.kdl lan status
@@ -166,7 +166,7 @@ uplink "backup" {
 }
 ```
 
-优先级数值小的线路优先。单活模式按载波切换，不保证原连接不断。管理页 `/wan` 支持在单线与多线之间切换。仅保存配置不会更改运行状态；重启前可回滚至运行配置。工作副本保存在网络状态路径附加 `.uplinks.json` 后缀的私有文件中，配置预检也读取该文件。并发变更冲突返回 409，先刷新再编辑。`wan-status` 读取期望配置及接口观测，运行选线以在线管理 API 为准。
+优先级数值小的线路优先。单活模式按载波切换，不保证原连接不断。管理页 `/wan` 支持在单线与多线之间切换。仅保存配置不会更改运行状态；重启前可回滚至运行配置。工作副本保存在网络状态路径附加 `.uplinks.json` 后缀的私有文件中，配置预检也读取该文件。并发变更冲突返回 409，先刷新再编辑。`wan inspect` 读取期望配置及接口观测，用 `loimi wan status` 核对运行选线。
 
 在 WebUI 的“多线路配置”中，可分别填写 TCP 探测目标（IPv4 地址和端口，例如 `192.0.2.1:8080`）与连续失败次数（1–10）。两项同时留空即可关闭该线路的主动探测。可仅保存或在线应用。
 
@@ -212,7 +212,7 @@ LAN 显式指定的解析器优先。否则可在 `uplink` 下填写 `dns-upstre
 
 启动 LAN 服务时，网关按区域名和客户端视图保存 SOA 序列号。修改记录或 TTL 后重启服务，序列号会推进。内容不变时重启会沿用原值。首次启动使用配置中的 `serial`，默认值为 1。
 
-状态文件名为 `lan` 中 `lease-path` 的值加上 `.zones.json`。需要跨整机重启保留历史时，请使用持久化目录并将该文件纳入备份。仅运行 `check-config` 不会推进序列号。
+状态文件名为 `lan` 中 `lease-path` 的值加上 `.zones.json`。需要跨整机重启保留历史时，请使用持久化目录并将该文件纳入备份。仅运行 `config check` 不会推进序列号。
 
 ### 发布局域网服务
 
@@ -233,7 +233,7 @@ zone "home.arpa" {
 
 ## 受控签名区的 DNSSEC 验证
 
-在 `dns` 中设置 `dnssec-trust-anchor "/etc/loimi/anchor.key"`，文件使用 BIND 公共 DNSKEY 格式。只部署公钥。更新信任锚后先运行 `loimi --config /etc/loimi/loimi.kdl check-config`，确认文件能加载后重启服务。管理端和 LAN 解析器在初始化时加载公钥。默认不启用验证，网关会清除上游 AD 位。
+在 `dns` 中设置 `dnssec-trust-anchor "/etc/loimi/anchor.key"`，文件使用 BIND 公共 DNSKEY 格式。只部署公钥。更新信任锚后先运行 `loimi --config /etc/loimi/loimi.kdl config check`，确认文件能加载后重启服务。管理端和 LAN 解析器在初始化时加载公钥。默认不启用验证，网关会清除上游 AD 位。
 
 开启后，LAN 和管理端对远程答案执行严格验证。本地区保持本地应答。未签名子区只有在父区提供经验证的 DS 否定证明、记录位于委派子树内且没有更具体的信任锚冲突时才可应答，不设置 AD。证明缺失或签名损坏时拒绝。LAN 客户端设置 CD 可以跳过检查。开启验证时不复用普通递归缓存。公网委派链、未签名委派、CNAME 链及密钥轮换仍需验证。
 

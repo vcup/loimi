@@ -142,10 +142,10 @@ VLESS、VMess 和 Trojan 节点可设置 `http-upgrade #true`，通过 `ws-host`
 以下三个命令直接读写 `--config` 指定的本地 KDL 文件，无需启动守护进程。配置中须已有 `proxy` 块。请用配置文件所有者的身份操作，并确保父目录可写。先列出订阅名和文件版本。
 
 ```sh
-loimi proxy-subscriptions --config loimi.kdl
+loimi proxy subscription list -o json --config loimi.kdl
 ```
 
-将输出中的 `revision` 赋给变量 `rev`。它是整个配置文件原始内容的 SHA-256 十六进制摘要，修改注释也会使它变化。`proxy-groups` 返回的组版本和运行时 `generation` 各自独立。
+将输出中的 `revision` 赋给变量 `rev`。它是整个配置文件原始内容的 SHA-256 十六进制摘要，修改注释也会使它变化。`proxy group list` 返回的组版本和运行时 `generation` 各自独立。
 
 新增或完整替换 `extra` 时，将以下内容保存为权限 `0600` 的 `extra.kdl`，换成自有地址。片段只能包含一个同名 `subscription` 节点。
 
@@ -157,28 +157,28 @@ subscription "extra" {
 ```
 
 ```sh
-loimi proxy-subscription-put extra --file extra.kdl --expected-revision "$rev" --config loimi.kdl
+loimi proxy subscription put -o json extra --file extra.kdl --expected-revision "$rev" --config loimi.kdl
 ```
 
 删除前先解除对该订阅的引用，并从最新的查询或保存结果更新 `rev`。
 
 ```sh
-loimi proxy-subscription-delete extra --expected-revision "$rev" --config loimi.kdl
+loimi proxy subscription delete -o json extra --expected-revision "$rev" --config loimi.kdl
 ```
 
 主配置和输入片段均须是当前用户拥有的 UTF-8 普通文件，每份最多 8 MiB。文件只能有一个硬链接，路径各级均不能使用符号链接。主配置所在目录须归当前用户所有，目录和两个文件都不能允许组或其他用户写入。保存后主配置权限为 `0600`。目录锁协调 Loimi 编辑命令，使用其他编辑器时请避免并发保存。写入前校验整份配置，通过后在同目录原子替换主文件。遇到版本冲突时重新读取并核对变更。若提示文件已保存但目录同步失败，先检查磁盘内容再决定是否重试。
 
-保存只更新磁盘。要让运行中的代理应用变更，确认守护进程启动时使用同一路径，再执行 `loimi proxy-reload --config loimi.kdl`，通过 `loimi proxy-status --config loimi.kdl` 核对 `generation` 和订阅状态。重载失败时原运行配置继续生效，磁盘变更仍保留。
+保存只更新磁盘。要让运行中的代理应用变更，确认守护进程启动时使用同一路径，再执行 `loimi proxy reload --config loimi.kdl`，通过 `loimi proxy status -o json --config loimi.kdl` 核对 `generation` 和订阅状态。重载失败时原运行配置继续生效，磁盘变更仍保留。
 
 ## 在线操作与出口限制
 
-`loimi proxy-pause` 保持已有连接，拒绝新连接。`loimi proxy-resume` 恢复接收新连接。`loimi proxy-reload` 读取启动时的配置文件，在后台加载代理配置。校验失败时继续使用原配置。成功时 `generation` 递增，原有会话可以继续使用各自的通道。更换 LAN 或网络状态路径需要重启。
+`loimi proxy pause` 保持已有连接，拒绝新连接。`loimi proxy resume` 恢复接收新连接。`loimi proxy reload` 读取启动时的配置文件，在后台加载代理配置。校验失败时继续使用原配置。成功时 `generation` 递增，原有会话可以继续使用各自的通道。更换 LAN 或网络状态路径需要重启。
 
 `proxy` 块内的 `deny-target "192.0.2.0/24"` 限制实际目的地址，`deny-endpoint "127.0.0.0/8"` 限制代理节点与 UDP 中继。两个字段均可重复。`no_alive` 记录多节点自动组因全部降级而拒绝的次数。`last_error` 提供最近一次订阅失败分类。主订阅下载收到非 200 的标准 HTTP 状态码时，`last_error` 仍为 `download`，`last_http_status` 显示数字（例如 403 表示拒绝访问，429 表示请求过多）。首次刷新前、成功刷新后或最近一次失败未取得该状态码时，`last_http_status` 为 `null`。该字段不包含 URL、响应头或正文，也不反映代理节点访问目标网站的状态。启动时先恢复可用快照，网关就绪后再开始在线刷新和主动探测。`refresh_attempts` 统计当前配置代已完成的在线刷新批次，包含失败和独立资源刷新。`content_revision` 从 0 开始，首次发布或离线恢复后为 1，主订阅或授权资源正文变化并发布后递增。仅抓取时间或响应头变化不会递增。`persisted_revision` 是当前配置代最近一次成功恢复或写入的内容版本，尚无记录时为 `null`。写入失败保留上次确认值，`cached` 表示当前快照是否确认已保存。`last_refresh` 在首次在线刷新完成前为 `null`。其中 `parsed_nodes` 和 `rejected_nodes` 分别记录解析通过的节点数与无效或重复节点数，无法可靠统计时为 `null`。混合无效节点的批次整体拒绝，保留旧出口。`candidate_nodes` 是准备成功的候选节点数，无法形成完整候选时为 `null`。`published` 表示本批是否发布，`persisted` 表示本批写入结果，未写入或仍在写入时为 `null`。
 
 ## 探测和传输设置
 
-`loimi proxy-check edge --network tcp --config loimi.kdl` 检查本地节点 `edge`，TCP 使用首个 `probe-http`，UDP 使用首个 `probe-dns`。鉴权 `POST /api/v1/proxy/check` 只接受 `name` 和 `network`。缺少目标、暂停或节点不可用时返回 `check_unavailable`，并发达到四项时返回 `check_busy`，探测失败返回 `check_failed`。SOCKS5 握手成功但无法分配安全的本地 UDP 源端口时，即时检查返回 `check_unavailable`。周期 DNS 探测跳过该节点本次结果，不增加成功或失败次数，也不清除或续期原样本。同轮其他节点的真实失败仍单独计数。
+`loimi proxy check edge --network tcp --config loimi.kdl` 检查本地节点 `edge`，TCP 使用首个 `probe-http`，UDP 使用首个 `probe-dns`。鉴权 `POST /api/v1/proxy/check` 只接受 `name` 和 `network`。缺少目标、暂停或节点不可用时返回 `check_unavailable`，并发达到四项时返回 `check_busy`，探测失败返回 `check_failed`。SOCKS5 握手成功但无法分配安全的本地 UDP 源端口时，即时检查返回 `check_unavailable`。周期 DNS 探测跳过该节点本次结果，不增加成功或失败次数，也不清除或续期原样本。同轮其他节点的真实失败仍单独计数。
 
 被动 DNS 健康检查记录最多 16 个待匹配问题，按事务 ID、操作码和问题核对回复。首个有效查询等待 20 秒后仍无匹配回复时，`dns_health_timeouts` 加一。关联仍可接收迟到回复。
 
@@ -202,7 +202,7 @@ loimi proxy-subscription-delete extra --expected-revision "$rev" --config loimi.
 
 账户头中的 `total=0` 和 `expire=0` 表示未提供有效上限和到期时间。用量为零与用量未知分开显示。单方向已达到总量，或上传下载之和超过可表示范围且已知总量时，剩余为零，停止新拨号。缺失另一方向时不推算精确用量。
 
-`loimi proxy-diagnostics --config loimi.kdl` 与鉴权 `GET /api/v1/proxy/diagnostics` 返回相同的脱敏 JSON。包含格式版本、脱敏标志、配置代次、运行状态、最近决策、淘汰数和节点地址缓存计数。导出仅保留已知分类，跳过含未知分类的决策。
+`loimi proxy diagnostics -o json --config loimi.kdl` 与鉴权 `GET /api/v1/proxy/diagnostics` 返回相同的脱敏 JSON。包含格式版本、脱敏标志、配置代次、运行状态、最近决策、淘汰数和节点地址缓存计数。导出仅保留已知分类，跳过含未知分类的决策。
 
 代理状态的 `recent_decisions` 按完成时间倒序保留当前路由最近 16 次拨号决策。每条给出序号、TCP 或 UDP、最终动作、结果、原因码和尝试次数。`domain_source` 区分协议探测、Fake IP、唯一 DNS 记录、共享地址歧义和无记录。`decisions_evicted` 记录已淘汰条数。路由替换后重新计数。记录不含地址、域名、节点名和原始错误。连接成功只表示拨号完成。
 
@@ -229,7 +229,7 @@ Clash 和 URI 可导入 `http`、`https`、`socks4`、`socks4a`、`socks5`、`vl
 
 在 `proxy` 块中使用 `geoip "/etc/loimi/geoip.dat"` 和 `geosite "/etc/loimi/geosite.dat"` 指定 V2Ray 格式的本地数据。单文件上限 64 MiB。更新文件后重启网关。
 
-使用 `loimi proxy-groups --config loimi.kdl` 查看已授权订阅的 select 组。`loimi proxy-select remote 香港 节点名 --config loimi.kdl` 固定成员，`loimi proxy-select remote 香港 --reset --config loimi.kdl` 恢复默认。选择和恢复时可加 `--expected-revision`，值取自 `proxy-groups` 返回的 `revision`。命令行省略时先读取当前组版本。直接调用 API 必须提供 `expected_revision`，缺少版本返回 400，过期版本返回 409。手选、刷新和控制命令的 409 错误保留操作阶段 `stage`。按 `kind` 处理，`revision_conflict` 表示版本冲突，需重新读取组状态。`proxy_busy` 表示稍后重试，`proxy_offline` 表示代理未运行，`proxy_storage` 表示缓存写入或清理失败，其他拒绝为 `proxy_rejected`。选择按订阅身份、组名和成员名写入私有缓存。成员缺失时按当前订阅的默认值选路，界面标出原选择失效。订阅刷新失败后从 1 秒开始加倍重试，间隔最多为 256 秒且不超过配置周期。
+使用 `loimi proxy group list -o json --config loimi.kdl` 查看已授权订阅的 select 组。`loimi proxy group select remote 香港 节点名 --config loimi.kdl` 固定成员，`loimi proxy group select remote 香港 --reset --config loimi.kdl` 恢复默认。选择和恢复时可加 `--expected-revision`，值取自 `proxy group list` 返回的 `revision`。命令行省略时先读取当前组版本。直接调用 API 必须提供 `expected_revision`，缺少版本返回 400，过期版本返回 409。手选、刷新和控制命令的 409 错误保留操作阶段 `stage`。按 `kind` 处理，`revision_conflict` 表示版本冲突，需重新读取组状态。`proxy_busy` 表示稍后重试，`proxy_offline` 表示代理未运行，`proxy_storage` 表示缓存写入或清理失败，其他拒绝为 `proxy_rejected`。选择按订阅身份、组名和成员名写入私有缓存。成员缺失时按当前订阅的默认值选路，界面标出原选择失效。订阅刷新失败后从 1 秒开始加倍重试，间隔最多为 256 秒且不超过配置周期。
 
 原生 JSON 示例
 
@@ -239,6 +239,6 @@ Clash 和 URI 可导入 `http`、`https`、`socks4`、`socks4a`、`socks5`、`vl
 
 绑定网卡时，下载前的域名解析另限 2 秒。单次 HTTP 请求最多 15 秒、1 MiB、1024 个节点，不跟随重定向。空数组、重复名称和非法节点会使整次刷新失败。首次成功前组内无可用节点。刷新失败时沿用上次有效结果。私有快照目录在本地网络状态文件名后追加 `.subscriptions`，权限为 `0700`。快照含原文和凭据，文件权限为 `0600`，未加密。重启时按订阅配置身份重新校验，缓存中的规则源和节点源必须与主订阅声明且本地已授权的来源集合一致，缺失或多余均拒绝恢复。有效快照以 `stale` 状态恢复，随后联网刷新。`cached` 指示当前结果是否已落盘。新版本发布后，`persisting` 表示正在后台写入快照。此时仍可转发、暂停和恢复，重载与手选需等写入结束后重试。订阅写入等待目录锁最多 3 秒，超时后保留已有快照，当前结果显示 `ready` 和 `cached: false`。该时限不覆盖磁盘同步本身。
 
-用 `loimi proxy-status --config loimi.kdl` 或带管理令牌的 `GET /api/v1/proxy/status` 查看运行状态、节点数、TCP 和 UDP 会话数。订阅状态 `pending` 表示等待首次结果，`ready` 表示已更新，`failed` 表示尚无有效数据，`stale` 表示沿用上次结果。
+用 `loimi proxy status -o json --config loimi.kdl` 或带管理令牌的 `GET /api/v1/proxy/status` 查看运行状态、节点数、TCP 和 UDP 会话数。订阅状态 `pending` 表示等待首次结果，`ready` 表示已更新，`failed` 表示尚无有效数据，`stale` 表示沿用上次结果。
 
-使用 `loimi proxy-refresh remote --config loimi.kdl` 或向 `POST /api/v1/proxy/subscriptions/refresh` 发送 `{"name":"remote"}` 请求刷新。`queued` 表示请求已排队。请查看获取时间和状态确认结果。用量和到期摘要来自订阅，未知值保留为空。
+使用 `loimi proxy refresh remote --config loimi.kdl` 或向 `POST /api/v1/proxy/subscriptions/refresh` 发送 `{"name":"remote"}` 请求刷新。`queued` 表示请求已排队。请查看获取时间和状态确认结果。用量和到期摘要来自订阅，未知值保留为空。

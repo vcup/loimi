@@ -10,11 +10,26 @@
 
 **基础网关。** 网关模式下，声明 `wan` 时默认启用内置 eBPF NAT 和 ownct 连接跟踪。ownct 使用 Rust `aya-ebpf`，由 Aya 在 WAN 的 ingress 和 egress 仅通过 TCX 挂载。要求 Linux 6.6+，挂载失败时不得回退。设置 `lan` 的 `masquerade #false` 可关闭地址转换。单独配置 LAN 默认只转发。静态 WAN 会自动补回缺失的默认路由，`mode "dhcp"` 使用内建 DHCPv4 客户端。默认构建将 WebUI 与 ownct eBPF 对象嵌入单个 `loimi` 可执行文件，WebUI 也可独立打包，见[部署指南](./docs/product/gateway-quickstart.md)。当前配置系统见[v0.5.0 设计与验收](./docs/product/v0.5.0-config.md)。历史 LAN 切片见 [v0.3.0 发布记录](./docs/product/v0.3.0-release-record.md)。
 
+## 命令行
+
+运行 `loimi` 查看命令，`loimi --help` 查看示例。单文件试用请在自己的空私有目录运行 `loimi quickstart`。手动部署可先用 `loimi config init` 生成配置，编辑后用 `loimi config check` 预检。
+
+```sh
+loimi status
+loimi interface list
+loimi wan status
+loimi quota list
+loimi maintenance status
+loimi proxy subscription --help
+```
+
+终端显示摘要，管道输出 JSON。安装器随二进制部署补全；仅下载单文件时运行 `loimi completion bash --install`，将 `bash` 换成所用 shell。见[命令参考与六种 shell 的加载方式](./docs/product/cli.md#shell-补全)。
+
 ## 版本与发布合同
 
 用户配置采用 KDL v2，默认文件为 `loimi.kdl`。先读[配置手册](./docs/product/configuration.md)，再按[部署指南](./docs/product/gateway-quickstart.md)预检和启动。
 
-当前工程版本以 [`VERSION`](./VERSION) 为准，变更由[变更日志](./CHANGELOG.md)管理。版本遵循 SemVer；`v0.x` 表示工程迭代版本，用于标识源码、生产切片、探针与验证证据的快照，不承诺稳定 API、配置格式或数据迁移兼容，也不表示完整产品验收。当前公开合同为配置 `schema 1`、API/观测响应 `schema_version=1`、健康检查携带包版本与 `source_revision`；CLI 失败输出具名 `stage` 的结构化错误。**`v1.0.0` 只有在路线图 R1–R6 与最终完成判据全部满足、完整设计功能真实兑现并取得发布证据后才能发布**；达到某个探针、生产切片或内部演示节点不得提前升级主版本。
+当前工程版本以 [`VERSION`](./VERSION) 为准，变更由[变更日志](./CHANGELOG.md)管理。版本遵循 SemVer；`v0.x` 表示工程迭代版本，用于标识源码、生产切片、探针与验证证据的快照，不承诺稳定 API、配置格式或数据迁移兼容，也不表示完整产品验收。当前公开合同为配置 `schema 1`、API/观测响应 `schema_version=1`、健康检查携带包版本与 `source_revision`；CLI 使用 `-o json` 时执行失败输出具名 `stage` 的结构化错误。**`v1.0.0` 只有在路线图 R1–R6 与最终完成判据全部满足、完整设计功能真实兑现并取得发布证据后才能发布**；达到某个探针、生产切片或内部演示节点不得提前升级主版本。
 
 ### 查看和发布
 

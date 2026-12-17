@@ -9,6 +9,10 @@ publish = false
 name = "loimi"
 path = "src/main.rs"
 
+[[example]]
+name = "wan_lab"
+test = true
+
 [[test]]
 name = "product"
 path = "../../tests/product/backend.rs"

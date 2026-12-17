@@ -114,7 +114,7 @@ rule = dict(source="10.14.0.0/24", target="10.13.0.200/32", primary=[0],
 request = dict(source="10.14.0.100", target="10.13.0.200", rules=[rule], links=links,
                flow={"new": {"ticket": 0}}, **{"class": "backup"})
 decision = json.loads(subprocess.check_output(
-    ["loimi", "local", "policy", "--state-dir", "/tmp/policy"],
+    ["wan_lab", "--state-dir", "/tmp/policy", "policy"],
     input=json.dumps(request).encode(), timeout=5))
 failed = sys.argv[1] == "backup"
 assert decision == dict(decision="select", slot=int(failed), fallback=failed), decision
@@ -203,8 +203,12 @@ def main():
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/loimi")
     parser.add_argument("--kernel", type=Path, default=Path(f"/usr/lib/modules/{os.uname().release}/vmlinuz"))
     parser.add_argument("--external-baseline", action="store_true",
-                        help="select via local policy and restart serve for each phase")
+                        help="select via the wan_lab example and restart serve for each phase")
     args = parser.parse_args()
+    if args.external_baseline:
+        lab = Path(os.environ.get("LOIMI_WAN_LAB", args.binary.parent / "examples/wan_lab"))
+        if not lab.is_file() or not os.access(lab, os.X_OK):
+            parser.error(f"external baseline requires {lab} (cargo build --release --example wan_lab)")
     with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
         work = Path(tmp)
         empty = work / "empty"
@@ -216,6 +220,8 @@ def main():
         root = work / "rootfs"
         shutil.copy2(args.binary, work / "loimi")
         extras = [Path(shutil.which(name)) for name in ("ip", "insmod", "mount")]
+        if args.external_baseline:
+            extras.append(Path(shutil.copy2(lab, work / "wan_lab")))
         copy_extras(root, [*extras, work / "loimi"], load_vm_builder())
         modules = subprocess.check_output(["modprobe", "--show-depends", "--ignore-install", "-a",
                                            "veth"], text=True)

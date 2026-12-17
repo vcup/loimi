@@ -83,7 +83,7 @@ product-vm-test:
 
 product-vm-verify: product-vm-test product-vm-run
 
-# Every scenario below must exercise the embedded release payload.
+# Isolation uses the release payload for quota add/show and a separate example for routing.
 product-vm-wan-test product-vm-deployment-test product-wan-isolation: export LOIMI_TEST_BINARY := $(CURDIR)/target/release/loimi
 
 .PHONY: product-vm-wan-test
@@ -96,7 +96,9 @@ product-vm-ownct-load: loimi-single
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/ownct_recovery.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 	TMPDIR="$(CURDIR)/target" $(PYTHON) -B harness/product/ownct_load.py --binary target/release/loimi --kernel "$(PRODUCT_VM_KERNEL)"
 
+product-wan-isolation: export LOIMI_WAN_LAB := $(CURDIR)/target/release/examples/wan_lab
 product-wan-isolation: loimi-single
+	$(CARGO) build --locked --release -p loimi --example wan_lab
 	$(PYTHON) -B tests/wan_isolation.py
 
 .PHONY: product-vm-deployment-test

@@ -1989,7 +1989,7 @@ fn new_operation(plan: &Plan, state: &State, key: &str) -> Operation {
         },
         created_at: now.clone(),
         updated_at: now,
-        cli_equivalent: format!("loimi operation-status --id {id}"),
+        cli_equivalent: format!("loimi interface operation --id {id}"),
     }
 }
 

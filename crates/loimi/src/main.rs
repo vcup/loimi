@@ -1,15 +1,22 @@
 mod bootstrap;
-use std::path::Path;
+mod output;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use loimi::{
     api,
-    cli::{Cli, Command, InterfaceConfigAction, LanAction, PlanAction},
+    cli::{
+        Cli, Command, ConfigAction, DnsAction, GroupAction, InterfaceAction, LanAction, Output,
+        ProxyAction, SubscriptionAction, WanAction,
+    },
     client, maintenance, quota, state,
 };
-use loimi_core::{Error, config::Config, network_config::Ipv4Address};
+use loimi_core::{Error, config::Config};
 use serde_json::{Value, json};
-use std::process::ExitCode;
+use std::{
+    io::{self, IsTerminal, Write},
+    path::Path,
+    process::ExitCode,
+};
 use tracing_subscriber::{EnvFilter, prelude::*};
 
 // Apply this independently of RUST_LOG, including exact module directives.
@@ -53,22 +60,30 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         };
     }
-    run_cli()
+    if std::env::args_os().len() == 1 {
+        return match Cli::command().print_help() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
+    let cli = Cli::parse();
+    let text = match cli.output {
+        Output::Auto => io::stdout().is_terminal(),
+        Output::Json => false,
+        Output::Text => true,
+    };
+    let result = run(&cli, text);
+    finish(result, text)
 }
 
-#[tokio::main]
-async fn run_cli() -> ExitCode {
-    let cli = (std::env::args_os().len() > 1).then(Cli::parse);
-    diagnostics(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_target(false)
-                .with_ansi(false),
-        )
-        .init();
-    let result = match cli {
-        Some(cli) => run(cli).await,
-        None => bootstrap::serve().await.map(|()| Outcome::Success),
+fn finish(result: Result<Outcome, Error>, text: bool) -> ExitCode {
+    let report = |envelope: Value| {
+        if text {
+            eprintln!("{}", output::error(&envelope));
+        } else {
+            eprintln!("{envelope}");
+        }
+        ExitCode::FAILURE
     };
     match result {
         Ok(Outcome::Success) => ExitCode::SUCCESS,
@@ -77,20 +92,15 @@ async fn run_cli() -> ExitCode {
             // have taken effect. Printing it as a success would let scripts treat
             // an unknown or recovering write as done, so report a named envelope
             // on stderr and exit nonzero while still emitting the operation.
-            eprintln!(
-                "{}",
-                serde_json::to_string(&serde_json::json!({
-                    "schema_version": 1,
-                    "status": "unresolved",
-                    "stage": "network_operation",
-                    "kind": "operation_needs_recovery",
-                    "phase": operation.phase,
-                    "operation_id": operation.id,
-                    "error": "operation is not confirmed applied; inspect the operation and reconcile",
-                }))
-                .expect("JSON error serialization")
-            );
-            ExitCode::FAILURE
+            report(json!({
+                "schema_version": 1,
+                "status": "unresolved",
+                "stage": "network_operation",
+                "kind": "operation_needs_recovery",
+                "phase": operation.phase,
+                "operation_id": operation.id,
+                "error": "operation is not confirmed applied; inspect the operation and reconcile",
+            }))
         }
         Err(error) => {
             // A timeout leaves the outcome unknown. Socket binds and
@@ -118,11 +128,7 @@ async fn run_cli() -> ExitCode {
                 );
                 object.insert("operator_action_note".into(), serde_json::json!(exit.note));
             }
-            eprintln!(
-                "{}",
-                serde_json::to_string(&envelope).expect("JSON error serialization")
-            );
-            ExitCode::FAILURE
+            report(envelope)
         }
     }
 }
@@ -239,6 +245,47 @@ fn observe_wan(wan: &loimi_core::config::WanConfig) -> Result<Value, Error> {
     }
 }
 
+fn inspect_wan(config: &Config) -> Result<Value, Error> {
+    if config.uplinks.is_empty() {
+        let wan = config
+            .wan
+            .as_ref()
+            .ok_or_else(|| Error::new("config_wan", "no wan node configured"))?;
+        return observe_wan(wan);
+    }
+    let uplinks: Vec<_> = config
+        .uplinks
+        .iter()
+        .map(|link| {
+            let (observation, error) = match observe_wan(&link.wan) {
+                Ok(value) => (value, Value::Null),
+                Err(e) => (Value::Null, json!(e.stage())),
+            };
+            json!({
+                "id": link.id, "priority": link.priority,
+                "interface": link.wan.interface, "mode": link.wan.mode,
+                "dns_upstreams": link.dns_upstreams,
+                "observation": observation, "error": error,
+            })
+        })
+        .collect();
+
+    // Local observations cannot identify the daemon’s applied config or selection.
+    Ok(
+        json!({"schema_version":1, "source":"desired", "uplinks":uplinks,"running":null,"active":null}),
+    )
+}
+
+fn emit(command: &Command, value: &Value, text: bool) -> Result<(), Error> {
+    let mut out = io::stdout().lock();
+    if text {
+        writeln!(out, "{}", output::text(command, value))?;
+    } else {
+        writeln!(out, "{value}")?;
+    }
+    Ok(())
+}
+
 fn ledger(
     config: &Path,
     state_dir: Option<&Path>,
@@ -255,129 +302,96 @@ fn ledger(
     })
 }
 
-async fn run(cli: Cli) -> Result<Outcome, Error> {
-    let path = &cli.config.config;
-    let result = match &cli.command {
-        Command::Quota(args) => Some({
-            let (_guard, dir) = ledger(path, args.state_dir.as_deref())?;
-            quota::run(args.action.request(), &dir).map_err(|e| Error::new("quota", e))?
-        }),
-        Command::Maintenance(args) => Some({
-            let (_guard, dir) = ledger(path, args.state_dir.as_deref())?;
-            maintenance::run(args.action.request(), &dir)
-                .map_err(|e| Error::new("maintenance", e))?
-        }),
-        _ => None,
-    };
-    if let Some(value) = result {
-        println!("{value}");
-        return Ok(Outcome::Success);
-    }
+#[tokio::main]
+async fn run(cli: &Cli, text: bool) -> Result<Outcome, Error> {
+    diagnostics(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_target(false)
+                .with_ansi(false)
+                .with_writer(io::stderr),
+        )
+        .init();
     use loimi_core::proxy::sub_store;
     let path = &cli.config.config;
-    let local = match &cli.command {
-        Command::ProxySubscriptions => Some(sub_store::list(path)),
-        Command::ProxySubscriptionPut {
-            name,
-            file,
-            expected_revision,
-        } => Some(sub_store::update(path, name, expected_revision, Some(file))),
-        Command::ProxySubscriptionDelete {
-            name,
-            expected_revision,
-        } => Some(sub_store::update(path, name, expected_revision, None)),
-        _ => None,
-    };
-    if let Some(result) = local {
-        let value = result.map_err(|e| Error::new("subscription_config", e))?;
-        println!("{value}");
-        return Ok(Outcome::Success);
-    }
-    let mut config = Config::load(&cli.config.config)?;
-    if matches!(cli.command, Command::WanStatus | Command::CheckConfig) {
-        loimi::wan_api::load_override(&mut config)?;
-    }
-    match cli.command {
-        Command::WanStatus if !config.uplinks.is_empty() => {
-            let uplinks: Vec<_> = config
-                .uplinks
-                .iter()
-                .map(|link| {
-                    let (observation, error) = match observe_wan(&link.wan) {
-                        Ok(value) => (value, Value::Null),
-                        Err(e) => (Value::Null, json!(e.stage())),
-                    };
-                    json!({
-                        "id": link.id, "priority": link.priority,
-                        "interface": link.wan.interface, "mode": link.wan.mode,
-                        "dns_upstreams": link.dns_upstreams,
-                        "observation": observation, "error": error,
-                    })
-                })
-                .collect();
-            // Local observations cannot identify the daemon’s applied config or selection.
-            println!(
-                "{}",
-                json!({
-                    "schema_version": 1, "source": "desired", "uplinks": uplinks,
-                    "running": null, "active": null,
-                })
-            );
-            Ok(Outcome::Success)
-        }
-        Command::WanStatus => {
-            let wan = config
-                .wan
-                .as_ref()
-                .ok_or_else(|| Error::new("config_wan", "no wan node configured"))?;
-            let status = observe_wan(wan)?;
-            println!("{status}");
-            Ok(Outcome::Success)
-        }
-        Command::CheckConfig => {
-            loimi_core::DnsResolver::new(&config)?;
-            println!(
-                "{}",
-                json!({
-                    "schema_version": 1,
-                    "status": "valid",
-                    "listen": config.management.listen,
-                    "lan_enabled": config.lan.enabled,
-                })
-            );
-            Ok(Outcome::Success)
-        }
+    let print = |value: &Value| emit(&cli.command, value, text);
+    let value = match &cli.command {
+        Command::Quickstart => return bootstrap::serve(path).await.map(|()| Outcome::Success),
         Command::Serve { start_lan } => {
-            loimi_core::proxy::runtime::set_config_path(cli.config.config);
+            let config = Config::load(path)?;
+            loimi_core::proxy::runtime::set_config_path(path.clone());
             let listener = tokio::net::TcpListener::bind(config.management.listen)
                 .await
                 .map_err(|error| {
                     Error::new("listen", format!("{}: {error}", config.management.listen))
                 })?;
             tracing::info!(listen = %config.management.listen, version = env!("CARGO_PKG_VERSION"), "starting Loimi management API");
-            api::serve_with_lan(listener, &config, start_lan)
-                .await
-                .map(|()| Outcome::Success)
+            api::serve_with_lan(listener, &config, *start_lan).await?;
+            return Ok(Outcome::Success);
+        }
+        Command::Config(ConfigAction::Init) => bootstrap::init(path)?,
+        Command::Config(ConfigAction::Check) => {
+            let mut config = Config::load(path)?;
+            loimi::wan_api::load_override(&mut config)?;
+            loimi_core::DnsResolver::new(&config)?;
+            json!({"schema_version":1,"status":"valid","listen":config.management.listen,"lan_enabled":config.lan.enabled})
+        }
+        Command::Wan(WanAction::Inspect) => {
+            let mut config = Config::load(path)?;
+            loimi::wan_api::load_override(&mut config)?;
+            inspect_wan(&config)?
+        }
+        Command::Quota(args) => {
+            let (_guard, dir) = ledger(path, args.state_dir.as_deref())?;
+            quota::run(args.action.request(), &dir).map_err(|e| Error::new("quota", e))?
+        }
+        Command::Maintenance(args) => {
+            let (_guard, dir) = ledger(path, args.state_dir.as_deref())?;
+            maintenance::run(args.action.request(), &dir)
+                .map_err(|e| Error::new("maintenance", e))?
+        }
+        Command::Proxy(ProxyAction::Subscription(SubscriptionAction::List)) => {
+            sub_store::list(path).map_err(subscription_error)?
+        }
+        Command::Proxy(ProxyAction::Subscription(SubscriptionAction::Put {
+            name,
+            file,
+            expected_revision,
+        })) => sub_store::update(path, name, expected_revision, Some(file))
+            .map_err(subscription_error)?,
+        Command::Proxy(ProxyAction::Subscription(SubscriptionAction::Delete {
+            name,
+            expected_revision,
+        })) => {
+            sub_store::update(path, name, expected_revision, None).map_err(subscription_error)?
         }
         command => {
-            let address = config.management.listen;
-            let token = config.management.token;
-            let response = execute_command(address, &token, command)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&response)
-                    .map_err(|error| Error::new("response_json", error.to_string()))?
-            );
-            Ok(
-                match operation_view(&response).or_else(|| unresolved_in_report(&response)) {
-                    Some(operation) if unresolved_phase(&operation.phase) => {
-                        Outcome::Unresolved(operation)
-                    }
-                    _ => Outcome::Success,
-                },
-            )
+            let management = Config::load(path)?.management;
+            execute_command(management.listen, &management.token, command)?
+        }
+    };
+    print(&value)?;
+    if matches!(cli.command, Command::Interface(_)) {
+        if let Some(operation) = operation_view(&value).or_else(|| unresolved_in_report(&value))
+            && unresolved_phase(&operation.phase)
+        {
+            return Ok(Outcome::Unresolved(operation));
+        }
+        if value["failures"]
+            .as_array()
+            .is_some_and(|failures| !failures.is_empty())
+        {
+            return Err(Error::new(
+                "network_reconcile",
+                "one or more interfaces failed to reconcile. Inspect the report for details",
+            ));
         }
     }
+    Ok(Outcome::Success)
+}
+
+fn subscription_error(reason: &'static str) -> Error {
+    Error::new("subscription_config", reason)
 }
 
 fn percent_encode_path_component(value: &str) -> String {
@@ -395,204 +409,121 @@ fn percent_encode_path_component(value: &str) -> String {
 fn execute_command(
     address: std::net::SocketAddr,
     token: &str,
-    command: Command,
+    command: &Command,
 ) -> Result<Value, Error> {
+    let get = |path: &str| client::request(address, token, "GET", path, None);
+    let post = |path: &str, body: Value| client::request(address, token, "POST", path, Some(body));
+    let interface = |id: &str, action: &str| {
+        format!(
+            "/api/v1/network/interfaces/{}/{action}",
+            percent_encode_path_component(id)
+        )
+    };
     match command {
         Command::Status => client::status(address, token),
-        Command::ProxyStatus => {
-            client::request(address, token, "GET", "/api/v1/proxy/status", None)
-        }
-        Command::ProxyDiagnostics => {
-            client::request(address, token, "GET", "/api/v1/proxy/diagnostics", None)
-        }
-        Command::ProxyReload => client::request(
-            address,
-            token,
-            "POST",
-            "/api/v1/proxy/reload",
-            Some(json!({})),
+        Command::Wan(WanAction::Status) => get("/api/v1/wan/status"),
+        Command::Wan(WanAction::Config) => get("/api/v1/wan/config"),
+        Command::Dns(DnsAction::Resolve { name, record_type }) => post(
+            "/api/v1/dns/resolve",
+            json!({"name":name,"record_type":record_type}),
         ),
-        Command::ProxyPause => client::request(
-            address,
-            token,
-            "POST",
-            "/api/v1/proxy/pause",
-            Some(json!({})),
-        ),
-        Command::ProxyResume => client::request(
-            address,
-            token,
-            "POST",
-            "/api/v1/proxy/resume",
-            Some(json!({})),
-        ),
-        Command::ProxyGroups => {
-            client::request(address, token, "GET", "/api/v1/proxy/groups", None)
-        }
-        Command::ProxySelect {
-            subscription,
-            group,
-            member,
-            expected_revision,
-            ..
-        } => client::request(
-            address,
-            token,
-            "POST",
-            "/api/v1/proxy/groups/select",
-            Some({
-                let revision = match expected_revision {
-                    Some(r) => r,
-                    None => {
-                        let list =
-                            client::request(address, token, "GET", "/api/v1/proxy/groups", None)?;
-                        list["groups"]
-                            .as_array()
-                            .and_then(|rows| {
-                                rows.iter().find(|row| {
-                                    row["subscription"] == subscription && row["group"] == group
-                                })
-                            })
-                            .and_then(|row| row["revision"].as_u64())
-                            .and_then(|r| usize::try_from(r).ok())
-                            .ok_or_else(|| {
-                                Error::new("proxy_select", "group revision unavailable")
-                            })?
-                    }
-                };
-                json!({"subscription":subscription,"group":group,"member":member,"expected_revision":revision})
-            }),
-        ),
-        Command::ProxyCheck { name, network } => client::request(
-            address,
-            token,
-            "POST",
-            "/api/v1/proxy/check",
-            Some(serde_json::json!({"name":name,"network":network})),
-        ),
-        Command::ProxyRefresh { name } => client::request(
-            address,
-            token,
-            "POST",
-            "/api/v1/proxy/subscriptions/refresh",
-            Some(serde_json::json!({"name":name})),
-        ),
-        Command::InterfaceConfig { id, action } => {
-            let encoded_id = percent_encode_path_component(&id);
-            let path = format!("/api/v1/network/interfaces/{encoded_id}/config");
-            match action {
-                InterfaceConfigAction::Get => client::request(address, token, "GET", &path, None),
-                InterfaceConfigAction::Set(args) => {
-                    let ipv4 = args.ipv4.as_deref().map(Ipv4Address::parse).transpose()?;
-                    client::request(
-                        address,
-                        token,
-                        "PUT",
-                        &path,
-                        Some(json!({
-                            "expected_revision": args.expected_revision,
-                            "admin_up": args.admin_up,
-                            "ipv4": ipv4,
-                        })),
-                    )
-                }
-            }
-        }
-        Command::Plan(args) => {
-            let admin_up = match args.action {
-                PlanAction::AdminUp => Some(true),
-                PlanAction::AdminDown => Some(false),
-                _ => args.admin_up,
-            };
-            let ipv4 = args.ipv4.as_deref().map(Ipv4Address::parse).transpose()?;
-            let replace_target = args
-                .replace_target
-                .as_deref()
-                .map(Ipv4Address::parse)
-                .transpose()?;
-            client::request(
-                address,
-                token,
-                "POST",
-                &format!(
-                    "/api/v1/network/interfaces/{}/plan",
-                    percent_encode_path_component(&args.id)
-                ),
-                Some(json!({
-                    "interface_id": args.id,
-                    "expected_revision": args.expected_revision,
-                    "change": {"action": args.action.as_str(), "admin_up": admin_up, "ipv4": ipv4, "replace_target": replace_target},
-                })),
-            )
-        }
-        Command::Apply(args) => client::request(
-            address,
-            token,
-            "POST",
-            &format!(
-                "/api/v1/network/interfaces/{}/apply",
-                percent_encode_path_component(&args.id)
-            ),
-            Some(json!({
-                "plan_id": args.plan_id,
-                "expected_revision": args.expected_revision,
-                "idempotency_key": args.idempotency_key,
-                "confirm_irreversible": args.confirm_irreversible,
-            })),
-        ),
-        Command::OperationStatus {
-            id,
-            idempotency_key,
-        } => match (id, idempotency_key) {
-            (Some(id), _) => client::request(
-                address,
-                token,
-                "GET",
-                &format!("/api/v1/operations/{}", percent_encode_path_component(&id)),
-                None,
-            ),
-            (_, Some(key)) => client::request(
-                address,
-                token,
-                "GET",
-                &format!(
-                    "/api/v1/operations?idempotency_key={}",
-                    percent_encode_path_component(&key)
-                ),
-                None,
-            ),
-            _ => Err(
-                Error::new("cli_arguments", "provide --id or --idempotency_key")
-                    .with_kind("invalid_input"),
-            ),
+        Command::Lan(action) => match action {
+            LanAction::Status => get("/api/v1/lan/status"),
+            LanAction::Config => get("/api/v1/lan/config"),
+            LanAction::Leases => get("/api/v1/lan/leases"),
+            LanAction::Start => post("/api/v1/lan/start", json!({})),
+            LanAction::Stop => post("/api/v1/lan/stop", json!({})),
         },
-        Command::Reconcile(args) => client::request(
-            address,
-            token,
-            "POST",
-            "/api/v1/network/reconcile",
-            Some(json!({"confirm_irreversible": args.confirm_irreversible})),
-        ),
-        Command::Lan { action } => match action {
-            LanAction::Status => client::request(address, token, "GET", "/api/v1/lan/status", None),
-            LanAction::Config => client::request(address, token, "GET", "/api/v1/lan/config", None),
-            LanAction::Leases => client::request(address, token, "GET", "/api/v1/lan/leases", None),
-            LanAction::Start => {
-                client::request(address, token, "POST", "/api/v1/lan/start", Some(json!({})))
+        Command::Proxy(action) => match action {
+            ProxyAction::Status => get("/api/v1/proxy/status"),
+            ProxyAction::Diagnostics => get("/api/v1/proxy/diagnostics"),
+            ProxyAction::Reload => post("/api/v1/proxy/reload", json!({})),
+            ProxyAction::Pause => post("/api/v1/proxy/pause", json!({})),
+            ProxyAction::Resume => post("/api/v1/proxy/resume", json!({})),
+            ProxyAction::Check { name, network } => post(
+                "/api/v1/proxy/check",
+                json!({"name":name,"network":network}),
+            ),
+            ProxyAction::Subscription(SubscriptionAction::Refresh { name }) => {
+                post("/api/v1/proxy/subscriptions/refresh", json!({"name":name}))
             }
-            LanAction::Stop => {
-                client::request(address, token, "POST", "/api/v1/lan/stop", Some(json!({})))
+            ProxyAction::Subscription(_) => unreachable!("subscription edits are local"),
+            ProxyAction::Group(GroupAction::List) => get("/api/v1/proxy/groups"),
+            ProxyAction::Group(GroupAction::Select {
+                subscription,
+                group,
+                member,
+                expected_revision,
+                ..
+            }) => {
+                let revision = match expected_revision {
+                    Some(r) => *r,
+                    None => get("/api/v1/proxy/groups")?["groups"]
+                        .as_array()
+                        .and_then(|rows| {
+                            rows.iter().find(|row| {
+                                row["subscription"] == subscription.as_str()
+                                    && row["group"] == group.as_str()
+                            })
+                        })
+                        .and_then(|row| row["revision"].as_u64())
+                        .and_then(|r| usize::try_from(r).ok())
+                        .ok_or_else(|| Error::new("proxy_select", "group revision unavailable"))?,
+                };
+                post(
+                    "/api/v1/proxy/groups/select",
+                    json!({"subscription":subscription,"group":group,"member":member,"expected_revision":revision}),
+                )
             }
+        },
+        Command::Interface(action) => match action {
+            InterfaceAction::List => get("/api/v1/network/interfaces"),
+            InterfaceAction::Get { id } => get(&interface(id, "config")),
+            InterfaceAction::Set(args) => client::request(
+                address,
+                token,
+                "PUT",
+                &interface(&args.id, "config"),
+                Some(json!({
+                    "expected_revision":args.expected_revision,"admin_up":args.admin_up,"ipv4":args.ipv4,
+                })),
+            ),
+            InterfaceAction::Plan(args) => post(
+                &interface(&args.id, "plan"),
+                json!({
+                    "interface_id":args.id,"expected_revision":args.expected_revision,"change":args.change,
+                }),
+            ),
+            InterfaceAction::Apply(args) => post(
+                &interface(&args.id, "apply"),
+                json!({
+                    "plan_id":args.plan_id,"expected_revision":args.expected_revision,"idempotency_key":args.idempotency_key,"confirm_irreversible":args.confirm_irreversible,
+                }),
+            ),
+            InterfaceAction::Operation { id: Some(id), .. } => get(&format!(
+                "/api/v1/operations/{}",
+                percent_encode_path_component(id)
+            )),
+            InterfaceAction::Operation {
+                idempotency_key: Some(key),
+                ..
+            } => get(&format!(
+                "/api/v1/operations?idempotency_key={}",
+                percent_encode_path_component(key)
+            )),
+            InterfaceAction::Operation { .. } => unreachable!("operation requires a lookup key"),
+            InterfaceAction::Reconcile(args) => post(
+                "/api/v1/network/reconcile",
+                json!({"confirm_irreversible":args.confirm_irreversible}),
+            ),
         },
         Command::Quota(_)
         | Command::Maintenance(_)
+        | Command::Quickstart
         | Command::Serve { .. }
-        | Command::ProxySubscriptions
-        | Command::ProxySubscriptionPut { .. }
-        | Command::ProxySubscriptionDelete { .. }
-        | Command::CheckConfig
-        | Command::WanStatus => {
-            unreachable!("handled before command execution")
+        | Command::Config(_)
+        | Command::Wan(WanAction::Inspect) => {
+            unreachable!("local commands handled before contacting the gateway")
         }
     }
 }
@@ -757,7 +688,7 @@ mod tests {
             )
             .unwrap_or_else(|error| panic!("{args:?}: {error}"));
             match cli.command {
-                Command::Lan { action } => {
+                Command::Lan(action) => {
                     let actual = match action {
                         LanAction::Status => "status",
                         LanAction::Config => "config",
@@ -776,33 +707,42 @@ mod tests {
 
     #[test]
     fn proxy_check_requires_name_and_transport() {
-        assert!(Cli::try_parse_from(["loimi", "proxy-check", "node"]).is_err());
-        assert!(Cli::try_parse_from(["loimi", "proxy-check", "--network", "tcp"]).is_err());
+        assert!(Cli::try_parse_from(["loimi", "proxy", "check", "node"]).is_err());
+        assert!(Cli::try_parse_from(["loimi", "proxy", "check", "--network", "tcp"]).is_err());
         assert!(
-            Cli::try_parse_from(["loimi", "proxy-check", "node", "--network", "icmp"]).is_err()
+            Cli::try_parse_from(["loimi", "proxy", "check", "node", "--network", "icmp"]).is_err()
         );
     }
 
     #[test]
     fn proxy_refresh_requires_a_subscription_name() {
-        assert!(Cli::try_parse_from(["loimi", "proxy-refresh"]).is_err());
-        let cli = Cli::try_parse_from(["loimi", "proxy-refresh", "远程 / A"]).unwrap();
-        assert!(matches!(cli.command, Command::ProxyRefresh {name} if name == "远程 / A"));
+        assert!(Cli::try_parse_from(["loimi", "proxy", "subscription", "refresh"]).is_err());
+        let cli =
+            Cli::try_parse_from(["loimi", "proxy", "subscription", "refresh", "远程 / A"]).unwrap();
+        assert!(
+            matches!(cli.command, Command::Proxy(ProxyAction::Subscription(SubscriptionAction::Refresh {name})) if name == "远程 / A")
+        );
     }
 
     #[test]
     fn proxy_select_requires_exactly_one_action() {
-        assert!(Cli::try_parse_from(["loimi", "proxy-select", "s", "g"]).is_err());
-        assert!(Cli::try_parse_from(["loimi", "proxy-select", "s", "g", "n", "--reset"]).is_err());
+        assert!(Cli::try_parse_from(["loimi", "proxy", "group", "select", "s", "g"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "loimi", "proxy", "group", "select", "s", "g", "n", "--reset"
+            ])
+            .is_err()
+        );
     }
 
     #[test]
     fn operation_status_requires_one_non_blank_query_key() {
-        assert!(Cli::try_parse_from(["loimi", "operation-status"]).is_err());
+        assert!(Cli::try_parse_from(["loimi", "interface", "operation"]).is_err());
         assert!(
             Cli::try_parse_from([
                 "loimi",
-                "operation-status",
+                "interface",
+                "operation",
                 "--id",
                 "x",
                 "--idempotency-key",
@@ -810,21 +750,29 @@ mod tests {
             ])
             .is_err()
         );
-        assert!(Cli::try_parse_from(["loimi", "operation-status", "--id", " "]).is_err());
+        assert!(Cli::try_parse_from(["loimi", "interface", "operation", "--id", " "]).is_err());
         assert!(
-            Cli::try_parse_from(["loimi", "operation-status", "--idempotency-key", "\t"]).is_err()
+            Cli::try_parse_from(["loimi", "interface", "operation", "--idempotency-key", "\t"])
+                .is_err()
         );
-        assert!(Cli::try_parse_from(["loimi", "operation-status", "--id", "op-1"]).is_ok());
+        assert!(Cli::try_parse_from(["loimi", "interface", "operation", "--id", "op-1"]).is_ok());
         assert!(
-            Cli::try_parse_from(["loimi", "operation-status", "--idempotency-key", "key-1"])
-                .is_ok()
+            Cli::try_parse_from([
+                "loimi",
+                "interface",
+                "operation",
+                "--idempotency-key",
+                "key-1"
+            ])
+            .is_ok()
         );
     }
 
     #[test]
     fn proxy_status_reads_the_daemon() {
-        let cli = Cli::try_parse_from(["loimi", "proxy-status", "--config", "loimi.kdl"]).unwrap();
-        assert!(matches!(cli.command, Command::ProxyStatus));
+        let cli =
+            Cli::try_parse_from(["loimi", "proxy", "status", "--config", "loimi.kdl"]).unwrap();
+        assert!(matches!(cli.command, Command::Proxy(ProxyAction::Status)));
     }
 
     #[test]
@@ -842,12 +790,12 @@ mod tests {
             (LanAction::Stop, "POST", "/api/v1/lan/stop", Some(json!({}))),
         ]
         .into_iter()
-        .map(|(action, method, path, body)| (Command::Lan { action }, method, path, body));
+        .map(|(action, method, path, body)| (Command::Lan(action), method, path, body));
         for (command, method, path, body) in lan.chain([
-            (Cli::try_parse_from(["loimi", "proxy-check", "node", "--network", "udp"]).unwrap().command,"POST","/api/v1/proxy/check",Some(json!({"name":"node","network":"udp"}))),
-            (Command::ProxyStatus, "GET", "/api/v1/proxy/status", None),
+            (Cli::try_parse_from(["loimi", "proxy","check", "node", "--network", "udp"]).unwrap().command,"POST","/api/v1/proxy/check",Some(json!({"name":"node","network":"udp"}))),
+            (Command::Proxy(ProxyAction::Status), "GET", "/api/v1/proxy/status", None),
             (
-                Cli::try_parse_from(["loimi", "proxy-diagnostics"])
+                Cli::try_parse_from(["loimi", "proxy","diagnostics"])
                     .unwrap()
                     .command,
                 "GET",
@@ -855,7 +803,7 @@ mod tests {
                 None,
             ),
             (
-                Cli::try_parse_from(["loimi", "proxy-reload"])
+                Cli::try_parse_from(["loimi", "proxy","reload"])
                     .unwrap()
                     .command,
                 "POST",
@@ -863,7 +811,7 @@ mod tests {
                 Some(json!({})),
             ),
             (
-                Cli::try_parse_from(["loimi", "proxy-pause"])
+                Cli::try_parse_from(["loimi", "proxy","pause"])
                     .unwrap()
                     .command,
                 "POST",
@@ -871,18 +819,18 @@ mod tests {
                 Some(json!({})),
             ),
             (
-                Cli::try_parse_from(["loimi", "proxy-resume"])
+                Cli::try_parse_from(["loimi", "proxy","resume"])
                     .unwrap()
                     .command,
                 "POST",
                 "/api/v1/proxy/resume",
                 Some(json!({})),
             ),
-            (Command::ProxyGroups, "GET", "/api/v1/proxy/groups", None),
-(Cli::try_parse_from(["loimi","proxy-select","remote","g","--reset","--expected-revision","42"]).unwrap().command,"POST","/api/v1/proxy/groups/select",Some(json!({"subscription":"remote","group":"g","member":null,"expected_revision":42}))),
-(Cli::try_parse_from(["loimi","proxy-select","remote","g","edge","--expected-revision","42"]).unwrap().command,"POST","/api/v1/proxy/groups/select",Some(json!({"subscription":"remote","group":"g","member":"edge","expected_revision":42}))),
+            (Command::Proxy(ProxyAction::Group(GroupAction::List)), "GET", "/api/v1/proxy/groups", None),
+(Cli::try_parse_from(["loimi","proxy","group","select","remote","g","--reset","--expected-revision","42"]).unwrap().command,"POST","/api/v1/proxy/groups/select",Some(json!({"subscription":"remote","group":"g","member":null,"expected_revision":42}))),
+(Cli::try_parse_from(["loimi","proxy","group","select","remote","g","edge","--expected-revision","42"]).unwrap().command,"POST","/api/v1/proxy/groups/select",Some(json!({"subscription":"remote","group":"g","member":"edge","expected_revision":42}))),
             (
-                Cli::try_parse_from(["loimi", "proxy-select", "remote", "组 A", "节点 / B"])
+                Cli::try_parse_from(["loimi", "proxy","group","select", "remote", "组 A", "节点 / B"])
                     .unwrap()
                     .command,
                 "POST",
@@ -890,7 +838,7 @@ mod tests {
                 Some(json!({"subscription":"remote","group":"组 A","expected_revision":73,"member":"节点 / B"})),
             ),
             (
-                Cli::try_parse_from(["loimi", "proxy-select", "remote", "组 A", "--reset"])
+                Cli::try_parse_from(["loimi", "proxy","group","select", "remote", "组 A", "--reset"])
                     .unwrap()
                     .command,
                 "POST",
@@ -898,9 +846,9 @@ mod tests {
                 Some(json!({"subscription":"remote","group":"组 A","expected_revision":73,"member":null})),
             ),
             (
-                Command::ProxyRefresh {
+                Command::Proxy(ProxyAction::Subscription(SubscriptionAction::Refresh {
                     name: "远程 / A".into(),
-                },
+                })),
                 "POST",
                 "/api/v1/proxy/subscriptions/refresh",
                 Some(json!({"name":"远程 / A"})),
@@ -908,7 +856,7 @@ mod tests {
         ]) {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
-            let fetch = matches!(command,Command::ProxySelect{expected_revision:None,..});
+            let fetch = matches!(command,Command::Proxy(ProxyAction::Group(GroupAction::Select{expected_revision:None,..})));
             let responder = std::thread::spawn(move || {
                 if fetch {
                     let (mut lookup,_) = listener.accept().unwrap();
@@ -952,7 +900,7 @@ mod tests {
                 .unwrap();
                 String::from_utf8(request).unwrap()
             });
-            assert_eq!(execute_command(address, "token", command).unwrap(), json!({}));
+            assert_eq!(execute_command(address, "token", &command).unwrap(), json!({}));
             let request = responder.join().unwrap();
             assert!(request.starts_with(&format!("{method} {path} HTTP/1.1\r\n")));
             assert!(request.lines().any(|line| line == "Authorization: Bearer token"));
@@ -969,17 +917,16 @@ mod tests {
     fn cli_percent_encodes_interface_and_operation_path_ids() {
         for (command, expected_path) in [
             (
-                Command::InterfaceConfig {
+                Command::Interface(InterfaceAction::Get {
                     id: "if-eth 1/#%中文".into(),
-                    action: InterfaceConfigAction::Get,
-                },
+                }),
                 "/api/v1/network/interfaces/if-eth%201%2F%23%25%E4%B8%AD%E6%96%87/config",
             ),
             (
-                Command::OperationStatus {
+                Command::Interface(InterfaceAction::Operation {
                     id: Some("op /#%中文".into()),
                     idempotency_key: None,
-                },
+                }),
                 "/api/v1/operations/op%20%2F%23%25%E4%B8%AD%E6%96%87",
             ),
         ] {
@@ -1001,7 +948,7 @@ mod tests {
                 .unwrap();
                 String::from_utf8(request).unwrap()
             });
-            let _ = execute_command(address, "token", command);
+            let _ = execute_command(address, "token", &command);
             let request = responder.join().unwrap();
             assert!(request.starts_with(&format!("GET {expected_path} HTTP/1.1\r\n")));
         }

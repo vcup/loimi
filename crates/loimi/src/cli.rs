@@ -1,138 +1,230 @@
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum, ValueHint, builder::TypedValueParser};
 use std::path::PathBuf;
 
+mod governance;
+mod interface;
+mod proxy;
+#[cfg(test)]
+mod tests;
+
+pub use governance::*;
+pub use interface::{ApplyArgs, InterfaceAction, PlanArgs, ReconcileArgs, SetConfigArgs};
+pub use proxy::{GroupAction, ProxyAction, SubscriptionAction};
+
 #[derive(Debug, Parser)]
-#[command(name = "loimi", version, about = "Loimi gateway management service")]
+#[command(
+    name = "loimi",
+    bin_name = "loimi",
+    version,
+    about = "Configure, run and inspect a Loimi gateway",
+    help_template = "{about}\n{usage-heading} {usage}\n{all-args}{after-help}",
+    after_long_help = "Examples
+  loimi quickstart
+  loimi config check -c gateway.kdl
+  loimi status -o json
+
+Auto output uses text on a terminal and JSON in pipes.
+Add --help at any level. Try loimi interface plan --help."
+)]
 pub struct Cli {
     #[command(flatten)]
     pub config: ConfigArgs,
+    /// text or json. Auto uses JSON in pipes.
+    #[arg(
+        short,
+        long,
+        global = true,
+        value_enum,
+        value_name = "MODE",
+        hide_possible_values = true,
+        default_value = "auto",
+        help_heading = "Global options"
+    )]
+    pub output: Output,
     #[command(subcommand)]
     pub command: Command,
 }
 
 #[derive(Debug, Args)]
 pub struct ConfigArgs {
-    /// Path to the Loimi KDL configuration.
-    #[arg(long, global = true, default_value = "loimi.kdl")]
+    /// KDL file.
+    #[arg(short, long, global = true, value_name = "FILE", value_hint = ValueHint::FilePath,
+        env = "LOIMI_CONFIG", hide_env_values = true, default_value = "loimi.kdl", help_heading = "Global options")]
     pub config: PathBuf,
 }
 
-mod governance;
-pub use governance::*;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Output {
+    Auto,
+    Text,
+    Json,
+}
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Try the dashboard on loopback without starting the gateway.
+    #[command(after_help = "Example
+  loimi quickstart
+
+Open http://127.0.0.1:8787/ and use the token in the private KDL file.
+Only an unchanged starter file can be reused. Press Ctrl+C to stop.")]
+    Quickstart,
+    /// Run the management server with the configured settings.
+    #[command(after_help = "Example
+  loimi serve -c gateway.kdl
+
+Run loimi config check and review WAN and LAN settings before using --start-lan.")]
+    Serve {
+        /// Start configured network services and stop them on shutdown.
+        #[arg(long)]
+        start_lan: bool,
+    },
+    /// Show gateway health from the running management server.
+    #[command(after_help = "Examples
+  loimi status
+  loimi status -c gateway.kdl -o json")]
+    Status,
+    /// Create or validate a local configuration file.
+    #[command(
+        subcommand,
+        after_help = "Examples
+  loimi config init -c gateway.kdl
+  loimi config check -c gateway.kdl"
+    )]
+    Config(ConfigAction),
+    /// Check uplinks through the server or inspect the local host.
+    #[command(
+        subcommand,
+        after_help = "Examples
+  loimi wan status
+  loimi wan inspect -c gateway.kdl"
+    )]
+    Wan(WanAction),
+    /// Inspect LAN settings and leases or control LAN services.
+    #[command(
+        subcommand,
+        after_help = "Examples
+  loimi lan status
+  loimi lan leases -o json"
+    )]
+    Lan(LanAction),
+    /// Query the DNS resolver on the gateway.
+    #[command(
+        subcommand,
+        after_help = "Example
+  loimi dns resolve example.org AAAA"
+    )]
+    Dns(DnsAction),
+    /// Inspect interfaces, plan changes and track operations.
+    #[command(
+        subcommand,
+        after_help = "Examples
+  loimi interface list
+  loimi interface get if-eth0
+  loimi interface plan if-eth0 admin-up --expected-revision net-1
+
+Use the ID from list and the current config revision from get."
+    )]
+    Interface(InterfaceAction),
+    /// Manage the proxy, group selections and subscriptions.
+    #[command(
+        subcommand,
+        after_help = "Examples
+  loimi proxy status
+  loimi proxy group list
+  loimi proxy subscription list -c gateway.kdl"
+    )]
+    Proxy(ProxyAction),
     /// Set limits and track WAN usage on this host.
     Quota(QuotaArgs),
     /// Manage manual WAN maintenance windows on this host.
     Maintenance(MaintenanceArgs),
-    /// Run the management API.
-    Serve {
-        /// Start the configured LAN slice before serving and stop it on shutdown.
-        #[arg(long)]
-        start_lan: bool,
-    },
-    /// Validate the configuration locally without starting any services.
-    CheckConfig,
-    /// Compare local IPv4 link, address and default route against the wan node.
-    WanStatus,
-    /// Read live proxy sessions and subscription status from the management API.
-    ProxyStatus,
-    /// Export redacted proxy diagnostics as JSON.
-    ProxyDiagnostics,
-    /// Reload proxy settings from the daemon configuration file.
-    ProxyReload,
-    /// Pause the running proxy.
-    ProxyPause,
-    /// Resume the paused proxy.
-    ProxyResume,
-    /// Show available subscription groups and the current choices.
-    ProxyGroups,
-    /// List subscription names and the local config revision.
-    ProxySubscriptions,
-    /// Add or replace one subscription in the local configuration.
-    ProxySubscriptionPut {
-        /// Subscription name (spaces are preserved).
-        #[arg(value_parser = non_blank)]
-        name: String,
-        /// Path to the subscription fragment file.
-        #[arg(long)]
-        file: PathBuf,
-        /// Current local configuration revision.
-        #[arg(long, value_parser = non_blank)]
-        expected_revision: String,
-    },
-    /// Remove one subscription from the local configuration.
-    ProxySubscriptionDelete {
-        /// Subscription name (spaces are preserved).
-        #[arg(value_parser = non_blank)]
-        name: String,
-        /// Current local configuration revision.
-        #[arg(long, value_parser = non_blank)]
-        expected_revision: String,
-    },
-    /// Choose a group member, or reset the group to automatic selection.
-    ProxySelect {
-        /// Subscription name (spaces are preserved).
-        #[arg(value_parser = non_blank)]
-        subscription: String,
-        /// Group name (spaces are preserved).
-        #[arg(value_parser = non_blank)]
-        group: String,
-        /// Selected member name (spaces are preserved).
-        #[arg(required_unless_present = "reset", value_parser = non_blank)]
-        member: Option<String>,
-        /// Reset the group to automatic selection.
-        #[arg(long, conflicts_with = "member")]
-        reset: bool,
-        /// Only apply if the revision shown by proxy-groups is still current.
-        #[arg(long)]
-        expected_revision: Option<usize>,
-    },
-    /// Check one configured proxy node over TCP or UDP.
-    ProxyCheck {
-        /// Configured proxy node name.
-        #[arg(value_parser = non_blank)]
-        name: String,
-        /// Probe transport: tcp or udp.
-        #[arg(long, value_parser = ["tcp", "udp"])]
-        network: String,
-    },
-    /// Queue an immediate refresh of a named proxy subscription.
-    ProxyRefresh {
-        /// Subscription name (spaces are preserved).
-        #[arg(value_parser = non_blank)]
-        name: String,
-    },
-    /// Read the management API status over HTTP.
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    /// Create a private starter file without overwriting an existing file.
+    #[command(after_help = "Example
+  loimi config init -c gateway.kdl
+
+Use a directory you own that others cannot write to. Keep the token private.")]
+    Init,
+    /// Validate the KDL, stored WAN settings and resolver locally.
+    #[command(after_help = "Example
+  loimi config check -c gateway.kdl
+
+This check starts no services and makes no network changes.")]
+    Check,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WanAction {
+    /// Read live WAN status from the management server.
+    #[command(after_help = "Example
+  loimi wan status
+
+Use loimi wan inspect if the server is offline.")]
     Status,
-    /// Read or save one interface's desired configuration.
-    InterfaceConfig {
-        id: String,
-        #[command(subcommand)]
-        action: InterfaceConfigAction,
+    /// Read desired and active WAN settings from the management server.
+    #[command(after_help = "Example
+  loimi wan config -o json")]
+    Config,
+    /// Inspect local WAN links against the desired settings offline.
+    #[command(after_help = "Example
+  loimi wan inspect -c gateway.kdl
+
+Local observations cannot tell which uplink the running gateway selected.")]
+    Inspect,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LanAction {
+    /// Show whether the server has started LAN services.
+    #[command(after_help = "Example
+  loimi lan status")]
+    Status,
+    /// Show the server plan for addressing, DHCP, DNS and forwarding.
+    #[command(after_help = "Example
+  loimi lan config -o json")]
+    Config,
+    /// List DHCP leases reported by the server.
+    #[command(after_help = "Example
+  loimi lan leases")]
+    Leases,
+    /// Start the configured LAN services on the gateway.
+    #[command(after_help = "Example
+  loimi lan start
+
+Review loimi lan config first. Check loimi lan status before retrying a timeout.")]
+    Start,
+    /// Stop LAN services on the gateway. Clients may lose connectivity.
+    #[command(after_help = "Example
+  loimi lan stop
+
+Keep a separate management connection. Check loimi lan status before retrying.")]
+    Stop,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DnsAction {
+    /// Resolve a name using the running gateway and its upstreams.
+    #[command(after_help = "Examples
+  loimi dns resolve example.org
+  loimi dns resolve example.org AAAA")]
+    Resolve {
+        /// DNS name, with an optional trailing dot.
+        #[arg(value_parser = dns_name, value_hint = ValueHint::Hostname)]
+        name: String,
+        /// Address record type.
+        #[arg(value_name = "TYPE", default_value = "A", ignore_case = true,
+            value_parser = clap::builder::PossibleValuesParser::new(["A", "AAAA"]).map(|s| s.to_ascii_uppercase()))]
+        record_type: String,
     },
-    /// Build a side-effect-free interface change plan.
-    Plan(PlanArgs),
-    /// Apply a previously built plan exactly once per idempotency key.
-    Apply(ApplyArgs),
-    /// Query an operation by exactly one non-blank identifier.
-    #[command(group(clap::ArgGroup::new("query").required(true).args(["id", "idempotency_key"])))]
-    OperationStatus {
-        /// Operation ID returned by the daemon.
-        #[arg(long, value_parser = non_blank)]
-        id: Option<String>,
-        /// Idempotency key supplied to apply.
-        #[arg(long, value_parser = non_blank)]
-        idempotency_key: Option<String>,
-    },
-    /// Explicitly converge persisted desired state after restart or drift.
-    Reconcile(ReconcileArgs),
-    /// Inspect or control the LAN slice (DHCP/DNS/forwarding).
-    Lan {
-        #[command(subcommand)]
-        action: LanAction,
-    },
+}
+
+fn dns_name(name: &str) -> Result<String, loimi_core::Error> {
+    loimi_core::dns::validate_query(name, "A")?;
+    Ok(name.to_owned())
 }
 
 fn non_blank(value: &str) -> Result<String, String> {
@@ -140,160 +232,5 @@ fn non_blank(value: &str) -> Result<String, String> {
         Err("value must not be blank".into())
     } else {
         Ok(value.to_owned())
-    }
-}
-
-#[derive(Debug, Subcommand)]
-pub enum LanAction {
-    /// Read the LAN lifecycle status.
-    Status,
-    /// Read the read-only LAN plan projection.
-    Config,
-    /// Read current lease evidence.
-    Leases,
-    /// Start the LAN slice: open leases, own NAT, then bind.
-    Start,
-    /// Stop the LAN slice: unbind first, then release NAT.
-    Stop,
-}
-
-#[derive(Debug, Args)]
-pub struct ReconcileArgs {
-    /// Confirm the reconcile plan's irreversible points before applying it.
-    #[arg(long)]
-    pub confirm_irreversible: bool,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum InterfaceConfigAction {
-    Get,
-    Set(SetConfigArgs),
-}
-
-#[derive(Debug, Args)]
-pub struct SetConfigArgs {
-    #[arg(long)]
-    pub expected_revision: String,
-    #[arg(long, action = clap::ArgAction::Set)]
-    pub admin_up: bool,
-    /// IPv4 address/prefix, for example 10.14.0.1/24.
-    #[arg(long)]
-    pub ipv4: Option<String>,
-}
-
-#[derive(Debug, Args)]
-pub struct PlanArgs {
-    pub id: String,
-    #[arg(value_enum)]
-    pub action: PlanAction,
-    #[arg(long)]
-    pub expected_revision: String,
-    #[arg(long)]
-    pub admin_up: Option<bool>,
-    #[arg(long)]
-    pub ipv4: Option<String>,
-    #[arg(long)]
-    pub replace_target: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
-pub enum PlanAction {
-    AdminUp,
-    AdminDown,
-    Ipv4Add,
-    Ipv4Replace,
-}
-
-impl PlanAction {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::AdminUp => "admin_up",
-            Self::AdminDown => "admin_down",
-            Self::Ipv4Add => "ipv4_add",
-            Self::Ipv4Replace => "ipv4_replace",
-        }
-    }
-}
-
-#[derive(Debug, Args)]
-pub struct ApplyArgs {
-    pub id: String,
-    #[arg(long)]
-    pub plan_id: String,
-    #[arg(long)]
-    pub idempotency_key: String,
-    #[arg(long)]
-    pub expected_revision: Option<String>,
-    /// Confirm the plan's irreversible points before applying it.
-    #[arg(long)]
-    pub confirm_irreversible: bool,
-}
-
-#[cfg(test)]
-mod proxy_parse_tests {
-    use super::{Cli, Command};
-    use clap::Parser;
-
-    #[test]
-    fn proxy_names_preserve_spaces_and_reject_blanks() {
-        let cli = Cli::try_parse_from(["loimi", "proxy-refresh", "name with spaces"]).unwrap();
-        assert!(
-            matches!(cli.command, Command::ProxyRefresh { name } if name == "name with spaces")
-        );
-        assert!(Cli::try_parse_from(["loimi", "proxy-refresh", "   "]).is_err());
-        assert!(Cli::try_parse_from(["loimi", "proxy-select", "s", "g", "   "]).is_err());
-        assert!(
-            Cli::try_parse_from([
-                "loimi",
-                "proxy-subscription-put",
-                "x",
-                "--file",
-                "",
-                "--expected-revision",
-                "r1"
-            ])
-            .is_err()
-        );
-        assert!(
-            Cli::try_parse_from([
-                "loimi",
-                "proxy-subscription-delete",
-                "x",
-                "--expected-revision",
-                "  "
-            ])
-            .is_err()
-        );
-        assert!(
-            Cli::try_parse_from([
-                "loimi",
-                "proxy-select",
-                "s",
-                "g",
-                "m",
-                "--expected-revision",
-                "-1"
-            ])
-            .is_err()
-        );
-    }
-    #[test]
-    fn subscription_path_preserves_non_utf8_bytes() {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-        let path = OsStr::from_bytes(b"feed-\xff.kdl");
-        let cli = Cli::try_parse_from([
-            OsStr::new("loimi"),
-            "proxy-subscription-put".as_ref(),
-            "feed".as_ref(),
-            "--file".as_ref(),
-            path,
-            "--expected-revision".as_ref(),
-            "r1".as_ref(),
-        ])
-        .unwrap();
-        assert!(
-            matches!(cli.command, Command::ProxySubscriptionPut { file, .. } if file.as_os_str() == path)
-        );
     }
 }

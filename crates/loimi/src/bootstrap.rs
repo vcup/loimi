@@ -3,16 +3,17 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
 };
 
-const PATH: &str = "loimi.kdl";
+const LISTEN: &str = "127.0.0.1:8787";
 
 fn template(token: &str) -> String {
     format!(
         r#"schema 1
 
 management {{
-    listen "127.0.0.1:8787"
+    listen "{LISTEN}"
     token "{token}"
 }}
 
@@ -24,10 +25,7 @@ dns {{
 }
 
 #[test]
-fn bootstrap_matches_default_cli_and_kdl_schema() {
-    use clap::Parser;
-    let cli = loimi::cli::Cli::parse_from(["loimi", "check-config"]);
-    assert_eq!(cli.config.config, std::path::Path::new(PATH));
+fn bootstrap_matches_kdl_schema() {
     let token = "ab".repeat(32);
     let config = Config::parse(&template(&token)).unwrap();
     assert!(config.management.token == token);
@@ -35,51 +33,75 @@ fn bootstrap_matches_default_cli_and_kdl_schema() {
     assert!(!config.lan.enabled);
 }
 
-fn local_config() -> io::Result<String> {
-    let directory = fs::metadata(".")?;
+fn private_directory(path: &Path) -> io::Result<&Path> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let directory = fs::metadata(parent)?;
     if directory.uid() != fs::metadata("/proc/self")?.uid() || directory.mode() & 0o022 != 0 {
         return Err(io::Error::other(
-            "run in a directory writable only by its owner",
+            "choose a directory you own that is not writable by group or others",
         ));
     }
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(PATH)
-    {
-        Ok(mut file) => {
-            let mut bytes = [0u8; 32];
-            File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-            let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-            let text = template(&token);
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            Ok(text)
-        }
+    Ok(parent)
+}
+
+fn create(path: &Path, parent: &Path) -> io::Result<String> {
+    let mut bytes = [0u8; 32];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let text = template(&token);
+    // Publish a complete private file, even if two commands race to initialize it.
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path).map_err(|e| e.error)?;
+    Ok(text)
+}
+
+pub fn init(path: &Path) -> Result<serde_json::Value, Error> {
+    private_directory(path)
+        .and_then(|parent| create(path, parent))
+        .map_err(|e| Error::new("config_init", format!("{}: {e}", path.display())))?;
+    Ok(
+        serde_json::json!({"schema_version":1,"status":"created","path":path.to_string_lossy(),"listen":LISTEN}),
+    )
+}
+
+fn local_config(path: &Path) -> io::Result<String> {
+    let parent = private_directory(path)?;
+    match create(path, parent) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            let meta = fs::symlink_metadata(PATH)?;
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)?;
+            let meta = file.metadata()?;
             if !meta.is_file()
                 || meta.mode() & 0o7777 != 0o600
                 || meta.len() > 1024
-                || meta.uid() != directory.uid()
+                || meta.uid() != fs::metadata(parent)?.uid()
             {
                 return Err(io::Error::other(
                     "expected a private 0600 local configuration",
                 ));
             }
-            fs::read_to_string(PATH)
+            let mut text = String::new();
+            file.take(1025).read_to_string(&mut text)?;
+            Ok(text)
         }
-        Err(e) => Err(e),
+        result => result,
     }
 }
 
-pub async fn serve() -> Result<(), Error> {
-    let text = local_config().map_err(|e| Error::new("bootstrap", format!("{PATH}: {e}")))?;
+pub async fn serve(path: &Path) -> Result<(), Error> {
+    let text = local_config(path)
+        .map_err(|e| Error::new("bootstrap", format!("{}: {e}", path.display())))?;
     let refused = || {
         Error::new(
             "bootstrap",
-            "existing loimi.kdl is not a local bootstrap configuration; review it and run loimi serve explicitly",
+            "quickstart requires an unmodified starter file. Review the configuration before running loimi serve",
         )
     };
     let config = Config::parse(&text).map_err(|_| refused())?;
@@ -88,7 +110,7 @@ pub async fn serve() -> Result<(), Error> {
     {
         return Err(refused());
     }
-    // Skip gateway lifecycle and persisted WAN overrides on implicit startup.
+    // Skip gateway lifecycle and persisted WAN overrides on quickstart.
     let router = loimi::api::build_router(&config)
         .map_err(|_| Error::new("bootstrap", "cannot initialize local management"))?;
     let addr = config.management.listen;
@@ -100,7 +122,7 @@ pub async fn serve() -> Result<(), Error> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| Error::new("bootstrap", format!("{addr}: {e}")))?;
-    eprintln!("Open http://{addr}/ — management token in ./{PATH}");
+    eprintln!("Open http://{addr}/ — management token in {:?}", path);
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             tokio::select! {

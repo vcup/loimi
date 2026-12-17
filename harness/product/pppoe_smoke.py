@@ -68,7 +68,7 @@ check_session() {
     [[ $(ip link show ppp0) == *"mtu 1492 "* ]]
     if [[ -e /ipv6 ]]; then
         for i in {1..100}; do
-            report=$(/loimi --config /wan.kdl wan-status)
+            report=$(/loimi --config /wan.kdl wan inspect -o json)
             if python3 -c 'import json, sys; s=json.loads(sys.argv[1])["ipv6"]; assert s["reason"] == "negotiated" and s["peer"] == "fe80::" + sys.argv[2], s' "$report" "$1"; then break; fi
             sleep 0.2
         done
@@ -175,7 +175,7 @@ PY
 else
     check_session 2
 fi
-if [[ -e /wan.kdl ]]; then /loimi --config /wan.kdl wan-status; fi
+if [[ -e /wan.kdl ]]; then /loimi --config /wan.kdl wan inspect -o json; fi
 if [[ -e /managed ]]; then
     base=http://127.0.0.1:8443
     report_wan() {
@@ -533,7 +533,7 @@ def main():
                 expected = {"mode": "pppoe", "interface": "ppp0", "reason": "configured"}
                 reports = [json.loads(line) for line in output.splitlines() if line.startswith(b"{")]
                 if len(reports) != 1 or not expected.items() <= reports[0].items():
-                    raise SystemExit(f"Unexpected wan-status: {reports}")
+                    raise SystemExit(f"Unexpected wan inspect: {reports}")
 
 
 if __name__ == "__main__":

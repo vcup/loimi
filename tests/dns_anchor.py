@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline check-config acceptance for DNSSEC anchors. Requires BIND dnssec-keygen."""
+"""Offline config check acceptance for DNSSEC anchors. Requires BIND dnssec-keygen."""
 
 import argparse
 import json
@@ -33,7 +33,7 @@ def main():
                 text += f"    dnssec-trust-anchor {json.dumps(str(anchor))}\n"
             config.write_text(text + "}\n")
             result = subprocess.run(
-                [args.binary, "check-config", "--config", config],
+                [args.binary, "config", "check", "--config", config],
                 capture_output=True, text=True, timeout=10,
             )
             output = result.stdout + result.stderr

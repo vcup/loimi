@@ -13,10 +13,10 @@ CONFIG = wan.CONFIG + """proxy {
 """
 
 INIT = fixture.INIT.replace("ip netns exec router python3", """
-if loimi check-config --config /wan.kdl; then exit 1; fi
+if loimi config check --config /wan.kdl; then exit 1; fi
 echo BOUND_REJECTED
 python3 -c 'from pathlib import Path; p=Path("/wan.kdl"); p.write_text(p.read_text().replace(chr(34)+"wan0"+chr(34)+"; mptcp #true",chr(34)+"wan0"+chr(34)+"; mptcp #false"))'
-loimi check-config --config /wan.kdl
+loimi config check --config /wan.kdl
 ip link add wan1 type veth peer name edge1 netns router
 ip addr add 198.51.100.2/24 dev wan1
 ip link set wan1 up

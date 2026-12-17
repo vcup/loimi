@@ -112,7 +112,7 @@ expected = dict(network="tcp", ok=True)
 assert post(check, 200) == expected
 assert channel.recv(1) == b"R"
 arm()
-out = subprocess.check_output(["loimi", "proxy-check", "edge", "--network", "tcp",
+out = subprocess.check_output(["loimi", "proxy", "check", "edge", "--network", "tcp",
                                "--config", "/wan.kdl"], timeout=5)
 assert json.loads(out) == expected
 assert channel.recv(1) == b"R"

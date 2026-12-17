@@ -73,7 +73,7 @@ channel.connect("/tmp/ready")
 channel.settimeout(12)
 for expected in (False, True):
     assert channel.recv(1) == b"R"
-    cli = subprocess.run(["loimi", "proxy-check", "edge", "--network", "udp",
+    cli = subprocess.run(["loimi", "proxy", "check", "edge", "--network", "udp",
                           "--config", "/wan.kdl"], capture_output=True, timeout=6)
     assert cli.returncode == (0 if expected else 1), cli
     result = json.loads(cli.stdout if expected else cli.stderr)

@@ -35,11 +35,15 @@ fn cli_help_version_and_invalid_operation_query_have_expected_process_contract()
         assert!(output.stderr.is_empty(), "{args:?}: {:?}", output.stderr);
     }
     for args in [
-        vec!["operation-status"],
-        vec!["operation-status", "--id", " "],
-        vec!["operation-status", "--id", "x", "--idempotency-key", "y"],
+        vec![],
+        vec!["--id", " "],
+        vec!["--id", "x", "--idempotency-key", "y"],
     ] {
-        let output = Command::new(binary).args(&args).output().unwrap();
+        let output = Command::new(binary)
+            .args(["interface", "operation"])
+            .args(&args)
+            .output()
+            .unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}: {:?}", output.stdout);
         assert!(!output.stderr.is_empty(), "{args:?} omitted usage error");
@@ -74,11 +78,13 @@ proxy {{ default "reject"; }}
             serde_json::from_slice(&out.stderr).unwrap()
         }
     };
-    let initial = run(&["--config", "gateway.kdl", "proxy-subscriptions"], 0);
+    let initial = run(&["-c", "gateway.kdl", "proxy", "subscription", "list"], 0);
     let old = initial["revision"].as_str().unwrap();
     let put = run(
         &[
-            "proxy-subscription-put",
+            "proxy",
+            "subscription",
+            "put",
             "test feed",
             "--file",
             "feed.kdl",
@@ -94,7 +100,9 @@ proxy {{ default "reject"; }}
     let delete = |revision: &str, code| {
         run(
             &[
-                "proxy-subscription-delete",
+                "proxy",
+                "subscription",
+                "delete",
                 "test feed",
                 "--config",
                 "gateway.kdl",
@@ -126,6 +134,18 @@ struct Server {
 }
 
 impl Server {
+    fn cli(&self, args: &[&str]) -> Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
+            .env("LOIMI_CONFIG", &self.config)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(TOKEN));
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
     fn port(&self) -> String {
         self.address
             .rsplit_once(':')
@@ -169,7 +189,52 @@ dns {{
 }
 
 #[test]
-fn check_config_is_offline_and_does_not_expose_token() {
+fn starter_config_is_private_and_never_overwritten_or_printed() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway one.kdl");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_loimi"))
+            .env("LOIMI_CONFIG", &path)
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let help = run(&[]);
+    assert!(help.status.success() && help.stderr.is_empty());
+    assert_eq!(help.stdout, run(&["-h"]).stdout);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    let init = run(&["config", "init"]);
+    assert!(init.status.success() && init.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&init.stdout).unwrap()["status"],
+        "created"
+    );
+    assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+    let original = std::fs::read(&path).unwrap();
+    let token = loimi_core::Config::load(&path).unwrap().management.token;
+    let again = run(&["config", "init"]);
+    assert_eq!(again.status.code(), Some(1));
+    assert!(again.stdout.is_empty());
+    let link = dir.path().join("alias.kdl");
+    symlink(&path, &link).unwrap();
+    let alias = run(&["-c", "alias.kdl", "config", "init"]);
+    assert_eq!(alias.status.code(), Some(1));
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let check = run(&["config", "check", "-o", "text"]);
+    assert!(check.status.success() && check.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&check.stdout).contains("Config valid"));
+    for out in [init, again, alias, check] {
+        for stream in [out.stdout, out.stderr] {
+            assert!(!String::from_utf8_lossy(&stream).contains(&token));
+        }
+    }
+}
+
+#[test]
+fn config_check_is_offline_and_does_not_expose_token() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let dir = tempfile::tempdir().unwrap();
@@ -177,8 +242,8 @@ fn check_config_is_offline_and_does_not_expose_token() {
     let config = config_text(&address, "127.0.0.1:53");
     let check = || {
         Command::new(env!("CARGO_BIN_EXE_loimi"))
-            .arg("check-config")
-            .arg("--config")
+            .env("LOIMI_CONFIG", dir.path().join("missing.kdl"))
+            .args(["config", "check", "--config"])
             .arg(&path)
             .current_dir(dir.path())
             .output()
@@ -628,6 +693,36 @@ fn public_http_and_cli_contract_work_end_to_end() {
 }
 
 #[test]
+fn cli_queries_live_interfaces_wan_and_dns() {
+    let (upstream, dns) = spawn_dns();
+    let server = start_server(upstream.clone());
+    let list = server.cli(&["interface", "list"]);
+    assert!(
+        list["interfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "if-lo" && item["kind"] == "loopback")
+    );
+
+    // A gateway with no configured WAN still reports live management state.
+    let status = server.cli(&["wan", "status"]);
+    assert_eq!(status.get("observation"), Some(&Value::Null));
+    assert_eq!(status["restart_required"], false);
+    let config = server.cli(&["wan", "config"]);
+    assert!(config.get("observation").is_none());
+    assert_eq!(config.get("config"), Some(&Value::Null));
+    assert_eq!(config["uplinks"], json!([]));
+
+    let resolved = server.cli(&["dns", "resolve", "example.test", "A"]);
+    assert_eq!(resolved["name"], "example.test");
+    assert_eq!(resolved["record_type"], "A");
+    assert_eq!(resolved["upstream"], upstream);
+    assert_eq!(resolved["answers"][0]["address"], "93.184.216.34");
+    dns.join().unwrap();
+}
+
+#[test]
 fn dns_failure_has_named_outcome_and_error_kind() {
     let silent_upstream = UdpSocket::bind("127.0.0.1:0").unwrap();
     let upstream = silent_upstream.local_addr().unwrap().to_string();
@@ -650,6 +745,17 @@ fn dns_failure_has_named_outcome_and_error_kind() {
     assert_eq!(last_query["answer_count"], 0);
     assert_eq!(last_query["error_stage"], "dns_upstream");
     assert!(last_query["elapsed_ms"].as_u64().unwrap() >= 100);
+
+    let failed = Command::new(env!("CARGO_BIN_EXE_loimi"))
+        .env("LOIMI_CONFIG", &server.config)
+        .args(["dns", "resolve", "example.test"])
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(failed.stdout.is_empty());
+    let diagnostic: Value = serde_json::from_slice(&failed.stderr).unwrap();
+    assert_eq!(diagnostic["stage"], error["stage"]);
+    assert_eq!(diagnostic["kind"], error["kind"]);
 }
 
 #[test]
@@ -835,7 +941,7 @@ fn network_config_plan_apply_operation_and_cli_share_one_contract() {
     );
 
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
-        .args(["interface-config", "if-lo", "get", "--config"])
+        .args(["interface", "get", "if-lo", "--config"])
         .arg(&server.config)
         .output()
         .unwrap();
@@ -849,13 +955,12 @@ fn network_config_plan_apply_operation_and_cli_share_one_contract() {
 
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
         .args([
+            "interface",
             "plan",
             "if-lo",
             "admin-up",
             "--expected-revision",
             "net-1",
-            "--admin-up",
-            "true",
             "--config",
         ])
         .arg(&server.config)
@@ -869,6 +974,7 @@ fn network_config_plan_apply_operation_and_cli_share_one_contract() {
     let cli_plan: Value = serde_json::from_slice(&output.stdout).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
         .args([
+            "interface",
             "apply",
             "if-lo",
             "--plan-id",
@@ -889,7 +995,8 @@ fn network_config_plan_apply_operation_and_cli_share_one_contract() {
     assert_eq!(cli_operation["phase"], "applied");
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
         .args([
-            "operation-status",
+            "interface",
+            "operation",
             "--id",
             cli_operation["id"].as_str().unwrap(),
             "--config",
@@ -1111,6 +1218,7 @@ fn irreversible_http_apply_requires_explicit_confirmation() {
 
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
         .args([
+            "interface",
             "apply",
             "if-lo",
             "--plan-id",
@@ -1135,6 +1243,7 @@ fn irreversible_http_apply_requires_explicit_confirmation() {
 
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
         .args([
+            "interface",
             "apply",
             "if-lo",
             "--plan-id",
@@ -1180,7 +1289,13 @@ fn cli_operation_lookup_percent_encodes_idempotency_keys() {
     );
     assert_eq!(status, 200);
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
-        .args(["operation-status", "--idempotency-key", key, "--config"])
+        .args([
+            "interface",
+            "operation",
+            "--idempotency-key",
+            key,
+            "--config",
+        ])
         .arg(&server.config)
         .output()
         .unwrap();
@@ -1250,7 +1365,7 @@ fn reconcile_requires_explicit_irreversible_confirmation_with_zero_side_effects(
     assert_eq!(std::fs::read(&server.state).unwrap(), before);
 
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
-        .args(["reconcile", "--config"])
+        .args(["interface", "reconcile", "--config"])
         .arg(&server.config)
         .output()
         .unwrap();
@@ -1260,7 +1375,12 @@ fn reconcile_requires_explicit_irreversible_confirmation_with_zero_side_effects(
     assert_eq!(std::fs::read(&server.state).unwrap(), before);
 
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
-        .args(["reconcile", "--confirm-irreversible", "--config"])
+        .args([
+            "interface",
+            "reconcile",
+            "--confirm-irreversible",
+            "--config",
+        ])
         .arg(&server.config)
         .output()
         .unwrap();
@@ -1366,6 +1486,7 @@ fn apply_rechecks_irreversibility_and_names_the_cli_equivalent() {
     let state_before = std::fs::read(&server.state).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
         .args([
+            "interface",
             "apply",
             "if-lo",
             "--plan-id",
@@ -1395,13 +1516,14 @@ fn apply_rechecks_irreversibility_and_names_the_cli_equivalent() {
     assert_eq!(
         equivalent,
         format!(
-            "loimi operation-status --id {}",
+            "loimi interface operation --id {}",
             found["id"].as_str().unwrap()
         )
     );
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
         .args([
-            "operation-status",
+            "interface",
+            "operation",
             "--id",
             found["id"].as_str().unwrap(),
             "--config",
@@ -1459,7 +1581,12 @@ fn reconcile_report_with_a_failed_operation_exits_nonzero() {
     let port = server.port();
     restart_server_with_management(&mut server, format!("0.0.0.0:{port}"));
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
-        .args(["reconcile", "--confirm-irreversible", "--config"])
+        .args([
+            "interface",
+            "reconcile",
+            "--confirm-irreversible",
+            "--config",
+        ])
         .arg(&server.config)
         .output()
         .unwrap();

@@ -1,5 +1,6 @@
-"""Run the standalone binary from an empty private directory."""
+"""Check root help and explicit quickstart in an empty private directory."""
 import http.client
+import os
 import re
 import stat
 import subprocess
@@ -9,11 +10,13 @@ import time
 from pathlib import Path
 
 binary = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/loimi").resolve()
+env = os.environ.copy()
+env.pop("LOIMI_CONFIG", None)
 
 
 def launch(config):
-    with subprocess.Popen([binary], cwd=config.parent, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT) as process:
+    with subprocess.Popen([binary, "quickstart"], cwd=config.parent, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         try:
             deadline = time.monotonic() + 10
             while process.poll() is None and time.monotonic() < deadline:
@@ -44,13 +47,18 @@ def launch(config):
 
 with tempfile.TemporaryDirectory() as directory:
     config = Path(directory) / "loimi.kdl"
+    help_result = subprocess.run([binary], cwd=directory, env=env, capture_output=True, timeout=5)
+    assert help_result.returncode == 0 and not help_result.stderr
+    assert b"quickstart" in help_result.stdout and b"completion" in help_result.stdout
+    assert not any(config.parent.iterdir())
     token = launch(config)
     original = config.read_text()
     assert launch(config) == token and config.read_text() == original
 
     def refused():
         before = config.read_bytes()
-        result = subprocess.run([binary], cwd=directory, capture_output=True, timeout=5)
+        result = subprocess.run([binary, "quickstart"], cwd=directory, env=env,
+                                capture_output=True, timeout=5)
         assert result.returncode > 0 and token.encode() not in result.stdout + result.stderr
         assert config.read_bytes() == before
 

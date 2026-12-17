@@ -90,7 +90,7 @@ response = conn.getresponse()
 assert response.status == 200
 status = json.load(response)
 import subprocess
-report = json.loads(subprocess.check_output(["loimi", "proxy-diagnostics", "--config", "/wan.kdl"], timeout=5))
+report = json.loads(subprocess.check_output(["loimi", "proxy", "diagnostics", "--config", "/wan.kdl"], timeout=5))
 assert report["redacted"] is True
 for key in ("recent_decisions", "decisions_evicted", "endpoint_cache"):
     assert report[key] == status[key], key

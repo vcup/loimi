@@ -22,7 +22,7 @@ CHECK = r"""
             assert response.headers.get_content_type() == "application/json"
             report = json.loads(raw)
             import subprocess
-            output = subprocess.check_output(["loimi", "proxy-diagnostics", "--config", "/wan.kdl"], timeout=5)
+            output = subprocess.check_output(["loimi", "proxy", "diagnostics", "--config", "/wan.kdl"], timeout=5)
             assert json.loads(output) == report, "CLI differs from API"
             assert not any(m in str(report) for m in forbidden), "secret in diagnostics JSON"
             assert set(report) == fields | {"schema_version", "redacted"}

@@ -2068,6 +2068,6 @@ fn cli_equivalent_uses_the_named_id_flag() {
     let operation = service.apply(&plan.plan_id, None, "cli-flag").unwrap();
     assert_eq!(
         operation.cli_equivalent,
-        format!("loimi operation-status --id {}", operation.id)
+        format!("loimi interface operation --id {}", operation.id)
     );
 }

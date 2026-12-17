@@ -12,7 +12,7 @@ CONFIG = wan.CONFIG + '''proxy {
     default "reject"
 }
 '''
-INIT = bound.INIT.split("if loimi check-config")[0] + "ip link add wan1" + bound.INIT.split("ip link add wan1")[1]
+INIT = bound.INIT.split("if loimi config check")[0] + "ip link add wan1" + bound.INIT.split("ip link add wan1")[1]
 INIT = INIT.replace("ip netns exec client python3 /probe.py client",
     "python3 /probe.py ready\nip netns exec client python3 /probe.py client")
 PROBE = dns_proxy.PROBE.split("for name, expected in")[0] + bound.PROBE

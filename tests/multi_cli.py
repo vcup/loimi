@@ -8,7 +8,7 @@ BINARY = Path(__file__).resolve().parents[1] / "target/release/loimi"
 
 
 def status(config):
-    result = subprocess.run([BINARY, "wan-status", "--config", config],
+    result = subprocess.run([BINARY, "wan", "inspect", "--config", config],
                             capture_output=True, text=True)
     for secret in ("private-peer", "01234567890123456789012345678901"):
         assert secret not in result.stdout + result.stderr

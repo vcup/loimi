@@ -2460,7 +2460,7 @@ mod tests {
         "record": {"queryable": true, "persists_across_restart": true,
                    "retention": {"policy": "durable-until-explicit-maintenance", "expires_at": null}, "expired": false},
         "created_at": "2026-12-09T04:38:44Z", "updated_at": "2026-12-09T04:38:44Z",
-        "cli_equivalent": "loimi operation-status op-4c19"
+        "cli_equivalent": "loimi interface operation --id op-4c19"
     }"#;
 
     fn operation() -> Operation {
@@ -2740,7 +2740,7 @@ mod tests {
     fn cli_equivalent_prefers_the_backend_command_and_labels_its_own_fallback() {
         let value = operation();
         let cli = cli_for_operation(&value);
-        assert_eq!(cli.command, "loimi operation-status op-4c19");
+        assert_eq!(cli.command, "loimi interface operation --id op-4c19");
         assert_eq!(cli.source, "后端声明");
 
         let without = operation_edited(|object| {

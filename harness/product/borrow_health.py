@@ -137,7 +137,7 @@ else:
             assert traffic["udp_download_packets"] == int(enabled), traffic
         assert retry["borrowed_dns_health"] is enabled, retry
         report = json.loads(subprocess.check_output(
-            ["loimi", "proxy-diagnostics", "--config", "/wan.kdl"], timeout=5))
+            ["loimi", "proxy", "diagnostics", "--config", "/wan.kdl"], timeout=5))
         exported = report["recent_decisions"]
         assert exported == rows and all(type(row["borrowed_dns_health"]) is bool for row in exported)
     print(phase, dict(zip(keys, actual)), flush=True)

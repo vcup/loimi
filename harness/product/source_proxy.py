@@ -117,20 +117,20 @@ if mode == "revoke":
             return
         assert p.returncode == 0, p.stderr
         return json.loads(p.stdout)
-    current = cli("proxy-subscriptions")
+    current = cli("proxy", "subscription", "list")
     fragment = Path("/tmp/sub.kdl")
     for generation, text in enumerate((revoked, original, None, None), 2):
         rev = current["revision"]
         if generation == 5:
-            current = cli("proxy-subscription-delete", "extra", "--expected-revision", rev)
+            current = cli("proxy", "subscription", "delete", "extra", "--expected-revision", rev)
         else:
             node = (text or revoked).split("proxy {",1)[1].split("    default",1)[0]
             name = "extra" if generation == 4 else "remote"
             fragment.write_text(node.replace("remote", name))
-            args = ("proxy-subscription-put", name, "--file", str(fragment), "--expected-revision", rev)
+            args = ("proxy", "subscription", "put", name, "--file", str(fragment), "--expected-revision", rev)
             current = cli(*args)
             cli(*args, conflict=True)
-        assert current == cli("proxy-subscriptions")
+        assert current == cli("proxy", "subscription", "list")
         conn = http.client.HTTPConnection("127.0.0.1",8443,timeout=5)
         conn.request("POST", "/api/v1/proxy/reload", headers={"Authorization":"Bearer " + TOKEN})
         response = conn.getresponse()

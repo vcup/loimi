@@ -55,7 +55,7 @@ lan {{
 ''')
     cli = [binary, "--config", config]
     def status():
-        return json.loads(subprocess.check_output([*cli, "wan-status"], timeout=3))
+        return json.loads(subprocess.check_output([*cli, "wan", "inspect"], timeout=3))
     assert status()["reason"] == "address_missing"
     for inject_loss in (True, False):
         server = subprocess.Popen([*cli, "serve", "--start-lan"])

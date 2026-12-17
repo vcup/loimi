@@ -69,7 +69,7 @@ check_lease() {
     ip -4 -j address show dev wan0 dynamic
     [[ $route == "default via 10.0.2.2 dev wan0"* ]]
     [[ $addr == *"inet 10.0.2.15/24 "* ]]
-    /loimi --config /wan.kdl wan-status
+    /loimi --config /wan.kdl wan inspect -o json
 }
 check_management() {
     for endpoint in /healthz /api/v1/wan/status; do
@@ -199,7 +199,7 @@ def main():
                     "address": "10.0.2.15", "prefix_len": 24, "gateway": "10.0.2.2"}
         reports = [json.loads(line) for line in output.splitlines() if line.startswith(b"{")]
         if len(reports) != 3 or any(not expected.items() <= actual.items() for actual in reports):
-            raise SystemExit(f"Unexpected wan-status: {reports}")
+            raise SystemExit(f"Unexpected wan inspect: {reports}")
 
 
 if __name__ == "__main__":

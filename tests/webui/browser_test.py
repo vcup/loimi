@@ -476,7 +476,7 @@ def operation(phase="applied", op_id="op-fixture", change=None):
                    "retention": {"policy": "durable-until-explicit-maintenance", "expires_at": None},
                    "expired": False},
         "created_at": CAPTURED, "updated_at": CAPTURED,
-        "cli_equivalent": f"loimi operation-status {op_id}"}
+        "cli_equivalent": f"loimi interface operation --id {op_id}"}
 
 
 def failure(stage, kind, message, status="failed"):

@@ -90,7 +90,7 @@ with held, ExitStack() as stack:
     view = status()
     assert view["no_alive"] == 0 and view["recent_decisions"][0]["attempts"] == 1
     assert view["traffic"]["udp_upload_packets"] == view["traffic"]["udp_download_packets"] == 2
-    export = json.loads(subprocess.check_output(["loimi", "proxy-diagnostics", "--config", "/wan.kdl"], timeout=5))
+    export = json.loads(subprocess.check_output(["loimi", "proxy", "diagnostics", "--config", "/wan.kdl"], timeout=5))
     assert export["recent_decisions"] == view["recent_decisions"]
     Path("/tmp/done").touch()
     print("RECOVERED", flush=True)

@@ -23,7 +23,7 @@ kill "$p"
 wait "$p"
 check_clean
 for scope in sim outlet group; do
-    printf '{"op":"configure","scope":"%s","id":1,"day":1,"offset_minutes":0,"soft":32000,"hard":50000}' "$scope" | loimi local quota --state-dir /tmp/governance
+    loimi -c /active.kdl quota add "$scope" 1 --soft 32000 --hard 50000
 done
 loimi serve --config /active.kdl --start-lan &
 p=$!
@@ -96,6 +96,11 @@ else:
     step("both", (0, 1), {}, "both")
     window0 = maintenance("request", line=100, cost_cents=0)
     step("maintenance", (1,), {"link0": "maintenance"}, "one")
+    status = json.loads(subprocess.check_output([
+        "loimi", "-c", "/active.kdl", "maintenance", "status", "-o", "json",
+    ]))
+    assert any(w["id"] == window0 and w["line"] == 100 and w["phase"] == "requested"
+               for w in status["windows"]), status
     maintenance("cancel", id=window0)
     step("restored", (0, 1), {}, "restored")
     window1 = maintenance("request", line=200, cost_cents=0)

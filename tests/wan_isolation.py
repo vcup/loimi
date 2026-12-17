@@ -1,4 +1,4 @@
-"""Three overlapping IPv4 links in disposable Linux namespaces."""
+"""Exercise wan_lab routing and the product quota CLI in disposable Linux namespaces."""
 
 import errno
 import json
@@ -11,9 +11,12 @@ import sys
 from contextlib import ExitStack
 from select import select
 
-binary = Path(os.environ.get("LOIMI_TEST_BINARY", Path(__file__).resolve().parents[1] / "target/debug/loimi"))
-if not binary.is_absolute():
-    raise SystemExit("LOIMI_TEST_BINARY must be an absolute path")
+debug = Path(__file__).resolve().parents[1] / "target/debug"
+binary = Path(os.environ.get("LOIMI_TEST_BINARY", debug / "loimi"))
+lab = Path(os.environ.get("LOIMI_WAN_LAB", debug / "examples/wan_lab"))
+for executable in (binary, lab):
+    if not executable.is_absolute() or not executable.is_file() or not os.access(executable, os.X_OK):
+        raise SystemExit(f"Expected an absolute path to an executable: {executable}")
 
 CLIENT = ("192.0.2.2", 40000)
 GATEWAY = ("192.0.2.1", 5300)
@@ -52,6 +55,21 @@ def endpoint(stack, device, address):
     return sock
 
 
+def quota(directory, *args):
+    cmd = [binary, "-o", "json", "quota", "--state-dir", directory, *args]
+    return json.loads(subprocess.check_output(cmd, stdin=subprocess.DEVNULL, timeout=5))
+
+
+def add_limits(directory, line):
+    for scope in ("sim", "outlet", "group"):
+        quota(directory, "add", scope, str(line), "--soft", "80", "--hard", "100")
+
+
+def lab_counters(directory, **request):
+    cmd = [lab, "--state-dir", directory, "quota"]
+    return json.loads(subprocess.check_output(cmd, input=json.dumps(request).encode(), timeout=5))
+
+
 def exercise_policy(directory, clients, gateways, phase, failed):
     primary = failed if failed is not None else phase // 2
     backup = (primary + 1) % 3
@@ -64,7 +82,7 @@ def exercise_policy(directory, clients, gateways, phase, failed):
     for allow in (False, True):
         rule["fallback"] = [backup] if allow else []
         decision = json.loads(subprocess.check_output(
-            [binary, "local", "policy", "--state-dir", directory],
+            [lab, "--state-dir", directory, "policy"],
             input=json.dumps(request).encode(), timeout=5))
         if failed is not None and not allow:
             if decision != dict(decision="deny", reason="unavailable"):
@@ -129,7 +147,7 @@ def forwarded(stack, directory):
         ip("link", "set", dev, "up")
         ip("addr", "add", f"192.0.2.{i+2}/24", "dev", dev, "noprefixroute")
         ip("-6", "addr", "add", f"2001:db8:2::{i+2}/64", "dev", dev, "noprefixroute", "nodad")
-    command = [binary, "local", "wan-lab", "--state-dir", directory]
+    command = [lab, "--state-dir", directory, "isolated-route"]
     for fd in (None, lan):
         env = os.environ.copy()
         env.pop("LOIMI_WAN_ROUTER_FD", None)
@@ -158,7 +176,6 @@ def forwarded(stack, directory):
             if mode == "backup":
                 rule["fallback"] = [(i+1)%3]
             if i == 0 and mode == "primary":
-                command = [binary, "local", "wan-lab", "--state-dir", directory]
                 for stage in ("pending", "json"):
                     blocked = Path(directory) / f"wan-route.{stage}.tmp"
                     blocked.mkdir()
@@ -172,8 +189,7 @@ def forwarded(stack, directory):
                 assert run.returncode and b"requires review" in run.stderr
                 ip("route", "del", "unreachable", "203.0.113.8", "table", "24100")
             decision = json.loads(subprocess.check_output(
-                [binary, "local", "wan-lab", "--state-dir", directory],
-                input=json.dumps(request).encode(), timeout=5))
+                command, input=json.dumps(request).encode(), timeout=5))
             if mode == "deny":
                 assert decision["decision"] == "deny"
             else:
@@ -186,8 +202,7 @@ def forwarded(stack, directory):
                 for healthy in (True, False):
                     query6["links"] = [dict(link, ipv6=healthy) for link in links]
                     choice = json.loads(subprocess.check_output(
-                        [binary, "local", "wan-lab", "--state-dir", directory],
-                        input=json.dumps(query6).encode(), timeout=5))
+                        command, input=json.dumps(query6).encode(), timeout=5))
                     client6.sendto(b"v6", (query6["target"], 5400))
                     if healthy:
                         assert choice["slot"] == i
@@ -202,7 +217,7 @@ def forwarded(stack, directory):
                 assert peers[slot].recvfrom(64) == (msg, source)
             assert not select(peers, [], [], 0.2)[0]
         print(f"PASS forwarded primary={i} deny backup={(i+1)%3} recovered={i}")
-    clear = [binary, "local", "wan-lab", "--state-dir", directory]
+    clear = command
     subprocess.run(clear, input=b'{"op":"clear","family":6}', check=True)
     for args in [["rule", "show"], ["route", "show", "table", "all"]]:
         snapshot = subprocess.check_output(["ip", "-6", "-N", *args])
@@ -226,7 +241,7 @@ def forwarded(stack, directory):
     for args in [["rule", "show"], ["route", "show", "table", "all"]]:
         snapshot = subprocess.check_output(["ip", "-4", "-N", *args])
         assert b"24100" not in snapshot and b"24101" not in snapshot
-    route = [binary, "local", "wan-route", "--state-dir", directory]
+    route = [lab, "--state-dir", directory, "route"]
     def invoke(obj):
         return json.loads(subprocess.check_output(route, input=json.dumps(obj).encode(), timeout=5))
     rule.update(primary=[0], fallback=[])
@@ -288,22 +303,18 @@ def forwarded(stack, directory):
             assert invoke(dict(cleanup, op="apply", confirm=invoke(cleanup)))["cleared"]
     assert subprocess.check_output(main) == baseline
     print("PASS concurrent route instances and independent cleanup")
-    def quota(**req):
-        cmd = [binary, "local", "quota", "--state-dir", directory]
-        return json.loads(subprocess.check_output(cmd, input=json.dumps(req).encode(), timeout=5))
     for idx, link in enumerate(links, 1):
-        for scope in ("sim", "outlet", "group"):
-            quota(op="configure", scope=scope, id=idx, day=1, offset_minutes=0, soft=80, hard=100)
+        add_limits(directory, idx)
         link.pop("remaining_bytes")
         link["quota"] = dict(sim=idx, outlet=idx, group=idx)
-        quota(op="sample", **link["quota"], generation=1, bits=32, at=100, up=70, down=10)
+        lab_counters(directory, op="sample", **link["quota"], generation=1, bits=32, at=100, up=70, down=10)
     request["quota_at"] = 101
     rule.update(primary=[0], fallback=[])
     assert invoke(dict(plan, op="apply", confirm=invoke(plan)))["slot"] == 0
     senders[2].sendto(query, resolver)
     assert dns[2].recvfrom(128)[0] == query
     old = invoke(plan)
-    quota(op="sample", **links[0]["quota"], generation=1, bits=32, at=101, up=90, down=10)
+    lab_counters(directory, op="sample", **links[0]["quota"], generation=1, bits=32, at=101, up=90, down=10)
     stale = subprocess.run(route, input=json.dumps(dict(plan, op="apply", confirm=old)).encode(), capture_output=True)
     assert stale.returncode and b"observation changed" in stale.stderr
     assert invoke(dict(plan, op="apply", confirm=invoke(plan)))["decision"] == "deny"
@@ -315,7 +326,7 @@ def forwarded(stack, directory):
     assert dns[0].recvfrom(128)[0] == query
     assert invoke(dict(clean, op="apply", confirm=invoke(clean)))["cleared"]
     print("PASS ledger warning, stale quota, hard stop and explicit fallback")
-    # A private mount namespace provides simulated USB counters to the real CLI.
+    # The lab reads simulated USB counters in a private mount namespace.
     os.unshare(os.CLONE_NEWNS)
     subprocess.run(["mount", "--make-rprivate", "/"], check=True)
     devices = Path(directory) / "counters"
@@ -328,16 +339,15 @@ def forwarded(stack, directory):
                                 "ifindex":socket.if_nametoindex(name), "statistics/tx_bytes":10,
                                 "statistics/rx_bytes":5}.items():
             (net / filename).write_text(str(value))
-        for scope in ("sim", "group", "outlet"):
-            quota(op="configure", scope=scope, id=i, day=1, offset_minutes=0, soft=80, hard=100)
+        add_limits(directory, i)
         links[i-11]["quota"] = dict(sim=i, outlet=i, group=i)
         lines.append(dict(interface=name, **links[i-11]["quota"]))
     subprocess.run(["mount", "--bind", devices, "/sys/class/net"], check=True)
-    request["quota_at"] = quota(op="collect_batch", lines=lines)["at"]
+    request["quota_at"] = lab_counters(directory, op="collect_batch", lines=lines)["at"]
     rule["fallback"] = []
     confirmed = dict(plan, op="apply", confirm=invoke(plan))
-    with subprocess.Popen([binary, "watch-route", "--state-dir", directory, "--seconds", "1"],
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as watcher:
+    command = [lab, "--state-dir", directory, "watch-route", "--seconds", "1"]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as watcher:
         try:
             watcher.stdin.write(json.dumps(confirmed).encode())
             watcher.stdin.close()
@@ -358,13 +368,11 @@ def forwarded(stack, directory):
     senders[2].sendto(query, resolver)
     assert not select(dns, [], [], 0.2)[0]
     outlet = lines[0]["outlet"]
-    report = dict(op="report", scope="outlet", id=outlet, at=sample["samples"]["at"])
-    command = [binary, "watch-route", "--state-dir", directory, "--seconds", "1"]
     ledger = Path(directory) / "quota.json"
     before = ledger.read_bytes()
     stale = subprocess.run(command, input=json.dumps(confirmed).encode(), capture_output=True, timeout=6)
     assert stale.returncode and not stale.stdout and ledger.read_bytes() == before, stale
-    request["quota_at"] = report["at"]
+    request["quota_at"] = sample["samples"]["at"]
     fresh = dict(plan, op="apply", confirm=invoke(plan))
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as restarted:
         try:
@@ -387,16 +395,17 @@ def forwarded(stack, directory):
             if restarted.poll() is None:
                 restarted.terminate()
                 restarted.wait(timeout=5)
-    report["at"] = sample["samples"]["at"]
     print("PASS stale restart rejected, fresh restart denied, replug stopped before ledger commit")
     assert invoke(dict(clean, op="apply", confirm=invoke(clean)))["cleared"]
-    assert quota(**report)["action"] == "exclude_new_flows"
-    print("PASS hard limit survives observer exit and route cleanup")
+    report = quota(directory, "show", "outlet", str(outlet), "--at", str(sample["samples"]["at"]))
+    assert report["action"] == "exclude_new_flows"
+    print("PASS loimi quota add/show: hard limit survives observer exit and lab route cleanup")
     subprocess.run(["umount", "/sys/class/net"], check=True)
     print("PASS periodic quota enforcement using simulated USB counters")
 
 
 def test_links():
+    print(f"WAN lab routing: {lab} (example only). Product quota add/show: {binary}", flush=True)
     with ExitStack() as stack:
         directory = stack.enter_context(tempfile.TemporaryDirectory())
         clients, gateways, client_namespaces = [], [], []

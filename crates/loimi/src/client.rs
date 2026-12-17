@@ -79,6 +79,14 @@ pub fn request(
 
 fn client_stage(value: Option<&str>) -> &'static str {
     match value {
+        Some("proxy_check") => "proxy_check",
+        Some("dns_query") => "dns_query",
+        Some("dns_timeout") => "dns_timeout",
+        Some("dns_upstream") => "dns_upstream",
+        Some("dns_worker") => "dns_worker",
+        Some("wan_waiting") => "wan_waiting",
+        Some("wan_config") => "wan_config",
+        Some("wan_status") => "wan_status",
         Some("proxy_refresh") => "proxy_refresh",
         Some("proxy_select") => "proxy_select",
         Some("proxy_control") => "proxy_control",
@@ -106,6 +114,16 @@ fn client_stage(value: Option<&str>) -> &'static str {
 
 fn client_kind(value: &str) -> &'static str {
     match value {
+        "check_busy" => "check_busy",
+        "check_failed" => "check_failed",
+        "check_unavailable" => "check_unavailable",
+        "upstream_unreachable" => "upstream_unreachable",
+        "timeout" => "timeout",
+        "transport_error" => "transport_error",
+        "servfail" => "servfail",
+        "nxdomain" => "nxdomain",
+        "refused" => "refused",
+        "truncated" => "truncated",
         "proxy_busy" => "proxy_busy",
         "proxy_offline" => "proxy_offline",
         "proxy_storage" => "proxy_storage",

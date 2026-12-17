@@ -17,8 +17,26 @@ for source in "$unit_source" "$gateway_source"; do
     [ -f "$source" ] && [ -r "$source" ] && continue
     echo "Missing Loimi systemd unit" >&2; exit 1
 done
-config_tmp= binary_tmp= unit_tmp= gateway_tmp=
+config_tmp= staged=
 publishing=no
+stage_file() {
+    target=$root$1
+    mkdir -p "${target%/*}"
+    tmp=$(mktemp "${target%/*}/.loimi.XXXXXXXX")
+    # Only fixed paths and mktemp basenames go into this list, never DESTDIR.
+    staged="$staged $1:${tmp##*/}"
+}
+file_paths() {
+    target=$root${1%:*}
+    tmp=${target%/*}/${1#*:}
+}
+stage_completion() {
+    stage_file "$2"
+    if ! "$binary_tmp" completion "$1" > "$tmp" || [ ! -s "$tmp" ]; then
+        echo "Failed to generate $1 completion" >&2; exit 1
+    fi
+    chmod 644 "$tmp"
+}
 backup() {
     if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then
         echo "Expected regular install destination: $1" >&2; exit 1
@@ -33,16 +51,16 @@ restore() {
 }
 cleanup() {
     trap "" HUP INT TERM
-    if [ "$publishing" = yes ]; then
-        restore "$unit_dir/loimi-gateway.service" "$gateway_tmp"
-        restore "$unit_dir/loimi.service" "$unit_tmp"
-        restore "$bin_dir/loimi" "$binary_tmp"
-        if [ -n "$config_tmp" ] && [ "$config_tmp" -ef "$config" ]; then unlink "$config"; fi
-    fi
-    for file in "$config_tmp" "$binary_tmp" "$unit_tmp" "$gateway_tmp"; do
-        if [ -n "$file" ] && [ -e "$file.old" ]; then unlink "$file.old"; fi
-        if [ -n "$file" ] && [ -e "$file" ]; then unlink "$file"; fi
+    for entry in $staged; do
+        file_paths "$entry"
+        if [ "$publishing" = yes ]; then restore "$target" "$tmp"; fi
+        if [ -e "$tmp.old" ]; then unlink "$tmp.old"; fi
+        if [ -e "$tmp" ]; then unlink "$tmp"; fi
     done
+    if [ -n "$config_tmp" ]; then
+        if [ "$publishing" = yes ] && [ "$config_tmp" -ef "$config" ]; then unlink "$config"; fi
+        unlink "$config_tmp"
+    fi
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
@@ -68,22 +86,32 @@ else
         printf '\nnetwork {\n    state-path "/var/lib/loimi/network-state.toml"\n}\n'
     } > "$config_tmp"
 fi
-bin_dir=$root/usr/local/bin
-unit_dir=$root/usr/local/lib/systemd/system
-mkdir -p "$bin_dir" "$unit_dir"
-binary_tmp=$(mktemp "$bin_dir/.loimi.XXXXXXXX")
-unit_tmp=$(mktemp "$unit_dir/.loimi.XXXXXXXX")
-gateway_tmp=$(mktemp "$unit_dir/.loimi.XXXXXXXX")
-install -m644 -- "$gateway_source" "$gateway_tmp"
+umask 022
+stage_file /usr/local/bin/loimi
+binary_tmp=$tmp
 install -m755 -- "$1" "$binary_tmp"
-install -m644 -- "$unit_source" "$unit_tmp"
-"$binary_tmp" --config "${config_tmp:-$config}" check-config >/dev/null
-backup "$bin_dir/loimi" "$binary_tmp"
-backup "$unit_dir/loimi.service" "$unit_tmp"
-backup "$unit_dir/loimi-gateway.service" "$gateway_tmp"
+"$binary_tmp" --config "${config_tmp:-$config}" config check >/dev/null
+
+# bash-completion releases before 2.12 may not search /usr/local/share.
+stage_completion bash /usr/share/bash-completion/completions/loimi
+stage_completion zsh /usr/local/share/zsh/site-functions/_loimi
+stage_completion fish /usr/local/share/fish/vendor_completions.d/loimi.fish
+stage_completion nushell /usr/local/share/nushell/vendor/autoload/loimi.nu
+stage_completion elvish /usr/local/share/elvish/lib/loimi.elv
+stage_completion powershell /usr/local/share/loimi/completions/loimi.ps1
+
+stage_file /usr/local/lib/systemd/system/loimi.service
+install -m644 -- "$unit_source" "$tmp"
+stage_file /usr/local/lib/systemd/system/loimi-gateway.service
+install -m644 -- "$gateway_source" "$tmp"
+for entry in $staged; do
+    file_paths "$entry"
+    backup "$target" "$tmp"
+done
 publishing=yes
 if [ -n "$config_tmp" ]; then ln -T "$config_tmp" "$config"; fi
-mv -fT -- "$binary_tmp" "$bin_dir/loimi"
-mv -fT -- "$unit_tmp" "$unit_dir/loimi.service"
-mv -fT -- "$gateway_tmp" "$unit_dir/loimi-gateway.service"
+for entry in $staged; do
+    file_paths "$entry"
+    mv -fT -- "$tmp" "$target"
+done
 publishing=no

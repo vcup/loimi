@@ -594,6 +594,9 @@ mod tests {
                 listen: "127.0.0.1:9000".parse().unwrap(),
                 token: "0123456789abcdef0123456789abcdef".into(),
                 allow_remote: false,
+                state_dir: None,
+                public_url: None,
+                tls: None,
             },
             dns: DnsConfig {
                 upstreams: vec!["127.0.0.1:9".parse().unwrap()],

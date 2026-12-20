@@ -26,6 +26,7 @@ enum Command {
     Complete {
         id: u64,
         success: bool,
+        #[serde(default)]
         address: Address,
     },
     Cancel {
@@ -33,9 +34,10 @@ enum Command {
     },
     Status {},
 }
-#[derive(Serialize, Deserialize, Clone, Copy)]
+#[derive(Serialize, Deserialize, Clone, Copy, Default)]
 #[serde(rename_all = "snake_case")]
 enum Address {
+    #[default]
     Unknown,
     Shared,
     Changed,
@@ -331,6 +333,25 @@ mod tests {
         call(json!({"op":"complete","id":3,"success":true,"address":"unchanged"})).unwrap();
         call(request(0)).unwrap();
         assert!(call(confirm(4)).is_err());
+    }
+    #[test]
+    fn complete_without_address_records_unknown() {
+        // `address` is a separate observation from `success`; an operator who
+        // did not check the address must not have "unchanged" invented for them.
+        let d = tempfile::tempdir().unwrap();
+        let call = |v| run(v, d.path());
+        call(request(0)).unwrap();
+        call(confirm(1)).unwrap();
+        let result = call(json!({"op":"complete","id":1,"success":true})).unwrap();
+        assert_eq!(result["windows"][0]["phase"], "succeeded");
+        assert_eq!(result["windows"][0]["address"], "unknown");
+        // An explicitly supplied address still wins.
+        call(request(0)).unwrap();
+        call(confirm(2)).unwrap();
+        let explicit =
+            call(json!({"op":"complete","id":2,"success":false,"address":"changed"})).unwrap();
+        assert_eq!(explicit["windows"][0]["phase"], "failed");
+        assert_eq!(explicit["windows"][0]["address"], "changed");
     }
     #[test]
     fn corrupt_timestamps_are_rejected_without_rewriting_history() {

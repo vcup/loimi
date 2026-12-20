@@ -2,7 +2,7 @@ use crate::lan_api::{LanSurface, blocking, lifecycle};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, State, rejection::JsonRejection},
-    http::{HeaderMap, StatusCode, header},
+    http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -16,7 +16,7 @@ use loimi_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 #[path = "tcx.rs"]
 pub(crate) mod tcx;
@@ -31,9 +31,13 @@ pub struct AppState {
     pub(crate) wan: Arc<Config>,
     pub(crate) wan_apply: Option<Arc<wan_apply::Control>>,
     token: Arc<String>,
+    /// The single administrator account, bootstrap token and sessions.
+    pub(crate) auth: Arc<crate::auth::AuthStore>,
+    /// Whether this server serves the management API over TLS.
+    pub(crate) tls: bool,
     dns: Arc<DnsResolver>,
     status: Arc<StatusService>,
-    network: Arc<NetworkService>,
+    pub(crate) network: Arc<NetworkService>,
     lan: Arc<LanSurface>,
 }
 
@@ -366,6 +370,33 @@ pub fn build_router(config: &Config) -> Result<Router, ApiError> {
     build_router_with_network(config, network)
 }
 
+/// Build the management router for a configuration at a known path. The
+/// management state directory and the runtime config path are resolved from
+/// that path, so quickstart and `serve` agree on the same accounts, sessions
+/// and bootstrap token.
+pub fn build_router_at(config: &Config, config_path: &Path) -> Result<Router, ApiError> {
+    loimi_core::proxy::runtime::set_config_path(config_path.to_path_buf());
+    build_router(config)
+}
+
+/// Open the administrator store for the configuration currently being served.
+/// When the process has a config path (serve/quickstart) it is resolved from
+/// there; tests without one derive the state directory from `network.state-path`.
+fn auth_store(config: &Config) -> Result<Arc<crate::auth::AuthStore>, ApiError> {
+    let path = loimi_core::proxy::runtime::config_path();
+    let store = match path.as_deref() {
+        Some(path) => crate::auth::AuthStore::load_for(config, Some(path)),
+        None => {
+            let dir = crate::state::management_dir(config, None).map_err(|error| {
+                ApiError::from_error(Error::new("auth_storage", error.to_string()))
+            })?;
+            crate::auth::AuthStore::open(&dir, crate::auth::AuthSettings::from_config(config))
+        }
+    }
+    .map_err(ApiError::from_error)?;
+    Ok(Arc::new(store))
+}
+
 /// Same public router with an injected network owner (used by product tests).
 pub fn build_router_with_network(
     config: &Config,
@@ -412,6 +443,8 @@ fn management_router(
         wan: Arc::new(runtime),
         wan_apply: wan_apply::control(),
         token: Arc::new(config.management.token.clone()),
+        auth: auth_store(config)?,
+        tls: config.management.tls.is_some(),
         dns: Arc::new(DnsResolver::new(config).map_err(ApiError::from_error)?),
         status: Arc::new(StatusService::new(config).map_err(ApiError::from_error)?),
         network,
@@ -464,7 +497,6 @@ fn management_router(
         )
         .route("/api/v1/network/reconcile", post(reconcile))
         .route("/api/v1/operations/{id}", get(operation))
-        .route("/api/v1/operations", get(operation_by_key))
         .route("/api/v1/dns/resolve", post(resolve))
         .route("/api/v1/lan/status", get(lan_status))
         .route("/api/v1/lan/config", get(lan_config))
@@ -479,9 +511,14 @@ fn management_router(
         .merge(crate::maintenance_api::routes(
             config.network.state_path.clone(),
         ))
+        .merge(crate::auth::routes())
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(64 * 1024))
-        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
+        .route_layer(middleware::from_fn_with_state(state.clone(), wan_gate))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::authorize,
+        ))
         .with_state(state.clone());
     Ok(Router::new()
         .route("/healthz", get(health))
@@ -525,26 +562,15 @@ async fn health() -> impl IntoResponse {
     })
 }
 
-async fn authenticate(
+/// WAN lifecycle gate: while a generation is starting or a reload is in
+/// flight, writes that would race the network owner are refused with the same
+/// named envelopes as before. It runs inside the authentication layer, so an
+/// unauthenticated caller still sees 401 rather than a lifecycle hint.
+async fn wan_gate(
     State(state): State<AppState>,
-    headers: HeaderMap,
     request: axum::extract::Request,
     next: Next,
 ) -> Response {
-    let supplied = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok());
-    let valid = supplied
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|token| constant_time_equal(token.as_bytes(), state.token.as_bytes()));
-    if !valid {
-        return ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "authentication",
-            "valid Bearer token required",
-        )
-        .into_response();
-    }
     if state.waiting
         && !(request.uri().path() == "/api/v1/wan/apply" && state.wan_apply.is_some())
         && request.method() != axum::http::Method::GET
@@ -569,16 +595,6 @@ async fn authenticate(
         return wan_apply::busy().into_response();
     }
     next.run(request).await
-}
-
-fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0_u8, |difference, (a, b)| difference | (a ^ b))
-        == 0
 }
 
 async fn request_tracing(request: axum::extract::Request, next: Next) -> Response {

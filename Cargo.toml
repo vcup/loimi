@@ -8,6 +8,11 @@ edition = "2024"
 rust-version = "1.98"
 
 [workspace.dependencies]
+ring = "=0.17.14"
+hmac = "=0.13.0"
+sha1 = "=0.10.7"
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 url = "=2.5.9"
 loimi-core = { path = "crates/loimi-core", version = "=0.6.3" }
 axum = "=0.8.9"

@@ -1,12 +1,14 @@
 use clap::{Args, Parser, Subcommand, ValueEnum, ValueHint, builder::TypedValueParser};
 use std::path::PathBuf;
 
+pub mod admin;
 mod governance;
 mod interface;
 mod proxy;
 #[cfg(test)]
 mod tests;
 
+pub use admin::{AdminAction, AdminArgs};
 pub use governance::*;
 pub use interface::{ApplyArgs, InterfaceAction, PlanArgs, ReconcileArgs, SetConfigArgs};
 pub use proxy::{GroupAction, ProxyAction, SubscriptionAction};
@@ -17,12 +19,19 @@ pub use proxy::{GroupAction, ProxyAction, SubscriptionAction};
     bin_name = "loimi",
     version,
     about = "Configure, run and inspect a Loimi gateway",
+    disable_help_subcommand = true,
+    max_term_width = 80,
     help_template = "{about}\n{usage-heading} {usage}\n{all-args}{after-help}",
     after_long_help = "Examples
   loimi quickstart
   loimi config check -c gateway.kdl
   loimi status -o json
   loimi completion bash --install
+
+Remote commands use --server https://host:port (plain HTTP only for loopback)
+and verify TLS with --ca, management.tls.ca-file or the self-signed
+certificate in this host's management state directory. Without --server the
+address and scheme come from the configuration's listen address and tls block.
 
 Auto output uses text on a terminal and JSON in pipes.
 Add --help at any level. Try loimi interface plan --help."
@@ -52,6 +61,21 @@ pub struct ConfigArgs {
     #[arg(short, long, global = true, value_name = "FILE", value_hint = ValueHint::FilePath,
         env = "LOIMI_CONFIG", hide_env_values = true, default_value = "loimi.kdl", help_heading = "Global options")]
     pub config: PathBuf,
+    /// Management server URL (https://host:port) for remote commands.
+    #[arg(
+        long,
+        global = true,
+        value_name = "URL",
+        env = "LOIMI_SERVER",
+        hide_env_values = true,
+        hide_short_help = true,
+        help_heading = "Global options"
+    )]
+    pub server: Option<String>,
+    /// CA certificate file (PEM or DER) for the management server.
+    #[arg(long, global = true, value_name = "FILE", value_hint = ValueHint::FilePath, hide_short_help = true,
+        env = "LOIMI_CA", hide_env_values = true, help_heading = "Global options")]
+    pub ca: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -146,6 +170,16 @@ Use the ID from list and the current config revision from get."
   loimi proxy subscription list -c gateway.kdl"
     )]
     Proxy(ProxyAction),
+    /// Manage the administrator account, sessions and bootstrap token.
+    #[command(after_help = "Examples
+  loimi admin reset-password -c /etc/loimi/loomi.kdl
+  loimi admin reset-password --remote --server https://gw.example:8787
+  loimi admin revoke-sessions --remote --server https://gw.example:8787
+
+--remote contacts the running gateway over TLS with the management token;
+without it the same state directory is edited directly on this host. No
+command accepts the password as an argument; use the prompt or --password-stdin.")]
+    Admin(AdminArgs),
     /// Set limits and track WAN usage on this host.
     Quota(QuotaArgs),
     /// Manage manual WAN maintenance windows on this host.

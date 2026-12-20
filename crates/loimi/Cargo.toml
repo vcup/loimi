@@ -18,6 +18,17 @@ name = "product"
 path = "../../tests/product/backend.rs"
 
 [dependencies]
+ring.workspace = true
+hmac.workspace = true
+sha1.workspace = true
+icu_normalizer.workspace = true
+tokio-rustls.workspace = true
+webpki-roots = "1"
+url.workspace = true
+futures = "0.3"
+base64 = "0.22"
+sha2.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 libc.workspace = true
 loimi-core.workspace = true
 axum.workspace = true

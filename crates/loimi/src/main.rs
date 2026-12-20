@@ -327,6 +327,13 @@ async fn run(cli: &Cli, text: bool) -> Result<Outcome, Error> {
         Command::Serve { start_lan } => {
             let config = Config::load(path)?;
             loimi_core::proxy::runtime::set_config_path(path.clone());
+            // Open the administrator store before binding: it creates the
+            // one-time bootstrap token when setup is still pending, and the
+            // same state directory must be used by the router.
+            let store = loimi::auth::AuthStore::load_for(&config, Some(path))?;
+            if let Some(message) = store.startup_message() {
+                eprintln!("{message}");
+            }
             let listener = tokio::net::TcpListener::bind(config.management.listen)
                 .await
                 .map_err(|error| {
@@ -341,6 +348,12 @@ async fn run(cli: &Cli, text: bool) -> Result<Outcome, Error> {
             let mut config = Config::load(path)?;
             loimi::wan_api::load_override(&mut config)?;
             loimi_core::DnsResolver::new(&config)?;
+            // External certificate material is checked here so a missing or
+            // mismatched cert/key fails before the service is started. A
+            // self-signed certificate is generated on first serve, so only the
+            // state directory needs to be resolvable at check time.
+            let state_dir = loimi::tls::state_dir(&config, Some(path))?;
+            loimi::tls::validate(&config, &state_dir)?;
             json!({"schema_version":1,"status":"valid","listen":config.management.listen,"lan_enabled":config.lan.enabled})
         }
         Command::Wan(WanAction::Inspect) => {
@@ -373,8 +386,14 @@ async fn run(cli: &Cli, text: bool) -> Result<Outcome, Error> {
             sub_store::update(path, name, expected_revision, None).map_err(subscription_error)?
         }
         command => {
-            let management = Config::load(path)?.management;
-            execute_command(management.listen, &management.token, command)?
+            let config = Config::load(path)?;
+            let target = client::remote_target(
+                &config,
+                path,
+                cli.config.server.as_deref(),
+                cli.config.ca.as_deref(),
+            )?;
+            execute_command(&target, &config.management.token, command)?
         }
     };
     print(&value)?;
@@ -414,12 +433,13 @@ fn percent_encode_path_component(value: &str) -> String {
 }
 
 fn execute_command(
-    address: std::net::SocketAddr,
+    target: &client::RemoteTarget,
     token: &str,
     command: &Command,
 ) -> Result<Value, Error> {
-    let get = |path: &str| client::request(address, token, "GET", path, None);
-    let post = |path: &str, body: Value| client::request(address, token, "POST", path, Some(body));
+    let get = |path: &str| client::request_target(target, token, "GET", path, None);
+    let post =
+        |path: &str, body: Value| client::request_target(target, token, "POST", path, Some(body));
     let interface = |id: &str, action: &str| {
         format!(
             "/api/v1/network/interfaces/{}/{action}",
@@ -427,7 +447,7 @@ fn execute_command(
         )
     };
     match command {
-        Command::Status => client::status(address, token),
+        Command::Status => client::request_target(target, token, "GET", "/api/v1/status", None),
         Command::Wan(WanAction::Status) => get("/api/v1/wan/status"),
         Command::Wan(WanAction::Config) => get("/api/v1/wan/config"),
         Command::Dns(DnsAction::Resolve { name, record_type }) => post(
@@ -486,8 +506,8 @@ fn execute_command(
         Command::Interface(action) => match action {
             InterfaceAction::List => get("/api/v1/network/interfaces"),
             InterfaceAction::Get { id } => get(&interface(id, "config")),
-            InterfaceAction::Set(args) => client::request(
-                address,
+            InterfaceAction::Set(args) => client::request_target(
+                target,
                 token,
                 "PUT",
                 &interface(&args.id, "config"),
@@ -524,7 +544,8 @@ fn execute_command(
                 json!({"confirm_irreversible":args.confirm_irreversible}),
             ),
         },
-        Command::Quota(_)
+        Command::Admin(_)
+        | Command::Quota(_)
         | Command::Maintenance(_)
         | Command::Quickstart
         | Command::Serve { .. }
@@ -570,6 +591,20 @@ mod tests {
     }
     use super::*;
     use std::io::{Read, Write};
+
+    /// A plaintext loopback target for the request-shape tests below. The
+    /// production path resolves this from `--server` or the configuration.
+    fn loopback_target(address: std::net::SocketAddr) -> client::RemoteTarget {
+        let port = address.port();
+        client::RemoteTarget {
+            url: format!("http://127.0.0.1:{port}"),
+            ca: None,
+            server_name: "127.0.0.1".into(),
+            host_header: format!("127.0.0.1:{port}"),
+            address: format!("127.0.0.1:{port}"),
+            https: false,
+        }
+    }
 
     /// A second gateway is a known refusal, so the CLI keeps it `failed` with
     /// its name. Only the two unresolved kinds get a `status_path` hint and the
@@ -908,7 +943,10 @@ mod tests {
                 .unwrap();
                 String::from_utf8(request).unwrap()
             });
-            assert_eq!(execute_command(address, "token", &command).unwrap(), json!({}));
+            assert_eq!(
+                execute_command(&loopback_target(address), "token", &command).unwrap(),
+                json!({})
+            );
             let request = responder.join().unwrap();
             assert!(request.starts_with(&format!("{method} {path} HTTP/1.1\r\n")));
             assert!(request.lines().any(|line| line == "Authorization: Bearer token"));
@@ -956,7 +994,7 @@ mod tests {
                 .unwrap();
                 String::from_utf8(request).unwrap()
             });
-            let _ = execute_command(address, "token", &command);
+            let _ = execute_command(&loopback_target(address), "token", &command);
             let request = responder.join().unwrap();
             assert!(request.starts_with(&format!("GET {expected_path} HTTP/1.1\r\n")));
         }

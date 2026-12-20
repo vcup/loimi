@@ -10,10 +10,12 @@ pub(crate) fn routes(network_state: PathBuf) -> Router<AppState> {
         post(move |body: Result<Json<Value>, JsonRejection>| async move {
             let Json(input) =
                 body.map_err(|e| ApiError::new(e.status(), "maintenance", "invalid request"))?;
-            // Only the local operator can record a completed intervention.
+            // The same command vocabulary as the local CLI; the route sits
+            // behind the management authentication layer, so an authenticated
+            // administrator (session or Bearer token) may record a result.
             if !matches!(
                 input["op"].as_str(),
-                Some("status" | "request" | "confirm" | "cancel")
+                Some("status" | "request" | "confirm" | "cancel" | "complete")
             ) {
                 return Err(ApiError::new(
                     StatusCode::BAD_REQUEST,

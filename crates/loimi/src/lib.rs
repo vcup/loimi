@@ -1,4 +1,5 @@
 pub mod api;
+pub mod auth;
 pub mod cli;
 pub mod client;
 mod embedded_ui;
@@ -7,4 +8,5 @@ pub mod maintenance;
 pub mod maintenance_api;
 pub mod quota;
 pub mod state;
+pub mod tls;
 pub mod wan_api;

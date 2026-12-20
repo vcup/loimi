@@ -10,12 +10,17 @@
 
 **基础网关。** 网关模式下，声明 `wan` 时默认启用内置 eBPF NAT 和 ownct 连接跟踪。ownct 使用 Rust `aya-ebpf`，由 Aya 在 WAN 的 ingress 和 egress 仅通过 TCX 挂载。要求 Linux 6.6+，挂载失败时不得回退。设置 `lan` 的 `masquerade #false` 可关闭地址转换。单独配置 LAN 默认只转发。静态 WAN 会自动补回缺失的默认路由，`mode "dhcp"` 使用内建 DHCPv4 客户端。默认构建将 WebUI 与 ownct eBPF 对象嵌入单个 `loimi` 可执行文件，WebUI 也可独立打包，见[部署指南](./docs/product/gateway-quickstart.md)。当前配置系统见[v0.5.0 设计与验收](./docs/product/v0.5.0-config.md)。历史 LAN 切片见 [v0.3.0 发布记录](./docs/product/v0.3.0-release-record.md)。
 
+**远程管理面（v0.7.0，代码与本地验证完成，尚未打标签/发布）。** Loimi 通常无头运行，管理员在主机之外完成整个生命周期。v0.7.0 把嵌入式 WebUI 作为主要管理面：单管理员账号 + 密码规则/TOTP/恢复码 + 服务端会话 cookie/CSRF，首次引导通过启动日志中的一次性 bootstrap 链接完成（不自动登录），远程 CLI 使用 `--server`/`--ca` 与 TLS；非回环管理监听必须启用 TLS。恢复同时有本地 `loimi admin` 与 TLS + Bearer 的远程 admin 路径；维护窗口可在 WebUI/API 完成；订阅写入可写 `proxy.subscription-store`，不写只读的 systemd 凭据副本。验收向量与证据见 [v0.7.0 验收](./docs/product/v0.7.0-acceptance.md)。**v0.7.0 的代码与本地验证已完成（产品测试、浏览器门禁、真实二进制脚本、静态/集成/构建/VM 检查），但尚未创建独立审查批准、签名提交或 annotated tag，也未发布；`VERSION` 的本地升级不构成发布。**
+
 ## 命令行
 
-运行 `loimi` 查看命令，`loimi --help` 查看示例。单文件试用请在自己的空私有目录运行 `loimi quickstart`。手动部署可先用 `loimi config init` 生成配置，编辑后用 `loimi config check` 预检。
+运行 `loimi` 查看命令，`loimi --help` 查看示例。单文件试用请在自己的空私有目录运行 `loimi quickstart`，然后打开启动日志中的一次性 bootstrap 链接创建管理员账号并登录。手动部署可先用 `loimi config init` 生成配置，编辑后用 `loimi config check` 预检。
 
 ```sh
 loimi status
+loimi --server https://gw.example:8787 --ca ca.pem status
+loimi admin reset-password --remote
+loimi admin reset-bootstrap --remote
 loimi interface list
 loimi wan status
 loimi quota list
@@ -23,11 +28,11 @@ loimi maintenance status
 loimi proxy subscription --help
 ```
 
-终端显示摘要，管道输出 JSON。安装器随二进制部署补全；仅下载单文件时运行 `loimi completion bash --install`，将 `bash` 换成所用 shell。见[命令参考与六种 shell 的加载方式](./docs/product/cli.md#shell-补全)。
+终端显示摘要，管道输出 JSON。远程命令使用 TLS 与配置中的管理令牌作为 Bearer 凭据；WebUI 登录使用服务端会话，不把令牌写入浏览器存储。安装器随二进制部署补全；仅下载单文件时运行 `loimi completion bash --install`，将 `bash` 换成所用 shell。见[命令参考与六种 shell 的加载方式](./docs/product/cli.md#shell-补全)。
 
 ## 版本与发布合同
 
-用户配置采用 KDL v2，默认文件为 `loimi.kdl`。先读[配置手册](./docs/product/configuration.md)，再按[部署指南](./docs/product/gateway-quickstart.md)预检和启动。
+用户配置采用 KDL v2，默认文件为 `loimi.kdl`。先读[配置手册](./docs/product/configuration.md)，再按[部署指南](./docs/product/gateway-quickstart.md)预检和启动。远程管理、TLS、账号/引导与恢复见[配置手册](./docs/product/configuration.md#tls-与远程访问)、[引导与恢复](./docs/ui/bootstrap.md#6-恢复)与[CLI](./docs/product/cli.md#远程恢复与本地逃生)。
 
 当前工程版本以 [`VERSION`](./VERSION) 为准，变更由[变更日志](./CHANGELOG.md)管理。版本遵循 SemVer；`v0.x` 表示工程迭代版本，用于标识源码、生产切片、探针与验证证据的快照，不承诺稳定 API、配置格式或数据迁移兼容，也不表示完整产品验收。当前公开合同为配置 `schema 1`、API/观测响应 `schema_version=1`、健康检查携带包版本与 `source_revision`；CLI 使用 `-o json` 时执行失败输出具名 `stage` 的结构化错误。**`v1.0.0` 只有在路线图 R1–R6 与最终完成判据全部满足、完整设计功能真实兑现并取得发布证据后才能发布**；达到某个探针、生产切片或内部演示节点不得提前升级主版本。
 
@@ -83,7 +88,7 @@ loimi proxy subscription --help
 - [验证基座独立审查记录](./docs/research/verification-review-record.md)：四模型 findings、修复处置与最终批准状态。
 - [map-in-map 探针独立复审记录](./docs/research/r2-map-in-map-review-record.md)：第二条 R2 探针的四模型 findings、修复与批准及证据边界。
 - [bpf_timer 探针独立复审记录](./docs/research/r2-bpf-timer-review-record.md)：第三条 R2 探针的四模型 findings、修复、最终批准与 R2 未完成边界。
-- [管理 Web UI 设计](./docs/ui/README.md)：UI 范畴总账（62 个能力 ID 的覆盖分母、两套隔离视图、必表达的硬约束）与核对记录。
+- [管理 Web UI 设计](./docs/ui/README.md)：v0.8.0 完整重构的设计基线（[`webui-redesign.md`](./docs/ui/webui-redesign.md)）、39 视图设计（[`view-design.md`](./docs/ui/view-design.md)）、62 能力覆盖总账（[`capability-ledger.md`](./docs/ui/capability-ledger.md)）、视觉规范、信息架构与核对记录。v0.8.0 重写 WebUI（Leptos CSR + 手写 Canvas 2D/WebGL2）；旧 v0.1.0–v0.7.0 界面与验收证据已作废。
 - [领域语言地图](./GLOSSARY-MAP.md)：各模型独立的词汇表；[产品用语](./GLOSSARY.md)仅保留跨产品概念。
 
 ## 生产切片验证与 R2 技术探针
@@ -101,7 +106,9 @@ make verify-integration     # LAN、网络行为和生产接口回归
 
 `make verify` **不包含** 生产切片、WebUI、三 VM检查；需要完整覆盖时必须运行 `make verify-all` 或 `scripts/verify-all.sh`。`verify-all` 的五个前置按 Makefile 声明顺序为 `verify`、`version-check`、`product-test`、`webui-verify` 与 `product-vm-verify`；任一前置失败都会使整体非零，不能用另一层通过代替。WebUI 真实浏览器验收使用合同形状的 fixture API，不等于生产后端联调；三 VM 场景也不等于完整网络底座。浏览器层要求 `WEBUI_PYTHON` 指定的解释器安装 Selenium 4、所选浏览器 binary 与匹配 driver；可用可选 `make webui-browser-env` 创建 `tests/webui/.venv` 后复现，详见[验证编排 §4.2](./docs/verification-orchestration.md#42-leptos-csr-webui)。入口合同见[验证编排 §4](./docs/verification-orchestration.md#4-一键入口与退出语义)。
 
-v0.2.0 写路径的固定顺序是 **读取 config revision → 无持久化副作用的 plan → 绑定 plan/revision/idempotency key 的 apply → 查询 operation → readback**。`applied` 只能由 owner 在 readback 命中后确认；`persisted`、`applied`、`actual` 三列不得合并为单一成功布尔。提交超时、不可达或 5xx 按结果未知处理，只允许按原幂等 key 重查，不自动重发。当前后端已提供按 key 查询，但不提供 operation 列表或取消。
+**v0.7.0 本地验证（2026-12-18）**：`cargo test -p loimi`（lib 128、bin 30、auth 10、observability 8、operations 6、product 29、subscriptions 7）与 `loimi-core` 535 项通过；`webui-test`（test_webui 86、test_entry_contract 11、test_charts 20）与 `cargo test -p loimi-webui` 188 项通过，webui fmt/clippy 干净；浏览器门禁 `browser_test.py` 在 Firefox 164.0a1 上通过 814 项检查（48 张截图，`webui/artifacts/browser-report.json`，dist sha256 `d138ded36db24605…`）；`single_binary.py`、`package_browser.py`、`multi_browser.py`、`wan_browser.py` 真实二进制脚本全部通过；`packaging/test-install.sh` 与 `tests/single_boot.py` 通过；`verify-static`、`verify-integration`、`verify-build`、`verify-vm` 通过（`verify-vm` 在修复来宾 initramfs 后通过）。**尚未完成**：独立审查、签名提交/annotated tag、`make release` 与发布；`product-vm-*` 产品级 KVM 场景未作为 v0.7.0 发布证据运行。
+
+v0.2.0 写路径的固定顺序是 **读取 config revision → 无持久化副作用的 plan → 绑定 plan/revision/idempotency key 的 apply → 查询 operation → readback**。`applied` 只能由 owner 在 readback 命中后确认；`persisted`、`applied`、`actual` 三列不得合并为单一成功布尔。提交超时、不可达或 5xx 按结果未知处理，只允许按原幂等 key 重查，不自动重发。当前后端提供按 key 查询与有界 operation 列表（`GET /api/v1/operations`，v0.7.0 起），不提供 operation 取消。
 
 v0.3.0 的 LAN 生命周期固定顺序是 **`start`：取跨进程租约锁（`<lease_path>.lock`）→ 能力探测 `nat.availability()`（不足即 `nat_unavailable`，phase 仍 `已停用`、账本未打开）→ 打开租约账本（恢复）→ 构造 DHCP/DNS 处理器 → `nat.apply()` → 绑定 67 与 DNS UDP/TCP → 发布句柄 → `Running`；`stop`：先 `runtime.stop()` 解绑 → `nat.remove()` → 释放账本与锁**，两步都成功才报 `已停用`。清理失败时报告 `需恢复` + 具名 reason（`bind_failed_after_nat_rollback`、`bind_failed_and_nat_cleanup_failed`、`lan_stop_incomplete: …`、`nat_drift: …`），不压成布尔，也不谎报成功。第二个进程在读写租约、`bind` 之前即被具名拒绝（`409 lan_already_running`，零副作用）。`status` 只读：它读后端观测与租约计数，但不写租约文件。**源地址校验（P0-A）与转发记录属同一次裁决**：先取得命名空间**转发记录**（`lan.forwarding_state_path`，**默认按命名空间化身派生 `/run/loimi/forwarding-<inode>-<cookie>.toml`**，B7 之前是全局的 `/run/loimi/forwarding.toml`，`owner` 是租约摘要、v3 记录自带 `netns_id`/`boot_id`/`netns_cookie`），再写 WAN 入口的 `rp_filter=1`；失败先还反向路径、再还 `ip_forward`，两笔债分别报 `nat_residual: source_validation_pending` 与 `nat_residual: forwarding_restore_pending`。反向路径记录是独立文件（默认 `/run/loimi/source-validation-<inode>-<cookie>.toml`）、同一 owner、自己的 `flock`：非拥有者 `source_validation_foreign` 且零 sysctl 写；记录属于另一个化身或另一次启动则是 `source_validation_foreign_namespace`，同样零写。B9：`start` 和 `stop` 对五类记录冲突统一返回 409、具名原因和对应的 `operator_action`。升级时检查旧共享路径和仅含 inode 的旧路径，遇到旧记录先拒绝并提示核对原基线，不静默接管或覆盖。
 
@@ -109,7 +116,7 @@ v0.3.0 的 LAN 生命周期固定顺序是 **`start`：取跨进程租约锁（`
 
 B9 修改了 9 个 gateway 源文件，`v030-release16` 仅作历史记录。`v030-release18`（默认）和 `v030-release18-escape`（对照）各通过 23/23 个标记与 98 项源码校验，虚拟机和收据均清理完毕。上游分别看到 `10.14.0.100`（保留租约地址）与 `10.13.0.1`（改写为网关地址）。指定 WAN 入口时，两档均为 strict，异常源 0/6 到达、控制包 2/2 到达、LAN HTTP 200。两档只绑定 `1bd4c0a` 上的未提交工作树，不能签署发布提交。场景显式设置 `lan.forwarding_state_path`，没有验证默认派生路径、旧记录迁移、跨命名空间或跨化身拒绝及跨启动恢复。
 
-浏览器结果只从 `webui/artifacts/browser-report.json` 读取，包括运行标识、检查名与数量、截图和 dist 摘要。核验时用 `tests/webui/report.py` 对照当次 `webui/dist`；报告不能替代真实后端或 KVM 证据。
+浏览器结果只从 `webui/artifacts/browser-report.json` 读取，包括运行标识、检查名与数量、截图和 dist 摘要。核验时用 `tests/webui/report.py` 对照当次 `webui/dist`；报告不能替代真实后端或 KVM 证据。2026-12-18 的 v0.7.0 浏览器门禁为 Firefox 164.0a1、814 项检查、48 张截图（run `20261218T051820Z-e8e795b6`，dist sha256 `d138ded36db24605…`）。
 
 ### 已退役的 R2 技术探针
 

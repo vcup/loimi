@@ -4,7 +4,7 @@
 
 网关应尽力与其他 TCX 程序、dnsmasq 和 systemd-networkd 共存。用户按接口和方向查看 TCX 实例，拖动 Loimi 调整执行位置，并决定网络资源分工。按[部署指南](docs/product/gateway-quickstart.md#与其他网络服务共存)验证独立运行、冲突报告和停用清理。
 
-状态：路线提案，**R1 设计收束与 R2 技术探针并行推进，R2 尚未完成；v0.3.0 已交付首个 LAN 服务与控制切片（DHCPv4 / 透明 DNS 转发 / IPv4 forwarding，默认无 NAT；出网不在本版主张内），但未完成 R3**。按[已确认要求](./docs/requirements.md)，设计确认后进入技术探针与正式实施；首批探针与生产切片用于提前解除关键技术不确定性，不代表 R1 收束或完整产品已经完成。阶段状态以证据更新，不以文档篇幅、任务数量或预计日期推算进度。v0.3.0 的准确范围见[发布记录](./docs/product/v0.3.0-release-record.md)。
+状态：路线提案，**R1 设计收束与 R2 技术探针并行推进，R2 尚未完成；v0.3.0 已交付首个 LAN 服务与控制切片（DHCPv4 / 透明 DNS 转发 / IPv4 forwarding，默认无 NAT；出网不在本版主张内），但未完成 R3**。按[已确认要求](./docs/requirements.md)，设计确认后进入技术探针与正式实施；首批探针与生产切片用于提前解除关键技术不确定性，不代表 R1 收束或完整产品已经完成。阶段状态以证据更新，不以文档篇幅、任务数量或预计日期推算进度。v0.3.0 的准确范围见[发布记录](./docs/product/v0.3.0-release-record.md)。**v0.7.0 远程管理面（TLS、单管理员账号/会话、引导、远程恢复、维护完成、订阅 store、WebUI 主要管理面与可视化）的代码与本地验证已完成；尚未完成独立审查、签名提交/tag 或发布，范围与证据见 [v0.7.0 验收](./docs/product/v0.7.0-acceptance.md)。v0.8.0 的 WebUI 完整重构已实现并通过集成验证（12 个域 + 39 个视图，设计基线与验收证据见 [docs/ui/webui-redesign.md](./docs/ui/webui-redesign.md) §10.1）；旧 WebUI 界面已被取代；已本地提交（有意未签名，见同文档 §10.2）。**
 
 ## 1. 目前处于什么阶段
 
@@ -23,11 +23,11 @@
 
 ## 2. 交付范围与推进规则
 
-**[命令行](docs/product/cli.md)。** 以管理员的操作为入口：无参查看帮助，显式试用和启动，按对象与动作组织管理命令。终端直接读状态，脚本按需读 JSON；维护、配额无需手写请求。命令树同时提供帮助和六种 shell 的补全，安装时一起交付。隔离网络实验单独构建，不作为产品命令。
+**[命令行](docs/product/cli.md)。** 以管理员的操作为入口：无参查看帮助，显式试用和启动，按对象与动作组织管理命令。终端直接读状态，脚本按需读 JSON；维护、配额无需手写请求。命令树同时提供帮助和六种 shell 的补全，安装时一起交付。隔离网络实验单独构建，不作为产品命令。Loimi 通常无头运行，管理员在主机之外操作：远程 CLI 通过 `--server`/`--ca` 使用 TLS，恢复路径同时保留本地 `loimi admin` 与远程 `--remote`。
 
 **v0.4.0 基础网关基线。** 以[发布验收清单](docs/product/v0.4.0-acceptance.md)为准。恢复非 modem WAN，落实 eBPF NAT 与 ownct、内建 DHCP 和动态 DNS、路由自愈、PPPoE、IPv6 与 PD、WebUI 配置诊断。旧功能分配撤销，v0.6.0 交付[透明代理及其基础设施](docs/product/v0.6.0-proxy.md)。后续按[设计承诺清单](docs/product/proxy-coverage.md)补齐代理能力，持续评估订阅附带信息在网关上的用途，并保持本地配置独立。透明转发只作过渡，交付完整 DNS 服务器。原生多 WAN 是所有接入方式共用的线路管理层，不以外部脚本重启替代。静态、DHCP、PPPoE 和将来的接入驱动复用该模型，本版不接入 modem。
 
-**当前交付目标为 v0.5.0 配置系统。** 从 TOML 切换到 `.kdl`，以版本化 schema 统一手写配置、校验与生成，不提供旧格式兼容或迁移。以[设计与验收清单](docs/product/v0.5.0-config.md)检验可读性、可维护性和扩展性。
+**当前交付目标为 v0.7.0 远程管理面（代码与本地验证完成，尚未审查/签名/发布）。** 以[验收清单](docs/product/v0.7.0-acceptance.md)为准：管理面 TLS（自签/外部证书）与远程 CLI、单管理员账号与密码规则/TOTP/恢复码、服务端会话 cookie/CSRF、一次性 bootstrap 引导（不自动登录）、本地与远程 admin 恢复、WebUI 登录/设置/运维/维护/代理页面、订阅可写 store、维护 `complete` 经 WebUI/API、可观测性采样/SSE/拓扑/DNS 路径（只呈现 observed/derived，不伪造）与运维列表。2026-12-18 的本地验证包括 `cargo test -p loimi`（128/30/10/8/6/29/7）、`loimi-core` 535、`webui-test`（86/11/20）与 `loimi-webui` 188、Firefox 164.0a1 浏览器门禁 814 项检查（48 张截图）、四个真实二进制脚本、安装与 `single_boot`、`verify-static`/`verify-integration`/`verify-build`/`verify-vm`。**尚未完成**独立审查、签名提交与 annotated tag/`make release`；`product-vm-*` 产品级 KVM 场景未作为本版发布证据运行。**不承诺本版完成即产品完成**；v0.5.0 的 [KDL 配置系统](docs/product/v0.5.0-config.md) 与 v0.6.0 [透明代理](docs/product/v0.6.0-proxy.md) 作为既有交付保留。
 
 默认交付单个 `loimi` 可执行文件，嵌入 WebUI 和 ownct eBPF 对象，同时保留 WebUI 独立打包。尽量减少运行时依赖，包括内核模块。彻底移除旧 netfilter 实现、构建选项、部署和测试路径，不保留回退后端。旧版对照档仅作历史记录。v0.4.0 不恢复 modem 功能。不得依赖或调用 `mmcli`、ModemManager。USB 模式切换仅由 udev 规则触发 `usb_modeswitch`。
 

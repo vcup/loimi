@@ -24,7 +24,9 @@ WEBUI_REQUIREMENTS := tests/webui/requirements.txt
 webui: webui-build
 
 webui-build:
+	python3 $(WEBUI_DIR)/build_views.py --check
 	python3 $(WEBUI_DIR)/build_tokens.py --check
+	python3 $(WEBUI_DIR)/build_css.py --check
 	$(WEBUI_RUSTFLAGS) $(WEBUI_CARGO) build --locked -p loimi-webui --target $(WEBUI_TARGET)
 	cd $(WEBUI_DIR) && $(WEBUI_RUSTFLAGS) $(TRUNK) build --release
 
@@ -35,6 +37,7 @@ webui-package: webui-build
 webui-test:
 	python3 tools/parallel_tests.py -s tests/webui -v
 	$(WEBUI_RUSTFLAGS) $(WEBUI_CARGO) test --locked -p loimi-webui
+	@printf '%s\n' 'webui-test: static suites + host unit tests passed'
 
 # Formatting is checked across the whole workspace, not just this crate: rustfmt
 # canonicalizes the wasm-only modules too, and a drift in any member fails here.

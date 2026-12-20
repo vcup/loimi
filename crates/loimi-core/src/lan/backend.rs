@@ -332,13 +332,16 @@ impl Forwarding {
 }
 
 impl NatController for Forwarding {
-    /// The reverse-path capability refusals, read-only.
+    /// The reverse-path capability refusal, read-only.
     ///
     /// `masquerade = true` is already `Unavailable` through `availability`, which
-    /// `start` consults first; this adds the two refusals only a `/proc` read can
-    /// see. It stays out of `availability` on purpose: `availability` is called by
-    /// tests that deliberately never open the `rp_filter` seam, and a probe that
-    /// read `/proc` behind their back would make their verdict depend on the host.
+    /// `start` consults first; this adds the one refusal only a `/proc` read can
+    /// see. An overriding `conf.all.rp_filter = 2` is tolerated by `apply` (no
+    /// writes, `strict=false` with `source_validation_override`), so it is not a
+    /// refusal here. The check stays out of `availability` on purpose:
+    /// `availability` is called by tests that deliberately never open the
+    /// `rp_filter` seam, and a probe that read `/proc` behind their back would make
+    /// their verdict depend on the host.
     fn capability_refusal(&self) -> Option<Error> {
         if self.plan.masquerade() {
             return None;
@@ -497,7 +500,7 @@ impl NatController for Forwarding {
         }
         // A capability refusal is decided **before the first write of any kind**:
         // no `ip_forward` write, no record, no `rp_filter` write. The readback of
-        // `apply` already refused these two, but only after enabling forwarding and
+        // `apply` already refused it, but only after enabling forwarding and
         // recording its baseline, and a caller that is not the lifecycle (a test, a
         // future one-shot CLI) would then own a write it has to unwind. Deciding it
         // here makes "zero side effects" a property of the refusal itself rather

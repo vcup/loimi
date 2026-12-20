@@ -1002,6 +1002,39 @@ use std::sync::{
 };
 pub(crate) static DNS_VIEW: std::sync::RwLock<u64> = std::sync::RwLock::new(0);
 static CURRENT: Mutex<Weak<Status>> = Mutex::new(Weak::new());
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnavailableReason {
+    StartFailed,
+    RuntimeFailed,
+}
+impl UnavailableReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::StartFailed => "start_failed",
+            Self::RuntimeFailed => "runtime_failed",
+        }
+    }
+}
+#[derive(Clone, serde::Serialize)]
+struct Unavailable {
+    reason: UnavailableReason,
+    error: String,
+}
+static UNAVAILABLE: Mutex<Option<Unavailable>> = Mutex::new(None);
+/// Record why the transparent proxy is unavailable without failing the gateway.
+/// A recorded failure makes `snapshot()` report `running: false` until a later
+/// successful `Runtime::start` or an explicit `clear_unavailable()`.
+pub fn record_unavailable(reason: UnavailableReason, error: impl Into<String>) {
+    *UNAVAILABLE.lock().unwrap() = Some(Unavailable {
+        reason,
+        error: error.into(),
+    });
+}
+/// Clear a recorded proxy unavailable status (for example after a restart).
+pub fn clear_unavailable() {
+    *UNAVAILABLE.lock().unwrap() = None;
+}
 pub fn fake_pool() -> Option<Arc<super::fake_ip::Pool>> {
     CURRENT.lock().unwrap().upgrade()?.pool.clone()
 }
@@ -1457,8 +1490,9 @@ fn decision_snapshot(decisions: &Decisions, view: &mut Value) {
     view["recent_decisions"] = json!(log);
 }
 pub fn snapshot() -> Value {
+    let unavailable = UNAVAILABLE.lock().unwrap().clone();
     let status = CURRENT.lock().unwrap().upgrade();
-    let running = status.is_some();
+    let running = status.is_some() && unavailable.is_none();
     let status = status.unwrap_or_default();
     let feeds: Vec<Value> = status
         .feeds
@@ -1492,6 +1526,12 @@ pub fn snapshot() -> Value {
             json!({"hits":hits,"misses":misses,"expired":expired,"invalidated":invalidated});
         view["tcx_order"] = json!(status.tcx_order);
     }
+    view["unavailable"] = match unavailable {
+        Some(Unavailable { reason, error }) => {
+            json!({"reason": reason.as_str(), "error": error})
+        }
+        None => Value::Null,
+    };
     view
 }
 fn probe_group(index: usize, total: usize) -> usize {
@@ -1718,9 +1758,19 @@ pub fn reconcile_cache(state: &std::path::Path, cfg: Option<&ProxyConfig>) -> io
 }
 impl Runtime {
     pub fn start(lan: &str, cfg: &ProxyConfig, state: &std::path::Path) -> io::Result<Self> {
+        match Self::start_owned(lan, cfg, state) {
+            Ok(runtime) => Ok(runtime),
+            Err(error) => {
+                record_unavailable(UnavailableReason::StartFailed, error.to_string());
+                Err(error)
+            }
+        }
+    }
+    fn start_owned(lan: &str, cfg: &ProxyConfig, state: &std::path::Path) -> io::Result<Self> {
         let (tx, commands) = mpsc::channel(8);
         let (catalog, status) = Self::prepare(cfg, state, tx, 1, false, None)?;
         let capture = Capture::start(lan, cfg.tcx_order)?;
+        clear_unavailable();
         let mut view = DNS_VIEW.write().unwrap();
         *CURRENT.lock().unwrap() = Arc::downgrade(&status);
         *view += 1;
@@ -1832,6 +1882,23 @@ impl Runtime {
         Ok((cfg, catalog, status))
     }
     pub async fn run(&mut self) -> io::Result<()> {
+        let result = self.run_inner().await;
+        if let Err(error) = &result {
+            // Stop publishing a running proxy and release its captured sessions
+            // before the caller drops Runtime, which releases Capture's TCX
+            // link. Capture's route guard snapshot and lease preserve external
+            // routes/rules while removing Loimi-owned ones.
+            super::transport::clear_sessions();
+            *CURRENT.lock().unwrap() = Weak::new();
+            *DNS_VIEW.write().unwrap() += 1;
+            super::projection::invalidate();
+            // Publish the failure only after owned resources are released, so
+            // observers of the unavailable status see a quiescent proxy.
+            record_unavailable(UnavailableReason::RuntimeFailed, error.to_string());
+        }
+        result
+    }
+    async fn run_inner(&mut self) -> io::Result<()> {
         let mut failures = vec![0u32; self.cfg.subscriptions.len()];
         let mut feeds = FuturesUnordered::new();
         for (index, feed) in self.cfg.subscriptions.iter().enumerate() {
@@ -2167,6 +2234,45 @@ mod tests {
             }
             assert!(!view.to_string().contains(rule));
         }
+    }
+    #[test]
+    fn unavailable_snapshot_survives_stale_status_and_clears() {
+        clear_unavailable();
+        *CURRENT.lock().unwrap() = Weak::new();
+        let view = snapshot();
+        assert_eq!(view["unavailable"], Value::Null);
+        assert_eq!(view["running"], false);
+        record_unavailable(UnavailableReason::StartFailed, "table 19536 unavailable");
+        let view = snapshot();
+        assert_eq!(
+            view["unavailable"],
+            json!({"reason": "start_failed", "error": "table 19536 unavailable"})
+        );
+        assert_eq!(view["running"], false);
+        assert!(view.get("endpoint_cache").is_none());
+        // A stale running status must not hide the recorded failure.
+        let status = Arc::new(Status::default());
+        *CURRENT.lock().unwrap() = Arc::downgrade(&status);
+        assert_eq!(snapshot()["running"], false);
+        clear_unavailable();
+        let view = snapshot();
+        assert_eq!(view["unavailable"], Value::Null);
+        assert_eq!(view["running"], true);
+        record_unavailable(UnavailableReason::RuntimeFailed, "route monitor failed");
+        let view = snapshot();
+        assert_eq!(
+            view["unavailable"],
+            json!({"reason": "runtime_failed", "error": "route monitor failed"})
+        );
+        assert_eq!(view["running"], false);
+        assert_eq!(
+            serde_json::to_value(UnavailableReason::StartFailed).unwrap(),
+            "start_failed"
+        );
+        assert_eq!(UnavailableReason::RuntimeFailed.as_str(), "runtime_failed");
+        clear_unavailable();
+        *CURRENT.lock().unwrap() = Weak::new();
+        assert_eq!(snapshot()["unavailable"], Value::Null);
     }
     #[test]
     fn declared_dns_does_not_grant_policy() {

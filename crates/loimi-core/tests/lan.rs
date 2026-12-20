@@ -4835,11 +4835,14 @@ fn strict_on_the_wan_ingress_drops_a_forged_source_and_leaves_the_lan_loose() {
 }
 
 #[test]
-fn a_namespace_wide_loose_value_refuses_the_apply_instead_of_faking_strict() {
+fn a_namespace_wide_loose_value_is_tolerated_without_faking_strict() {
     // The regression the measurement found: `conf.wan=1` under `conf.all=2` is
     // effectively loose, so the forged source is forwarded again. A module that
     // wrote the interface and reported success would be reporting protection it
-    // does not have — the single failure this codebase exists to forbid.
+    // does not have — the single failure this codebase exists to forbid. The
+    // tolerant contract is to write nothing at all (not `conf.all`, not the
+    // interface, not a record), keep forwarding available, and report
+    // `strict=false` with `source_validation_override`.
     let dir = tempfile::tempdir().unwrap();
     let plan = validation_plan(dir.path(), "rp_filter", &["eth0"]);
     let proc = rp_root("2", &[("eth0", "2"), ("eth1", "2")]);
@@ -4847,33 +4850,47 @@ fn a_namespace_wide_loose_value_refuses_the_apply_instead_of_faking_strict() {
         &plan,
         Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
     );
-    let error = validation.apply().unwrap_err();
-    assert_eq!(
-        error.kind(),
-        Some(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE),
-        "{error}"
+    let applied = validation.apply().unwrap();
+    assert!(!applied.strict, "{}", applied.reason);
+    assert!(
+        applied
+            .reason
+            .starts_with(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE),
+        "{}",
+        applied.reason
     );
     assert!(
-        error.message().contains("conf.all.rp_filter is 2"),
-        "the refusal must name the value that overrides it: {}",
-        error.message()
+        applied.reason.contains("conf.all.rp_filter is 2"),
+        "the reason must name the value that overrides it: {}",
+        applied.reason
     );
     assert_eq!(
         rp_value_of(&proc, "eth0"),
         "2",
-        "a refused apply writes nothing at all"
+        "an overridden apply writes nothing at all"
+    );
+    assert_eq!(
+        rp_value_of(&proc, "all"),
+        "2",
+        "and never writes the shared conf.all either"
     );
     assert!(
         !plan.source_validation_state_path().exists(),
-        "and records nothing: a refusal owes no restore"
+        "and records nothing: no write means no restore is owed"
     );
     // And the same namespace reports the override rather than the policy.
     let observed = validation.status();
     assert!(!observed.strict);
     assert!(
-        observed.reason.contains("source_validation_override"),
+        observed
+            .reason
+            .starts_with(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE),
         "{}",
         observed.reason
+    );
+    assert!(
+        !validation.restore_pending(),
+        "no record means no reverse-path debt was created"
     );
 }
 
@@ -5390,25 +5407,24 @@ fn a_failed_source_validation_leaves_no_forwarding_this_gateway_enabled() {
     // The ordering contract: forwarding is granted first, reverse-path filtering
     // second. When the second half fails, the first must be given back — a
     // namespace left forwarding under a record this slice no longer owns is worse
-    // than one that never started.
+    // than one that never started. An overriding `conf.all = 2` is no longer a
+    // failure (it is tolerated with zero `rp_filter` writes); a readback that
+    // cannot become strict still is.
     let dir = tempfile::tempdir().unwrap();
     let lease = dir.path().join("leases.toml");
     let plan = LanPlan::from_config(&config(&validation_section(&lease, "rp_filter", &["eth0"])))
         .unwrap()
         .unwrap();
-    // `conf.all = 2` is the override: the apply fails after forwarding is on.
-    let proc = rp_root("2", &[("eth0", "2"), ("eth1", "2")]);
+    let proc = rp_root("0", &[("eth0", "2"), ("eth1", "2")]);
     let backend = Forwarding::with_source_sysctl(
         &plan,
         Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
-        Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
+        Arc::new(WriteIgnoringRp {
+            inner: ProcRpFilter::new(proc.path().join("net/ipv4")),
+        }),
     );
     let error = backend.apply().unwrap_err();
-    assert_eq!(
-        error.kind(),
-        Some(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE),
-        "{error}"
-    );
+    assert_eq!(error.kind(), Some("source_validation_readback"), "{error}");
     assert_eq!(
         std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
             .unwrap()
@@ -6136,10 +6152,12 @@ source-validation "off"
 }
 
 #[test]
-fn an_auto_resolved_to_strict_honours_the_override_refusal_like_an_explicit_one() {
+fn an_auto_resolved_to_strict_tolerates_the_override_like_an_explicit_one() {
     // `auto` must not be a softer path to the same write. A namespace-wide `2`
-    // folds away the interface setting whichever field asked for it, so the refusal
-    // and the rollback behave identically.
+    // folds away the interface setting whichever field asked for it, so `auto`
+    // resolved to strict tolerates it exactly as an explicit `rp_filter` does:
+    // zero `rp_filter` writes, forwarding on, `strict=false` with the override
+    // reason.
     let dir = tempfile::tempdir().unwrap();
     let lease = dir.path().join("leases.toml");
     let plan = LanPlan::from_config(&config(&auto_section(&lease, &["eth0"])))
@@ -6151,29 +6169,47 @@ fn an_auto_resolved_to_strict_honours_the_override_refusal_like_an_explicit_one(
         &plan,
         Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
     );
-    let error = validation.apply().unwrap_err();
-    assert_eq!(
-        error.kind(),
-        Some(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE),
-        "{error}"
+    let applied = validation.apply().unwrap();
+    assert!(!applied.strict, "{}", applied.reason);
+    assert!(
+        applied
+            .reason
+            .starts_with(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE),
+        "{}",
+        applied.reason
     );
     assert_eq!(rp_value_of(&proc, "eth0"), "2");
     assert!(!plan.source_validation_state_path().exists());
 
-    // And the backend-level shape: forwarded traffic is not enabled when the
-    // check cannot be.
+    // And the backend-level shape: forwarding is enabled even though the check
+    // cannot take effect, and the status says so with `strict=false`.
     let backend = Forwarding::with_source_sysctl(
         &plan,
         Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
         Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
     );
-    assert!(backend.apply().is_err());
+    let status = backend.apply().unwrap();
+    assert_eq!(status.state, "运行中", "{}", status.reason);
+    assert!(
+        !status.source_validation_strict,
+        "{}",
+        status.source_validation_reason
+    );
+    assert!(
+        status
+            .source_validation_reason
+            .starts_with(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE),
+        "{}",
+        status.source_validation_reason
+    );
     assert_eq!(
         std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
             .unwrap()
             .trim(),
-        "0"
+        "1",
+        "forwarding stays enabled when strict cannot take effect"
     );
+    assert_eq!(rp_value_of(&proc, "eth0"), "2");
 }
 
 #[test]
@@ -6923,19 +6959,22 @@ fn a_plan_that_cannot_read_its_namespace_refuses_and_never_falls_back_to_a_path(
 // m1/m2: a capability refusal is read-only, and it keeps an unstarted slice 已停用
 // ---------------------------------------------------------------------------
 //
-// `source_validation_override` and `source_validation_unknown_interface` are facts
-// about the plan and the namespace, true before any file or sysctl is touched. They
-// used to be discovered inside `Forwarding::apply` — *after* `ip_forward` was
-// written and its record created — and the resulting error travelled through
-// `LanService::fail` into `需恢复`. The slice had never run and owed nothing, so the
-// word claimed a debt that did not exist. The three tests below pin the three
-// properties that make the fix complete:
+// `source_validation_unknown_interface` is a fact about the plan and the namespace,
+// true before any file or sysctl is touched. It used to be discovered inside
+// `Forwarding::apply` — *after* `ip_forward` was written and its record created —
+// and the resulting error travelled through `LanService::fail` into `需恢复`. The
+// slice had never run and owed nothing, so the word claimed a debt that did not
+// exist. The tests below pin the properties that make the fix complete:
 //
-// * the refusal is decided before the first write (zero record, zero sysctl, zero
-//   `rp_filter` — including from a caller that is not the lifecycle);
+// * the unknown-interface refusal is decided before the first write (zero record,
+//   zero sysctl, zero `rp_filter` — including from a caller that is not the
+//   lifecycle);
 // * `start` leaves the slice `已停用` with the refusal named in its reason;
 // * the capability check never claims a refusal it cannot prove (a read failure is
-//   not an override).
+//   not an override);
+// * an overriding `conf.all.rp_filter = 2` is **tolerated**, not refused: no
+//   `rp_filter` write, no `conf.all` write, forwarding enabled, `strict=false` with
+//   the `source_validation_override` reason.
 
 /// A `rp_filter` seam that counts every write, so "zero writes" is measured.
 struct CountingRp {
@@ -7023,9 +7062,14 @@ fn counting_proc(root: &Path) -> Arc<CountingForwarding> {
 }
 
 #[test]
-fn a_namespace_override_refusal_writes_no_sysctl_record_or_rp_filter() {
-    // m2, override arm. The whole point of "zero side effect" is that it holds for
-    // the *backend*, not only for the lifecycle that happens to clean up after it.
+fn a_namespace_override_starts_forwarding_with_zero_rp_filter_writes() {
+    // Override arm of the tolerant contract. `conf.all.rp_filter = 2` folds away
+    // any per-interface strict value, so the backend writes **nothing** for
+    // reverse-path filtering — not `conf.all`, not the interface, not a record —
+    // while forwarding is enabled and the gateway runs. The status stays honest:
+    // `strict=false` with the `source_validation_override` reason.
+    // This is also the direct guard for the "zero rp_filter writes with override"
+    // requirement: `rp` counts every write, so an empty ledger is measured.
     let dir = tempfile::tempdir().unwrap();
     let _lease = dir.path().join("leases.toml");
     let plan = validation_plan(dir.path(), "rp_filter", &["eth0"]);
@@ -7034,17 +7078,11 @@ fn a_namespace_override_refusal_writes_no_sysctl_record_or_rp_filter() {
     let rp = CountingRp::new(ProcRpFilter::new(proc.path().join("net/ipv4")));
     let backend = Forwarding::with_source_sysctl(&plan, sysctl.clone(), rp.clone());
 
-    let error = backend.apply().unwrap_err();
-    assert_eq!(
-        error.kind(),
-        Some(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE),
-        "{error}"
-    );
-    // Three empty ledgers, each a different resource.
+    let running = backend.apply().unwrap();
+    assert_eq!(running.state, "运行中", "{}", running.reason);
     assert!(
-        sysctl.writes().is_empty(),
-        "no ip_forward write: {:?}",
-        sysctl.writes()
+        !sysctl.writes().is_empty(),
+        "forwarding is enabled even though strict cannot take effect"
     );
     assert!(
         rp.writes().is_empty(),
@@ -7052,30 +7090,51 @@ fn a_namespace_override_refusal_writes_no_sysctl_record_or_rp_filter() {
         rp.writes()
     );
     assert!(
-        !plan.forwarding_state_path().exists(),
-        "and no forwarding record claiming a restore is owed"
+        plan.forwarding_state_path().exists(),
+        "forwarding is owned, so its baseline record exists"
     );
     assert!(
         !plan.source_validation_state_path().exists(),
-        "and no reverse-path record either"
+        "and there is no reverse-path record: no rp_filter write means no restore is owed"
     );
     assert_eq!(
         rp_value_of(&proc, "all"),
         "2",
-        "the shared conf.all is never written, refused or not"
+        "the shared conf.all is never written"
     );
-    // The refusal is a capability fact, not damage: the backend claims no debt.
-    assert!(!backend.forwarding_restore_pending());
+    assert_eq!(rp_value_of(&proc, "eth0"), "2", "nor is the interface");
+    assert_eq!(
+        std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
+            .unwrap()
+            .trim(),
+        "1",
+        "forwarding is enabled"
+    );
+    // Ownership: forwarding is owed a restore, reverse-path filtering is not.
+    assert!(backend.forwarding_restore_pending());
     assert!(!backend.source_validation_restore_pending());
-    let observed = backend.status();
-    assert_eq!(observed.state, "已停用", "{}", observed.reason);
+    assert!(!running.source_validation_strict);
     assert!(
-        observed
+        running
             .source_validation_reason
             .starts_with(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE),
         "{}",
-        observed.source_validation_reason
+        running.source_validation_reason
     );
+
+    // A clean stop gives forwarding back and leaves the reverse path as found.
+    let stopped = backend.remove().unwrap();
+    assert_eq!(stopped.state, "已停用", "{}", stopped.reason);
+    assert_eq!(rp_value_of(&proc, "eth0"), "2");
+    assert_eq!(rp_value_of(&proc, "all"), "2");
+    assert_eq!(
+        std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
+            .unwrap()
+            .trim(),
+        "0"
+    );
+    assert!(!backend.forwarding_restore_pending());
+    assert!(!backend.source_validation_restore_pending());
 }
 
 #[test]
@@ -7113,50 +7172,79 @@ fn an_unknown_ingress_refusal_writes_no_sysctl_record_or_rp_filter() {
 }
 
 #[test]
-fn a_capability_refusal_stays_已停用_and_names_the_refusal_in_the_service() {
-    // m1: the state word. A slice that never started has no debt, so `需恢复` is the
-    // wrong word; the reason must still name the refusal so the operator knows what
-    // to change.
+fn an_overridden_source_validation_starts_and_reports_strict_false() {
+    // Service-level tolerant contract: a namespace-wide `conf.all.rp_filter = 2` is
+    // no longer a start refusal. The slice starts, forwards, writes no `rp_filter`
+    // and no `conf.all`, records no reverse-path debt, and reports the gap honestly
+    // through `source_validation_strict=false` with the override reason.
     let dir = tempfile::tempdir().unwrap();
     let lease = dir.path().join("leases.toml");
     let section = validation_section(&lease, "rp_filter", &["eth0"]);
     let proc = rp_root("2", &[("eth0", "2"), ("eth1", "2")]);
     let (_keep, _proc, service) = forwarding_service_with_source(&section, proc.path());
-    let error = service.start().unwrap_err();
-    assert_eq!(
-        error.kind(),
-        Some(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE),
-        "{error}"
-    );
-    let status = service.status().unwrap();
-    assert_eq!(
-        status.state, "已停用",
-        "a capability refusal is not a started-then-broken slice: {}",
-        status.reason
+    let started = service.start().unwrap();
+    assert_eq!(started.state, "运行中", "{}", started.reason);
+    let nat = started.nat.expect("a running slice reports its nat block");
+    assert!(
+        !nat.source_validation_strict,
+        "{}",
+        nat.source_validation_reason
     );
     assert!(
-        status.reason.starts_with("source_validation_override:"),
-        "and the reason names the refusal: {}",
-        status.reason
+        nat.source_validation_reason
+            .starts_with(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE),
+        "{}",
+        nat.source_validation_reason
     );
-    // Nothing was created: not a record, not a sysctl write.
+    assert_eq!(nat.source_validation, "rp_filter");
+    assert_eq!(nat.state, "运行中", "{}", nat.reason);
+    let status = service.status().unwrap();
+    assert_eq!(status.state, "运行中", "{}", status.reason);
+    let status_nat = status.nat.expect("nat");
+    assert!(!status_nat.source_validation_strict);
+    assert!(
+        status_nat
+            .source_validation_reason
+            .starts_with(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE),
+        "{}",
+        status_nat.source_validation_reason
+    );
+    // Forwarding was enabled; no reverse-path write or record was made.
     let plan = service.plan().unwrap();
-    assert!(!plan.forwarding_state_path().exists());
+    assert!(plan.forwarding_state_path().exists());
     assert!(!plan.source_validation_state_path().exists());
     assert_eq!(
         std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
             .unwrap()
             .trim(),
-        "0",
-        "ip_forward was never enabled, so there is no pre-state to restore"
+        "1",
+        "forwarding stays enabled when strict cannot take effect"
     );
     assert_eq!(rp_value_of(&proc, "eth0"), "2");
-    // A second start is refused the same way rather than reporting `already_started`:
-    // the slice is stopped, exactly as it was.
-    assert_eq!(
-        service.start().unwrap_err().kind(),
-        Some(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE)
+    assert_eq!(rp_value_of(&proc, "all"), "2");
+    // The unknown-ingress refusal is a fact about the plan, not about `conf.all`,
+    // so an override cannot excuse it: `apply` still refuses by name.
+    let unknown_dir = tempfile::tempdir().unwrap();
+    let unknown_plan = validation_plan(unknown_dir.path(), "rp_filter", &["eth9"]);
+    let unknown = loimi_core::lan::SourceValidation::with_sysctl(
+        &unknown_plan,
+        Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
     );
+    assert_eq!(
+        unknown.apply().unwrap_err().kind(),
+        Some(loimi_core::lan::SOURCE_VALIDATION_UNKNOWN_INTERFACE),
+        "the override does not excuse a named ingress this namespace lacks"
+    );
+    // A clean stop gives forwarding back.
+    let stopped = service.stop().unwrap();
+    assert_eq!(stopped.state, "已停用", "{}", stopped.reason);
+    assert_eq!(
+        std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
+            .unwrap()
+            .trim(),
+        "0"
+    );
+    assert_eq!(rp_value_of(&proc, "eth0"), "2");
 }
 
 #[test]
@@ -7245,28 +7333,38 @@ fn the_capability_preflight_never_invents_a_refusal_it_cannot_prove() {
         "the failure is a read error, not a capability verdict: {error}"
     );
 
-    // (4) The measured positive: `conf.all = 2` is the override, and the refusal
-    //     names the one sysctl the operator must lower.
+    // (4) The measured positive: `conf.all = 2` is tolerated by the preflight, not
+    //     a refusal: the write path writes nothing and the status reports the
+    //     override, so a namespace-wide loose value does not block startup.
     let overridden = rp_root("2", &[("eth0", "2"), ("eth1", "2")]);
     let validation = loimi_core::lan::SourceValidation::with_sysctl(
         &plan,
         Arc::new(ProcRpFilter::new(overridden.path().join("net/ipv4"))),
     );
-    let refusal = validation.preflight().expect("an override is a refusal");
-    assert_eq!(
-        refusal.kind(),
-        Some(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE),
-        "{refusal}"
+    assert!(
+        validation.preflight().is_none(),
+        "an override is tolerated, not a capability refusal"
     );
-    assert!(refusal.message().contains("conf.all.rp_filter is 2"));
+    let applied = validation.apply().unwrap();
+    assert!(!applied.strict);
+    assert!(
+        applied
+            .reason
+            .starts_with(loimi_core::lan::SOURCE_VALIDATION_OVERRIDE),
+        "{}",
+        applied.reason
+    );
+    assert!(applied.reason.contains("conf.all.rp_filter is 2"));
 }
 
 #[test]
 fn the_capability_preflight_is_read_only_even_when_it_refuses() {
     // The preflight is what `start` consults before taking the phase out of
-    // `Stopped`, so it must not write anything itself — not even when it refuses.
+    // `Stopped`, so it must not write anything itself — not even when it refuses,
+    // which is now only the unknown-interface case; an override is tolerated and
+    // writes nothing from `apply` either.
     let dir = tempfile::tempdir().unwrap();
-    let plan = validation_plan(dir.path(), "rp_filter", &["eth0"]);
+    let plan = validation_plan(dir.path(), "rp_filter", &["eth9"]);
     let proc = rp_root("2", &[("eth0", "2"), ("eth1", "2")]);
     let rp = CountingRp::new(ProcRpFilter::new(proc.path().join("net/ipv4")));
     let validation = loimi_core::lan::SourceValidation::with_sysctl(&plan, rp.clone());
@@ -7274,6 +7372,20 @@ fn the_capability_preflight_is_read_only_even_when_it_refuses() {
     assert!(
         rp.writes().is_empty(),
         "the preflight wrote: {:?}",
+        rp.writes()
+    );
+    assert!(!plan.source_validation_state_path().exists());
+
+    // And the override arm: zero `rp_filter` writes, no record, `strict=false`.
+    let plan = validation_plan(dir.path(), "rp_filter", &["eth0"]);
+    let rp = CountingRp::new(ProcRpFilter::new(proc.path().join("net/ipv4")));
+    let validation = loimi_core::lan::SourceValidation::with_sysctl(&plan, rp.clone());
+    assert!(validation.preflight().is_none());
+    let applied = validation.apply().unwrap();
+    assert!(!applied.strict);
+    assert!(
+        rp.writes().is_empty(),
+        "an overridden apply wrote rp_filter: {:?}",
         rp.writes()
     );
     assert!(!plan.source_validation_state_path().exists());

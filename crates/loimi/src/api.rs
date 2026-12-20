@@ -1301,12 +1301,12 @@ fn ready_ppp(
 }
 
 fn ppp_ready(state: &Value, managed: bool) -> bool {
-    state["reason"]
-        == if managed {
-            "default_missing"
-        } else {
-            "configured"
-        }
+    let reason = state["reason"].as_str();
+    if managed {
+        matches!(reason, Some("default_missing" | "default_external"))
+    } else {
+        matches!(reason, Some("configured" | "default_shared"))
+    }
 }
 
 fn observe_ppp(interface: &str) -> Option<Value> {
@@ -1318,8 +1318,10 @@ fn observe_ppp(interface: &str) -> Option<Value> {
 }
 
 fn same_ppp_link(previous: &Value, current: &Value) -> bool {
-    current["reason"] == "configured"
-        && current["address"] == previous["address"]
+    matches!(
+        current["reason"].as_str(),
+        Some("configured" | "default_shared")
+    ) && current["address"] == previous["address"]
         && current["ifindex"] == previous["ifindex"]
 }
 
@@ -1536,24 +1538,45 @@ pub async fn serve_with_lan(
                 Error::new("config_proxy", "transparent proxy requires LAN interface")
             })?;
             // Capture before enabling forwarding and retain ownership until WAN teardown.
-            let mut proxy = loimi_core::proxy::runtime::Runtime::start(
-                lan,
-                cfg,
-                &effective.network.state_path,
-            )?;
-            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-            let gateway = wan_apply::supervise(listener, effective, async {
-                tokio::select! { _ = shutdown => {}, _ = stopped => {} }
-            });
-            tokio::pin!(gateway);
-            return tokio::select! {
-                result = &mut gateway => result,
-                result = proxy.run() => {
-                    drop(stop);
-                    gateway.await?;
-                    result.map_err(Error::from)
+            // A guard/table/rule conflict disables only the transparent proxy.
+            // The gateway (LAN, WAN and management) keeps running; external
+            // rules and routes are preserved by the proxy's snapshot cleanup.
+            let started =
+                loimi_core::proxy::runtime::Runtime::start(lan, cfg, &effective.network.state_path);
+            let proxy = match started {
+                Ok(proxy) => proxy,
+                Err(error) => {
+                    tracing::warn!(%error, "transparent proxy unavailable; gateway continues");
+                    loimi_core::proxy::runtime::record_unavailable(
+                        loimi_core::proxy::runtime::UnavailableReason::StartFailed,
+                        error.to_string(),
+                    );
+                    return wan_apply::supervise(listener, effective, shutdown).await;
                 }
             };
+            let gateway = wan_apply::supervise(listener, effective, shutdown);
+            tokio::pin!(gateway);
+            let mut running_proxy = Some(proxy);
+            loop {
+                let mut running = running_proxy.take();
+                let outcome = tokio::select! {
+                    result = &mut gateway => return result,
+                    result = async { running.as_mut().unwrap().run().await }, if running.is_some() => result,
+                };
+                if let Err(error) = outcome {
+                    tracing::warn!(%error, "transparent proxy stopped; gateway continues");
+                    loimi_core::proxy::runtime::record_unavailable(
+                        loimi_core::proxy::runtime::UnavailableReason::RuntimeFailed,
+                        error.to_string(),
+                    );
+                }
+                // Dropping the runtime releases capture/TCX state and the
+                // proxy's own routes; external rules and routes are preserved.
+                drop(running);
+                // Continue supervising the gateway without a proxy. The
+                // select above ends only when the gateway itself finishes.
+                running_proxy = None;
+            }
         }
         return wan_apply::supervise(listener, effective, shutdown).await;
     }
@@ -2199,6 +2222,7 @@ dns { upstream "192.0.2.1:53"; }
                     "udp_capacity_rejections":0,"udp_queue_full_drops":0},
                 "tcp_sessions": 0, "udp_sessions": 0, "subscriptions": [],
                 "probe_success": 0, "probe_failure": 0, "no_alive": 0,"borrowed_dns_routes":0
+                ,"unavailable": null
             })
         );
     }

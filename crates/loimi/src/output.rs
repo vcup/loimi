@@ -333,7 +333,13 @@ fn observation(v: &Value) -> String {
                 "main_default_matches",
             ],
         );
-        format!("expected {addr} via {gw}  address matches: {matches}  route matches: {route}")
+        let foreign = v.get("foreign_defaults").and_then(Value::as_u64);
+        let foreign = foreign
+            .map(|n| format!("  foreign defaults: {n}"))
+            .unwrap_or_default();
+        format!(
+            "expected {addr} via {gw}  address matches: {matches}  route matches: {route}{foreign}"
+        )
     } else {
         let [mode, addr, gw] = fields(v, ["mode", "address", "gateway"]);
         format!("{mode}  address {addr}  gateway {gw}")
@@ -413,6 +419,10 @@ fn wan_config(v: &Value) -> String {
 
 fn proxy(action: &ProxyAction, v: &Value) -> String {
     if v["running"] == false {
+        if let Some(unavailable) = v.get("unavailable").filter(|u| u.is_object()) {
+            let [reason, error] = fields(unavailable, ["reason", "error"]);
+            return format!("Proxy  unavailable: {reason}  {error}");
+        }
         // When the runtime is absent, all session / probe counters are placeholders.
         return "Proxy  running: no".into();
     }

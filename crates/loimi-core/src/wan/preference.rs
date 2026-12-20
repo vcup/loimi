@@ -12,6 +12,9 @@ struct Policy {
     priority: String,
     guard: String,
     entries: Vec<Entry>,
+    // An external rule or route occupies this line's priority/guard/table.
+    // Preserve it and skip the whole preference instead of refusing startup.
+    blocked: bool,
 }
 
 #[derive(Debug)]
@@ -107,6 +110,7 @@ impl Preferences {
                 priority,
                 guard: guard.to_string(),
                 entries,
+                blocked: false,
             });
         }
         let mut prefs = Self(policies);
@@ -121,6 +125,7 @@ impl Preferences {
         let rules = ip.run(&["-4", "-N", "rule", "show"])?;
         let routes = ip.run(&["-4", "-N", "route", "show", "table", "all"])?;
         for policy in &mut self.0 {
+            policy.blocked = false;
             let mut seen = vec![false; policy.entries.len()];
             for line in String::from_utf8_lossy(&rules)
                 .lines()
@@ -145,17 +150,20 @@ impl Preferences {
                     .iter()
                     .position(|e| e.owned && e.display == display)
                 else {
-                    // A foreign entry blocks publication, not cleanup of exact matches.
+                    // A foreign entry blocks this line's preference, not startup
+                    // and not cleanup of exact matches. Other lines still apply.
                     if withdrawing {
                         continue;
                     }
-                    return Err(error(format!("WAN preference conflict: {line}")));
+                    policy.blocked = true;
+                    continue;
                 };
                 if seen[i] {
                     if withdrawing {
                         continue;
                     }
-                    return Err(error("duplicate WAN preference entry"));
+                    policy.blocked = true;
+                    continue;
                 }
                 seen[i] = true;
             }
@@ -166,21 +174,29 @@ impl Preferences {
         Ok(())
     }
 
+    pub(super) fn unavailable(&self, index: usize) -> bool {
+        self.0
+            .iter()
+            .any(|policy| policy.index == index && policy.blocked)
+    }
+
     pub(super) fn reconcile(&mut self, selected: &[usize]) -> Result<(), Error> {
         self.apply(&mut Linux, selected)
     }
 
     fn apply(&mut self, ip: &mut impl Ip, selected: &[usize]) -> Result<(), Error> {
         self.check(ip, selected.is_empty())?;
+        // Withdraw preferences that are no longer selected and any line whose
+        // priority/guard/table is occupied externally, before adding others.
         for policy in &mut self.0 {
-            if !selected.contains(&policy.index) {
+            if !selected.contains(&policy.index) || policy.blocked {
                 for entry in policy.entries.iter_mut().rev() {
                     entry.change(ip, false)?;
                 }
             }
         }
         for policy in &mut self.0 {
-            if selected.contains(&policy.index) {
+            if selected.contains(&policy.index) && !policy.blocked {
                 for entry in &mut policy.entries {
                     entry.change(ip, true)?;
                 }
@@ -215,7 +231,7 @@ mod tests {
         }
     }
     #[test]
-    fn preference_checks_ownership_and_withdraws_only_once() {
+    fn preference_checks_ownership_and_skips_conflicted_lines() {
         let rule = "21000: from 10.0.0.2 iif lan lookup 41000";
         let mut prefs = Preferences(vec![Policy {
             index: 0,
@@ -228,28 +244,82 @@ mod tests {
                 display: rule.into(),
                 owned: false,
             }],
+            blocked: false,
         }]);
         let mut ip = Fake {
             rules: rule.into(),
             ..Default::default()
         };
-        assert!(prefs.apply(&mut ip, &[0]).is_err());
+        // The rule belongs to someone else: keep it and write nothing.
+        prefs.apply(&mut ip, &[0]).unwrap();
         assert!(ip.writes.is_empty());
+        assert!(prefs.unavailable(0));
         ip.rules = "20999: from all lookup 254".into();
-        assert!(prefs.apply(&mut ip, &[0]).is_err());
+        prefs.apply(&mut ip, &[0]).unwrap();
         assert!(ip.writes.is_empty());
+        assert!(prefs.unavailable(0));
         ip.rules.clear();
         prefs.apply(&mut ip, &[0]).unwrap();
+        assert!(!prefs.unavailable(0));
+        assert_eq!(ip.writes.len(), 1);
         ip.rules = rule.into();
         prefs.apply(&mut ip, &[0]).unwrap();
         assert_eq!(ip.writes.len(), 1);
         ip.rules = rule.replace("21000", "21001");
-        assert!(prefs.apply(&mut ip, &[0]).is_err());
-        ip.rules.push_str(&format!("\n{rule}"));
+        // A different priority using our table is an external occupation; the
+        // external entry is left untouched and no new entry is written.
+        prefs.apply(&mut ip, &[0]).unwrap();
+        assert_eq!(ip.writes.len(), 1);
+        assert!(prefs.unavailable(0));
+        // Withdrawal never deletes the external rule.
         prefs.apply(&mut ip, &[]).unwrap();
-        ip.rules.clear();
+        assert_eq!(ip.writes.len(), 1);
+    }
+
+    #[test]
+    fn one_conflicted_line_does_not_block_another_preference() {
+        let rule = |priority: &str, table: &str, client: &str| Entry {
+            kind: "rule",
+            spec: format!("priority {priority} from {client}/32 iif lan lookup {table}"),
+            display: format!("{priority}: from {client} iif lan lookup {table}"),
+            owned: false,
+        };
+        let mut prefs = Preferences(vec![
+            Policy {
+                index: 0,
+                priority: "21000".into(),
+                guard: "20999".into(),
+                table: "41000".into(),
+                entries: vec![rule("21000", "41000", "10.0.0.2")],
+                blocked: false,
+            },
+            Policy {
+                index: 1,
+                priority: "21001".into(),
+                guard: "20998".into(),
+                table: "41001".into(),
+                entries: vec![rule("21001", "41001", "10.0.0.3")],
+                blocked: false,
+            },
+        ]);
+        let mut ip = Fake {
+            rules: "21000: from 10.0.0.99 iif lan lookup main".into(),
+            ..Default::default()
+        };
+        prefs.apply(&mut ip, &[0, 1]).unwrap();
+        assert!(prefs.unavailable(0));
+        assert!(!prefs.unavailable(1));
+        assert_eq!(
+            ip.writes,
+            ["-4 rule add priority 21001 from 10.0.0.3/32 iif lan lookup 41001"]
+        );
+        // Withdrawing cleans up only our exact entry; the external rule stays.
+        ip.rules =
+            "21000: from 10.0.0.99 iif lan lookup main\n21001: from 10.0.0.3 iif lan lookup 41001"
+                .into();
         prefs.apply(&mut ip, &[]).unwrap();
+        assert!(ip.writes.iter().all(|w| !w.contains("10.0.0.99")));
         assert_eq!(ip.writes.len(), 2);
-        assert_eq!(ip.writes[1], ip.writes[0].replace("add", "del"));
+        assert!(ip.writes[1].starts_with("-4 rule del"));
     }
 }

@@ -21,10 +21,12 @@
 //! The third row is the finding that shapes this module. The kernel's effective
 //! value is `max(conf.<if>, conf.all)`, so a namespace-wide `2` (loose) **silently
 //! overrides** a per-interface `1`. Writing the interface alone and reporting
-//! success would be exactly the "claim without evidence" this codebase forbids, so
-//! [`SourceValidation::apply`] computes the effective value on readback and
-//! **refuses to start** with [`OVERRIDE`] while an override is in place, naming the
-//! one sysctl the operator must lower.
+//! success would be exactly the "claim without evidence" this codebase forbids.
+//! [`SourceValidation::apply`] therefore writes **nothing** while an override is in
+//! place — not `conf.all`, not the interface, not a record — and leaves the gateway
+//! forwarding with `strict=false` and the [`OVERRIDE`] reason: the host keeps its
+//! namespace-wide `2`, and the status names the reverse-path gap instead of claiming
+//! protection that is not in effect.
 //!
 //! # What it deliberately does not do
 //!
@@ -32,7 +34,7 @@
 //!   every interface in the namespace, including tunnels and container bridges this
 //!   gateway does not own, and `2` is a common operator setting precisely because
 //!   strict breaks asymmetric routing. Lowering it would be a namespace-wide
-//!   change made on the operator's behalf; the refusal names it instead.
+//!   change made on the operator's behalf; the status names it instead.
 //! * **It never writes the LAN interface.** A routed LAN — a downstream router, a
 //!   second uplink, a policy route that sends a client's `/32` out the WAN — has an
 //!   asymmetric reverse path *by design*, and strict `rp_filter` on the LAN ingress
@@ -111,7 +113,9 @@ pub const OFF: &str = "off";
 /// Strict reverse-path filtering on the configured WAN ingress interface(s).
 pub const RP_FILTER: &str = "rp_filter";
 
-/// The refusal an overriding `conf.all` produces: the interface cannot be strict.
+/// The reason word an overriding `conf.all.rp_filter = 2` produces: the interface
+/// cannot be strict, so no `rp_filter` is written and the status reports
+/// `strict = false` rather than refusing startup.
 pub const OVERRIDE: &str = "source_validation_override";
 /// The refusal a record owned by another slice produces. Zero sysctl writes.
 pub const FOREIGN: &str = "source_validation_foreign";
@@ -1204,43 +1208,29 @@ impl SourceValidation {
         .with_kind(UNKNOWN_INTERFACE)
     }
 
-    fn override_error(&self, all_value: &str) -> Error {
-        Error::new(
-            "lan_source_validation",
-            format!(
-                "net.ipv4.conf.all.rp_filter is {all_value}, and the kernel's effective value is \
-                 max(conf.<interface>.rp_filter, conf.all), so a per-interface strict setting \
-                 cannot take effect: this gateway would report protection it does not have. \
-                 Loimi does not write conf.all (it is shared with interfaces this slice does not \
-                 own); lower it to 0 or 1 — a value <= 1 lets strict take effect — or set \
-                 lan.source-validation \"off\" to state that you accept the reverse-path gap"
-            ),
-        )
-        .with_kind(OVERRIDE)
-    }
-
-    /// The **capability** refusals this plan meets on this host, read-only.
+    /// The **capability** refusal this plan meets on this host, read-only.
     ///
-    /// Two of this module's refusals are not failures of a slice: they are facts
-    /// about the plan and the namespace that would be true before any file or sysctl
-    /// was touched. [`OVERRIDE`] says the namespace's `conf.all` folds away any
-    /// per-interface `1`, so the policy cannot be honoured at all; [`UNKNOWN_INTERFACE`]
-    /// says the configured ingress does not exist in this namespace, so there is
-    /// nothing to make strict. Both mean "this gateway must not start", not "this
-    /// gateway started and broke".
+    /// [`UNKNOWN_INTERFACE`] is not a failure of a slice: it is a fact about the plan
+    /// and the namespace that would be true before any file or sysctl was touched —
+    /// the configured ingress does not exist here, so there is nothing to make strict.
+    /// It means "this gateway must not start", not "this gateway started and broke".
     ///
-    /// `apply` discovers them too — it has to, since it is the only writer — but by
-    /// then it has already been reached through a lifecycle that wrote `ip_forward`
-    /// and created its record, and the unwind cannot undo the lifecycle's own state
-    /// word. So the capability check is also offered **before** anything is owned:
+    /// `apply` discovers it too — it has to, since it is the only writer — but by then
+    /// it has already been reached through a lifecycle that wrote `ip_forward` and
+    /// created its record, and the unwind cannot undo the lifecycle's own state word.
+    /// So the capability check is also offered **before** anything is owned:
     /// [`crate::lan::service::LanService::start`] calls it while the phase is still
     /// `Stopped`, which is what keeps a slice that never ran at `已停用` with a named
     /// reason instead of pushing it into `需恢复` for a resource it never held.
     ///
+    /// An overriding `conf.all.rp_filter = 2` is **not** a refusal here: the write path
+    /// tolerates it by writing nothing, and the status reports `strict=false` with
+    /// [`OVERRIDE`], so a host with a namespace-wide loose value still starts and
+    /// forwards.
+    ///
     /// Read-only by construction: it opens no record, writes no sysctl and takes no
-    /// lock. A read that fails in a way that is *not* one of these two refusals
-    /// answers `None` here — the write path reports read failures itself, and a
-    /// preflight that guessed at them would be inventing a cause.
+    /// lock, and it never reads `conf.all` — an override there is tolerated by `apply`
+    /// and reported by the status rather than turned into a start refusal.
     pub fn preflight(&self) -> Option<Error> {
         if !self.policy.applies() {
             return None;
@@ -1259,20 +1249,19 @@ impl SourceValidation {
                 Err(_) => return Some(self.unknown_interface(interface)),
             }
         }
-        let all_value = self.sysctl.read_all().ok()?;
-        if rp_value(&all_value).map(|value| value.parse::<u8>().ok()) == Some(Some(2)) {
-            return Some(self.override_error(&all_value));
-        }
         None
     }
 
     /// Tightens reverse-path filtering on the configured ingress interfaces.
     ///
-    /// Order, and why: the override is decided **before** the record is created
-    /// (so a refused attempt leaves no file claiming a restore is owed), the
-    /// baselines are recorded **before** the first write (the pre-state is
-    /// observable exactly once), and the effective value is read back **after**
-    /// the write (a write the kernel folds away is not a protection).
+    /// Order, and why: the record's ownership checks come first, so a foreign,
+    /// foreign-namespace, unreadable or superseded record still refuses even when
+    /// `conf.all` would have overridden the write. An overriding
+    /// `conf.all.rp_filter = 2` then returns without any write: no `rp_filter`, no
+    /// `conf.all`, no record, and the observation reports `strict=false` with
+    /// [`OVERRIDE`]. Otherwise the baselines are recorded **before** the first write
+    /// (the pre-state is observable exactly once), and the effective value is read
+    /// back **after** the write (a write the kernel folds away is not a protection).
     ///
     /// Idempotent: a retry that meets this slice's own record reuses its recorded
     /// baselines rather than re-recording the value this gateway already wrote —
@@ -1303,12 +1292,8 @@ impl SourceValidation {
             .with_kind(UNCONFIGURED));
         }
         let _guard = self.serializer.acquire()?;
-        // The override check comes first and writes nothing.
         let all_value = self.sysctl.read_all()?;
-        if rp_value(&all_value).map(|value| value.parse::<u8>().ok()) == Some(Some(2)) {
-            return Err(self.override_error(&all_value));
-        }
-        let grant = match self.observe() {
+        let existing = match self.observe() {
             Observation::Ours(state) => {
                 if state.policy != self.policy {
                     return Err(state_error(
@@ -1323,11 +1308,7 @@ impl SourceValidation {
                         ),
                     ));
                 }
-                SourceValidationGrant {
-                    baselines: state.baselines,
-                    indices: state.indices,
-                    record_created: false,
-                }
+                Some(state)
             }
             Observation::Foreign(state) => return Err(self.foreign_error(&state)),
             Observation::ForeignNamespace(state) => {
@@ -1338,7 +1319,28 @@ impl SourceValidation {
             // the values in it were observed in a namespace incarnation this build
             // cannot name, and reusing them is the B7/B8 adoption one level down.
             Observation::Superseded(record) => return Err(self.superseded_error(&record)),
-            Observation::Absent => {
+            Observation::Absent => None,
+        };
+        // The namespace-wide `2` folds away any per-interface `1`, so writing would
+        // only produce a protection this gateway does not have. Tolerate the host's
+        // setting without touching it: no `conf.all`, no interface, no record. The
+        // status reports `strict=false` with [`OVERRIDE`] and forwarding stays up.
+        // The override does not excuse an ingress this namespace does not have: the
+        // known-interface refusal is a fact about the plan, not about the sysctl, so
+        // it still refuses (and `start` reaches the same answer through `preflight`).
+        if rp_value(&all_value) == Some("2") {
+            if let Some(refusal) = self.preflight() {
+                return Err(refusal);
+            }
+            return Ok(self.status());
+        }
+        let grant = match existing {
+            Some(state) => SourceValidationGrant {
+                baselines: state.baselines,
+                indices: state.indices,
+                record_created: false,
+            },
+            None => {
                 let mut indices = BTreeMap::new();
                 let mut baselines = Vec::with_capacity(targets.len());
                 for interface in &targets {
@@ -1615,7 +1617,7 @@ impl SourceValidation {
                 };
             }
         };
-        if rp_value(&all_value).map(|value| value.parse::<u8>().ok()) == Some(Some(2)) {
+        if rp_value(&all_value) == Some("2") {
             return SourceValidationObservation {
                 policy,
                 interfaces,

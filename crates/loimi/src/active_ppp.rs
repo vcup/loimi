@@ -20,7 +20,7 @@ fn observe(
     // Only local IPCP evidence matters. A default may belong to another link
     // or to our own weighted generation.
     match state["reason"].as_str()? {
-        "default_missing" | "default_conflict" | "configured" => {
+        "default_missing" | "default_external" | "default_shared" | "configured" => {
             let address = state["address"].as_str()?.parse().ok()?;
             let ifindex = state["ifindex"].as_u64().filter(|i| *i != 0)?;
             Some(Route::Ppp {
@@ -148,8 +148,9 @@ fn weighted_ppp_reconnect() {
     let (mut config, lease) = super::fixture();
     config.uplinks[0].wan.mode = loimi_core::config::WanMode::Pppoe;
     config.uplinks[0].wan.peer = Some("a".into());
-    let mut state =
-        serde_json::json!({"reason":"default_conflict","ifindex":3,"address":"198.51.100.2"});
+    let mut state = serde_json::json!({
+        "reason":"default_external","ifindex":3,"address":"198.51.100.2","foreign_defaults":1
+    });
     let before = [observe(&state, |_, _| Some(vec![])), super::route(&lease)];
     state["ifindex"] = 4.into();
     let after = [observe(&state, |_, _| Some(vec![])), super::route(&lease)];
@@ -167,4 +168,38 @@ fn weighted_ppp_reconnect() {
         &[observe(&state, |_, _| Some(vec![])), super::route(&lease)],
     );
     assert_eq!(offline.uplinks, &current.uplinks[1..]);
+}
+
+#[test]
+fn weighted_ppp_accepts_shared_and_external_defaults() {
+    let address = "198.51.100.2";
+    for (reason, ifindex, ready) in [
+        ("default_missing", 3, true),
+        ("default_external", 3, true),
+        ("default_shared", 3, true),
+        ("configured", 3, true),
+        ("address_conflict", 3, false),
+        ("interface_down", 3, false),
+        ("default_external", 4, true),
+    ] {
+        let foreign = matches!(reason, "default_external" | "default_shared");
+        let state = serde_json::json!({
+            "reason": reason, "ifindex": ifindex, "address": address,
+            "foreign_defaults": foreign
+        });
+        let route = observe(&state, |index, addr| {
+            assert_eq!((index, addr), (ifindex, address.parse().unwrap()));
+            Some(vec![])
+        });
+        assert_eq!(route.is_some(), ready, "{reason}");
+        if let Some(Route::Ppp {
+            address: seen,
+            ifindex: seen_index,
+            ..
+        }) = route
+        {
+            assert_eq!(seen, address.parse::<Ipv4Addr>().unwrap());
+            assert_eq!(seen_index, ifindex);
+        }
+    }
 }

@@ -252,6 +252,9 @@ struct Installed<'a> {
     leases: &'a watch::Sender<Option<Lease>>,
     manage_default: bool,
     current: Option<Lease>,
+    // True only when this client successfully added its own DHCP default.
+    // A foreign route with the same identity is never adopted or deleted.
+    route_owned: bool,
 }
 impl Installed<'_> {
     fn same_link(&self) -> Result<bool, Error> {
@@ -278,11 +281,12 @@ impl Installed<'_> {
     }
     fn clear_with(&mut self, ip: impl FnMut(&[&str]) -> Result<(), Error>) -> Result<(), Error> {
         let mut ip = ip;
+        let route_owned = std::mem::take(&mut self.route_owned);
         self.leases.send_replace(None);
         let Some(l) = self.current.take() else {
             return Ok(());
         };
-        let route = if let Some(g) = l.gateway.filter(|_| self.manage_default) {
+        let route = if let Some(g) = l.gateway.filter(|_| self.manage_default && route_owned) {
             ip(&[
                 "route",
                 "del",
@@ -347,7 +351,7 @@ impl Installed<'_> {
                 ..l.clone()
             });
             if let Some(g) = l.gateway.filter(|_| self.manage_default) {
-                ip(&[
+                match ip(&[
                     "route",
                     "add",
                     "default",
@@ -359,7 +363,16 @@ impl Installed<'_> {
                     "dhcp",
                     "metric",
                     DHCP_METRIC,
-                ])?;
+                ]) {
+                    Ok(()) => self.route_owned = true,
+                    Err(error) => {
+                        // A foreign sender may already hold this route identity.
+                        // Keep the lease and address: the gateway must not exit
+                        // because an operator's default route is present.
+                        tracing::warn!(%error, interface = self.interface,
+                            "DHCP default route was not installed; preserving existing routes");
+                    }
+                }
             }
         }
         self.current = Some(l.clone());
@@ -376,7 +389,14 @@ fn restore_default(
         "-j", "-4", "route", "show", "table", "main", "exact", "default",
     ])?;
     let routes: Vec<serde_json::Value> = serde_json::from_slice(&routes).map_err(err)?;
-    if routes.is_empty() {
+    let own = routes.iter().any(|r| {
+        r["dst"] == "default"
+            && r["dev"] == interface
+            && r["protocol"] == "dhcp"
+            && r["metric"] == DHCP_METRIC.parse::<u32>().unwrap()
+            && r["gateway"] == gateway.to_string()
+    });
+    if !own {
         ip(&[
             "route",
             "add",
@@ -395,10 +415,11 @@ fn restore_default(
 }
 
 #[test]
-fn restores_only_missing_default() {
+fn restores_own_default_next_to_external_routes() {
     for (routes, expected) in [
         (b"[]".as_slice(), 2),
-        (br#"[{"dev":"external"}]"#.as_slice(), 1),
+        (br#"[{"dev":"external"}]"#.as_slice(), 2),
+        (br#"[{"dst":"default","dev":"test-no-device","protocol":"dhcp","metric":4243,"gateway":"192.0.2.1"}]"#.as_slice(), 1),
     ] {
         let mut writes = 0;
         restore_default("test-no-device", Ipv4Addr::new(192, 0, 2, 1), |args| {
@@ -494,6 +515,7 @@ async fn run_inner(
         leases: &leases,
         manage_default,
         current: None,
+        route_owned: false,
     };
     let result = async {
         loop {
@@ -537,6 +559,7 @@ fn address_only_renews_and_clears_without_routes() {
         leases: &leases,
         manage_default: false,
         current: None,
+        route_owned: false,
     };
     let mut lease = Lease {
         address: Ipv4Addr::LOCALHOST,
@@ -589,6 +612,7 @@ fn incomplete_cleanup_blocks_switch() {
             leases: &leases,
             manage_default: true,
             current: Some(lease.clone()),
+            route_owned: true,
         };
         let mut attempts = Vec::new();
         let rollback = state.clear_with(|args| {
@@ -603,6 +627,59 @@ fn incomplete_cleanup_blocks_switch() {
         assert!(rx.borrow().is_none());
         assert_eq!(rollback.unwrap_err().stage(), "wan_cleanup");
     }
+}
+
+#[test]
+fn foreign_default_identity_is_not_adopted_or_removed() {
+    use std::cell::RefCell;
+    let (leases, _rx) = watch::channel(None);
+    let lease = Lease {
+        address: Ipv4Addr::new(192, 0, 2, 2),
+        prefix: 24,
+        gateway: Some(Ipv4Addr::new(192, 0, 2, 1)),
+        dns: vec![],
+        server: Ipv4Addr::new(192, 0, 2, 1),
+        lease_seconds: 60,
+        renew_seconds: 30,
+        rebind_seconds: 50,
+    };
+    let mut state = Installed {
+        interface: "wan0",
+        ifindex: None,
+        leases: &leases,
+        manage_default: true,
+        current: None,
+        route_owned: false,
+    };
+    // The kernel refuses the add because a foreign sender owns the DHCP
+    // identity. Keep the lease and address; the gateway must keep running and
+    // must not later delete that foreign route.
+    let commands = RefCell::new(Vec::new());
+    state
+        .apply_with(&lease, Instant::now(), |args| {
+            commands.borrow_mut().push(args.join(" "));
+            if args[0] == "route" {
+                Err(err("RTNETLINK answers: File exists"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+    assert!(state.current.is_some());
+    assert!(commands.borrow().iter().any(|c| c.starts_with("addr add")));
+    state
+        .clear_with(|args| {
+            commands.borrow_mut().push(args.join(" "));
+            Ok(())
+        })
+        .unwrap();
+    // Cleanup removes only our address; the foreign route is left untouched.
+    let commands = commands.borrow();
+    assert!(commands.iter().any(|c| c.starts_with("addr del")));
+    assert!(
+        !commands.iter().any(|c| c.starts_with("route del")),
+        "{commands:?}"
+    );
 }
 
 fn link_index(interface: &str) -> Result<Option<u32>, Error> {

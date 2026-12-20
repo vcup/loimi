@@ -110,7 +110,7 @@ struct Address {
     peer: Option<String>,
     dynamic: Option<bool>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Route {
     dst: String,
     #[serde(rename = "type")]
@@ -132,27 +132,27 @@ impl WanPlan {
         self.validate()?;
         let link = self.link(&mut Linux)?;
         let address = self.addressed(&link);
-        let route = self.default_present(&mut Linux);
+        let routes = self.routes(&mut Linux)?;
+        let own = routes.iter().any(|r| self.own_default(r));
+        let foreign = routes.iter().filter(|r| !self.own_default(r)).count();
         let up = link.flags.iter().any(|f| f == "UP");
         let carrier = link.flags.iter().any(|f| f == "LOWER_UP");
-        let reason = match (&address, &route) {
+        let reason = match &address {
             _ if !up => "interface_down",
             _ if !carrier => "no_carrier",
-            (Err(_), _) => "address_conflict",
-            (_, Err(e)) if e.message() == "conflicting main IPv4 default route" => {
-                "default_conflict"
-            }
-            (_, Err(e)) => return Err(e.clone()),
-            (Ok(false), _) => "address_missing",
-            (_, Ok(false)) => "default_missing",
-            _ => "configured",
+            Err(_) => "address_conflict",
+            Ok(false) => "address_missing",
+            Ok(true) if own && foreign == 0 => "configured",
+            Ok(true) if own => "default_shared",
+            Ok(true) if foreign > 0 => "default_external",
+            Ok(true) => "default_missing",
         };
         Ok(serde_json::json!({
             "schema_version": 1, "interface": self.interface, "ifindex": link.ifindex,
             "admin_up": up, "carrier": carrier, "reason": reason,
             "expected_address": format!("{}/{}", self.address, self.prefix_len),
             "expected_gateway": self.gateway, "address_matches": address.ok(),
-            "main_default_matches": route.ok(), "reachability": null,
+            "main_default_matches": own, "foreign_defaults": foreign, "reachability": null,
         }))
     }
 
@@ -210,13 +210,11 @@ impl WanPlan {
     fn addressed_as(&self, link: &Link, leased: bool) -> Result<bool, Error> {
         let mut present = false;
         for a in &link.addr_info {
-            if a.family == "inet6" {
+            if a.family != "inet" || a.local != self.address.to_string() {
+                // Another IPv4 address on this link is external configuration.
                 continue;
             }
-            if present
-                || a.family != "inet"
-                || a.local != self.address.to_string()
-                || a.prefixlen != self.prefix_len
+            if a.prefixlen != self.prefix_len
                 || a.peer.is_some()
                 || a.dynamic.unwrap_or(false) != leased
             {
@@ -244,12 +242,10 @@ impl WanPlan {
             && r.via.is_none()
             && r.nexthops.is_none()
     }
-    fn default_present(&self, ip: &mut impl Ip) -> Result<bool, Error> {
-        match self.routes(ip)?.as_slice() {
-            [] => Ok(false),
-            [r] if self.matches(r) => Ok(true),
-            _ => Err(error("conflicting main IPv4 default route")),
-        }
+    fn own_default(&self, r: &Route) -> bool {
+        self.matches(r)
+            && r.protocol.as_deref() == Some(journal::PROTOCOL)
+            && r.metric.is_some_and(|metric| metric >= (1 << 31))
     }
     fn address_change(&self, ip: &mut impl Ip, op: &str) -> Result<(), Error> {
         ip.run(&[
@@ -343,12 +339,15 @@ impl WanSession {
             ip.clear_claim()?;
             self.added_route = None;
         }
-        match routes.as_slice() {
-            [r] if self.plan.matches(r) && addressed => Ok(()),
-            [] => self.apply(ip, addressed),
-            [r] if self.plan.matches(r) => self.apply(ip, addressed),
-            _ => Err(error("conflicting main IPv4 default route")),
+        let own = self.added_route.as_ref().is_some_and(|claim| {
+            routes
+                .iter()
+                .any(|r| claim.matches(&self.plan, self.index, r))
+        });
+        if own && addressed {
+            return Ok(());
         }
+        self.apply(ip, addressed)
     }
     pub fn stop(&mut self) -> Result<(), Error> {
         if let Some(journal) = self.journal.clone() {
@@ -366,11 +365,6 @@ impl WanSession {
         }
         let addressed = plan.addressed(&link)?;
         let routes = plan.routes(ip)?;
-        if !matches!(routes.as_slice(), [] | [_])
-            || routes.first().is_some_and(|route| !plan.matches(route))
-        {
-            return Err(error("conflicting main IPv4 default route"));
-        }
         let added_route = ip
             .read_claim()?
             .filter(|claim| routes.iter().any(|r| claim.matches(plan, link.ifindex, r)));
@@ -409,7 +403,12 @@ impl WanSession {
         if !p.addressed(&self.checked_link(ip)?)? {
             return Err(error("WAN address missing after setup"));
         }
-        if !p.default_present(ip)? {
+        let routes = p.routes(ip)?;
+        let own = self
+            .added_route
+            .as_ref()
+            .is_some_and(|claim| routes.iter().any(|r| claim.matches(p, self.index, r)));
+        if !own {
             self.checked_link(ip)?;
             let claim = ip.stage_claim(p, self.index)?;
             if let Err(e) = p.route_change(ip, "add", &claim) {
@@ -419,7 +418,10 @@ impl WanSession {
             self.added_route = Some(claim);
         }
         let routes = p.routes(ip)?;
-        let valid = matches!(routes.as_slice(), [r] if p.matches(r) && self.added_route.as_ref().is_none_or(|claim| claim.matches(p, self.index, r)));
+        let valid = self
+            .added_route
+            .as_ref()
+            .is_some_and(|claim| routes.iter().any(|r| claim.matches(p, self.index, r)));
         if !valid || !p.addressed(&self.checked_link(ip)?)? {
             return Err(error("WAN readback mismatch"));
         }
@@ -483,7 +485,8 @@ mod tests {
         tagged_metric: Option<u32>,
         claim: Option<Claim>,
         next_metric: u32,
-        conflict: bool,
+        extra_address: bool,
+        foreign: Vec<serde_json::Value>,
         fail: bool,
         writes: Vec<String>,
     }
@@ -506,7 +509,14 @@ mod tests {
         fn run(&mut self, args: &[&str]) -> Result<Vec<u8>, Error> {
             let value = match args {
                 ["-j", "address", "show", "dev", "wan0"] => {
-                    json!([{"ifindex":self.index+1,"ifname":"wan0","flags":["UP"],"addr_info": if self.address {json!([{"family":"inet","local":"192.0.2.2","prefixlen":24}])}else{json!([])}}])
+                    let mut addresses = Vec::new();
+                    if self.address {
+                        addresses.push(json!({"family":"inet","local":"192.0.2.2","prefixlen":24}));
+                    }
+                    if self.extra_address {
+                        addresses.push(json!({"family":"inet","local":"192.0.2.9","prefixlen":24}));
+                    }
+                    json!([{"ifindex":self.index+1,"ifname":"wan0","flags":["UP"],"addr_info": addresses}])
                 }
                 [
                     "-j",
@@ -518,15 +528,13 @@ mod tests {
                     "exact",
                     "default",
                 ] => {
-                    if self.conflict {
-                        json!([{"dst":"default","dev":"other"}])
-                    } else if self.route {
-                        json!([{"dst":"default","dev":"wan0","gateway":"192.0.2.1",
+                    let mut routes = self.foreign.clone();
+                    if self.route {
+                        routes.push(json!({"dst":"default","dev":"wan0","gateway":"192.0.2.1",
                             "protocol":if self.tagged_metric.is_some() { journal::PROTOCOL } else { "4" },
-                            "metric":self.tagged_metric.unwrap_or(4242)}])
-                    } else {
-                        json!([])
+                            "metric":self.tagged_metric.unwrap_or(4242)}));
                     }
+                    json!(routes)
                 }
                 ["-4", kind, op @ ("add" | "del"), ..] => {
                     self.writes.push(format!("{kind} {op}"));
@@ -555,32 +563,69 @@ mod tests {
     #[test]
     fn stop_reverses_only_successful_adds_once() {
         for address in [false, true] {
-            for route in [false, true] {
-                let mut ip = Fake {
-                    address,
-                    route,
-                    ..Fake::default()
-                };
-                let mut session = WanSession::begin(&plan(), &mut ip).unwrap();
-                assert!(ip.address && ip.route);
-                session.undo(&mut ip).unwrap();
-                session.undo(&mut ip).unwrap();
-                assert_eq!((ip.address, ip.route), (address, route));
-                assert_eq!(
-                    ip.writes.len(),
-                    2 * (usize::from(!address) + usize::from(!route))
-                );
-            }
+            let foreign = json!({"dst":"default","dev":"wan0","gateway":"192.0.2.9","metric":100});
+            let mut ip = Fake {
+                address,
+                foreign: vec![foreign.clone()],
+                ..Fake::default()
+            };
+            let mut session = WanSession::begin(&plan(), &mut ip).unwrap();
+            assert!(ip.address && ip.route);
+            session.undo(&mut ip).unwrap();
+            session.undo(&mut ip).unwrap();
+            assert_eq!((ip.address, ip.route), (address, false));
+            assert_eq!(ip.foreign, [foreign]);
+            assert_eq!(ip.writes.len(), 2 * (usize::from(!address) + 1));
         }
     }
     #[test]
-    fn conflicting_default_prevents_all_writes() {
+    fn foreign_defaults_are_preserved_and_own_route_installed() {
+        let foreign = json!({"dst":"default","dev":"wan0","gateway":"192.0.2.9","metric":100});
         let mut ip = Fake {
-            conflict: true,
+            foreign: vec![foreign.clone()],
+            route: false,
             ..Fake::default()
         };
-        assert!(WanSession::begin(&plan(), &mut ip).is_err());
-        assert!(ip.writes.is_empty());
+        let mut session = WanSession::begin(&plan(), &mut ip).unwrap();
+        assert_eq!(ip.foreign, [foreign]);
+        assert!(ip.route && ip.tagged_metric.is_some());
+        session.undo(&mut ip).unwrap();
+        assert_eq!(ip.foreign.len(), 1);
+        assert!(!ip.route);
+    }
+    #[test]
+    fn extra_addresses_are_left_alone() {
+        let mut ip = Fake {
+            address: true,
+            extra_address: true,
+            ..Fake::default()
+        };
+        let mut session = WanSession::begin(&plan(), &mut ip).unwrap();
+        assert!(ip.writes.iter().all(|w| !w.starts_with("address")));
+        session.undo(&mut ip).unwrap();
+        assert!(ip.address && ip.extra_address);
+    }
+    #[test]
+    fn status_reports_owned_foreign_and_shared_defaults() {
+        let p = plan();
+        let own = Route {
+            dst: "default".into(),
+            kind: None,
+            nhid: None,
+            dev: Some("wan0".into()),
+            gateway: Some(Ipv4Addr::new(192, 0, 2, 1)),
+            via: None,
+            protocol: Some(journal::PROTOCOL.into()),
+            metric: Some((1 << 31) | 7),
+            nexthops: None,
+        };
+        let foreign = Route {
+            protocol: Some("4".into()),
+            metric: Some(100),
+            ..own.clone()
+        };
+        assert!(p.own_default(&own));
+        assert!(!p.own_default(&foreign));
     }
     #[test]
     fn restarted_session_cleans_its_default() {
@@ -599,15 +644,25 @@ mod tests {
         for replacement in [None, Some((1 << 31) + 42)] {
             let mut ip = Fake::default();
             drop(WanSession::begin(&plan(), &mut ip).unwrap());
-            ip.tagged_metric = replacement;
+            // An external owner now holds a default at the same gateway/dev
+            // (with a conventional protocol, or with a different own-looking
+            // metric and no matching journal claim).
+            ip.route = false;
+            ip.tagged_metric = None;
+            ip.foreign = vec![json!({
+                "dst":"default","dev":"wan0","gateway":"192.0.2.1",
+                "protocol": if replacement.is_some() { journal::PROTOCOL } else { "4" },
+                "metric": replacement.unwrap_or(100),
+            })];
             let written = ip.writes.clone();
-            WanSession::begin(&plan(), &mut ip)
-                .unwrap()
-                .undo(&mut ip)
-                .unwrap();
+            let mut session = WanSession::begin(&plan(), &mut ip).unwrap();
             assert!(ip.route);
-            assert_eq!(ip.tagged_metric, replacement);
-            assert_eq!(ip.writes, written);
+            assert_ne!(ip.tagged_metric, replacement);
+            session.undo(&mut ip).unwrap();
+            assert!(!ip.route);
+            assert_eq!(ip.foreign.len(), 1);
+            assert_eq!(ip.foreign[0]["metric"], replacement.unwrap_or(100));
+            assert_ne!(ip.writes, written);
             assert!(ip.claim.is_none());
         }
     }

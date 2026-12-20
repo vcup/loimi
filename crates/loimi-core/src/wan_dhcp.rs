@@ -52,24 +52,23 @@ fn observe(interface: &str, links: &[Value], routes: &[Value]) -> Result<Value, 
     let flags = link["flags"].as_array().ok_or_else(invalid)?;
     let up = flags.iter().any(|f| f == "UP");
     let carrier = flags.iter().any(|f| f == "LOWER_UP");
-    let mut addresses = link["addr_info"]
+    let addresses: Vec<_> = link["addr_info"]
         .as_array()
         .ok_or_else(invalid)?
         .iter()
-        .filter(|a| a["family"] == "inet");
-    let address = addresses.next();
-    let lease = address.filter(|a| {
-        addresses.next().is_none()
-            && a["dynamic"] == true
+        .filter(|a| a["family"] == "inet")
+        .collect();
+    let lease = |a: &Value| {
+        a["dynamic"] == true
             && a["scope"] == "global"
             && a["peer"].is_null()
             && a["deprecated"] != true
             && a["valid_life_time"] != 0
             && unicast(&a["local"]).is_some()
             && matches!(a["prefixlen"].as_u64(), Some(1..=32))
-    });
-    let gateway = match routes {
-        [r] if r["dst"] == "default"
+    };
+    let route_matches = |r: &&Value, lease: &Value| {
+        r["dst"] == "default"
             && r["dev"] == interface
             && r["protocol"] == "dhcp"
             && (r["type"].is_null() || r["type"] == "unicast")
@@ -78,27 +77,42 @@ fn observe(interface: &str, links: &[Value], routes: &[Value]) -> Result<Value, 
             && !r["flags"]
                 .as_array()
                 .is_some_and(|flags| flags.iter().any(|f| f == "linkdown" || f == "dead"))
-            && lease.is_some_and(|a| {
-                (r["prefsrc"].is_null() || r["prefsrc"] == a["local"]) && r["gateway"] != a["local"]
-            }) =>
-        {
-            unicast(&r["gateway"])
-        }
-        _ => None,
+            && (r["prefsrc"].is_null() || r["prefsrc"] == lease["local"])
+            && r["gateway"] != lease["local"]
+            && unicast(&r["gateway"]).is_some()
     };
+    // Pick the dynamic lease address that a DHCP default actually references.
+    // Other addresses and defaults on the link are external configuration.
+    let lease = addresses.iter().copied().find(|a| lease(a));
+    let mut own = None;
+    if let Some(a) = lease {
+        for (index, r) in routes.iter().enumerate() {
+            if route_matches(&r, a) {
+                own = Some(index);
+                break;
+            }
+        }
+    }
+    let gateway = own.and_then(|index| unicast(&routes[index]["gateway"]));
+    // Only the first matching route is our DHCP default; any additional
+    // default (different identity or a duplicate) belongs to someone else.
+    let foreign = routes.len() - usize::from(own.is_some());
     let reason = match () {
         _ if !up => "interface_down",
         _ if !carrier => "no_carrier",
-        _ if address.is_none() => "address_missing",
+        _ if addresses.is_empty() => "address_missing",
         _ if lease.is_none() => "address_conflict",
         _ if routes.is_empty() => "default_missing",
-        _ if gateway.is_none() => "default_conflict",
+        _ if gateway.is_none() && foreign > 0 => "default_external",
+        _ if gateway.is_none() => "default_missing",
+        _ if foreign > 0 => "default_shared",
         _ => "configured",
     };
     Ok(json!({
     "schema_version":1,"mode":"dhcp","interface":interface,"ifindex":link["ifindex"],
     "admin_up":up,"carrier":carrier,"reason":reason,"reachability":null,
-    "address":lease.map(|a| &a["local"]),"prefix_len":lease.map(|a| &a["prefixlen"]),"gateway":gateway
+    "address":lease.map(|a| &a["local"]),"prefix_len":lease.map(|a| &a["prefixlen"]),"gateway":gateway,
+    "foreign_defaults":foreign
     }))
 }
 
@@ -120,7 +134,7 @@ mod tests {
         assert_eq!(result["prefix_len"], 24);
     }
     #[test]
-    fn requires_one_live_dynamic_address() {
+    fn tolerates_other_addresses_and_reports_lease() {
         let (mut l, r) = fixture();
         let check = |l: &Value| {
             observe("wan0", std::slice::from_ref(l), std::slice::from_ref(&r)).unwrap()["reason"]
@@ -133,8 +147,12 @@ mod tests {
         assert_eq!(check(&l), "no_carrier");
         l["flags"] = json!(["UP", "LOWER_UP"]);
         let a = l["addr_info"][0].clone();
-        l["addr_info"] = json!([a, a]);
-        assert_eq!(check(&l), "address_conflict");
+        let mut extra = a.clone();
+        extra["dynamic"] = json!(false);
+        l["addr_info"] = json!([extra, a.clone()]);
+        assert_eq!(check(&l), "configured");
+        l["addr_info"] = json!([a.clone(), a.clone()]);
+        assert_eq!(check(&l), "configured");
         l["addr_info"] = json!([a]);
         l["addr_info"][0]["dynamic"] = json!(false);
         assert_eq!(check(&l), "address_conflict");
@@ -142,13 +160,18 @@ mod tests {
         assert_eq!(check(&l), "address_missing");
     }
     #[test]
-    fn requires_sole_matching_default() {
+    fn finds_matching_default_among_foreign_routes() {
         let (l, r) = fixture();
         let check = |routes: &[Value]| {
             observe("wan0", std::slice::from_ref(&l), routes).unwrap()["reason"].clone()
         };
         assert_eq!(check(&[]), "default_missing");
-        assert_eq!(check(&[r.clone(), r.clone()]), "default_conflict");
+        assert_eq!(check(&[r.clone(), r.clone()]), "default_shared");
+        let foreign_route = |key, value| {
+            let mut other = r.clone();
+            other[key] = value;
+            other
+        };
         for (key, value) in [
             ("dev", json!("other")),
             ("protocol", json!("static")),
@@ -157,9 +180,9 @@ mod tests {
             ("nexthops", json!([])),
             ("flags", json!(["linkdown"])),
         ] {
-            let mut other = r.clone();
-            other[key] = value;
-            assert_eq!(check(&[other]), "default_conflict");
+            let other = foreign_route(key, value);
+            assert_eq!(check(&[other.clone()]), "default_external", "{key}");
+            assert_eq!(check(&[other, r.clone()]), "default_shared", "{key}");
         }
     }
 }

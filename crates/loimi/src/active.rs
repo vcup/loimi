@@ -278,11 +278,12 @@ fn supervise(
             active.reconcile_enabled(&mask)?;
             {
                 let mut flags = published.flags.write().unwrap();
-                for (&slot, state) in published.slots.iter().zip(&enabled) {
-                    flags[slot] = policy
-                        .get(slot)
-                        .reason()
-                        .map_or_else(|| state.inactive_state(), inactive);
+                for (index, (&slot, state)) in published.slots.iter().zip(&enabled).enumerate() {
+                    let blocked = super::uplinks::unavailable_reason(&active, index);
+                    flags[slot] = policy.get(slot).reason().map_or_else(
+                        || blocked.map_or_else(|| state.inactive_state(), inactive),
+                        inactive,
+                    );
                 }
                 // A vanished PPP device requires new ownct bindings. Publish
                 // the surviving set only once its replacement generation owns them.
@@ -294,9 +295,10 @@ fn supervise(
                 });
                 if !changing {
                     for &index in active.selected() {
-                        flags[published.slots[index]] = LinkState {
+                        let slot = published.slots[index];
+                        flags[slot] = LinkState {
                             selected: true,
-                            reason: "active",
+                            reason: super::uplinks::selected_reason(&active, index),
                         };
                     }
                 }

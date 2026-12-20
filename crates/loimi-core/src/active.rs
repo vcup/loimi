@@ -215,7 +215,18 @@ pub struct Active {
     links: Vec<(WanSession, u16)>,
     owned: Vec<usize>,
     restore: Option<String>,
+    // Per-link reason when the weighted default cannot be installed without
+    // replacing or shadowing an external route. Other links keep their health
+    // and selection semantics.
+    blocked: Vec<Option<&'static str>>,
 }
+
+// The main-table metric reserved by weighted IPv4 defaults. An external route
+// at this metric is preserved; affected lines report the existing `unavailable`
+// status word. A skipped client preference keeps the line selectable but
+// reports `preference_conflict` so callers know per-client policy was skipped.
+pub const PREFERENCE_CONFLICT: &str = "preference_conflict";
+const UNAVAILABLE: &str = "unavailable";
 
 impl Active {
     pub fn prepare(config: &Config) -> Result<Self, Error> {
@@ -250,13 +261,11 @@ impl Active {
             preferences: preference::Preferences::new(config, slots)?,
             probe_routes: Vec::new(),
             leased_interfaces: leased_interfaces.to_vec(),
+            blocked: vec![None; links.len()],
             links,
             owned: Vec::new(),
             restore: None,
         };
-        if !a.routes()?.is_empty() {
-            return Err(error("existing main IPv4 default"));
-        }
         if let Err(e) = a.install_probe_routes(config) {
             if let Err(rollback) = a.cleanup() {
                 return Err(error(format!("{e}; rollback: {rollback}")));
@@ -331,23 +340,35 @@ impl Active {
 
     fn install_probe_routes(&mut self, config: &Config) -> Result<(), Error> {
         let pending = self.desired_hosts(config)?;
-        for route in &pending {
-            let host = format!("{}/32", route.target);
-            if !Linux
-                .run(&["-4", "route", "show", "table", "main", "exact", &host])?
-                .is_empty()
-            {
-                return Err(error(format!("existing probe route for {host}")));
-            }
-        }
+        let missing = Self::missing_host_routes(&pending, |host| {
+            Ok(!Linux
+                .run(&["-4", "route", "show", "table", "main", "exact", host])?
+                .is_empty())
+        })?;
         // Removing the last IPv4 address can flush unrelated device routes.
         // Finish conflict checks before installing even the first address.
         self.addresses()?;
-        for spec in pending {
+        for spec in missing {
             Self::change_probe("add", &spec.spec())?;
             self.probe_routes.push(spec);
         }
         Ok(())
+    }
+
+    // Only targets with no existing route (any metric/protocol) are installed.
+    // An external route is preserved and its target skipped instead of replaced.
+    fn missing_host_routes(
+        pending: &[HostRoute],
+        mut exists: impl FnMut(&str) -> Result<bool, Error>,
+    ) -> Result<Vec<HostRoute>, Error> {
+        let mut missing = Vec::new();
+        for route in pending {
+            let host = format!("{}/32", route.target);
+            if !exists(&host)? {
+                missing.push(route.clone());
+            }
+        }
+        Ok(missing)
     }
 
     /// DNS-only. `dns_applied_cleanup` means committed; keep serving and retry
@@ -382,16 +403,20 @@ impl Active {
         for host in desired {
             let mut present = false;
             for route in routes.iter().filter(|r| r.dst == host.target) {
-                if !owned.contains(host) || !host.matches(route) || present {
-                    return Err(error(format!(
-                        "existing probe route for {}/32",
-                        host.target
-                    )));
+                if owned.contains(host) && host.matches(route) && !present {
+                    present = true;
                 }
-                present = true;
             }
+            // A route already exists for this target. Only an exact owned
+            // identity counts as present; any foreign or ambiguous route is
+            // preserved and this target is skipped instead of replaced.
             if !present {
-                missing.push(host);
+                if routes.iter().any(|r| r.dst == host.target) {
+                    // A foreign route replaced ours: drop the claim.
+                    owned.retain(|h| h != host);
+                } else {
+                    missing.push(host);
+                }
             }
         }
         let mut added = Vec::new();
@@ -526,6 +551,18 @@ impl Active {
         &self.owned
     }
 
+    /// Why an otherwise enabled line is not in `selected`, when the weighted
+    /// default could not be installed without replacing an external route.
+    pub fn unavailable(&self, index: usize) -> Option<&'static str> {
+        self.blocked.get(index).copied().flatten()
+    }
+
+    /// Whether this line's client preference was skipped because an external
+    /// rule or route occupies its priority/guard/table.
+    pub fn preference_conflict(&self, index: usize) -> bool {
+        self.preferences.unavailable(index)
+    }
+
     fn routes(&self) -> Result<Vec<Route>, Error> {
         self.links[0].0.plan.routes(&mut Linux)
     }
@@ -538,6 +575,13 @@ impl Active {
             && r.protocol.as_deref() == Some("static")
             && r.metric == Some(METRIC)
             && self.matches_hops(r)
+    }
+    // A default at the reserved metric that does not match our exact identity
+    // is external and must never be replaced or deleted.
+    fn reserved_metric_conflict(&self, routes: &[Route]) -> bool {
+        routes
+            .iter()
+            .any(|r| r.metric == Some(METRIC) && !self.matches(r))
     }
     fn matches_hops(&self, r: &Route) -> bool {
         if let [i] = self.owned.as_slice()
@@ -594,13 +638,15 @@ impl Active {
         if enabled.len() != self.links.len() {
             return Err(error("weighted uplink count mismatch"));
         }
+        self.blocked.fill(None);
         let routes = self.routes()?;
         if !routes.iter().any(|r| self.matches(r)) {
             self.owned.clear();
         }
-        if !routes.is_empty() && (self.owned.is_empty() || routes.len() != 1) {
-            return Err(error("conflicting main IPv4 default"));
-        }
+        // A non-owned default in the reserved metric cannot be replaced without
+        // deleting an external route. Preserve it and report the affected
+        // lines unavailable rather than refusing the whole gateway.
+        let foreign_metric = self.reserved_metric_conflict(&routes);
         let available = self.addresses()?;
         self.maintain_hosts()?;
         let selected: Vec<_> = enabled
@@ -608,6 +654,23 @@ impl Active {
             .enumerate()
             .filter_map(|(i, &on)| (on && available[i]).then_some(i))
             .collect();
+        if foreign_metric {
+            // A foreign route occupies the reserved metric. Withdraw only our
+            // exact own route if it is still present, preserve the external
+            // route, and report the affected lines blocked.
+            if !self.owned.is_empty() && routes.iter().any(|r| self.matches(r)) {
+                self.change("del", &self.owned)?;
+            }
+            self.owned.clear();
+            self.v6
+                .reconcile(&[])
+                .map_err(|e| error(format!("weighted IPv6: {e}")))?;
+            self.preferences.reconcile(&[])?;
+            for &i in &selected {
+                self.blocked[i] = Some(UNAVAILABLE);
+            }
+            return Ok(());
+        }
         self.v6
             .reconcile(&selected)
             .map_err(|e| error(format!("weighted IPv6: {e}")))?;
@@ -615,11 +678,12 @@ impl Active {
             self.preferences.reconcile(&selected)?;
             if !self.owned.is_empty() {
                 self.change("del", &self.owned)?;
-                self.owned.clear();
             }
-            if !self.routes()?.is_empty() {
+            // External defaults may remain; only our own identity must be gone.
+            if self.routes()?.iter().any(|r| self.matches(r)) {
                 return Err(error("weighted default withdrawal mismatch"));
             }
+            self.owned.clear();
             return Ok(());
         }
         let old = policy()?;
@@ -644,7 +708,7 @@ impl Active {
             )?;
             self.owned = selected;
         }
-        if !matches!(self.routes()?.as_slice(),[r] if self.matches(r)) {
+        if !self.routes()?.iter().any(|r| self.matches(r)) {
             return Err(error("weighted default readback mismatch"));
         }
         self.preferences.reconcile(&self.owned)
@@ -728,18 +792,25 @@ mod tests {
         );
     }
     #[test]
-    fn dns_switch_tracks_errors_and_refuses_unowned_exact_route() {
+    fn dns_switch_preserves_foreign_target_and_tracks_errors() {
         let mut owned = vec![host(1)];
-        assert!(
-            Active::switch_hosts(
-                &mut owned,
-                &[host(53)],
-                snapshot,
-                |_, _| panic!(),
-                || panic!()
-            )
-            .is_err()
-        );
+        // A foreign route to the desired target is preserved, not replaced;
+        // the DNS change itself still applies and stale own routes are pruned.
+        let mut ops = Vec::new();
+        Active::switch_hosts(
+            &mut owned,
+            &[host(53)],
+            snapshot,
+            |op, spec| {
+                ops.push(format!("{op} {spec}"));
+                Ok(())
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(ops, [format!("del {}", host(1).spec())]);
+        // The foreign target was never adopted; the stale own target was pruned.
+        assert!(owned.is_empty());
         assert!(
             Active::switch_hosts(
                 &mut owned,
@@ -753,7 +824,8 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(owned, [host(1)]);
+        // The failed addition was rolled back; nothing foreign was claimed.
+        assert!(owned.is_empty());
     }
     #[test]
     fn dns_partial_add_rollback_and_post_commit_failure() {
@@ -766,7 +838,9 @@ mod tests {
             || {
                 let mut routes = snapshot()?;
                 if first {
-                    routes.pop();
+                    // Drop the route to the first desired target so it is
+                    // re-added; host(54) is not owned yet either.
+                    routes.retain(|r| r.dst != host(53).target);
                     first = false;
                 }
                 Ok(routes)
@@ -1041,6 +1115,7 @@ probe { tcp \"192.0.2.1:80\"; failures 1; }",
             preferences: preference::Preferences::new(&config, &[0, 1]).unwrap(),
             probe_routes: Vec::new(),
             leased_interfaces: Vec::new(),
+            blocked: vec![None, None],
             links,
             owned: vec![0, 1],
             restore: None,
@@ -1075,5 +1150,44 @@ probe { tcp \"192.0.2.1:80\"; failures 1; }",
         assert!(!a.matches(&flat));
         flat.gateway = None;
         assert!(a.matches(&flat));
+    }
+
+    #[test]
+    fn default_identity_is_separate_from_foreign_defaults() {
+        let config = Config::parse(CONFIG).unwrap();
+        let links = config
+            .uplinks
+            .iter()
+            .map(|u| {
+                (
+                    WanSession::unmanaged(u.wan.plan().unwrap(), 1),
+                    u.weight.unwrap(),
+                )
+            })
+            .collect();
+        let mut a = Active {
+            v6: crate::ipv6::MultiWan::new(&config),
+            preferences: preference::Preferences::new(&config, &[0, 1]).unwrap(),
+            probe_routes: Vec::new(),
+            leased_interfaces: Vec::new(),
+            blocked: vec![None, None],
+            links,
+            owned: vec![0, 1],
+            restore: None,
+        };
+        let foreign = |metric: u32| -> Route {
+            serde_json::from_value(serde_json::json!({
+                "dst": "default", "dev": "eth9", "gateway": "203.0.113.1",
+                "protocol": "static", "metric": metric
+            }))
+            .unwrap()
+        };
+        // An external default at another metric coexists with our identity.
+        assert!(!a.matches(&foreign(100)));
+        // A route in the reserved metric without our exact nexthop identity is
+        // foreign: it must not be claimed, replaced, or deleted by cleanup.
+        assert!(!a.matches(&foreign(METRIC)));
+        a.owned.clear();
+        assert!(!a.matches(&foreign(METRIC)));
     }
 }

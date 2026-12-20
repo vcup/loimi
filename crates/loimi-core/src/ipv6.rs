@@ -555,12 +555,11 @@ impl WeightedDefault {
         if !present {
             self.0.clear();
         }
-        if !links.is_empty()
-            && routes
-                .iter()
-                .any(|r| r["metric"] == 42 && r.get("from").is_none() && !self.matches(r))
-        {
-            return Err(io::Error::other("conflicting IPv6 default metric 42"));
+        // An external default at metric 42 is configuration to preserve.
+        // Skip our weighted default while it is present; when it disappears a
+        // later sync installs ours. Withdrawal of our own route still proceeds.
+        if !links.is_empty() && weighted_conflict(&routes, |r| self.matches(r)) {
+            return Ok(());
         }
         let next: Vec<_> = links
             .iter()
@@ -607,6 +606,17 @@ impl WeightedDefault {
         }
         Ok(())
     }
+}
+
+// A weighted default owns protocol 196 and metric 42. Any other route at
+// metric 42 (without a source prefix) is external and must not be replaced.
+fn weighted_conflict(
+    routes: &[serde_json::Value],
+    own: impl Fn(&serde_json::Value) -> bool,
+) -> bool {
+    routes
+        .iter()
+        .any(|r| r["metric"] == 42 && r.get("from").is_none() && !own(r))
 }
 
 struct Policy(Device);
@@ -1324,5 +1334,19 @@ mod tests {
         let expired = pd.aged(210).ra();
         assert_eq!(&expired[6..8], &[0; 2]);
         assert_eq!(&expired[20..28], &[0; 8]);
+    }
+    #[test]
+    fn external_metric_42_is_preserved() {
+        let own = serde_json::json!({"dst":"default","dev":"wan0","gateway":"fe80::1",
+            "protocol":"196","metric":42});
+        let foreign = serde_json::json!({"dst":"default","dev":"eth0","gateway":"fe80::2",
+            "protocol":"static","metric":42});
+        let sourced = serde_json::json!({"dst":"default","from":"2001:db8:1::/64",
+            "dev":"wan0","gateway":"fe80::2","protocol":"static","metric":42});
+        assert!(!weighted_conflict(&[own.clone()], |_| true));
+        assert!(weighted_conflict(&[foreign.clone()], |_| false));
+        assert!(weighted_conflict(&[foreign, own.clone()], |r| r == &own));
+        // Source-specific routes and other metrics are not the weighted default.
+        assert!(!weighted_conflict(&[sourced], |_| false));
     }
 }

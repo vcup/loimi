@@ -282,6 +282,16 @@ pub(crate) struct LinkState {
     pub reason: &'static str,
 }
 
+// Number of main-table defaults that are not this link's own/expected route.
+// `0` also covers an unobservable link; callers must not read it as proof of
+// absence. The same field is emitted on each `uplink_status` row.
+fn foreign_defaults(observation: &Value) -> u32 {
+    observation["foreign_defaults"]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0)
+}
+
 fn runtime_settings(
     active: &Config,
     update: Option<Update>,
@@ -352,7 +362,16 @@ fn runtime_settings(
             if state.selected {
                 ids.push(&link.id);
             }
-            status.push(json!({"id": link.id, "selected": state.selected, "reason": state.reason}));
+            let observation = match link.wan.mode {
+                WanMode::Static => link.wan.plan().and_then(|plan| plan.status()),
+                WanMode::Dhcp => loimi_core::wan_dhcp::status(&link.wan.interface),
+                WanMode::Pppoe => loimi_core::pppoe::status(&link.wan.interface),
+            };
+            let foreign = observation.as_ref().map(foreign_defaults).unwrap_or(0);
+            status.push(json!({
+                "id": link.id, "selected": state.selected, "reason": state.reason,
+                "foreign_defaults": foreign,
+            }));
         }
         return Ok(Json(json!({
             "uplink_status": status,

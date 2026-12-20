@@ -470,15 +470,19 @@ impl LanService {
     /// with a named reason rather than `需恢复`:
     ///
     /// * [`crate::lan::NAT_UNAVAILABLE`] — the configured backend cannot act here.
-    /// * the reverse-path capability refusals (`source_validation_override`,
-    ///   `source_validation_unknown_interface`) — the namespace cannot honour the
-    ///   policy, or the named ingress does not exist in it.
+    /// * the reverse-path capability refusal (`source_validation_unknown_interface`)
+    ///   — the named ingress does not exist in the namespace, so there is nothing
+    ///   to make strict. An overriding `conf.all.rp_filter = 2` is deliberately not
+    ///   here: `apply` tolerates it by writing nothing and the status reports
+    ///   `strict=false` with `source_validation_override`, so the gateway still
+    ///   forwards instead of refusing startup.
     ///
     /// The second used to surface from `NatController::apply`, which meant `start`
     /// created `ip_forward` and its record, unwound them, and then routed the error
     /// through [`Self::fail`] into `需恢复`. A slice that never ran has no debt, and
     /// `需恢复` claimed one. The preflight is read-only, so consulting it here costs
-    /// two `/proc` reads on a path that is about to write sysctls anyway.
+    /// one `/proc` read per configured ingress on a path that is about to write
+    /// sysctls anyway.
     fn backend_gap(&self) -> Option<Error> {
         match self.dependencies.nat.availability() {
             NatAvailability::Available => {}

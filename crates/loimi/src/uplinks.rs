@@ -59,6 +59,31 @@ pub(super) async fn check_tcp(
     Ok(())
 }
 
+// A line whose weighted default could not be installed, or whose client
+// preference was skipped because an external resource occupies its reserved
+// identity. The gateway stays up; the line reports the reason instead of
+// claiming selection.
+pub(super) fn unavailable_reason(
+    active: &loimi_core::active::Active,
+    index: usize,
+) -> Option<&'static str> {
+    active.unavailable(index).or_else(|| {
+        active
+            .preference_conflict(index)
+            .then_some(loimi_core::active::PREFERENCE_CONFLICT)
+    })
+}
+
+// A selected line still reports when its per-client preference was skipped,
+// so `selected: true` does not imply per-client policy is installed.
+pub(super) fn selected_reason(active: &loimi_core::active::Active, index: usize) -> &'static str {
+    if active.preference_conflict(index) {
+        loimi_core::active::PREFERENCE_CONFLICT
+    } else {
+        "active"
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Health {
     misses: u8,

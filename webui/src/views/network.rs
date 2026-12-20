@@ -1552,6 +1552,8 @@ fn diagnosis_word(reason: &str) -> &'static str {
         "no_carrier" => "检查网线、光猫和上游端口。",
         "address_conflict" | "address_missing" => "在接口与地址页核对 IPv4 地址和前缀。",
         "default_missing" | "default_conflict" => "核对主路由表的默认出口和下一跳。",
+        "default_external" => "已检测到外部默认路由；网关尚未发布自有路由。",
+        "default_shared" => "自有默认路由与外部默认路由并存；请核对实际出口与度量值。",
         "configured" => "网关配置匹配；请另行验证外网连通性。",
         _ => "请结合接口与链路状态核对网关观测。",
     }
@@ -1567,6 +1569,7 @@ fn uplink_reason_word(reason: &str) -> &'static str {
         "waiting" => "等待接入",
         "starting" => "启动中",
         "unavailable" => "不可用",
+        "preference_conflict" => "客户端偏好未启用",
         "standby" => "备用",
         "unmanaged" => "未接管",
         _ => "未知",

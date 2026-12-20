@@ -71,19 +71,27 @@ done
 stop_service "$first"
 stop_service "$second"
 check_conflict() {
+    kind=$1
     before_rules=$(ip -4 rule show)
     before_routes=$(ip -4 route show table all)
-    if loimi serve --config /active.kdl --start-lan 2>/conflict; then exit 1; fi
-    python3 -c 'assert "WAN preference conflict" in open("/conflict").read()'
+    # A conflicting external entry is preserved; the gateway stays up and
+    # reports the affected line's preference as skipped rather than refusing
+    # startup.
+    loimi serve --config /active.kdl --start-lan 2>/conflict &
+    pid=$!
+    python3 /conflict_status.py "$kind"
+    kill -0 "$pid"
+    kill "$pid"
+    wait "$pid" || true
     test "$before_rules" = "$(ip -4 rule show)"
     test "$before_routes" = "$(ip -4 route show table all)"
     check_clean
 }
 ip rule add priority 21000 from 198.51.100.11 lookup main
-check_conflict
+check_conflict rule
 ip rule del priority 21000 from 198.51.100.11 lookup main
 ip route add blackhole 203.0.113.0/24 table 41000
-check_conflict
+check_conflict route
 ip route del blackhole 203.0.113.0/24 table 41000
 echo CLEAN_ACTIVE
 """
@@ -125,6 +133,42 @@ for epoch in range(3):
     print("ROUNDTRIP", stage, client, epoch, "wan0", counts[0], "wan1", counts[1], flush=True)
     time.sleep(0.5)
 """
+
+CONFLICT_STATUS = r"""
+import http.client, json, subprocess, sys, time
+
+kind = sys.argv[1]
+deadline = time.monotonic() + 20
+state = None
+while time.monotonic() < deadline:
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=2)
+        conn.request("GET", "/api/v1/wan/status", headers={"Authorization": "Bearer @TOKEN@"})
+        reply = conn.getresponse()
+        state = json.load(reply)
+        conn.close()
+        if reply.status == 200:
+            rows = {row["id"]: row for row in state["uplink_status"]}
+            assert sorted(rows) == ["link0", "link1"], rows
+            assert rows["link0"]["reason"] == "preference_conflict", rows
+            assert rows["link1"]["selected"] is True, rows
+            if kind == "rule":
+                rules = subprocess.check_output(["ip", "-4", "rule", "show"], text=True)
+                assert "21000: from 198.51.100.11" in rules, rules
+                assert "from 10.14.0.100" not in rules, rules
+            else:
+                table = subprocess.check_output(
+                    ["ip", "-4", "route", "show", "table", "41000"], text=True)
+                assert "blackhole 203.0.113.0/24" in table, table
+                assert "10.13.0.0/24" not in table, table
+            print("CONFLICT_STAYS_UP", kind, state["active_uplink_ids"], rows["link0"]["reason"])
+            break
+    except (OSError, http.client.HTTPException):
+        pass
+    time.sleep(0.1)
+else:
+    raise AssertionError((kind, state))
+""".replace("@TOKEN@", TOKEN)
 
 
 def main():
@@ -169,7 +213,8 @@ def main():
         (root / "active.kdl").write_text(prefix + "".join(links) + "lan {" + lan)
         control = CONFIG.split("wan-interface ")[0] + "masquerade #false\n}\n"
         (root / "control.kdl").write_text(control)
-        for name, content in (("control.py", ACTIVE_PROBE), ("service.py", SERVICE), ("init.sh", INIT), ("probe.py", PROBE)):
+        for name, content in (("control.py", ACTIVE_PROBE), ("service.py", SERVICE), ("init.sh", INIT),
+                              ("probe.py", PROBE), ("conflict_status.py", CONFLICT_STATUS)):
             (root / name).write_text(content)
         check_guest_runtime(root)
         pack(root, image)

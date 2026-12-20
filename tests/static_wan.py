@@ -70,12 +70,14 @@ lan {{
                 raise TimeoutError("LAN readiness")
             route, = json.loads(ip("-j", "route", "get", "198.51.100.10"))
             assert (route["gateway"], route["dev"], route["prefsrc"]) == ("192.0.2.1", "wan0", "192.0.2.2"), route
-            assert status()["reason"] == "configured"
+            observed = status()
+            assert observed["reason"] == "configured", observed
+            assert observed["foreign_defaults"] == 0, observed
             assert status()["reachability"] is None
             if inject_loss:
                 def recovered():
                     deadline = time.monotonic() + 8
-                    while status()["reason"] != "configured":
+                    while status()["reason"] != "configured" or status()["foreign_defaults"] != 0:
                         assert server.poll() is None and time.monotonic() < deadline, status()
                         time.sleep(0.1)
                     restored, = json.loads(ip("-j", "route", "get", "198.51.100.10"))
@@ -85,17 +87,76 @@ lan {{
                 recovered()
                 ip("address", "del", "192.0.2.2/24", "dev", "wan0")
                 recovered()
+                # Add a foreign default at a different metric, then drop our own
+                # route. The foreign one must remain; ours must be re-added beside it.
                 ip("route", "add", "default", "via", "192.0.2.3", "metric", "99")
-                ip("route", "del", "default", "via", "192.0.2.1")
+                own = [r for r in json.loads(ip("-j", "-4", "route", "show", "table", "main", "exact", "default"))
+                       if r.get("protocol") == "242"]
+                assert len(own) == 1, own
+                ip("route", "del", "default", "via", own[0]["gateway"], "metric", str(own[0]["metric"]),
+                   "proto", "242")
                 time.sleep(3)
-                foreign, = json.loads(ip("-j", "route", "show", "default"))
-                assert foreign["gateway"] == "192.0.2.3", foreign
+                observed = status()
+                assert observed["reason"] == "default_shared", observed
+                assert observed["foreign_defaults"] == 1, observed
+                # The external default must survive and our own route must be restored.
+                routes = json.loads(ip("-j", "-4", "route", "show", "table", "main", "exact", "default"))
+                assert any(r.get("gateway") == "192.0.2.3" and r.get("metric") == 99 for r in routes), routes
+                assert any(r.get("protocol") == "242" and r["dev"] == "wan0" for r in routes), routes
                 ip("route", "del", "default", "via", "192.0.2.3")
                 recovered()
+            else:
+                # Extra IPv4 address on the WAN interface is preserved, not a conflict.
+                ip("address", "add", "192.0.2.9/24", "dev", "wan0")
+                time.sleep(1.5)
+                assert status()["reason"] == "configured", status()
         finally:
             server.terminate()
             server.wait(timeout=10)
         assert server.returncode == 0
-        assert not ip("-4", "route", "show", "default").strip()
-        assert not ip("-4", "-o", "address", "show", "dev", "wan0").strip()
+        assert not ip("-4", "route", "show", "default", "dev", "wan0").strip()
+        # Extra external addresses must not be removed with the WAN address.
+        remaining = ip("-4", "-o", "address", "show", "dev", "wan0")
+        assert "192.0.2.2/" not in remaining, remaining
+        # Remove the test's own extra address before the next scenario.
+        if "192.0.2.9/24" in remaining:
+            ip("address", "del", "192.0.2.9/24", "dev", "wan0")
         print("static WAN default route, source selection and shutdown cleanup passed")
+    # The gateway must start when external default routes and extra addresses
+    # already exist. They are preserved; its own route is installed beside them.
+    ip("address", "add", "192.0.2.9/24", "dev", "wan0")
+    ip("route", "add", "default", "via", "192.0.2.3", "metric", "100")
+    ip("route", "add", "default", "via", "192.0.2.4", "metric", "200")
+    before = ip("-j", "-4", "route", "show", "table", "main", "exact", "default")
+    server = subprocess.Popen([*cli, "serve", "--start-lan"])
+    try:
+        for _ in range(80):
+            if server.poll() is not None:
+                raise RuntimeError("gateway refused to start with external defaults")
+            if subprocess.run([*cli, "lan", "status"], capture_output=True, timeout=3).returncode == 0:
+                break
+            time.sleep(0.05)
+        else:
+            raise TimeoutError("LAN readiness")
+        time.sleep(1.5)
+        assert server.poll() is None
+        observed = status()
+        assert observed["reason"] == "default_shared", observed
+        assert observed["foreign_defaults"] == 2, observed
+        routes = json.loads(ip("-j", "-4", "route", "show", "table", "main", "exact", "default"))
+        assert sum(r.get("protocol") == "242" for r in routes) == 1, routes
+        for metric, gateway in ((100, "192.0.2.3"), (200, "192.0.2.4")):
+            assert any(r.get("metric") == metric and r.get("gateway") == gateway for r in routes), routes
+        assert "192.0.2.9/24" in ip("-4", "-o", "address", "show", "dev", "wan0")
+        assert "192.0.2.2/24" in ip("-4", "-o", "address", "show", "dev", "wan0")
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+    assert server.returncode == 0
+    # Stop removes only Loimi's own resources; external state stays.
+    routes = json.loads(ip("-j", "-4", "route", "show", "table", "main", "exact", "default"))
+    assert not any(r.get("protocol") == "242" for r in routes), routes
+    assert sorted(r.get("metric") for r in routes) == [100, 200], routes
+    addresses = ip("-4", "-o", "address", "show", "dev", "wan0")
+    assert "192.0.2.2/24" not in addresses and "192.0.2.9/24" in addresses, addresses
+    assert before

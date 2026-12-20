@@ -43,6 +43,10 @@ if [[ -e /managed ]]; then
     ip link set lan0 up
     ip route add 255.255.255.255/32 dev lan0
     ip -n client link set eth1 address 02:00:00:00:14:64 up
+    # An external default route at a backup metric is configuration to
+    # preserve, not a reason for managed PPPoE to refuse startup.
+    ip route add default dev lan0 metric 100
+    [[ $(ip -4 route show default dev lan0) == default* ]]
     python3 /tcx.py lan0 ingress 0
     if [[ -e /reject-first ]]; then
         ip -color=never -4 monitor route &
@@ -66,6 +70,12 @@ check_session() {
     echo "$addr"
     [[ $addr == *"inet 192.0.2.$1 peer 192.0.2.1/32"* ]]
     [[ $(ip link show ppp0) == *"mtu 1492 "* ]]
+    if [[ -e /managed ]]; then
+        # Loimi's own default identity: dev, proto static, prefsrc, no gateway,
+        # metric 0. The external lan0 default must still coexist.
+        ip -j -4 route show table main default dev ppp0 | python3 -c 'import json, sys; r = json.load(sys.stdin); assert len(r) == 1, r; r = r[0]; assert r["dst"] == "default" and r["protocol"] == "static" and r.get("prefsrc") == sys.argv[1] and r.get("metric", 0) == 0 and r.get("gateway") is None, r' "192.0.2.$1"
+        [[ $(ip -4 route show default dev lan0) == default* ]]
+    fi
     if [[ -e /ipv6 ]]; then
         for i in {1..100}; do
             report=$(/loimi --config /wan.kdl wan inspect -o json)
@@ -170,6 +180,8 @@ PY
     }
     check_session 2
     if [[ -e /reject-first ]]; then kill "$monitor"; fi
+    [[ $(ip -4 route show default dev ppp0) == default* ]]
+    [[ $(ip -4 route show default dev lan0) == default* ]]
     probe 1
     probe6 1
 else
@@ -186,10 +198,12 @@ if [[ -e /managed ]]; then
     echo SEND_PADT
     for i in {1..100}; do
         kill -0 "$pid"
-        [[ -z $(ip -4 route show default) ]] && break
+        [[ -z $(ip -4 route show default dev ppp0) ]] && break
         sleep 0.1
     done
-    [[ -z $(ip -4 route show default) ]]
+    [[ -z $(ip -4 route show default dev ppp0) ]]
+    # Withdrawing Loimi's own default must leave the external default intact.
+    [[ $(ip -4 route show default dev lan0) == default* ]]
     if [[ -e /ipv6 ]]; then
         [[ -z $(ip -6 -o addr show dev ppp0 scope link 2>/dev/null || true) ]]
         [[ -z $(ip -6 route show default dev ppp0 2>/dev/null || true) ]]
@@ -204,6 +218,8 @@ if [[ -e /managed ]]; then
     echo HEALTH_DURING_PADT_OK
     echo ROUTE_WITHDRAWN
     check_session 3
+    [[ $(ip -4 route show default dev ppp0) == default* ]]
+    [[ $(ip -4 route show default dev lan0) == default* ]]
     probe 2
     probe6 2
     report_wan
@@ -211,7 +227,9 @@ if [[ -e /managed ]]; then
     kill -TERM "$pid"
     wait "$pid"
     while IFS= read -r line; do echo "$line"; done < /tmp/serve.log
-    [[ ! -e /sys/class/net/ppp0 && -z $(ip -4 route show default) ]]
+    [[ ! -e /sys/class/net/ppp0 ]]
+    [[ -z $(ip -4 route show default dev ppp0) ]]
+    [[ $(ip -4 route show default dev lan0) == default* ]]
     [[ ! -e /ipv6 || -z $(ip -6 -o addr show dev lan0 scope global) ]]
     for direction in ingress egress; do
         python3 /tcx.py lan0 "$direction" 0
@@ -522,7 +540,8 @@ def main():
                 snapshots = [json.loads(line[8:]) for line in output.splitlines() if line.startswith(b"WAN_API ")]
                 for api, address in zip(snapshots, ("192.0.2.2", "192.0.2.3"), strict=True):
                     active = {"mode": "pppoe", "interface": "ppp0", "address": address,
-                              "carrier": True, "main_default_matches": True, "reason": "configured"}
+                              "carrier": True, "main_default_matches": True,
+                              "foreign_defaults": 1, "reason": "default_shared"}
                     if not active.items() <= api["observation"].items():
                         raise SystemExit("WAN API did not report the expected PPP session")
                     interface = api["interface"]
@@ -530,7 +549,11 @@ def main():
                     if interface["name"] != "ppp0" or ipv4 != [active["address"]]:
                         raise SystemExit(f"Expected local PPP address in inventory, got {interface}")
             if args.wan_status or args.managed:
-                expected = {"mode": "pppoe", "interface": "ppp0", "reason": "configured"}
+                # Managed: Loimi's own default coexists with the external lan0
+                # default. External pppd: its default is not Loimi's identity.
+                reason = "default_shared" if args.managed else "default_external"
+                expected = {"mode": "pppoe", "interface": "ppp0",
+                            "reason": reason, "foreign_defaults": 1}
                 reports = [json.loads(line) for line in output.splitlines() if line.startswith(b"{")]
                 if len(reports) != 1 or not expected.items() <= reports[0].items():
                     raise SystemExit(f"Unexpected wan inspect: {reports}")

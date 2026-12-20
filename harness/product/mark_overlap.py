@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KVM: reject earlier masked routing conflicts without changing foreign rules."""
+"""KVM: keep external rules when a masked conflict makes the proxy unavailable."""
 import wan_smoke as wan
 
 CONFIG = wan.CONFIG + '''proxy {
@@ -12,14 +12,29 @@ python3 /tcx.py lan0 ingress 0
 echo MARK_CLEAN
 """
 
-PROBE = r"""
-import subprocess, time
+PROBE = f"TOKEN = {wan.TOKEN!r}\n" + r"""
+import http.client, json, subprocess, time
 
 def rules(version):
     return subprocess.check_output(["ip", version, "rule", "show"], text=True).splitlines()
 
 def routes():
     return subprocess.check_output(["ip", family, "route", "show", "table", "123"], text=True)
+
+def status():
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=2)
+        try:
+            conn.request("GET", "/api/v1/proxy/status",
+                         headers={"Authorization": "Bearer " + TOKEN})
+            response = conn.getresponse()
+            body = response.read()
+            assert response.status == 200, (response.status, body)
+            return json.loads(body)
+        finally:
+            conn.close()
+    except OSError:
+        return None
 
 subprocess.run(["ip", family, "route", "add", "default", "dev", "lo", "table", "123"], check=True)
 original_routes = routes()
@@ -31,28 +46,42 @@ assert all(word in foreign for word in checks), foreign
 with subprocess.Popen(["loimi", "serve", "--config", "/wan.kdl", "--start-lan"],
                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
     try:
-        deadline = time.monotonic() + 8
-        while proc.poll() is None and time.monotonic() < deadline:
+        deadline = time.monotonic() + 10
+        view = None
+        while time.monotonic() < deadline:
+            assert proc.poll() is None, "gateway exited"
             current = rules(family)
             assert foreign in current, current
-            if any(row.startswith("100:") and "fwmark 0x4c50" in row for row in current):
-                assert not reject, foreign
-                break
+            view = status()
+            if view is None:
+                time.sleep(.05)
+                continue
+            active = any(row.startswith("100:") and "fwmark 0x4c50" in row for row in current)
+            if reject:
+                if view["unavailable"] is not None:
+                    break
+                assert not active and view["running"], view
+            else:
+                if active:
+                    assert view["unavailable"] is None and view["running"], view
+                    break
             time.sleep(.05)
         else:
-            assert proc.poll() is not None, "startup timed out"
-        if proc.poll() is None:
-            proc.terminate()
-        log, _ = proc.communicate(timeout=5)
+            raise AssertionError("proxy did not settle")
         if reject:
-            assert proc.returncode != 0 and "mark 0x4c50 overlaps an earlier routing rule" in log, log
+            unavailable = view["unavailable"]
+            assert view["running"] is False and unavailable["reason"] == "start_failed", view
+            assert "mark 0x4c50 overlaps an earlier routing rule" in unavailable["error"], unavailable
+            assert status() is not None, "gateway stopped after proxy refusal"
             print("MARK_REFUSED", flush=True)
         else:
-            assert proc.returncode == 0, log
+            assert view["unavailable"] is None and view["running"], view
             print("MARK_ALLOWED", flush=True)
     finally:
         if proc.poll() is None:
-            proc.kill()
+            proc.terminate()
+        log, _ = proc.communicate(timeout=8)
+        assert proc.returncode == 0, (proc.returncode, log)
 assert routes() == original_routes
 for version, original in before.items():
     assert rules(version) == original, (version, original, rules(version))

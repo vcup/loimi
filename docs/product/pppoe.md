@@ -26,7 +26,7 @@ lcp-echo-failure 3
 
 在 `wan` 设置 `mode "pppoe"`、`interface "ppp0"`、`peer "loimi-wan"`。不要同时启用下方外部服务。名称限 1–64 位 ASCII 字母、数字、下划线和短横线，首位为字母或数字。`/etc/ppp` 和 `peers` 必须是 root 所有、组及其他用户不可写的真实目录。配置及所有已存在的上述凭据文件必须是 root 0600 普通文件，不接受符号链接，至少有一个凭据文件。按示例一行一项，账号限字母数字及 `@._+-`，MTU/MRU 范围 576–1492；拒绝密码、额外插件、脚本、调试和文件引用。全局 PPP 选项及系统钩子仍由管理员审查。
 
-启动前必须没有同名接口和 IPv4 主表默认路由。托管模式在读取配置后追加 `nodefaultroute`，覆盖示例中的 `defaultroute`。首次拨号和重连时，`default_missing` 表示接口已取得地址，正在等待 Loimi 完成 LAN 和已启用的 NAT 配置。Loimi 复核接口索引和本地地址后才添加主表默认路由，遇到已有默认路由时拒绝覆盖。停止时先撤销本会话的默认路由。请勿让系统拨号钩子另外设置默认路由。Loimi 运行前台 `/usr/sbin/pppd`，使用 `persist maxfail 0 holdoff 10` 自动重连，手动重拨会先复查配置再停止原进程。停止等待最多 8 秒再强制终止，强停后检查残留路由。进程运行不等于认证或联网成功。
+启动前必须没有同名接口。托管模式在读取配置后追加 `nodefaultroute`，覆盖示例中的 `defaultroute`。首次拨号和重连时，`default_missing` 表示接口已取得地址，正在等待 Loimi 完成 LAN 和已启用的 NAT 配置。Loimi 复核接口索引和本地地址后才添加自有主表默认路由；主表已有外部默认路由时保留外部路由并另行添加，不以 `ip route replace` 覆盖。停止时只撤销本会话的默认路由。请勿让系统拨号钩子另外设置默认路由。Loimi 运行前台 `/usr/sbin/pppd`，使用 `persist maxfail 0 holdoff 10` 自动重连，手动重拨会先复查配置再停止原进程。停止等待最多 8 秒再强制终止，强停后检查残留路由。进程运行不等于认证或联网成功。
 
 Loimi 托管会话会请求运营商 DNS，并用私有 `ip-up-script` 取代默认的 ip-up 回调。会话必须有与拨号进程、接口索引和本地地址匹配的记录，即使运营商没有下发 DNS。Loimi 不借助全局 `/etc/ppp/resolv.conf`，也不直接修改系统解析器。未协商到 DNS 时，请配置可达的上游。
 
@@ -53,6 +53,6 @@ WantedBy=multi-user.target
 
 ## 本地状态
 
-`loimi_core::pppoe::status("ppp0")` 只读本网络命名空间的接口和主表 IPv4 默认路由。`reason=configured` 要求 PPP 点对点接口有 `UP` 和 `LOWER_UP` 标志、单个全局作用域 IPv4 地址（`address` 为本地地址，`prefix_len=32`）和唯一经该接口的有效默认路由。可用 `ip -j address show dev ppp0` 和 `ip -j -4 route show table main default` 核对。
+`loimi_core::pppoe::status("ppp0")` 只读本网络命名空间的接口和主表 IPv4 默认路由。`reason=configured` 要求 PPP 点对点接口有 `UP` 和 `LOWER_UP` 标志、一个全局作用域 IPv4 地址（`address` 为本地地址，`prefix_len=32`）、该接口的有效自有默认路由，且没有其他默认路由。接口上额外 IPv4 地址和其他默认路由不阻止报告：`default_external` 表示只有外部默认，`default_shared` 表示自有与外部默认并存，`foreign_defaults` 给出外部默认条数。可用 `ip -j address show dev ppp0` 和 `ip -j -4 route show table main default` 核对。
 
-`interface_missing`、`not_ppp`、`interface_down` 或 `no_carrier` 时检查服务、网卡和拨号日志。`address_missing` 时检查认证和 IPCP，`address_conflict` 时排查重复配置。`default_missing` 或 `default_conflict` 时检查默认路由归属。重拨期间两次读取可能跨越会话，稍后复查。状态无法区分其他 PPP 传输，也不验证运营商身份或外网连通性（`reachability=null`）。
+`interface_missing`、`not_ppp`、`interface_down` 或 `no_carrier` 时检查服务、网卡和拨号日志。`address_missing` 时检查认证和 IPCP，`address_conflict` 时排查本 PPP 接口 IPv4 属性冲突。`default_missing`、`default_external` 或 `default_shared` 时核对默认路由归属；外部默认路由会被保留。重拨期间两次读取可能跨越会话，稍后复查。状态无法区分其他 PPP 传输，也不验证运营商身份或外网连通性（`reachability=null`）。

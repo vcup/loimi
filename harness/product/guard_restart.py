@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KVM: lose the route guard and gateway together, restart without reboot."""
+"""KVM: lose the route guard and gateway together, restart with proxy recovery."""
 import proxy_smoke as proxy
 import wan_smoke as wan
 
@@ -43,8 +43,36 @@ for host in hosts * 2:
         conn.sendall(b"proxy:" + host.encode() + b"\n")
 """
 
-PROBE = COMMON + r"""
-import glob, os, subprocess, sys, time
+PROBE = COMMON + f"TOKEN = {wan.TOKEN!r}\n" + r"""
+import glob, http.client, json, os, subprocess, sys, time
+
+def status():
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=2)
+        try:
+            conn.request("GET", "/api/v1/proxy/status",
+                         headers={"Authorization": "Bearer " + TOKEN})
+            response = conn.getresponse()
+            body = response.read()
+            assert response.status == 200, (response.status, body)
+            return json.loads(body)
+        finally:
+            conn.close()
+    except OSError:
+        return None
+
+def settle(proc, reason, message):
+    deadline = time.monotonic() + 10
+    while True:
+        assert proc.poll() is None, "gateway exited"
+        view = status()
+        if view is not None and view["unavailable"] is not None:
+            assert view["running"] is False and view["unavailable"]["reason"] == reason, view
+            assert message in view["unavailable"]["error"], view
+            return view
+        assert time.monotonic() < deadline, "proxy unavailable status missing"
+        time.sleep(.05)
+
 if sys.argv[1:] and sys.argv[1] == "kill":
     pid = int(sys.argv[2])
     guards = []
@@ -67,9 +95,17 @@ elif sys.argv[1:] == ["changed"]:
                 for family in ("-4", "-6") for cmd in ("rule show", "route show table 19536")]
     replace(196, 197)
     changed = snapshot()
-    result = subprocess.run(["loimi", "serve", "--config", "/wan.kdl", "--start-lan"],
-                            capture_output=True, timeout=8)
-    assert result.returncode > 0 and b"unowned routes" in result.stdout + result.stderr, result
+    proc = subprocess.Popen(["loimi", "serve", "--config", "/wan.kdl", "--start-lan"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        settle(proc, "start_failed", "table 19536 or priority 100 unavailable")
+        assert status() is not None, "gateway stopped on proxy start failure"
+        assert snapshot() == changed, (snapshot(), changed)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        log, _ = proc.communicate(timeout=8)
+        assert proc.returncode == 0, (proc.returncode, log)
     assert snapshot() == changed
     replace(197, 196)
     print("CHANGED_REFUSED", flush=True)

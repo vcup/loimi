@@ -216,6 +216,14 @@ pub struct ProxyStatus {
     pub udp_relay_refused: Option<u64>,
     #[serde(default)]
     pub tcx_order: Option<String>,
+    #[serde(default)]
+    pub unavailable: Option<ProxyUnavailable>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ProxyUnavailable {
+    pub reason: String,
+    pub error: String,
 }
 
 impl Contract for ProxyStatus {

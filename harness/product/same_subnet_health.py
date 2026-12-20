@@ -59,9 +59,16 @@ for phase in control active; do
 done
 ip route add 192.0.2.1/32 dev wan0 metric 55
 before=$(ip route show exact 192.0.2.1/32)
-if loimi serve --config /active.kdl --start-lan 2>/conflict; then exit 1; fi
-python3 -c 'assert "existing probe route" in open("/conflict").read()'
+# An external probe host route is preserved; the gateway stays up and skips
+# only its own probe-host route instead of refusing startup.
+loimi serve --config /active.kdl --start-lan 2>/conflict &
+pid=$!
+python3 /probe_route.py "$pid"
 test "$before" = "$(ip route show exact 192.0.2.1/32)"
+kill -0 "$pid"
+kill "$pid"
+wait "$pid"
+python3 -c 'assert "existing probe route" not in open("/conflict").read()'
 ip route del 192.0.2.1/32 dev wan0 metric 55
 check_clean
 echo CLEAN_HEALTH
@@ -84,6 +91,55 @@ with socket.create_server(("192.0.2.1", 8080)) as listener:
             print("TCP_PATH", generation, slot, host, flush=True)
             marker.touch()
 """
+
+PROBE_ROUTE = r"""
+import http.client, json, os, subprocess, sys, time
+
+pid = int(sys.argv[1])
+show = ["ip", "-j", "-4", "route", "show", "exact", "192.0.2.1/32"]
+
+def check():
+    os.kill(pid, 0)
+    routes = json.loads(subprocess.check_output(show))
+    assert len(routes) == 1, routes
+    route = routes[0]
+    assert (route.get("dst"), route.get("dev"), route.get("metric")) == (
+        "192.0.2.1", "wan0", 55), route
+    return route
+
+deadline = time.monotonic() + 15
+state = None
+while time.monotonic() < deadline:
+    check()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=2)
+        conn.request("GET", "/api/v1/wan/status", headers={"Authorization": "Bearer @TOKEN@"})
+        response = conn.getresponse()
+        state = json.load(response)
+        conn.close()
+        if response.status == 200:
+            rows = [row["id"] for row in state["uplink_status"]]
+            assert sorted(rows) == ["link0", "link1"], state
+            print("PROBE_ROUTE_STAYS_UP", state["active_uplink_ids"], state["uplink_status"], flush=True)
+            break
+    except (OSError, http.client.HTTPException):
+        pass
+    time.sleep(0.1)
+else:
+    raise AssertionError("gateway did not stay up with an external probe route")
+
+# Stay up through monitor cycles even though no probe service is listening and
+# the probe host route was not installed by Loimi.
+time.sleep(4)
+check()
+conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=2)
+conn.request("GET", "/api/v1/wan/status", headers={"Authorization": "Bearer @TOKEN@"})
+response = conn.getresponse()
+after = json.load(response)
+conn.close()
+assert response.status == 200 and len(after["uplink_status"]) == 2, after
+print("PROBE_ROUTE_MONITOR_OK", after["active_uplink_ids"], after["offline"], flush=True)
+""".replace("@TOKEN@", TOKEN)
 
 STATUS = r"""
 import http.client, json, os, subprocess, sys, time
@@ -180,7 +236,7 @@ def main():
             shutil.copy2(HARNESS / "roles" / name, root / name)
         for name, content in (("init.sh", INIT), ("peer.py", PEER), ("control.py", CONTROL),
                               ("service.py", SERVICE), ("status.py", STATUS.replace("@TOKEN@", TOKEN)),
-                              ("probe.py", PROBE)):
+                              ("probe.py", PROBE), ("probe_route.py", PROBE_ROUTE)):
             (root / name).write_text(content)
 
         prefix, rest = CONFIG.split("wan {")
@@ -205,9 +261,11 @@ def main():
         output = result.stdout.splitlines()
         for line in output:
             if line.startswith(("CHECKING ", "TCP_PATH ", "WRONG_TCP_PATH ", "STATUS ", "VERIFIED ",
-                                "ROUNDTRIP ", "NO_NAT_", "NO_RETURN_ROUTE", "CLEAN_HEALTH")):
+                                "ROUNDTRIP ", "NO_NAT_", "NO_RETURN_ROUTE", "CLEAN_HEALTH",
+                                "PROBE_ROUTE_")):
                 print(line, flush=True)
-        required = {"NO_RETURN_ROUTE", "NO_NAT_TIMEOUT", "CLEAN_HEALTH", "LOIMI_VM_RESULT=0"}
+        required = {"NO_RETURN_ROUTE", "NO_NAT_TIMEOUT", "CLEAN_HEALTH", "LOIMI_VM_RESULT=0",
+                    "PROBE_ROUTE_STAYS_UP", "PROBE_ROUTE_MONITOR_OK"}
         if not required.issubset(output) or any(line.startswith("WRONG_TCP_PATH ") for line in output):
             raise SystemExit("\n".join(output[-35:]))
 

@@ -79,6 +79,8 @@ pub struct WanObservation {
     #[serde(default)]
     pub gateway_match: Option<bool>,
     #[serde(default)]
+    pub foreign_defaults: Option<u64>,
+    #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
     pub captured_at: Option<String>,

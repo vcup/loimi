@@ -181,6 +181,7 @@ fn lan_state(lan: &Result<LanStatus, ApiFailure>) -> String {
 
 fn proxy_state(proxy: &Result<ProxyStatus, ApiFailure>) -> (&'static str, String) {
     match proxy {
+        Ok(proxy) if proxy.unavailable.is_some() => ("不可用", "代理冲突，网关继续运行".into()),
         Ok(proxy) if proxy.running && !proxy.paused => ("运行中", format!("{} 节点", proxy.nodes)),
         Ok(proxy) if proxy.running => ("已停用", "已暂停".into()),
         Ok(_) => ("已停用", "未运行".into()),

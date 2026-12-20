@@ -216,7 +216,12 @@ fn nodes_ready(
         .as_ref()
         .map(|list| list.subscriptions.len())
         .unwrap_or(0);
-    let (state_word, state_tone) = if running && paused {
+    let unavailable = status
+        .as_ref()
+        .and_then(|status| status.unavailable.as_ref());
+    let (state_word, state_tone) = if unavailable.is_some() {
+        ("不可用", Tone::Warn)
+    } else if running && paused {
         ("已停用", Tone::Warn)
     } else if running {
         ("运行中", Tone::Success)
@@ -1371,7 +1376,12 @@ fn subs_ready(
                     <div class="row wrap">
                         <span class="stat-inline"><span class="stat-value">{refresh_attempts}</span><span class="stat-label">"刷新尝试"</span></span>
                         {status.as_ref().and_then(|status| status.running.then_some(())).map(|_| view! { <Chip tone=Tone::Success>"运行中"</Chip> })}
-                        {(!status.as_ref().is_some_and(|status| status.running)).then(|| view! { <Chip tone=Tone::Neutral>"已停用"</Chip> })}
+                        {status.as_ref().and_then(|status| status.unavailable.as_ref()).map(|unavailable| view! {
+                            <Chip tone=Tone::Warn>"不可用"</Chip>
+                            <span class="meta">{unavailable.reason.clone()}: {unavailable.error.clone()}</span>
+                        })}
+                        {(!status.as_ref().is_some_and(|status| status.running)
+                            && !status.as_ref().is_some_and(|status| status.unavailable.is_some())).then(|| view! { <Chip tone=Tone::Neutral>"已停用"</Chip> })}
                     </div>
                     {if feeds.is_empty() {
                         view! { <span class="empty-inline">"没有数据源"</span> }.into_view()

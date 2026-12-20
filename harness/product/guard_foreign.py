@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KVM: preserve identical foreign capture routes on first proxy start."""
+"""KVM: keep identical foreign routes when the gateway starts without its proxy."""
 import wan_smoke as wan
 
 CONFIG = wan.CONFIG + '''proxy {
@@ -12,12 +12,29 @@ python3 /tcx.py lan0 ingress 0
 echo GUARD_CLEAN
 """
 
-PROBE = r"""
-
+PROBE = f"TOKEN = {wan.TOKEN!r}\n" + r"""
+import http.client
+import json
 import subprocess
+import time
 
 def ip(family, command):
     return subprocess.check_output(["ip", family, *command.split()], text=True)
+
+def status():
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=2)
+        try:
+            conn.request("GET", "/api/v1/proxy/status",
+                         headers={"Authorization": "Bearer " + TOKEN})
+            response = conn.getresponse()
+            body = response.read()
+            assert response.status == 200, (response.status, body)
+            return json.loads(body)
+        finally:
+            conn.close()
+    except OSError:
+        return None
 
 families = ("-4", "-6")
 for family in families:
@@ -35,18 +52,36 @@ for family, (route, rules) in before.items():
     assert all(token in rule for token in ("lan0", "0x4c50", "19536")), rule
     print(family, route.strip(), rule, flush=True)
 
-result = subprocess.run(["loimi", "serve", "--config", "/wan.kdl", "--start-lan"],
-                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=12)
-print(result.stdout, flush=True)
-after = snapshot()
-assert before == after, (before, after)
-assert result.returncode > 0 and "table 19536 or priority 100 unavailable" in result.stdout
-print("FOREIGN_REFUSED_PRESERVED", flush=True)
+proc = subprocess.Popen(["loimi", "serve", "--config", "/wan.kdl", "--start-lan"],
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+try:
+    deadline = time.monotonic() + 10
+    view = None
+    while time.monotonic() < deadline:
+        assert proc.poll() is None, "gateway exited"
+        view = status()
+        if view is not None:
+            break
+        time.sleep(.05)
+    assert view is not None, "management API did not start"
+    assert view["running"] is False, view
+    unavailable = view["unavailable"]
+    assert unavailable["reason"] == "start_failed", unavailable
+    assert "table 19536 or priority 100 unavailable" in unavailable["error"], unavailable
+    assert snapshot() == before, (before, snapshot())
+    assert status() is not None, "management API stopped"
+    print("FOREIGN_UNAVAILABLE_PRESERVED", flush=True)
+finally:
+    if proc.poll() is None:
+        proc.terminate()
+    log, _ = proc.communicate(timeout=8)
+    assert proc.returncode == 0, (proc.returncode, log)
+assert snapshot() == before, (before, snapshot())
 """
 
 if __name__ == "__main__":
     lines = wan.run_vm(CONFIG, INIT, "", PROBE)
-    required = {"FOREIGN_REFUSED_PRESERVED", "GUARD_CLEAN", "LOIMI_VM_RESULT=0"}
+    required = {"FOREIGN_UNAVAILABLE_PRESERVED", "GUARD_CLEAN", "LOIMI_VM_RESULT=0"}
     if required.difference(lines):
         raise SystemExit("\n".join(lines[-35:]))
     print("\n".join(line for line in lines if line in required or "19536" in line))

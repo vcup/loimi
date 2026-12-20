@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KVM: stop when a foreign rule begins intercepting the active proxy mark."""
+"""KVM: stop only the proxy when a foreign rule begins intercepting its mark."""
 import mark_overlap as base
 import wan_smoke as wan
 
@@ -10,8 +10,8 @@ for direction in ingress egress; do
 done
 echo MARK_CLEAN""")
 
-PROBE = r"""
-import subprocess, time
+PROBE = f"TOKEN = {wan.TOKEN!r}\n" + r"""
+import http.client, json, subprocess, time
 
 def rules(version):
     return subprocess.check_output(["ip", version, "rule", "show"], text=True).splitlines()
@@ -26,11 +26,26 @@ def insert(priority, mark):
     assert mark in row and "blackhole" in row, row
     return row
 
+def status():
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=2)
+        try:
+            conn.request("GET", "/api/v1/proxy/status",
+                         headers={"Authorization": "Bearer " + TOKEN})
+            response = conn.getresponse()
+            body = response.read()
+            assert response.status == 200, (response.status, body)
+            return json.loads(body)
+        finally:
+            conn.close()
+    except OSError:
+        return None
+
 before = {version: rules(version) for version in ("-4", "-6")}
 with subprocess.Popen(["loimi", "serve", "--config", "/wan.kdl", "--start-lan"],
                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
     try:
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + 10
         while not all(active(version) for version in before):
             assert proc.poll() is None and time.monotonic() < deadline, "startup failed"
             time.sleep(.05)
@@ -41,23 +56,43 @@ with subprocess.Popen(["loimi", "serve", "--config", "/wan.kdl", "--start-lan"],
             conflict, = [row for row in rules(family) if row.startswith("70:")]
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
-            assert proc.poll() is None and all(active(version) for version in before)
+            assert proc.poll() is None, "gateway exited"
+            view = status()
+            if view is not None:
+                assert view["running"] and view["unavailable"] is None, view
+            assert all(active(version) for version in before)
             assert safe in rules(family)
             time.sleep(.1)
         subprocess.run(["python3", "/tcx.py", "lan0", "ingress", "1"], check=True)
         print("DISJOINT_OK", flush=True)
         if mode == "route":
             subprocess.run(["ip", family, "route", "add", "default", "dev", "lo", "table", "123"], check=True)
+            message = "overlaps an earlier routing rule"
         elif mode == "replace":
             subprocess.run(["ip", family, "rule", "del", "priority", "100"], check=True)
             conflict = insert("100", "0x4d00/0xff00")
+            message = "table 19536 or priority 100 unavailable"
         else:
             conflict = insert("70", "0x4c00/0xff00")
-        log, _ = proc.communicate(timeout=5)
-        assert proc.returncode > 0 and ("unavailable" if mode == "replace" else "overlaps an earlier routing rule") in log, log
+            message = "overlaps an earlier routing rule"
+        deadline = time.monotonic() + 6
+        while True:
+            assert proc.poll() is None, "gateway exited"
+            view = status()
+            if view is not None and view["unavailable"] is not None:
+                break
+            assert time.monotonic() < deadline, "proxy stayed running after conflict"
+            time.sleep(.05)
+        unavailable = view["unavailable"]
+        assert view["running"] is False and unavailable["reason"] == "runtime_failed", view
+        assert message in unavailable["error"], unavailable
+        assert conflict in rules(family) and safe in rules(family)
+        subprocess.run(["python3", "/tcx.py", "lan0", "ingress", "0"], check=True)
     finally:
         if proc.poll() is None:
-            proc.kill()
+            proc.terminate()
+        log, _ = proc.communicate(timeout=8)
+        assert proc.returncode == 0, (proc.returncode, log)
 for version, original in before.items():
     expected = original + ([safe, conflict] if version == family else [])
     assert sorted(rules(version)) == sorted(expected), (version, rules(version), expected)

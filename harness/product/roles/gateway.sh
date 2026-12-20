@@ -76,25 +76,17 @@ if ! ip route show 255.255.255.255/32 | grep -q "dev eth1"; then
     exit 1
 fi
 
-# The namespace's reverse-path baseline, read *before* loimi runs. The sync
-# slice refuses to start when `conf.all.rp_filter` is loose (`2`), because the
-# kernel's effective value is `max(conf.<if>, conf.all)` and a per-interface
-# `1` under a namespace-wide `2` is not strict. `2` is the kernel default for
-# `conf.default`, and a direct-boot guest copies it to each new interface, so
-# this value is a *host fact the scene must state* rather than one to inherit
-# silently: it is printed on the gateway's own serial, and a value that would
-# make the policy impossible is reported here with the operator action instead
-# of surfacing later as a `source_validation_override` refusal inside `start`.
+# The namespace's reverse-path baseline, read *before* loimi runs. A
+# namespace-wide `conf.all.rp_filter=2` overrides per-interface strict, so the
+# gateway tolerates it: it starts, writes neither `conf.all` nor the interface
+# value, and reports `source_validation_strict=false` with the override reason.
+# The value is a host fact the scene states, not one to inherit silently; it is
+# printed on the gateway's own serial for the observation checks.
 if [ -n "${LOIMI_SOURCE_VALIDATION_INGRESS:-}" ]; then
     all_rp=$(cat /proc/sys/net/ipv4/conf/all/rp_filter)
     ingress_rp=$(cat "/proc/sys/net/ipv4/conf/$LOIMI_SOURCE_VALIDATION_INGRESS/rp_filter")
     lan_rp=$(cat "/proc/sys/net/ipv4/conf/${LOIMI_SOURCE_VALIDATION_LAN_INGRESS:-eth1}/rp_filter" 2>/dev/null || echo missing)
     echo "gateway: reverse-path baseline all=$all_rp $LOIMI_SOURCE_VALIDATION_INGRESS=$ingress_rp eth1=$lan_rp (policy $LOIMI_SOURCE_VALIDATION_POLICY)"
-    if [ "$all_rp" = "2" ]; then
-        echo "gateway: FAIL source_validation_override"
-        echo "gateway: conf.all.rp_filter is 2, so a per-interface strict value cannot take effect; loimi will refuse to start the slice rather than report a protection it does not have (lower conf.all to 0 or 1)"
-        exit 1
-    fi
 fi
 
 echo "gateway: starting loimi under the harness-only supervisor"

@@ -944,7 +944,9 @@ uplink "b" {
         for listen in ["192.0.2.1:8080", "[::ffff:192.0.2.1]:8080"] {
             let text = config.replace(
                 "listen \"127.0.0.1:8080\"",
-                &format!("listen \"{listen}\"\nallow-remote #true"),
+                &format!(
+                    "listen \"{listen}\"\nallow-remote #true\ntls {{ server-name \"gw.example\" }}"
+                ),
             );
             assert_eq!(
                 Config::parse(&text).unwrap_err().message(),

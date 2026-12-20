@@ -8,6 +8,7 @@ edition = "2024"
 rust-version = "1.98"
 
 [workspace.dependencies]
+url = "=2.5.9"
 loimi-core = { path = "crates/loimi-core", version = "=0.6.3" }
 axum = "=0.8.9"
 clap = { version = "=4.6.9", features = ["derive", "env"] }

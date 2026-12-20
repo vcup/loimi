@@ -164,6 +164,36 @@ pub struct ManagementConfig {
     pub token: String,
     #[serde(default)]
     pub allow_remote: bool,
+    /// Writable management state directory (accounts, sessions, TLS
+    /// material, bootstrap token). Absolute when set; resolved from
+    /// `network.state-path` or the configuration directory otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_dir: Option<std::path::PathBuf>,
+    /// Public URL used to print the bootstrap link, e.g.
+    /// `https://gw.example:8787`. http(s) only, no userinfo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_url: Option<String>,
+    /// Present exactly when management TLS is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<ManagementTls>,
+}
+
+/// Management TLS settings. The block's presence enables TLS on the
+/// management listener; cert-file/key-file switch from the generated
+/// self-signed certificate to external material.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagementTls {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_file: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<std::path::PathBuf>,
+    /// Identity clients verify and the self-signed SAN: hostname or IP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
+    /// Client trust anchor (PEM or DER) for the management API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_file: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -384,6 +414,97 @@ impl Config {
                 "config_listen",
                 "non-loopback listen requires allow-remote #true",
             ));
+        }
+        if !self.management.listen.ip().is_loopback() && self.management.tls.is_none() {
+            return Err(Error::new(
+                "config_listen",
+                "non-loopback listen requires management.tls: remote management is TLS-only",
+            ));
+        }
+        if let Some(state_dir) = &self.management.state_dir {
+            if state_dir.as_os_str().is_empty() {
+                return Err(Error::new(
+                    "config_state_dir",
+                    "management.state-dir must not be empty",
+                ));
+            }
+            if !state_dir.is_absolute() {
+                return Err(Error::new(
+                    "config_state_dir",
+                    "management.state-dir must be an absolute path",
+                ));
+            }
+        }
+        if let Some(url) = &self.management.public_url {
+            let invalid = |reason: &str| {
+                Error::new(
+                    "config_public_url",
+                    format!("management.public-url {reason}"),
+                )
+            };
+            let parsed = url::Url::parse(url).map_err(|_| invalid("is not a valid URL"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(invalid("must use http or https"));
+            }
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                return Err(invalid("must not contain user credentials"));
+            }
+            if parsed.host_str().is_none() {
+                return Err(invalid("must name a host"));
+            }
+            if parsed.query().is_some() || parsed.fragment().is_some() {
+                return Err(invalid("must not contain a query or fragment"));
+            }
+        }
+        if let Some(tls) = &self.management.tls {
+            let pair = (tls.cert_file.as_ref(), tls.key_file.as_ref());
+            match pair {
+                (Some(_), None) | (None, Some(_)) => {
+                    return Err(Error::new(
+                        "config_tls",
+                        "management.tls.cert-file and key-file must be given together",
+                    ));
+                }
+                (Some(cert), Some(key)) => {
+                    if cert.as_os_str().is_empty() || key.as_os_str().is_empty() {
+                        return Err(Error::new(
+                            "config_tls",
+                            "management.tls.cert-file and key-file must not be empty",
+                        ));
+                    }
+                    if cert.is_dir() || key.is_dir() {
+                        return Err(Error::new(
+                            "config_tls",
+                            "management.tls.cert-file and key-file must name files",
+                        ));
+                    }
+                }
+                (None, None) => {}
+            }
+            if tls
+                .server_name
+                .as_deref()
+                .is_some_and(|name| name.trim().is_empty())
+            {
+                return Err(Error::new(
+                    "config_tls",
+                    "management.tls.server-name must not be empty",
+                ));
+            }
+            if let Some(ca) = &tls.ca_file {
+                if ca.as_os_str().is_empty() {
+                    return Err(Error::new(
+                        "config_tls",
+                        "management.tls.ca-file must not be empty",
+                    ));
+                }
+                if ca.is_dir() {
+                    return Err(Error::new(
+                        "config_tls",
+                        "management.tls.ca-file must name a file",
+                    ));
+                }
+            }
         }
         let token = self.management.token.trim();
         if token.len() < 32
@@ -1078,5 +1199,172 @@ impl LanConfig {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod management_tls_tests {
+    use super::*;
+
+    const BASE: &str = r#"schema 1
+management {
+    listen "127.0.0.1:8787"
+    token "0123456789abcdef0123456789abcdef"
+}
+dns { upstream "192.0.2.1:53"; }
+"#;
+
+    fn with_management(fields: &str) -> Result<Config, Error> {
+        Config::parse(&BASE.replacen("management {\n", &format!("management {{\n{fields}\n"), 1))
+    }
+
+    #[test]
+    fn remote_listen_requires_allow_remote_and_tls() {
+        let remote = BASE.replace("127.0.0.1:8787", "0.0.0.0:8787");
+        let error = Config::parse(&remote).unwrap_err();
+        assert_eq!(error.stage(), "config_listen");
+        assert!(error.message().contains("allow-remote"));
+
+        let allow_only = remote.replacen(
+            "management {\n",
+            "management {\n    allow-remote #true\n",
+            1,
+        );
+        let error = Config::parse(&allow_only).unwrap_err();
+        assert_eq!(error.stage(), "config_listen");
+        assert!(
+            error.message().contains("management.tls"),
+            "{}",
+            error.message()
+        );
+
+        let tls_only = remote.replacen(
+            "management {\n",
+            "management {\n    tls { server-name \"gw.example\"; }\n",
+            1,
+        );
+        let error = Config::parse(&tls_only).unwrap_err();
+        assert_eq!(error.stage(), "config_listen");
+
+        let both = remote.replacen(
+            "management {\n",
+            "management {\n    allow-remote #true\n    tls { server-name \"gw.example\"; }\n",
+            1,
+        );
+        let config = Config::parse(&both).unwrap();
+        assert_eq!(
+            config
+                .management
+                .tls
+                .as_ref()
+                .unwrap()
+                .server_name
+                .as_deref(),
+            Some("gw.example")
+        );
+        assert_eq!(Config::parse(&config.to_kdl().unwrap()).unwrap(), config);
+    }
+
+    #[test]
+    fn loopback_may_stay_plaintext_or_enable_tls() {
+        let plain = Config::parse(BASE).unwrap();
+        assert!(plain.management.tls.is_none());
+        let tls = with_management("    tls {}").unwrap();
+        assert!(tls.management.tls.is_some());
+        // The empty block round-trips: TLS is on, nothing else is claimed.
+        let text = tls.to_kdl().unwrap();
+        assert!(text.contains("tls {\n    }"), "{text}");
+        assert_eq!(Config::parse(&text).unwrap(), tls);
+    }
+
+    #[test]
+    fn management_tls_fields_are_validated() {
+        for (fields, stage) in [
+            ("    tls { cert-file \"/tmp/c.pem\"; }", "config_tls"),
+            ("    tls { key-file \"/tmp/k.pem\"; }", "config_tls"),
+            (
+                "    tls { cert-file \"\"; key-file \"/tmp/k.pem\"; }",
+                "config_tls",
+            ),
+            ("    tls { server-name \"  \"; }", "config_tls"),
+            ("    tls { ca-file \"\"; }", "config_tls"),
+        ] {
+            let error = with_management(fields).unwrap_err();
+            assert_eq!(error.stage(), stage, "{fields}");
+        }
+        let external = with_management(
+            "    tls { cert-file \"/tmp/c.pem\"; key-file \"/tmp/k.pem\"; server-name \"gw.example\"; ca-file \"/tmp/ca.pem\"; }",
+        )
+        .unwrap();
+        let tls = external.management.tls.as_ref().unwrap();
+        assert_eq!(
+            tls.cert_file.as_deref(),
+            Some(std::path::Path::new("/tmp/c.pem"))
+        );
+        assert_eq!(
+            tls.ca_file.as_deref(),
+            Some(std::path::Path::new("/tmp/ca.pem"))
+        );
+    }
+
+    #[test]
+    fn state_dir_and_public_url_are_validated() {
+        let state = with_management("    state-dir \"/var/lib/loomi/management\"").unwrap();
+        assert_eq!(
+            state.management.state_dir.as_deref(),
+            Some(std::path::Path::new("/var/lib/loomi/management"))
+        );
+        for (fields, stage) in [
+            ("    state-dir \"relative/state\"", "config_state_dir"),
+            ("    state-dir \"\"", "config_state_dir"),
+            ("    public-url \"ftp://gw.example\"", "config_public_url"),
+            (
+                "    public-url \"https://user:pw@gw.example\"",
+                "config_public_url",
+            ),
+            (
+                "    public-url \"https://gw.example/?x=1\"",
+                "config_public_url",
+            ),
+            ("    public-url \"not a url\"", "config_public_url"),
+        ] {
+            let error = with_management(fields).unwrap_err();
+            assert_eq!(error.stage(), stage, "{fields}");
+        }
+        let public = with_management("    public-url \"https://gw.example:8787\"").unwrap();
+        assert_eq!(
+            public.management.public_url.as_deref(),
+            Some("https://gw.example:8787")
+        );
+    }
+
+    #[test]
+    fn subscription_store_requires_absolute_path_inside_proxy() {
+        let lan = r#"lan {
+    enabled #true
+    interface "lan0"
+    address "10.14.0.1/24"
+    pool-start "10.14.0.100"
+    pool-end "10.14.0.110"
+    lease-path "/tmp/leases.toml"
+}
+"#;
+        let good = format!(
+            "{BASE}{lan}proxy {{ default \"reject\"; subscription-store \"/var/lib/loomi/subscriptions.kdl\"; }}"
+        );
+        let config = Config::parse(&good).unwrap();
+        assert_eq!(
+            config.proxy.as_ref().unwrap().subscription_store.as_deref(),
+            Some(std::path::Path::new("/var/lib/loomi/subscriptions.kdl"))
+        );
+        assert_eq!(Config::parse(&config.to_kdl().unwrap()).unwrap(), config);
+        for bad in [
+            "subscription-store \"relative.kdl\"",
+            "subscription-store \"\"",
+        ] {
+            let text = format!("{BASE}{lan}proxy {{ default \"reject\"; {bad}; }}");
+            let error = Config::parse(&text).unwrap_err();
+            assert_eq!(error.stage(), "config_proxy", "{bad}");
+        }
     }
 }

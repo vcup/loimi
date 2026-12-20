@@ -10,6 +10,7 @@ name = "network_contract"
 path = "../../tests/network_contract/service.rs"
 
 [dependencies]
+url.workspace = true
 regex = "1"
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

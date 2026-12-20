@@ -27,6 +27,8 @@ use std::{
 const STATE_VERSION: u32 = 1;
 const PLAN_TTL_SECONDS: u64 = 300;
 const RETENTION_POLICY: &str = "durable-until-explicit-maintenance";
+const DEFAULT_OPERATION_LIMIT: usize = 50;
+const MAX_OPERATION_LIMIT: usize = 200;
 static OPERATION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -541,6 +543,29 @@ pub struct Operation {
     pub created_at: String,
     pub updated_at: String,
     pub cli_equivalent: String,
+}
+
+/// One row of `GET /api/v1/operations`. Deliberately a projection: the ledger
+/// keeps plans, changes, steps and evidence, but a list must not become a bulk
+/// export of every recorded request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationListRow {
+    pub id: String,
+    pub phase: String,
+    pub action: String,
+    pub target: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub idempotency_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationList {
+    pub operations: Vec<OperationListRow>,
+    pub limit: usize,
+    pub total: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1467,6 +1492,69 @@ impl NetworkService {
                 )
                 .with_kind("operation_not_found")
             })
+    }
+
+    /// Bounded, newest-first view of the operation ledger for the list API.
+    ///
+    /// `limit` defaults to 50 and must be `1..=200`; a caller cannot ask for the
+    /// whole ledger, so response size does not grow with history. Operations
+    /// that still carry a recovery responsibility (`planned`, `accepted`,
+    /// `persisted`, `applying`, `unknown`, `needs_recovery`, `rejected`) are
+    /// always part of the window: the bound evicts only settled rows. Rows are
+    /// a projection, never the full ledger record, so a list cannot leak plan
+    /// inputs, evidence or anything else the detail endpoints already guard.
+    pub fn list_operations(&self, limit: Option<usize>) -> Result<OperationList, Error> {
+        let limit = limit.unwrap_or(DEFAULT_OPERATION_LIMIT);
+        if !(1..=MAX_OPERATION_LIMIT).contains(&limit) {
+            return Err(Error::new(
+                "operation_list",
+                format!("limit must be 1..={MAX_OPERATION_LIMIT}"),
+            )
+            .with_kind("invalid_request"));
+        }
+        let state = self.lock_state()?;
+        let total = state.operations.len();
+        let mut operations: Vec<&Operation> = state.operations.values().collect();
+        operations.sort_by(|left, right| {
+            (right.created_at.as_str(), right.id.as_str())
+                .cmp(&(left.created_at.as_str(), left.id.as_str()))
+        });
+        let unresolved =
+            |operation: &&Operation| !matches!(operation.phase.as_str(), "applied" | "failed");
+        let (unresolved, settled): (Vec<&Operation>, Vec<&Operation>) =
+            operations.into_iter().partition(unresolved);
+        let mut selected: Vec<&Operation> = unresolved.into_iter().take(limit).collect();
+        let remaining = limit.saturating_sub(selected.len());
+        selected.extend(settled.into_iter().take(remaining));
+        // Membership favors recovery responsibility; presentation stays newest first.
+        selected.sort_by(|left, right| {
+            (right.created_at.as_str(), right.id.as_str())
+                .cmp(&(left.created_at.as_str(), left.id.as_str()))
+        });
+        let rows = selected
+            .into_iter()
+            .map(|operation| OperationListRow {
+                id: operation.id.clone(),
+                phase: operation.phase.clone(),
+                action: operation.action.clone(),
+                target: operation.target.id.clone(),
+                created_at: operation.created_at.clone(),
+                updated_at: operation.updated_at.clone(),
+                idempotency_key: operation.idempotency_key.clone(),
+                error: operation.error.as_ref().map(|error| {
+                    if error.message.is_empty() {
+                        error.kind.clone()
+                    } else {
+                        format!("{}: {}", error.kind, error.message)
+                    }
+                }),
+            })
+            .collect();
+        Ok(OperationList {
+            operations: rows,
+            limit,
+            total,
+        })
     }
 
     /// Pre-scan of the reconciled interfaces.
@@ -2523,5 +2611,95 @@ mod tests {
         assert!(!service.plans.lock().unwrap().contains_key(&orphan.plan_id));
         let replay = service.apply(&used.plan_id, None, "ttl-replay").unwrap();
         assert_eq!(replay.id, operation.id);
+    }
+
+    #[test]
+    fn operation_list_is_bounded_newest_first_and_keeps_recovery_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = NetworkService::with_writer(
+            dir.path().join("state.toml"),
+            Arc::new(SystemNetworkWriter),
+        )
+        .unwrap();
+        let empty = service.list_operations(None).unwrap();
+        assert_eq!(empty.limit, 50);
+        assert_eq!(empty.total, 0);
+        assert!(empty.operations.is_empty());
+        let mut created = Vec::new();
+        for index in 0..3 {
+            let revision = service.config_revision().unwrap();
+            let planned = plan(&service, &revision);
+            created.push(
+                service
+                    .apply(&planned.plan_id, None, &format!("list-{index}"))
+                    .unwrap(),
+            );
+        }
+        let full = service.list_operations(None).unwrap();
+        assert_eq!(full.limit, 50);
+        assert_eq!(full.total, 3);
+        assert_eq!(
+            full.operations
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                created[2].id.as_str(),
+                created[1].id.as_str(),
+                created[0].id.as_str()
+            ]
+        );
+        let row = &full.operations[0];
+        assert_eq!(row.phase, "applied");
+        assert_eq!(row.action, "admin_up");
+        assert_eq!(row.target, "if-lo");
+        assert_eq!(row.idempotency_key, "list-2");
+        assert_eq!(row.created_at, created[2].created_at);
+        assert_eq!(row.updated_at, created[2].updated_at);
+        assert!(row.error.is_none());
+        // The window is bounded and reports the full ledger size separately.
+        let one = service.list_operations(Some(1)).unwrap();
+        assert_eq!(one.limit, 1);
+        assert_eq!(one.total, 3);
+        assert_eq!(one.operations.len(), 1);
+        assert_eq!(one.operations[0].id, created[2].id);
+        let all = service.list_operations(Some(200)).unwrap();
+        assert_eq!(all.limit, 200);
+        assert_eq!(all.operations.len(), 3);
+        for bad in [0, 201, usize::MAX] {
+            let error = service.list_operations(Some(bad)).unwrap_err();
+            assert_eq!(error.stage(), "operation_list");
+            assert_eq!(error.kind(), Some("invalid_request"));
+        }
+        // An operation that still carries a recovery responsibility keeps its
+        // slot even when newer settled rows would otherwise fill the window.
+        let mut state = service.lock_state().unwrap();
+        let id = created[0].id.clone();
+        let operation = state.operations.get_mut(&id).unwrap();
+        operation.phase = "unknown".into();
+        operation.error = Some(ErrorInfo {
+            stage: "network_apply".into(),
+            kind: "ack_unknown".into(),
+            outcome: "ack_unknown".into(),
+            message: "netlink acknowledgement was never received".into(),
+        });
+        operation.recovery = recovery("needs_recovery", vec!["inspect actual state".into()]);
+        save_state_to(&service.path, &state).unwrap();
+        drop(state);
+        let window = service.list_operations(Some(1)).unwrap();
+        assert_eq!(window.total, 3);
+        assert_eq!(window.operations.len(), 1);
+        assert_eq!(window.operations[0].id, id);
+        assert_eq!(window.operations[0].phase, "unknown");
+        assert_eq!(
+            window.operations[0].error.as_deref(),
+            Some("ack_unknown: netlink acknowledgement was never received")
+        );
+        // With a wider window both the recovery row and newer settled rows are
+        // present, still newest-first.
+        let wide = service.list_operations(Some(2)).unwrap();
+        assert_eq!(wide.operations.len(), 2);
+        assert_eq!(wide.operations[0].id, created[2].id);
+        assert_eq!(wide.operations[1].id, id);
     }
 }

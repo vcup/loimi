@@ -285,6 +285,27 @@ const FIELDS: &[Field] = &[
         false,
         false,
     ),
+    Field::new("management", "state-dir", "state_dir", Text, false, false),
+    Field::new("management", "public-url", "public_url", Text, false, false),
+    Field::new("management", "tls", "tls", Block, false, false),
+    Field::new(
+        "management/tls",
+        "cert-file",
+        "cert_file",
+        Text,
+        false,
+        false,
+    ),
+    Field::new("management/tls", "key-file", "key_file", Text, false, false),
+    Field::new(
+        "management/tls",
+        "server-name",
+        "server_name",
+        Text,
+        false,
+        false,
+    ),
+    Field::new("management/tls", "ca-file", "ca_file", Text, false, false),
     Field::new("network", "state-path", "state_path", Text, false, false),
     Field::new("dns", "upstream", "upstreams", Socket, true, false),
     Field::new("dns", "tls", "tls", Block, true, false),
@@ -418,6 +439,15 @@ const FIELDS: &[Field] = &[
 fn fields(parent: &str) -> impl Iterator<Item = &'static Field> {
     FIELDS.iter().filter(move |f| f.parent == parent)
 }
+/// Child namespace for a node. Two blocks named `tls` exist (DNS transport and
+/// management listener), so the management one lives under its own namespace
+/// and the schema reference prints it as `management/tls/...`.
+fn child_parent<'a>(parent: &str, name: &'a str) -> &'a str {
+    match (parent, name) {
+        ("management", "tls") => "management/tls",
+        _ => name,
+    }
+}
 fn err(src: &str, pos: usize, path: &str, msg: &str) -> Error {
     let prefix = src.get(..pos).unwrap_or_default();
     let line = prefix.matches('\n').count() + 1;
@@ -505,7 +535,7 @@ fn decode(src: &str, doc: &KdlDocument, parent: &str, path: &str) -> Result<Valu
             return Err(bad("invalid arguments, properties, annotation or children"));
         }
         let mut v = if let Some(children) = node.children() {
-            decode(src, children, name, &here)?
+            decode(src, children, child_parent(parent, name), &here)?
         } else {
             Value::Null
         };
@@ -584,7 +614,7 @@ fn emit(out: &mut String, parent: &str, obj: &Value, depth: usize) {
             }
             if f.block() {
                 out.push_str(" {\n");
-                emit(out, f.name, v, depth + 1);
+                emit(out, child_parent(parent, f.name), v, depth + 1);
                 out.push_str(&"    ".repeat(depth));
                 out.push('}');
             }

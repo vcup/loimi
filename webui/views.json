@@ -1,0 +1,1860 @@
+{
+  "version": 1,
+  "note": "39 视图设计元数据。每个视图 3–5 个操作者问题；first_screen 是必须在 1440×900 首屏不滚动回答的问题键；kind: implemented|partial|gap。",
+  "domains": [
+    {
+      "key": "overview",
+      "title": "总览",
+      "root": "/overview",
+      "route": "/overview",
+      "icon": "overview",
+      "rail": true
+    },
+    {
+      "key": "network",
+      "title": "网络",
+      "root": "/network",
+      "route": "/network/interfaces",
+      "icon": "network",
+      "rail": true
+    },
+    {
+      "key": "dns",
+      "title": "解析",
+      "root": "/dns",
+      "route": "/dns/views",
+      "icon": "dns",
+      "rail": true
+    },
+    {
+      "key": "routing",
+      "title": "分流",
+      "root": "/routing",
+      "route": "/routing/policies",
+      "icon": "routing",
+      "rail": true
+    },
+    {
+      "key": "egress",
+      "title": "出站",
+      "root": "/egress",
+      "route": "/egress/nodes",
+      "icon": "egress",
+      "rail": true
+    },
+    {
+      "key": "http",
+      "title": "HTTP 应用",
+      "root": "/http",
+      "route": "/http/rules",
+      "icon": "http",
+      "rail": true
+    },
+    {
+      "key": "traffic",
+      "title": "流量",
+      "root": "/traffic",
+      "route": "/traffic/sessions",
+      "icon": "traffic",
+      "rail": true
+    },
+    {
+      "key": "trust",
+      "title": "信任",
+      "root": "/trust",
+      "route": "/trust/certs",
+      "icon": "trust",
+      "rail": true
+    },
+    {
+      "key": "runtime",
+      "title": "运行时",
+      "root": "/runtime",
+      "route": "/runtime/capabilities",
+      "icon": "runtime",
+      "rail": true
+    },
+    {
+      "key": "observability",
+      "title": "观测",
+      "root": "/observability",
+      "route": "/observability/metrics",
+      "icon": "observability",
+      "rail": true
+    },
+    {
+      "key": "integrations",
+      "title": "集成",
+      "root": "/integrations",
+      "route": "/integrations/docker",
+      "icon": "integrations",
+      "rail": true
+    },
+    {
+      "key": "system",
+      "title": "系统",
+      "root": "/system",
+      "route": "/system/access",
+      "icon": "system",
+      "rail": true
+    },
+    {
+      "key": "gate",
+      "title": "门禁",
+      "root": "/login",
+      "route": "/bootstrap",
+      "icon": "lock",
+      "rail": false
+    }
+  ],
+  "views": [
+    {
+      "id": "V-01",
+      "route": "/bootstrap",
+      "title": "首次引导",
+      "short": "引导",
+      "domain": "gate",
+      "kind": "implemented",
+      "questions": [
+        {
+          "key": "state",
+          "q": "当前是否还需要创建管理员？"
+        },
+        {
+          "key": "irreversible",
+          "q": "账号建成后引导入口会怎样？"
+        },
+        {
+          "key": "password",
+          "q": "密码要满足什么条件？"
+        }
+      ],
+      "first_screen": [
+        "state",
+        "irreversible",
+        "password"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "ready"
+      ],
+      "backend": [
+        "/api/v1/auth/status",
+        "/api/v1/auth/bootstrap"
+      ],
+      "capabilities": [
+        "L-UI-01"
+      ],
+      "gap_note": "引导链接由启动日志给出，一次性；创建后 /bootstrap 永久关闭。"
+    },
+    {
+      "id": "V-02",
+      "route": "/login",
+      "title": "登录与管理会话",
+      "short": "登录",
+      "domain": "gate",
+      "kind": "implemented",
+      "questions": [
+        {
+          "key": "identity",
+          "q": "当前是否已登录、身份是谁？"
+        },
+        {
+          "key": "sessions",
+          "q": "我名下有哪几个会话、哪个是当前？"
+        },
+        {
+          "key": "second-factor",
+          "q": "双因素与恢复码处于什么状态？"
+        },
+        {
+          "key": "failure",
+          "q": "登录失败的原因与下一步是什么？"
+        }
+      ],
+      "first_screen": [
+        "identity",
+        "sessions",
+        "second-factor",
+        "failure"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "ready",
+        "empty"
+      ],
+      "backend": [
+        "/api/v1/auth/status",
+        "/api/v1/auth/login",
+        "/api/v1/auth/session",
+        "/api/v1/auth/sessions",
+        "/api/v1/auth/sessions/revoke",
+        "/api/v1/auth/totp/setup",
+        "/api/v1/auth/totp/confirm",
+        "/api/v1/auth/totp/disable",
+        "/api/v1/auth/password",
+        "/api/v1/auth/logout"
+      ],
+      "capabilities": [
+        "L-UI-01"
+      ],
+      "gap_note": "单管理员、无角色；admin 路由只接受 Bearer，浏览器端不持有。",
+      "extra_routes": [
+        "/settings"
+      ]
+    },
+    {
+      "id": "V-03",
+      "route": "/system/access",
+      "title": "系统与接入",
+      "short": "接入",
+      "domain": "system",
+      "kind": "partial",
+      "questions": [
+        {
+          "key": "entry",
+          "q": "管理入口监听在哪、是否 TLS？"
+        },
+        {
+          "key": "sessions",
+          "q": "当前登录身份与会话数？"
+        },
+        {
+          "key": "identity",
+          "q": "实例版本与源修订是什么？"
+        },
+        {
+          "key": "recovery",
+          "q": "控制面是否保留可写入口？"
+        }
+      ],
+      "first_screen": [
+        "entry",
+        "sessions",
+        "identity",
+        "recovery"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/auth/status",
+        "/api/v1/auth/session",
+        "/api/v1/status",
+        "/healthz"
+      ],
+      "capabilities": [
+        "L-UI-01",
+        "D-API-01",
+        "L-OPS-01"
+      ],
+      "gap_note": "系统时间、NTP、控制面自恢复探针与实例身份除版本外均无后端；不显示推测值。"
+    },
+    {
+      "id": "V-04",
+      "route": "/system/config",
+      "title": "配置导入导出与备份",
+      "short": "配置",
+      "domain": "system",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "export",
+          "q": "可导出的配置是哪一版、包含什么？"
+        },
+        {
+          "key": "boot",
+          "q": "导入后是否会在下次启动生效？"
+        },
+        {
+          "key": "backup",
+          "q": "备份是否包含凭据与状态？"
+        }
+      ],
+      "first_screen": [
+        "export",
+        "boot",
+        "backup"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "L-OPS-01",
+        "D-CFG-01"
+      ],
+      "gap_note": "配置导入导出、备份与 schema 迁移均无 API；本视图为设计态，不提供假导出。"
+    },
+    {
+      "id": "V-05",
+      "route": "/overview",
+      "title": "待处置队列",
+      "short": "总览",
+      "domain": "overview",
+      "kind": "implemented",
+      "questions": [
+        {
+          "key": "attention",
+          "q": "现在有什么必须由我决定？"
+        },
+        {
+          "key": "pulse",
+          "q": "网关、采样与代理此刻是否在运行？"
+        },
+        {
+          "key": "last-change",
+          "q": "最近一次变更的结果是什么？"
+        },
+        {
+          "key": "freshness",
+          "q": "哪些证据已过期或未观察？"
+        }
+      ],
+      "first_screen": [
+        "attention",
+        "pulse",
+        "last-change",
+        "freshness"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/status",
+        "/api/v1/observability/overview",
+        "/api/v1/operations?limit=8",
+        "/api/v1/lan/status",
+        "/api/v1/proxy/status"
+      ],
+      "capabilities": [
+        "L-OBS-01",
+        "D-OBS-01",
+        "D-CLI-01",
+        "L-UI-01"
+      ],
+      "gap_note": ""
+    },
+    {
+      "id": "V-06",
+      "route": "/runtime/capabilities",
+      "title": "能力目录与能力详情",
+      "short": "能力",
+      "domain": "runtime",
+      "kind": "partial",
+      "questions": [
+        {
+          "key": "catalog",
+          "q": "62 个能力在本部署中各自是什么状态？"
+        },
+        {
+          "key": "blocking",
+          "q": "哪些能力被阻断、卡在哪一段？"
+        },
+        {
+          "key": "owners",
+          "q": "每个能力由哪个模型拥有、落在哪个视图？"
+        },
+        {
+          "key": "gaps",
+          "q": "哪些能力是设计未实现？"
+        }
+      ],
+      "first_screen": [
+        "catalog",
+        "blocking",
+        "owners",
+        "gaps"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready"
+      ],
+      "backend": [
+        "/api/v1/status",
+        "/api/v1/observability/overview"
+      ],
+      "capabilities": [
+        "D-CLI-01",
+        "D-UNSUP-01"
+      ],
+      "gap_note": "后端无能力目录 API：能力状态取自静态总账 + 已实现端点的观察证据；无证据项标为尚未核查，不编造运行态。"
+    },
+    {
+      "id": "V-07",
+      "route": "/network/interfaces",
+      "title": "接口、区域、桥与 WiFi",
+      "short": "接口",
+      "domain": "network",
+      "kind": "implemented",
+      "questions": [
+        {
+          "key": "links",
+          "q": "哪些链路存在、各自什么状态？"
+        },
+        {
+          "key": "addressing",
+          "q": "地址、MTU 与 MAC 是什么？"
+        },
+        {
+          "key": "membership",
+          "q": "桥成员、netns 与上层设备关系如何？"
+        },
+        {
+          "key": "writable",
+          "q": "能否直接改这个接口的上/下线或 IPv4？"
+        },
+        {
+          "key": "gaps",
+          "q": "VLAN、区域与 WiFi 哪些没有后端？"
+        }
+      ],
+      "first_screen": [
+        "links",
+        "addressing",
+        "membership",
+        "writable",
+        "gaps"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/network/interfaces",
+        "/api/v1/network/interfaces/{id}/config",
+        "/api/v1/network/interfaces/{id}/plan",
+        "/api/v1/network/interfaces/{id}/apply",
+        "/api/v1/network/reconcile"
+      ],
+      "capabilities": [
+        "L-NET-01",
+        "L-NET-02",
+        "L-WIFI-01"
+      ],
+      "gap_note": "区域（zone）与 VLAN/overlay 无 API；WiFi 无 API。只呈现接口清单与 iflink/master/bridge_members/netns 真实字段。"
+    },
+    {
+      "id": "V-08",
+      "route": "/network/wan",
+      "title": "上联与寻址",
+      "short": "上联",
+      "domain": "network",
+      "kind": "implemented",
+      "questions": [
+        {
+          "key": "active-uplink",
+          "q": "当前选中哪条上联、为什么？"
+        },
+        {
+          "key": "drift",
+          "q": "WAN 配置与实际是否一致、是否需要重启？"
+        },
+        {
+          "key": "acquisition",
+          "q": "PPPoE/DHCP/静态各自拿到地址没有？"
+        },
+        {
+          "key": "management-risk",
+          "q": "改配置会不会断管理连通？"
+        },
+        {
+          "key": "tcx",
+          "q": "TCX 挂载顺序与链是什么？"
+        }
+      ],
+      "first_screen": [
+        "active-uplink",
+        "drift",
+        "acquisition",
+        "management-risk",
+        "tcx"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/wan/status",
+        "/api/v1/wan/config",
+        "/api/v1/wan/apply",
+        "/api/v1/lan/tcx-order",
+        "/api/v1/lan/tcx-chains"
+      ],
+      "capabilities": [
+        "L-WAN-01",
+        "L-WAN-02"
+      ],
+      "gap_note": "WAN apply 需要服务以 --start-lan 启动；不可用时返回 503 wan_apply，界面照实显示。"
+    },
+    {
+      "id": "V-09",
+      "route": "/network/leases",
+      "title": "地址租约与设备",
+      "short": "租约",
+      "domain": "network",
+      "kind": "implemented",
+      "questions": [
+        {
+          "key": "leases",
+          "q": "谁在用哪个地址、租约还剩多久？"
+        },
+        {
+          "key": "pool",
+          "q": "地址池容量与占用如何？"
+        },
+        {
+          "key": "dhcp-health",
+          "q": "DHCP 事务失败在哪一类？"
+        },
+        {
+          "key": "persistence",
+          "q": "租约文件是否打开、重启后是否恢复？"
+        }
+      ],
+      "first_screen": [
+        "leases",
+        "pool",
+        "dhcp-health",
+        "persistence"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/lan/status",
+        "/api/v1/lan/leases",
+        "/api/v1/lan/config"
+      ],
+      "capabilities": [
+        "L-LAN-01",
+        "L-LAN-05",
+        "L-LAN-06"
+      ],
+      "gap_note": "租约行来自真实租约文件；DHCP 事件钩子未实现。"
+    },
+    {
+      "id": "V-10",
+      "route": "/network/boot",
+      "title": "启动协调与交付",
+      "short": "启动",
+      "domain": "network",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "decision",
+          "q": "一台要启动的机器为什么拿到这个启动决策？"
+        },
+        {
+          "key": "delivery",
+          "q": "启动资料送到哪一步？"
+        },
+        {
+          "key": "stages",
+          "q": "五类启动结果分别是什么？"
+        },
+        {
+          "key": "gaps",
+          "q": "PXE/iPXE、relay 与 TFTP 哪些尚未实现？"
+        }
+      ],
+      "first_screen": [
+        "decision",
+        "delivery",
+        "stages",
+        "gaps"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "L-LAN-02",
+        "L-LAN-03",
+        "L-LAN-04",
+        "L-LAN-06"
+      ],
+      "gap_note": "启动决策、relay/ProxyDHCP 与 TFTP 交付均无 API；本视图为设计态，不显示任何启动交互。"
+    },
+    {
+      "id": "V-11",
+      "route": "/network/ipv6",
+      "title": "IPv6 前缀与 RA",
+      "short": "IPv6",
+      "domain": "network",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "prefix",
+          "q": "上游给了多大的前缀？"
+        },
+        {
+          "key": "delegation",
+          "q": "前缀分给了谁、寿命多少？"
+        },
+        {
+          "key": "lifetime",
+          "q": "撤销做到哪一步？"
+        }
+      ],
+      "first_screen": [
+        "prefix",
+        "delegation",
+        "lifetime"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "L-IP6-01"
+      ],
+      "gap_note": "IPv6 前缀、RA、DHCPv6 均无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-12",
+      "route": "/routing/policies",
+      "title": "分流策略",
+      "short": "分流",
+      "domain": "routing",
+      "kind": "partial",
+      "questions": [
+        {
+          "key": "lookup",
+          "q": "一个目的地址或来源会被怎么路由？"
+        },
+        {
+          "key": "rules",
+          "q": "规则谁先谁后、命中哪张表？"
+        },
+        {
+          "key": "fib",
+          "q": "实际 FIB 与 RPDB 是否一致？"
+        },
+        {
+          "key": "gaps",
+          "q": "策略流、防火墙与 NAT 规则现状？"
+        }
+      ],
+      "first_screen": [
+        "lookup",
+        "rules",
+        "fib",
+        "gaps"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/observability/routes",
+        "/api/v1/lan/status"
+      ],
+      "capabilities": [
+        "L-ROUTE-01",
+        "L-FW-01",
+        "L-NAT-01",
+        "D-RULE-01",
+        "D-PATH-01"
+      ],
+      "gap_note": "RPDB 规则/表、派生 FIB 与 lookup 已实现；策略流（flow rules）、防火墙与静态 NAT 映射无 API。"
+    },
+    {
+      "id": "V-13",
+      "route": "/dns/views",
+      "title": "解析视图与规则",
+      "short": "解析视图",
+      "domain": "dns",
+      "kind": "partial",
+      "questions": [
+        {
+          "key": "upstreams",
+          "q": "哪些查询走哪个视图、走哪个上游？"
+        },
+        {
+          "key": "outcomes",
+          "q": "解析成功率与失败类型如何？"
+        },
+        {
+          "key": "rules",
+          "q": "规则与缓存命中分布是什么？"
+        },
+        {
+          "key": "gaps",
+          "q": "DNSSEC、EDNS 与隔离视图哪些未实现？"
+        }
+      ],
+      "first_screen": [
+        "upstreams",
+        "outcomes",
+        "rules",
+        "gaps"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/lan/status",
+        "/api/v1/dns/resolve"
+      ],
+      "capabilities": [
+        "L-DNS-01",
+        "L-DNS-02",
+        "L-DNS-05",
+        "L-DNS-06",
+        "D-DNS-01"
+      ],
+      "gap_note": "解析规则、隔离视图与 DNSSEC/EDNS 策略无 API；只呈现真实 DNS 计数器与计划上游。"
+    },
+    {
+      "id": "V-14",
+      "route": "/dns/local",
+      "title": "本地名与来源",
+      "short": "本地名",
+      "domain": "dns",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "source",
+          "q": "这个名字的本地答案来自哪一类来源？"
+        },
+        {
+          "key": "ttl",
+          "q": "本地答案的 TTL 是什么含义？"
+        },
+        {
+          "key": "lease-names",
+          "q": "租约主机名是否进入解析？"
+        }
+      ],
+      "first_screen": [
+        "source",
+        "ttl",
+        "lease-names"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "L-DNS-03",
+        "L-LAN-01"
+      ],
+      "gap_note": "本地名来源（hosts、租约主机名、mDNS）无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-15",
+      "route": "/dns/authoritative",
+      "title": "权威区与 AXFR",
+      "short": "权威区",
+      "domain": "dns",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "zones",
+          "q": "哪些区由本机权威回答？"
+        },
+        {
+          "key": "acl",
+          "q": "谁被允许拉区传输？"
+        },
+        {
+          "key": "isolation",
+          "q": "权威答案是否进了转发缓存？"
+        }
+      ],
+      "first_screen": [
+        "zones",
+        "acl",
+        "isolation"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "L-DNS-04",
+        "L-DNS-05"
+      ],
+      "gap_note": "权威区、AXFR ACL 与 DNSSEC 均无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-16",
+      "route": "/dns/explain",
+      "title": "查询解释",
+      "short": "查询解释",
+      "domain": "dns",
+      "kind": "implemented",
+      "questions": [
+        {
+          "key": "answer",
+          "q": "这条查询为什么得到这个答案？"
+        },
+        {
+          "key": "path",
+          "q": "走了哪个上游、每跳耗时多少？"
+        },
+        {
+          "key": "failure",
+          "q": "失败了是哪一类、下一步是什么？"
+        },
+        {
+          "key": "evidence",
+          "q": "各跳的证据是什么？"
+        }
+      ],
+      "first_screen": [
+        "answer",
+        "path",
+        "failure",
+        "evidence"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready"
+      ],
+      "backend": [
+        "/api/v1/dns/resolve"
+      ],
+      "capabilities": [
+        "L-DNS-01",
+        "D-DNS-01"
+      ],
+      "gap_note": "失败时统一错误 envelope 不携带 attempts，界面不补画上游跳。"
+    },
+    {
+      "id": "V-17",
+      "route": "/dns/cache",
+      "title": "答案贡献与缓存投影",
+      "short": "缓存投影",
+      "domain": "dns",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "projection",
+          "q": "DNS 产出的地址有没有装进转发侧？"
+        },
+        {
+          "key": "watermark",
+          "q": "水位到哪、有没有缺口？"
+        },
+        {
+          "key": "cache",
+          "q": "缓存命中按哪一类分布？"
+        }
+      ],
+      "first_screen": [
+        "projection",
+        "watermark",
+        "cache"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "L-DNS-01",
+        "L-DNS-02",
+        "D-DNS-02",
+        "D-DNS-03"
+      ],
+      "gap_note": "答案贡献、安装 epoch 与逐项缓存命中均未观察；只存在聚合计数器。"
+    },
+    {
+      "id": "V-18",
+      "route": "/egress/nodes",
+      "title": "出口节点与协议链",
+      "short": "节点",
+      "domain": "egress",
+      "kind": "partial",
+      "questions": [
+        {
+          "key": "nodes",
+          "q": "有哪些节点、属于哪个订阅或组？"
+        },
+        {
+          "key": "chains",
+          "q": "每跳用什么协议、凭据是什么引用？"
+        },
+        {
+          "key": "health",
+          "q": "节点健康与探测结果如何？"
+        },
+        {
+          "key": "gaps",
+          "q": "哪些协议与传输调优不可见？"
+        }
+      ],
+      "first_screen": [
+        "nodes",
+        "chains",
+        "health",
+        "gaps"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/proxy/status",
+        "/api/v1/proxy/groups",
+        "/api/v1/proxy/subscriptions"
+      ],
+      "capabilities": [
+        "D-NODE-01",
+        "D-TRANS-01"
+      ],
+      "gap_note": "节点协议/传输/凭据引用与链详情无 API；只呈现节点数、组成员名与探测计数。"
+    },
+    {
+      "id": "V-19",
+      "route": "/egress/groups",
+      "title": "分组、选择与健康",
+      "short": "分组",
+      "domain": "egress",
+      "kind": "implemented",
+      "questions": [
+        {
+          "key": "selection",
+          "q": "这个组现在选谁、为什么？"
+        },
+        {
+          "key": "health",
+          "q": "健康探测的证据是什么？"
+        },
+        {
+          "key": "switch",
+          "q": "手动切换会怎样、能切到谁？"
+        },
+        {
+          "key": "decisions",
+          "q": "探测失败与最近决策是什么？"
+        }
+      ],
+      "first_screen": [
+        "selection",
+        "health",
+        "switch",
+        "decisions"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/proxy/groups",
+        "/api/v1/proxy/groups/select",
+        "/api/v1/proxy/status",
+        "/api/v1/proxy/check"
+      ],
+      "capabilities": [
+        "D-GROUP-01"
+      ],
+      "gap_note": ""
+    },
+    {
+      "id": "V-20",
+      "route": "/egress/subscriptions",
+      "title": "订阅与 provider",
+      "short": "订阅",
+      "domain": "egress",
+      "kind": "implemented",
+      "questions": [
+        {
+          "key": "content",
+          "q": "这次订阅抓到了什么、解析出几个节点？"
+        },
+        {
+          "key": "fallback",
+          "q": "失败了在服务哪份旧内容？"
+        },
+        {
+          "key": "refresh",
+          "q": "刷新与账号限制状态如何？"
+        },
+        {
+          "key": "writable",
+          "q": "订阅是否可写、revision 是多少？"
+        }
+      ],
+      "first_screen": [
+        "content",
+        "fallback",
+        "refresh",
+        "writable"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/proxy/subscriptions",
+        "/api/v1/proxy/subscriptions/put",
+        "/api/v1/proxy/subscriptions/delete",
+        "/api/v1/proxy/subscriptions/refresh",
+        "/api/v1/proxy/status"
+      ],
+      "capabilities": [
+        "D-SUB-01"
+      ],
+      "gap_note": ""
+    },
+    {
+      "id": "V-21",
+      "route": "/trust/certs",
+      "title": "证书材料与签发",
+      "short": "证书",
+      "domain": "trust",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "serving",
+          "q": "现在能服务的是哪份材料？"
+        },
+        {
+          "key": "issuance",
+          "q": "在签的那份走到哪一步？"
+        },
+        {
+          "key": "expiry",
+          "q": "到期与续期还有多久？"
+        }
+      ],
+      "first_screen": [
+        "serving",
+        "issuance",
+        "expiry"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "L-CERT-01"
+      ],
+      "gap_note": "ACME 账户、证书材料与签发/续期/撤销均无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-22",
+      "route": "/trust/tls",
+      "title": "信任关系与终结范围",
+      "short": "信任",
+      "domain": "trust",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "trust",
+          "q": "哪个客户端应用接受哪个 CA？"
+        },
+        {
+          "key": "termination",
+          "q": "终结在哪一步生效？"
+        },
+        {
+          "key": "unknown",
+          "q": "未知是什么？"
+        }
+      ],
+      "first_screen": [
+        "trust",
+        "termination",
+        "unknown"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "A-TLS-01",
+        "A-CRYPTO-01"
+      ],
+      "gap_note": "信任库、验证方向与终结配置无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-23",
+      "route": "/http/rules",
+      "title": "反向代理规则",
+      "short": "规则",
+      "domain": "http",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "rules",
+          "q": "哪个 host/path 转到哪个后端？"
+        },
+        {
+          "key": "order",
+          "q": "按什么顺序匹配？"
+        },
+        {
+          "key": "reload",
+          "q": "reload 结果如何？"
+        }
+      ],
+      "first_screen": [
+        "rules",
+        "order",
+        "reload"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "L-GW-01"
+      ],
+      "gap_note": "反向代理规则、listener 与 reload 均无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-24",
+      "route": "/http/exchanges",
+      "title": "HTTP 交换",
+      "short": "交换",
+      "domain": "http",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "exchanges",
+          "q": "此刻有哪些交换？"
+        },
+        {
+          "key": "attempts",
+          "q": "各自的重试与提交到哪一步？"
+        },
+        {
+          "key": "capture",
+          "q": "哪些流被接管？"
+        }
+      ],
+      "first_screen": [
+        "exchanges",
+        "attempts",
+        "capture"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "A-REQ-01",
+        "L-GW-01"
+      ],
+      "gap_note": "HTTP 交换、尝试与连接池无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-25",
+      "route": "/http/apps",
+      "title": "应用宿主与插件视图",
+      "short": "应用",
+      "domain": "http",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "apps",
+          "q": "有哪些应用插件在跑？"
+        },
+        {
+          "key": "claims",
+          "q": "它们各自声称什么？"
+        },
+        {
+          "key": "views",
+          "q": "插件业务视图长什么样？"
+        }
+      ],
+      "first_screen": [
+        "apps",
+        "claims",
+        "views"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "A-REQ-01",
+        "A-PROTO-01",
+        "A-APP-01"
+      ],
+      "gap_note": "应用宿主与插件运行无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-26",
+      "route": "/traffic/sessions",
+      "title": "承载与协议会话",
+      "short": "会话",
+      "domain": "traffic",
+      "kind": "partial",
+      "questions": [
+        {
+          "key": "sessions",
+          "q": "此刻有多少 TCP/UDP 会话被接管？"
+        },
+        {
+          "key": "mix",
+          "q": "会话类型与流量分布是什么？"
+        },
+        {
+          "key": "snapshots",
+          "q": "各自固定了哪版处理快照？"
+        },
+        {
+          "key": "gaps",
+          "q": "哪些逐会话字段未观察？"
+        }
+      ],
+      "first_screen": [
+        "sessions",
+        "mix",
+        "snapshots",
+        "gaps"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/proxy/status",
+        "/api/v1/observability/series"
+      ],
+      "capabilities": [
+        "L-TPROXY-01",
+        "D-CAP-01",
+        "D-SNIFF-01",
+        "A-TRAFFIC-01",
+        "A-PROTO-01",
+        "A-LIFE-01"
+      ],
+      "gap_note": "逐会话列表、处理快照与协议识别结果无 API；只呈现聚合会话计数与流量序列。"
+    },
+    {
+      "id": "V-27",
+      "route": "/runtime/extensions",
+      "title": "扩展目录与运行代",
+      "short": "扩展",
+      "domain": "runtime",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "packages",
+          "q": "哪些扩展包被认可？"
+        },
+        {
+          "key": "generations",
+          "q": "装成了几代、每代还有谁引用？"
+        },
+        {
+          "key": "lifecycle",
+          "q": "发布与退役的确认点在哪？"
+        }
+      ],
+      "first_screen": [
+        "packages",
+        "generations",
+        "lifecycle"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "P-HOST-01",
+        "P-LIFE-01",
+        "D-UNSUP-01"
+      ],
+      "gap_note": "扩展包、运行代与引用计数均无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-28",
+      "route": "/runtime/composition",
+      "title": "运行组合",
+      "short": "组合",
+      "domain": "runtime",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "impact",
+          "q": "启停一组能力会连带影响谁？"
+        },
+        {
+          "key": "irreversible",
+          "q": "在哪一步不可逆？"
+        },
+        {
+          "key": "composition",
+          "q": "当前组合与激活依赖是什么？"
+        }
+      ],
+      "first_screen": [
+        "impact",
+        "irreversible",
+        "composition"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "D-RELOAD-01",
+        "P-LIFE-01"
+      ],
+      "gap_note": "运行组合、激活依赖与级联停用计划无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-29",
+      "route": "/runtime/datapath",
+      "title": "资源、claim 与数据面",
+      "short": "数据面",
+      "domain": "runtime",
+      "kind": "partial",
+      "questions": [
+        {
+          "key": "datapath",
+          "q": "内核里实际装了什么？"
+        },
+        {
+          "key": "mounts",
+          "q": "接口挂载与 TCX 链是什么？"
+        },
+        {
+          "key": "claims",
+          "q": "这个位置谁在写、有没有外部写者？"
+        },
+        {
+          "key": "nat",
+          "q": "NAT 会话与 bindings 是否可观察？"
+        }
+      ],
+      "first_screen": [
+        "datapath",
+        "mounts",
+        "claims",
+        "nat"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/observability/routes",
+        "/api/v1/network/interfaces",
+        "/api/v1/lan/tcx-chains",
+        "/api/v1/observability/overview"
+      ],
+      "capabilities": [
+        "L-BPF-01",
+        "D-HOOK-01",
+        "D-NS-01",
+        "D-MARK-01",
+        "D-OFFLOAD-01",
+        "L-NAT-01"
+      ],
+      "gap_note": "资源 claim/owner/六态与 map 清单无 API；NAT 会话与 bindings 明确未观察。"
+    },
+    {
+      "id": "V-30",
+      "route": "/runtime/operations",
+      "title": "operation 账本",
+      "short": "操作账本",
+      "domain": "runtime",
+      "kind": "implemented",
+      "questions": [
+        {
+          "key": "ledger",
+          "q": "这次变更做了什么、每步什么状态？"
+        },
+        {
+          "key": "recovery",
+          "q": "哪一步未知、怎么恢复？"
+        },
+        {
+          "key": "history",
+          "q": "保留期内还有哪些操作？"
+        },
+        {
+          "key": "retention",
+          "q": "记录是否已过期或不存在？"
+        }
+      ],
+      "first_screen": [
+        "ledger",
+        "recovery",
+        "history",
+        "retention"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/operations",
+        "/api/v1/operations/{id}",
+        "/api/v1/operations?idempotency_key={key}"
+      ],
+      "capabilities": [
+        "D-CLI-01"
+      ],
+      "gap_note": ""
+    },
+    {
+      "id": "V-31",
+      "route": "/runtime/config",
+      "title": "配置层与覆盖",
+      "short": "配置层",
+      "domain": "runtime",
+      "kind": "partial",
+      "questions": [
+        {
+          "key": "layer",
+          "q": "这个有效值是从哪一层来的？"
+        },
+        {
+          "key": "winner",
+          "q": "哪一层赢了？"
+        },
+        {
+          "key": "drift",
+          "q": "desired/effective/applied/actual 是否一致？"
+        },
+        {
+          "key": "gaps",
+          "q": "默认值、include 与覆盖栈哪些不可见？"
+        }
+      ],
+      "first_screen": [
+        "layer",
+        "winner",
+        "drift",
+        "gaps"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/network/interfaces/{id}/config"
+      ],
+      "capabilities": [
+        "D-CFG-01",
+        "L-OPS-01"
+      ],
+      "gap_note": "只对接口配置提供 desired/effective/applied/actual 四视图与 revision_scope；全局配置层栈、include 合并与默认值来源无 API。"
+    },
+    {
+      "id": "V-32",
+      "route": "/observability/metrics",
+      "title": "指标与历史",
+      "short": "指标",
+      "domain": "observability",
+      "kind": "implemented",
+      "questions": [
+        {
+          "key": "trend",
+          "q": "过去一段时间发生了什么？"
+        },
+        {
+          "key": "coverage",
+          "q": "采样与保留覆盖到哪？"
+        },
+        {
+          "key": "gaps",
+          "q": "缺口在哪、为什么？"
+        },
+        {
+          "key": "unobserved",
+          "q": "哪些指标未观察？"
+        }
+      ],
+      "first_screen": [
+        "trend",
+        "coverage",
+        "gaps",
+        "unobserved"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/observability/series",
+        "/api/v1/observability/overview"
+      ],
+      "capabilities": [
+        "L-OBS-01",
+        "D-OBS-01"
+      ],
+      "gap_note": ""
+    },
+    {
+      "id": "V-33",
+      "route": "/observability/live",
+      "title": "实时观测",
+      "short": "实时",
+      "domain": "observability",
+      "kind": "implemented",
+      "questions": [
+        {
+          "key": "live",
+          "q": "现在正在发生什么？"
+        },
+        {
+          "key": "freshness",
+          "q": "流是否新鲜、有没有丢事件？"
+        },
+        {
+          "key": "errors",
+          "q": "哪些值未观察或出错？"
+        },
+        {
+          "key": "events",
+          "q": "事件按时间怎么分布？"
+        }
+      ],
+      "first_screen": [
+        "live",
+        "freshness",
+        "errors",
+        "events"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "ready",
+        "stale"
+      ],
+      "backend": [
+        "/api/v1/observability/stream",
+        "/api/v1/observability/series",
+        "/api/v1/observability/overview"
+      ],
+      "capabilities": [
+        "L-OBS-01",
+        "D-OBS-01"
+      ],
+      "gap_note": ""
+    },
+    {
+      "id": "V-34",
+      "route": "/observability/recording",
+      "title": "录制与回放",
+      "short": "录制",
+      "domain": "observability",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "sealing",
+          "q": "这次录制封口了没有？"
+        },
+        {
+          "key": "gaps",
+          "q": "缺了什么？"
+        },
+        {
+          "key": "replay",
+          "q": "能不能复现？"
+        }
+      ],
+      "first_screen": [
+        "sealing",
+        "gaps",
+        "replay"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "L-OBS-01"
+      ],
+      "gap_note": "录制、封口与回放无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-35",
+      "route": "/integrations/docker",
+      "title": "容器",
+      "short": "容器",
+      "domain": "integrations",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "containers",
+          "q": "这台机器上有哪些容器与镜像？"
+        },
+        {
+          "key": "networks",
+          "q": "容器接在哪个网络上？"
+        },
+        {
+          "key": "delete",
+          "q": "删除是否不可逆？"
+        }
+      ],
+      "first_screen": [
+        "containers",
+        "networks",
+        "delete"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "L-DOCKER-01",
+        "L-TPROXY-01"
+      ],
+      "gap_note": "Docker 管理、网络注册与流量交接均无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-36",
+      "route": "/integrations/ddns",
+      "title": "动态 DNS",
+      "short": "DDNS",
+      "domain": "integrations",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "sync",
+          "q": "地址变了之后远端记录更新了没有？"
+        },
+        {
+          "key": "schedule",
+          "q": "下次同步是什么时候？"
+        },
+        {
+          "key": "retry",
+          "q": "失败重试到哪一步？"
+        }
+      ],
+      "first_screen": [
+        "sync",
+        "schedule",
+        "retry"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "L-DDNS-01"
+      ],
+      "gap_note": "DDNS 任务与 provider 配置均无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-37",
+      "route": "/integrations/rule-data",
+      "title": "规则数据集",
+      "short": "数据集",
+      "domain": "integrations",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "version",
+          "q": "这份数据现在是哪一版？"
+        },
+        {
+          "key": "build",
+          "q": "构建成功了吗？"
+        },
+        {
+          "key": "consumers",
+          "q": "消费方装上了吗？"
+        }
+      ],
+      "first_screen": [
+        "version",
+        "build",
+        "consumers"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "L-GEO-01"
+      ],
+      "gap_note": "geo/规则数据集的版本、构建与消费安装均无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-38",
+      "route": "/system/assistance",
+      "title": "协作任务与授权",
+      "short": "协作",
+      "domain": "system",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "proposals",
+          "q": "Agent 提了什么？"
+        },
+        {
+          "key": "grants",
+          "q": "批了什么？"
+        },
+        {
+          "key": "evidence",
+          "q": "证据是什么、还剩什么没验证？"
+        }
+      ],
+      "first_screen": [
+        "proposals",
+        "grants",
+        "evidence"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "A-ASSIST-01"
+      ],
+      "gap_note": "协作任务、行动提案与授权均无 API；本视图为设计态。"
+    },
+    {
+      "id": "V-39",
+      "route": "/system/workshop",
+      "title": "制作工坊",
+      "short": "工坊",
+      "domain": "system",
+      "kind": "gap",
+      "questions": [
+        {
+          "key": "stages",
+          "q": "候选源码、fixture、构建与验证各自到哪一步？"
+        },
+        {
+          "key": "separation",
+          "q": "打包与发布是否分离？"
+        },
+        {
+          "key": "release",
+          "q": "打包与发布是否分离、发布需要什么确认？"
+        }
+      ],
+      "first_screen": [
+        "stages",
+        "separation",
+        "release"
+      ],
+      "states": [
+        "loading",
+        "error",
+        "empty",
+        "gap"
+      ],
+      "backend": [],
+      "capabilities": [
+        "A-ASSIST-01"
+      ],
+      "gap_note": "制作工坊工作区无 API；本视图为设计态。"
+    }
+  ]
+}

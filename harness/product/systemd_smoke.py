@@ -83,7 +83,7 @@ interface "lo"
 address "10.77.0.1/24"
 pool-start "10.77.0.100"
 pool-end "10.77.0.120"
-lease-path "/var/lib/loimi/leases.toml"
+lease-path "/var/lib/loomi/leases.toml"
 dns-listen "10.77.0.1:53"
 dns-upstream "10.78.0.1:53"
 }
@@ -148,7 +148,7 @@ def populate(root):
     for unit in "basic.target sysinit.target sockets.target paths.target slices.target timers.target network.target".split():
         shutil.copyfile(Path("/usr/lib/systemd/system") / unit, root / "etc/systemd/system" / unit)
 
-    programs = "bash sh ip systemctl sleep dirname mkdir stat mktemp od tr install ln mv unlink cmp"
+    programs = "bash sh ip systemctl sleep dirname mkdir stat mktemp od tr install ln mv unlink cmp chmod"
     sources = {f"usr/bin/{p}": f"/usr/bin/{p}" for p in programs.split()}
     for name in ["systemd/systemd", "systemd/systemd-executor", "libnss_systemd.so.2", "libmount.so.1", "libseccomp.so.2", "libcap.so.2"]:
         sources[f"usr/lib/{name}"] = f"/usr/lib/{name}"

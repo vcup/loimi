@@ -24,7 +24,7 @@ EMBEDDED_INPUTS = [
     "bpf/ownct/Cargo.toml", "bpf/ownct/Cargo.lock", "bpf/ownct/src/main.rs",
     "bpf/proxy/Cargo.toml", "bpf/proxy/Cargo.lock", "bpf/proxy/src/main.rs",
     "webui/Cargo.toml", "webui/index.html", "webui/style.css",
-    "webui/design-tokens.css", "webui/src/proxy_ui.rs",
+    "webui/design-tokens.css", "webui/src/view_meta.rs", "webui/src/catalog.rs",
 ]
 SPEC = importlib.util.spec_from_file_location(
     "product_vm_evidence_check", ROOT / "tests/product_vm/product_vm_evidence_check.py")

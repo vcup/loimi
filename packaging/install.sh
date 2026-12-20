@@ -81,9 +81,13 @@ else
         bytes=$(od -An -N32 -tx1 -v /dev/urandom)
         token=$(printf %s "$bytes" | tr -d '[:space:]')
         [ "${#token}" -eq 64 ] || exit 1
-        printf '%s"\n}\n' "$token"
+        printf '%s"\n' "$token"
+        # Writable management state (accounts, sessions, TLS material,
+        # bootstrap token) lives under StateDirectory=loomi, never in the
+        # read-only credential copy or /etc/loimi.
+        printf '    state-dir "/var/lib/loomi/management"\n}\n'
         printf '\ndns {\n    upstream "1.1.1.1:53"\n}\n'
-        printf '\nnetwork {\n    state-path "/var/lib/loimi/network-state.toml"\n}\n'
+        printf '\nnetwork {\n    state-path "/var/lib/loomi/network-state.toml"\n}\n'
     } > "$config_tmp"
 fi
 umask 022

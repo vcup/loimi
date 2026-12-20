@@ -40,7 +40,33 @@ BINARIES = [
     "/usr/bin/tar", "/usr/bin/xz",
     "/usr/bin/flock", "/usr/bin/git-upload-pack", "/usr/bin/git-receive-pack", "/usr/bin/sha256sum",
     "/usr/bin/awk", "/usr/bin/nproc", "/usr/bin/ssh-keygen",
+    # `make changelog-check` compares the committed CHANGELOG with git-cliff's
+    # output using diff; the release tests exercise that target in the guest.
+    "/usr/bin/diff",
 ]
+
+# Tools the guest's static verification needs when the host has them. The
+# release tests in tests/test_version.py run `version.py bump` and
+# `make changelog-preview`, which require git-cliff. It is installed into
+# target/release-tools by `make changelog-install`, which the repo snapshot
+# excludes, so the binary and its shared libraries travel with the image.
+OPTIONAL_BINARIES = [
+    ("target/release-tools/bin/git-cliff", "git-cliff"),
+]
+
+# `git init --bare` copies hooks and other metadata from the system template
+# directory. Without it, tests that install a pre-receive hook (release push
+# verification) fail because the hooks directory does not exist in the guest.
+GIT_TEMPLATES = Path("/usr/share/git-core/templates")
+
+
+def optional_binaries(root):
+    """Existing optional host binaries as (source, guest name) pairs."""
+    return [
+        (root / relative, name)
+        for relative, name in OPTIONAL_BINARIES
+        if (root / relative).is_file()
+    ]
 
 # Directories excluded from the repo snapshot (must stay reproducible from a
 # clean checkout; .scratch/.agents are developer-local, artifacts is generated).
@@ -219,6 +245,9 @@ def main(argv=None):
         for binary in BINARIES:
             real = os.path.realpath(binary)
             shutil.copy2(real, bindir / Path(binary).name)
+        optional = optional_binaries(root)
+        for source, name in optional:
+            shutil.copy2(source, bindir / name)
 
         # 2. shared libraries: closure of binaries + python extension modules
         skip_ext = ("_tkinter", "_test", "xxlimited", "_curses", "_curses_panel")
@@ -226,7 +255,11 @@ def main(argv=None):
             p for p in Path("/usr/lib/python3.14/lib-dynload").glob("*.so")
             if not any(p.name.startswith(s) for s in skip_ext)
         ]
-        links = ldd_closure([os.path.realpath(b) for b in BINARIES] + extensions)
+        links = ldd_closure(
+            [os.path.realpath(b) for b in BINARIES]
+            + [os.path.realpath(str(source)) for source, _ in optional]
+            + extensions
+        )
         libdir = rootfs / "usr" / "lib"
         libdir.mkdir(parents=True, exist_ok=True)
         for soname, resolved in sorted(links.items()):
@@ -273,6 +306,11 @@ def main(argv=None):
         (etc / "passwd").write_text("root:x:0:0:root:/root:/bin/bash\n", encoding="utf-8")
         (etc / "group").write_text("root:x:0:\n", encoding="utf-8")
         (etc / "hostname").write_text("loimi-guest\n", encoding="utf-8")
+
+        # 6b. git templates: `git init --bare` copies hooks from here, and the
+        # release push tests install a pre-receive hook in the bare remote.
+        if GIT_TEMPLATES.is_dir():
+            rsync(GIT_TEMPLATES, rootfs / "usr" / "share" / "git-core" / "templates", [])
 
         # 7. init binary
         shutil.copy2(init_bin, rootfs / "init")

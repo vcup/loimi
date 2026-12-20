@@ -17,6 +17,22 @@ test = true
 name = "product"
 path = "../../tests/product/backend.rs"
 
+[[test]]
+name = "auth"
+path = "../../tests/product/auth.rs"
+
+[[test]]
+name = "operations"
+path = "../../tests/product/operations.rs"
+
+[[test]]
+name = "subscriptions"
+path = "../../tests/product/subscriptions.rs"
+
+[[test]]
+name = "observability"
+path = "../../tests/product/observability.rs"
+
 [dependencies]
 ring.workspace = true
 hmac.workspace = true

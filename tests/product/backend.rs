@@ -127,6 +127,8 @@ struct Server {
     _dir: tempfile::TempDir,
     config: std::path::PathBuf,
     state: std::path::PathBuf,
+    /// Whether the current management listener serves HTTPS (non-loopback).
+    tls: bool,
     // Dropped only after `drop` has killed and reaped the child. The port must
     // stay reserved for this test until the child has released it, otherwise
     // the next test could be handed the same port too early.
@@ -153,6 +155,29 @@ impl Server {
             .1
             .to_owned()
     }
+
+    /// Self-signed certificate generated in this server's management state dir.
+    fn anchor(&self) -> std::path::PathBuf {
+        self._dir
+            .path()
+            .join("management")
+            .join("tls-self-signed.cert.der")
+    }
+
+    /// Send a request to the current listener, using TLS when it serves HTTPS.
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<&str>,
+    ) -> (u16, Value) {
+        if self.tls {
+            https(&self.address, &self.anchor(), method, path, token, body)
+        } else {
+            http(&self.address, method, path, token, body)
+        }
+    }
 }
 
 impl Drop for Server {
@@ -173,12 +198,22 @@ fn free_address() -> String {
 }
 
 fn config_text(address: &str, upstream: &str) -> String {
+    // A non-loopback management listener is TLS-only: the validator refuses
+    // plaintext there, so the test config carries the self-signed TLS block.
+    let tls = if address.starts_with("127.") || address.starts_with("[::1]") {
+        ""
+    } else {
+        r#"
+    tls {
+        server-name "localhost"
+    }"#
+    };
     format!(
         r#"schema 1
 management {{
     listen "{address}"
     token "{TOKEN}"
-    allow-remote #true
+    allow-remote #true{tls}
 }}
 dns {{
     upstream "{upstream}"
@@ -330,6 +365,7 @@ fn spawn_server(upstream: String) -> Server {
         _dir: dir,
         config,
         state: state_path,
+        tls: false,
         _lifecycle: lifecycle,
     }
 }
@@ -362,6 +398,7 @@ fn restart_server_with_management(server: &mut Server, management_listen: String
         ),
     )
     .unwrap();
+    server.tls = !management_listen.starts_with("127.");
     server.child = spawn_serve(&server.config);
     wait_ready(server);
 }
@@ -400,6 +437,77 @@ fn http(
     )
 }
 
+/// HTTPS request to a management listener whose config enables `management.tls`.
+///
+/// The self-signed certificate generated in the management state dir is the
+/// trust anchor, exactly like the CLI's same-host default; the server name is
+/// the config's `tls.server-name` ("localhost").
+fn https(
+    address: &str,
+    anchor: &std::path::Path,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> (u16, Value) {
+    use std::sync::Arc;
+    use tokio_rustls::rustls::{
+        ClientConnection, RootCertStore, StreamOwned, pki_types::ServerName,
+    };
+    let body = body.unwrap_or("");
+    let authorization = token
+        .map(|value| format!("Authorization: Bearer {value}\r\n"))
+        .unwrap_or_default();
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(rustls_pki_types_cert(anchor))
+        .expect("self-signed anchor parses");
+    #[allow(deprecated)]
+    let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+    let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let connection =
+        ClientConnection::new(Arc::new(config), ServerName::try_from("localhost").unwrap())
+            .unwrap();
+    let mut tls = StreamOwned::new(connection, stream);
+    tls.write_all(request.as_bytes()).unwrap();
+    tls.flush().unwrap();
+    let mut response = String::new();
+    tls.read_to_string(&mut response).unwrap();
+    let (headers, payload) = response.split_once("\r\n\r\n").unwrap();
+    let status = headers
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (
+        status,
+        serde_json::from_str(payload).unwrap_or_else(|_| json!({"raw": payload})),
+    )
+}
+
+fn rustls_pki_types_cert(
+    path: &std::path::Path,
+) -> tokio_rustls::rustls::pki_types::CertificateDer<'static> {
+    let bytes = std::fs::read(path).unwrap();
+    tokio_rustls::rustls::pki_types::CertificateDer::from(bytes)
+}
+
 fn http_raw(address: &str, request: &str) -> String {
     let mut stream = TcpStream::connect(address).unwrap();
     stream
@@ -428,9 +536,9 @@ fn try_wait_ready(server: &mut Server) -> Result<(), String> {
                 read_child_stderr(server)
             ));
         }
-        if let Ok((status, _)) =
-            std::panic::catch_unwind(|| http(&server.address, "GET", "/healthz", None, None))
-            && status == 200
+        if let Ok((status, _)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            server.request("GET", "/healthz", None, None)
+        })) && status == 200
         {
             return Ok(());
         }
@@ -1351,15 +1459,11 @@ fn reconcile_requires_explicit_irreversible_confirmation_with_zero_side_effects(
     assert_eq!(saved["config_revision"], "net-1");
     let port = server.port();
     restart_server_with_management(&mut server, format!("0.0.0.0:{port}"));
+    assert!(server.tls, "a non-loopback management listener is TLS-only");
     let before = std::fs::read(&server.state).unwrap();
 
-    let (status, error) = http(
-        &server.address,
-        "POST",
-        "/api/v1/network/reconcile",
-        Some(TOKEN),
-        Some("{}"),
-    );
+    let (status, error) =
+        server.request("POST", "/api/v1/network/reconcile", Some(TOKEN), Some("{}"));
     assert_eq!(status, 409, "{error}");
     assert_eq!(error["kind"], "irreversible_unconfirmed");
     assert_eq!(std::fs::read(&server.state).unwrap(), before);
@@ -1538,11 +1642,35 @@ fn apply_rechecks_irreversibility_and_names_the_cli_equivalent() {
 }
 
 #[test]
-fn malformed_operation_query_uses_the_json_error_envelope() {
+fn operation_list_and_malformed_operation_query_contract() {
     let server = start_server("127.0.0.1:9".into());
+    // Without idempotency_key the endpoint is the bounded recent-operations
+    // list, not a malformed lookup.
+    let (status, list) = http(
+        &server.address,
+        "GET",
+        "/api/v1/operations",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 200, "{list}");
+    assert_eq!(list["schema_version"], 1);
+    assert!(list["operations"].is_array());
+    assert!(list["limit"].as_u64().is_some());
+    assert!(list["total"].as_u64().is_some());
+    assert!(list["captured_at"].is_string());
+    assert!(
+        list["source_revision"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("loimi-"))
+    );
+    // A bad limit and a duplicated key still use the JSON error envelope.
     for path in [
-        "/api/v1/operations",                                     // missing key
-        "/api/v1/operations?idempotency_key=a&idempotency_key=b", // duplicate key
+        "/api/v1/operations?limit=0",
+        "/api/v1/operations?limit=201",
+        "/api/v1/operations?limit=x",
+        "/api/v1/operations?unknown=1",
+        "/api/v1/operations?idempotency_key=a&idempotency_key=b",
     ] {
         let (status, error) = http(&server.address, "GET", path, Some(TOKEN), None);
         assert_eq!(status, 400, "{path}: {error}");
@@ -3315,4 +3443,167 @@ fn wait_until_unlocked(lock_path: &std::path::Path) {
         );
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Management TLS and remote CLI
+// ---------------------------------------------------------------------------
+
+#[test]
+fn remote_management_is_tls_only_and_cli_verifies_the_self_signed_anchor() {
+    let mut server = start_server("127.0.0.1:9".into());
+    let port = server.port();
+    restart_server_with_management(&mut server, format!("0.0.0.0:{port}"));
+    assert!(server.tls, "a non-loopback listener must serve HTTPS");
+
+    // The self-signed certificate was generated in the management state dir
+    // with 0600 permissions next to the private key.
+    let anchor = server.anchor();
+    assert!(
+        anchor.is_file(),
+        "missing self-signed anchor {}",
+        anchor.display()
+    );
+    let key = anchor.with_file_name("tls-self-signed.key.der");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&anchor).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(anchor.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    // HTTPS works with the generated anchor; the same request over plaintext
+    // must not be answered as HTTP.
+    let (status, body) = server.request("GET", "/api/v1/status", Some(TOKEN), None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["schema_version"], 1);
+    let mut plain = TcpStream::connect(&server.address).unwrap();
+    plain
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    plain
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut reply = Vec::new();
+    let _ = plain.read_to_end(&mut reply);
+    assert!(
+        !reply.starts_with(b"HTTP/1.1 200"),
+        "plaintext was answered on a TLS listener: {reply:?}"
+    );
+
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_loimi"))
+            .env("LOIMI_CONFIG", &server.config)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // Same-host CLI derives https from the configuration and trusts the state
+    // dir anchor without --ca.
+    let output = cli(&["status"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let derived: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(derived["schema_version"], 1);
+
+    // Remote CLI: --server https://host:port, SNI/verify name from
+    // management.tls.server-name ("localhost"), Host from the URL.
+    let output = cli(&["--server", &format!("https://127.0.0.1:{port}"), "status"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = cli(&[
+        "--server",
+        &format!("https://127.0.0.1:{port}"),
+        "--ca",
+        anchor.to_str().unwrap(),
+        "status",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Plain HTTP to a non-loopback host is refused before any connection.
+    let output = cli(&["--server", "http://192.0.2.1:8787", "status"]);
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["stage"], "client_target");
+    assert!(error["error"].as_str().unwrap().contains("https"));
+
+    // A different trust anchor fails certificate verification; there is no
+    // skip-verification switch.
+    let other = tempfile::tempdir().unwrap();
+    let other_anchor = other.path().join("other.der");
+    let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    std::fs::write(&other_anchor, generated.cert.der().as_ref()).unwrap();
+    let output = cli(&[
+        "--server",
+        &format!("https://127.0.0.1:{port}"),
+        "--ca",
+        other_anchor.to_str().unwrap(),
+        "status",
+    ]);
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["stage"], "client_tls", "{error}");
+
+    // A TLS listener cannot be reached with a plaintext http:// loopback URL.
+    let output = cli(&["--server", &format!("http://127.0.0.1:{port}"), "status"]);
+    assert!(!output.status.success());
+}
+
+#[test]
+fn config_check_refuses_remote_listen_without_tls_and_reports_tls_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("loimi.kdl");
+    let check = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_loimi"))
+            .args(["config", "check", "--config"])
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    let plain = format!(
+        "schema 1\nmanagement {{\n    listen \"0.0.0.0:8787\"\n    token \"{TOKEN}\"\n    allow-remote #true\n}}\ndns {{ upstream \"127.0.0.1:9\"; }}\n"
+    );
+    let refused = check(&plain);
+    assert!(!refused.status.success());
+    let error: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(error["stage"], "config_listen");
+    assert!(error["error"].as_str().unwrap().contains("management.tls"));
+    assert!(!String::from_utf8_lossy(&refused.stderr).contains(TOKEN));
+
+    let tls = format!(
+        "schema 1\nmanagement {{\n    listen \"0.0.0.0:8787\"\n    token \"{TOKEN}\"\n    allow-remote #true\n    state-dir \"/var/lib/loomi/management\"\n    public-url \"https://gw.example:8787\"\n    tls {{\n        server-name \"gw.example\"\n    }}\n}}\ndns {{ upstream \"127.0.0.1:9\"; }}\n"
+    );
+    let accepted = check(&tls);
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&accepted.stdout).contains(TOKEN));
+    let report: Value = serde_json::from_slice(&accepted.stdout).unwrap();
+    assert_eq!(report["status"], "valid");
+    assert_eq!(report["listen"], "0.0.0.0:8787");
 }

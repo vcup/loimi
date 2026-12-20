@@ -4,7 +4,7 @@ mod output;
 
 use clap::{CommandFactory, Parser};
 use loimi::{
-    api,
+    admin, api,
     cli::{
         Cli, Command, ConfigAction, DnsAction, GroupAction, InterfaceAction, LanAction, Output,
         ProxyAction, SubscriptionAction, WanAction,
@@ -327,6 +327,20 @@ async fn run(cli: &Cli, text: bool) -> Result<Outcome, Error> {
         Command::Serve { start_lan } => {
             let config = Config::load(path)?;
             loimi_core::proxy::runtime::set_config_path(path.clone());
+            // The sampler is in-process and bounded; a failure to start it is
+            // reported as unobserved by the observability endpoints instead of
+            // taking down management. Start it before the router so the first
+            // request already has a sampler (or a named reason it has none).
+            match loimi::tls::state_dir(&config, Some(path)) {
+                Ok(state_dir) => {
+                    if let Err(error) = loimi::observability::start(&config, &state_dir) {
+                        tracing::warn!(%error, "observability sampler did not start");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "cannot resolve the state directory for the observability sampler");
+                }
+            }
             // Open the administrator store before binding: it creates the
             // one-time bootstrap token when setup is still pending, and the
             // same state directory must be used by the router.
@@ -370,6 +384,12 @@ async fn run(cli: &Cli, text: bool) -> Result<Outcome, Error> {
             maintenance::run(args.action.request(), &dir)
                 .map_err(|e| Error::new("maintenance", e))?
         }
+        Command::Admin(args) => admin::run(
+            args,
+            path,
+            cli.config.server.as_deref(),
+            cli.config.ca.as_deref(),
+        )?,
         Command::Proxy(ProxyAction::Subscription(SubscriptionAction::List)) => {
             sub_store::list(path).map_err(subscription_error)?
         }

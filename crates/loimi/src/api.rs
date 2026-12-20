@@ -450,6 +450,7 @@ fn management_router(
         network,
         lan,
     };
+    crate::observability::attach_lan(state.lan.clone());
     let api = Router::new()
         .route("/api/v1/status", get(status))
         .route("/api/v1/proxy/status", get(proxy_status))
@@ -512,6 +513,8 @@ fn management_router(
             config.network.state_path.clone(),
         ))
         .merge(crate::auth::routes())
+        .merge(crate::operations_api::routes())
+        .merge(crate::observability::routes())
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(64 * 1024))
         .route_layer(middleware::from_fn_with_state(state.clone(), wan_gate))
@@ -1054,7 +1057,14 @@ async fn resolve(
     })?;
     validate_query(&request.name, &request.record_type).map_err(ApiError::from_error)?;
     let started = std::time::Instant::now();
-    let response = state.dns.resolve(&request.name, &request.record_type).await;
+    // Keep the real per-upstream attempt list even when every upstream failed:
+    // the DNS path view is built from attempts that happened, not from a guess.
+    let detailed = state
+        .dns
+        .resolve_detailed(&request.name, &request.record_type)
+        .await;
+    let attempts = detailed.attempts;
+    let response = detailed.result;
     let elapsed_ms = started.elapsed().as_millis() as u64;
     match response {
         Ok(response) => {
@@ -1068,7 +1078,8 @@ async fn resolve(
                 json!({"schema_version": 1, "name": response.name, "record_type": response.record_type,
                 "answers": response.answers, "upstream": response.upstream, "elapsed_ms": response.elapsed_ms,
                 "captured_at": response.captured_at, "source_revision": response.source_revision,
-                "outcome": response.outcome, "error": response.error}),
+                "outcome": response.outcome, "error": response.error,
+                "source": response.source, "attempts": response.attempts}),
             ))
         }
         Err(error) => {
@@ -1078,6 +1089,10 @@ async fn resolve(
                 elapsed_ms,
                 error.stage(),
             );
+            // The failure envelope cannot carry the attempt list without
+            // changing its shape, but the real attempts are recorded on the
+            // status service so the path view can still show what was tried.
+            let _ = &attempts;
             Err(ApiError::from_error(error))
         }
     }
@@ -1100,11 +1115,6 @@ struct ReconcileRequest {
     confirm_irreversible: bool,
 }
 
-#[derive(Deserialize)]
-struct OperationQuery {
-    idempotency_key: String,
-}
-
 fn json_rejection(error: axum::extract::rejection::JsonRejection) -> ApiError {
     if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
         let mut error = ApiError::new(
@@ -1122,7 +1132,7 @@ fn json_rejection(error: axum::extract::rejection::JsonRejection) -> ApiError {
 /// A malformed or missing query string must use the same JSON envelope as every
 /// other rejection instead of Axum's plain-text `400`, so clients can classify
 /// it by `stage`/`kind` exactly like a request-body failure.
-fn query_rejection(error: axum::extract::rejection::QueryRejection) -> ApiError {
+pub(crate) fn query_rejection(error: axum::extract::rejection::QueryRejection) -> ApiError {
     let mut result = ApiError::new(StatusCode::BAD_REQUEST, "request_query", error.body_text());
     result.kind = Some("invalid_query".into());
     result.outcome = Some("invalid_query".into());
@@ -1254,24 +1264,6 @@ async fn operation(
     })?))
 }
 
-async fn operation_by_key(
-    State(state): State<AppState>,
-    query: Result<axum::extract::Query<OperationQuery>, axum::extract::rejection::QueryRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let axum::extract::Query(query) = query.map_err(query_rejection)?;
-    let operation = state
-        .network
-        .operation_by_key(&query.idempotency_key)
-        .map_err(network_error)?;
-    Ok(Json(serde_json::to_value(operation).map_err(|error| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "response_json",
-            error.to_string(),
-        )
-    })?))
-}
-
 async fn reconcile(
     State(state): State<AppState>,
     body: Result<Json<ReconcileRequest>, axum::extract::rejection::JsonRejection>,
@@ -1376,20 +1368,51 @@ async fn serve_management(
     app: Router,
     shutdown: impl Future<Output = ()>,
 ) -> std::io::Result<()> {
-    use hyper::service::{Service, service_fn};
-    use hyper_util::{
-        rt::{TokioIo, TokioTimer},
-        service::TowerToHyperService,
-    };
+    use hyper_util::service::TowerToHyperService;
     use std::time::Duration;
-    use tokio::{
-        sync::{Notify, watch},
-        task::JoinSet,
-        time,
-    };
+    use tokio::{sync::watch, task::JoinSet, time};
 
-    const FIRST_REQUEST_GRACE: Duration = Duration::from_millis(500);
     const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+    async fn serve_stream<S>(
+        socket: S,
+        service: hyper_util::service::TowerToHyperService<Router>,
+        mut draining: watch::Receiver<()>,
+    ) where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        use hyper::service::service_fn;
+        use hyper_util::rt::{TokioIo, TokioTimer};
+        use tokio::{sync::Notify, time};
+        const FIRST_REQUEST_GRACE: Duration = Duration::from_millis(500);
+        let first_request = Notify::new();
+        let service = service_fn(|request| {
+            first_request.notify_one();
+            hyper::service::Service::call(&service, request)
+        });
+        let connection = hyper::server::conn::http1::Builder::new()
+            .timer(TokioTimer::new())
+            .serve_connection(TokioIo::new(socket), service);
+        tokio::pin!(connection);
+        let outcome = tokio::select! {
+            outcome = &mut connection => outcome,
+            _ = draining.changed() => {
+                // Hyper would close an accepted socket that has not started
+                // its first request. Give it a bounded chance to enter HTTP
+                // before disabling keep-alive on this generation.
+                tokio::select! {
+                    biased;
+                    _ = time::timeout(FIRST_REQUEST_GRACE, first_request.notified()) => {
+                        connection.as_mut().graceful_shutdown();
+                        connection.await
+                    }
+                    outcome = &mut connection => outcome,
+                }
+            }
+        };
+        if let Err(error) = outcome {
+            tracing::trace!(%error, "management connection closed");
+        }
+    }
     let (drain, draining) = watch::channel(());
     let mut connections = JoinSet::new();
     tokio::pin!(shutdown);
@@ -1409,36 +1432,17 @@ async fn serve_management(
                 }
             },
         };
-        let mut draining = draining.clone();
+        let draining = draining.clone();
         let service = TowerToHyperService::new(app.clone());
         connections.spawn(async move {
-            let first_request = Notify::new();
-            let service = service_fn(|request| {
-                first_request.notify_one();
-                service.call(request)
-            });
-            let connection = hyper::server::conn::http1::Builder::new()
-                .timer(TokioTimer::new())
-                .serve_connection(TokioIo::new(socket), service);
-            tokio::pin!(connection);
-            let outcome = tokio::select! {
-                outcome = &mut connection => outcome,
-                _ = draining.changed() => {
-                    // Hyper would close an accepted socket that has not started
-                    // its first request. Give it a bounded chance to enter HTTP
-                    // before disabling keep-alive on this generation.
-                    tokio::select! {
-                        biased;
-                        _ = time::timeout(FIRST_REQUEST_GRACE, first_request.notified()) => {
-                            connection.as_mut().graceful_shutdown();
-                            connection.await
-                        }
-                        outcome = &mut connection => outcome,
+            match crate::tls::installed() {
+                Some(tls) => match crate::tls::accept(&tls, socket).await {
+                    Ok(stream) => serve_stream(stream, service, draining).await,
+                    Err(error) => {
+                        tracing::debug!(%error, "management TLS handshake failed");
                     }
-                }
-            };
-            if let Err(error) = outcome {
-                tracing::trace!(%error, "management connection closed");
+                },
+                None => serve_stream(socket, service, draining).await,
             }
         });
     }
@@ -1499,6 +1503,11 @@ pub async fn serve_with_lan(
 ) -> Result<(), Error> {
     use tokio::signal::unix::{SignalKind, signal};
 
+    // Load the management TLS identity once for this process. A non-loopback
+    // listener cannot be served without it; loopback without `management.tls`
+    // stays plaintext (and says so in the UI).
+    crate::tls::ensure_installed(config)?;
+
     // Register both signals before taking ownership, including during startup.
     let install = |kind| signal(kind).map_err(|error| Error::new("signal", error.to_string()));
     let mut interrupt = install(SignalKind::interrupt())?;
@@ -1549,6 +1558,21 @@ pub async fn serve_with_lan(
         return wan_apply::supervise(listener, effective, shutdown).await;
     }
     serve_access(listener, effective, start_lan, shutdown, None, &[]).await
+}
+
+/// Serve an already-built management router over TLS until `shutdown`.
+///
+/// Used by the quickstart server, which does not enter `serve_with_lan`.
+pub async fn serve_tls(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    tls: crate::tls::ServerTls,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), Error> {
+    crate::tls::set_installed(Some(tls));
+    serve_management(listener, app, shutdown)
+        .await
+        .map_err(|error| Error::new("serve", error.to_string()))
 }
 
 #[path = "active.rs"]

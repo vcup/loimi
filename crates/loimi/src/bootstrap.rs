@@ -151,6 +151,9 @@ pub async fn serve(path: &Path) -> Result<(), Error> {
     if let Some(message) = store.startup_message() {
         eprintln!("{message}");
     }
+    if let Err(error) = loimi::observability::start(&config, &expected_state) {
+        tracing::warn!(%error, "observability sampler did not start");
+    }
     let router = loimi::api::build_router_at(&config, path)
         .map_err(|_| Error::new("bootstrap", "cannot initialize local management"))?;
     let addr = config.management.listen;

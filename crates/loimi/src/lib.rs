@@ -1,3 +1,4 @@
+pub mod admin;
 pub mod api;
 pub mod auth;
 pub mod cli;
@@ -6,6 +7,8 @@ mod embedded_ui;
 pub mod lan_api;
 pub mod maintenance;
 pub mod maintenance_api;
+pub mod observability;
+pub mod operations_api;
 pub mod quota;
 pub mod state;
 pub mod tls;

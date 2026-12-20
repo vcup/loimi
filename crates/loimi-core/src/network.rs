@@ -6,6 +6,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+#[path = "observability_routing.rs"]
+mod routing;
+pub use routing::{
+    RouteEntry, RoutingLookup, RoutingObservation, RoutingRule, RoutingTable, observe_routing,
+    observe_routing_lookup,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterfaceAddress {
     pub family: String,
@@ -28,6 +35,24 @@ pub struct NetworkInterface {
     pub mtu: u32,
     pub addresses: Vec<InterfaceAddress>,
     pub observed_at: String,
+    /// Peer ifindex reported by sysfs `iflink`; `None` when sysfs does not expose it.
+    /// For physical links it equals `index`; for veth pairs it is the peer's ifindex.
+    #[serde(default)]
+    pub iflink: Option<u32>,
+    /// Name of the bridge/bond master this interface is enslaved to (sysfs `master`
+    /// symlink target). `None` means no master is observed (or sysfs is unreadable).
+    #[serde(default)]
+    pub master: Option<String>,
+    /// For a bridge device: the names of its ports read from sysfs `brif`. An empty
+    /// array is an observed bridge with no ports; `None` is not a bridge (or
+    /// unreadable), never "no members".
+    #[serde(default)]
+    pub bridge_members: Option<Vec<String>>,
+    /// Network-namespace identity of the observer: the nsfs inode from
+    /// `/proc/self/ns/net` (for example `"4026531833"`). Every interface in this
+    /// inventory is in that namespace; `None` when the link cannot be read.
+    #[serde(default)]
+    pub netns: Option<String>,
 }
 
 impl NetworkInterface {
@@ -53,6 +78,10 @@ impl NetworkInterface {
             mtu,
             addresses,
             observed_at: captured_at(),
+            iflink: None,
+            master: None,
+            bridge_members: None,
+            netns: None,
         }
     }
 }
@@ -165,6 +194,7 @@ mod linux {
     pub(super) fn discover() -> Result<InterfaceInventory, Error> {
         let addresses = address_dump()?;
         let observed_at = captured_at();
+        let netns = read_netns_inode();
         let mut interfaces = BTreeMap::new();
         for entry in std::fs::read_dir("/sys/class/net")
             .map_err(|error| Error::new("network_links", error.to_string()))?
@@ -200,9 +230,46 @@ mod linux {
                 NetworkInterface::new(name, index, state, carrier, mac, mtu, addresses);
             interface.kind = detect_kind(&interface.name, &path);
             interface.observed_at = observed_at.clone();
+            // Topology evidence is read only from sysfs/procfs; a missing file is
+            // unobserved (`None`), never a synthesized value.
+            interface.iflink = read_number::<u32>(&path.join("iflink")).ok();
+            interface.master = std::fs::read_link(path.join("master"))
+                .ok()
+                .and_then(|target| {
+                    target
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                });
+            interface.bridge_members = bridge_members(&path);
+            interface.netns = netns.clone();
             interfaces.insert(index, interface);
         }
         Ok(InterfaceInventory::new(interfaces.into_values().collect()))
+    }
+
+    /// Bridge ports from sysfs `brif`, sorted by name. Only a bridge device has the
+    /// `bridge` directory: a non-bridge returns `None` (not applicable/unobserved),
+    /// while a bridge with no ports returns `Some(vec![])` (observed empty).
+    fn bridge_members(path: &Path) -> Option<Vec<String>> {
+        if !path.join("bridge").is_dir() {
+            return None;
+        }
+        let entries = std::fs::read_dir(path.join("brif")).ok()?;
+        let mut members: Vec<String> = entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        members.sort();
+        Some(members)
+    }
+
+    /// The nsfs inode of the observer's network namespace: `net:[4026531833]` -> `4026531833`.
+    fn read_netns_inode() -> Option<String> {
+        let target = std::fs::read_link("/proc/self/ns/net").ok()?;
+        let text = target.to_str()?;
+        let inode = text.strip_prefix("net:[")?.strip_suffix(']')?;
+        (!inode.is_empty() && inode.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| inode.to_owned())
     }
 
     fn detect_kind(name: &str, path: &Path) -> String {
@@ -493,6 +560,26 @@ mod linux {
         #[test]
         fn rejects_truncated_netlink_attributes() {
             assert!(decode_attributes(2, &[8, 0, 1, 0, 127]).is_none());
+        }
+
+        #[test]
+        fn topology_helpers_never_invent_values() {
+            // A missing sysfs path is unobserved, not an empty bridge.
+            assert_eq!(bridge_members(Path::new("/nonexistent/loimi-net")), None);
+            let dir = tempfile::tempdir().unwrap();
+            // No `bridge` directory: not a bridge -> None (not "no members").
+            assert_eq!(bridge_members(dir.path()), None);
+            // A bridge with a `brif` directory and no entries is observed empty.
+            std::fs::create_dir(dir.path().join("bridge")).unwrap();
+            std::fs::create_dir(dir.path().join("brif")).unwrap();
+            assert_eq!(bridge_members(dir.path()), Some(vec![]));
+            // A bridge with members lists them sorted.
+            std::fs::write(dir.path().join("brif/eth1"), "").unwrap();
+            std::fs::write(dir.path().join("brif/eth0"), "").unwrap();
+            assert_eq!(
+                bridge_members(dir.path()),
+                Some(vec!["eth0".to_string(), "eth1".to_string()])
+            );
         }
     }
 }

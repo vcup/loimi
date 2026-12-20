@@ -1,4 +1,25 @@
 //! Unpinned TCX links live exactly as long as the owning Aya programs.
+//!
+//! # Observable surface (AV-3 honesty boundary)
+//!
+//! This module owns the only live `Ebpf` objects (`forward`/`reverse`/`flows6`
+//! maps). Aya 0.16 does **not** expose a userspace map handle from a loaded
+//! `Ebpf`: `Ebpf::map()` returns `&aya::maps::Map`, whose public API is only
+//! `pin()` and `from_map_data()` (verified in
+//! `aya-0.16.0/src/maps/mod.rs`). `MapData::from_fd` requires an fd we do not
+//! hold; `loaded_maps()` / `MapInfo::from_id` require `CAP_BPF` (this project
+//! runs the management service as `DynamicUser=yes` without it, and the host
+//! default `kernel.unprivileged_bpf_disabled=1` blocks it), and even with the
+//! capability a host-wide map scan cannot prove which network namespace or WAN
+//! link a map belongs to. The maps are `LRU_HASH` with lazy expiry and carry no
+//! byte counters. Reading them through `nf_conntrack`/ctnetlink is explicitly
+//! out of scope.
+//!
+//! Therefore the honest observed surface is the **attachment registry** below:
+//! which WAN interface carries an ownct pair, for which family, with which
+//! program IDs, and whether the kernel readback still shows exactly those
+//! programs. Session counts/NAT bindings are reported as `unobserved` by the
+//! observability API with that reason.
 use crate::config::TcxOrder;
 use crate::lan::netns::{NetnsProbe, ProcNetns};
 use aya::{
@@ -81,6 +102,61 @@ pub fn installed(wan: &str) -> io::Result<bool> {
 }
 pub fn installed_v6(wan: &str) -> io::Result<bool> {
     pair_present(wan, true)
+}
+
+/// One live ownct attachment observed from this process's registry.
+///
+/// `verified` is a kernel TCX readback of the program IDs owned by this
+/// process; it is the same check `installed()` performs. It says nothing about
+/// session/NAT table contents, which are not readable from userspace here.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OwnctAttachment {
+    pub interface: String,
+    pub ifindex: u32,
+    /// `inet` for the IPv4 pair (`forward`/`reverse`), `inet6` for the IPv6
+    /// quarantine/policy pair (`flows6`).
+    pub family: &'static str,
+    pub program_ids: [u32; 2],
+    pub verified: bool,
+    pub scope: String,
+}
+
+/// Why the ownct session/NAT maps are not exposed as a table.
+pub const SESSION_TABLE_UNOBSERVED: &str = "ownct does not provide a userspace session table: aya 0.16 Ebpf::map() exposes no map fd/info, loaded_maps() requires CAP_BPF, and a host-wide map scan cannot attribute entries to a netns/WAN pair; nf_conntrack is out of scope";
+
+/// Snapshot every live ownct pair in this process, with a kernel readback.
+/// A pair whose readback fails or no longer shows its programs is reported with
+/// `verified: false` rather than dropped: a stale registry entry is evidence.
+pub fn attachments() -> Vec<OwnctAttachment> {
+    let Ok(registry) = owners() else {
+        return Vec::new();
+    };
+    let mut result: Vec<OwnctAttachment> = registry
+        .iter()
+        .map(|((scope, index, v6), pair)| {
+            let mut name = [0 as c_char; libc::IF_NAMESIZE];
+            // SAFETY: name is valid for IF_NAMESIZE bytes; if_indextoname writes at most that.
+            let found = unsafe { libc::if_indextoname(*index, name.as_mut_ptr()) };
+            let interface = if found.is_null() {
+                format!("ifindex:{index}")
+            } else {
+                // SAFETY: found points into name, which if_indextoname NUL-terminates.
+                unsafe { std::ffi::CStr::from_ptr(found) }
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            OwnctAttachment {
+                interface,
+                ifindex: *index,
+                family: if *v6 { "inet6" } else { "inet" },
+                program_ids: pair.ids,
+                verified: verify(*index, pair).unwrap_or(false),
+                scope: scope.clone(),
+            }
+        })
+        .collect();
+    result.sort_by_key(|item| (item.interface.clone(), item.family));
+    result
 }
 fn pair_present(wan: &str, v6: bool) -> io::Result<bool> {
     let key = (scope()?, interface(wan)?, v6);

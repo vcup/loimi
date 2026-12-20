@@ -30,6 +30,31 @@ pub struct DnsResponse {
     pub source_revision: String,
     pub outcome: &'static str,
     pub error: Option<String>,
+    /// Where the answer came from: `local_zone` (authoritative local zone
+    /// answered; no upstream was contacted) or `upstream` (a configured
+    /// resolver answered). There is no cache in this resolver, so no cache-hit
+    /// attribution is claimed.
+    pub source: &'static str,
+    /// One entry per upstream actually attempted, in order. Empty for a local
+    /// zone answer. Never synthesized for an attempt that did not happen.
+    pub attempts: Vec<DnsAttempt>,
+}
+
+/// One real upstream exchange performed by the management resolver.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsAttempt {
+    pub upstream: String,
+    /// `noerror`, `servfail`, `nxdomain`, `refused`, `truncated`,
+    /// `upstream_unreachable`, `timeout`, `protocol_error`, or `transport_error`.
+    pub outcome: &'static str,
+    pub elapsed_ms: u64,
+}
+
+/// Result of a resolve that also carries per-attempt evidence on failure.
+#[derive(Debug)]
+pub struct DnsResolution {
+    pub result: Result<DnsResponse, Error>,
+    pub attempts: Vec<DnsAttempt>,
 }
 
 pub struct DnsResolver {
@@ -62,11 +87,28 @@ impl DnsResolver {
     }
 
     pub async fn resolve(&self, name: &str, record_type: &str) -> Result<DnsResponse, Error> {
+        self.resolve_detailed(name, record_type).await.result
+    }
+
+    /// Resolve and keep the real per-upstream attempt list even when every
+    /// upstream failed. `resolve` delegates here.
+    pub async fn resolve_detailed(&self, name: &str, record_type: &str) -> DnsResolution {
+        let mut attempts = Vec::new();
+        let result = self.resolve_inner(name, record_type, &mut attempts).await;
+        DnsResolution { result, attempts }
+    }
+
+    async fn resolve_inner(
+        &self,
+        name: &str,
+        record_type: &str,
+        attempts: &mut Vec<DnsAttempt>,
+    ) -> Result<DnsResponse, Error> {
         validate_query(name, record_type)?;
         let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
         let record_number = if record_type == "A" { 1 } else { 28 };
         let started = Instant::now();
-        let response = |answers, upstream| DnsResponse {
+        let response = |answers, upstream, source, attempts: &[DnsAttempt]| DnsResponse {
             name: name.clone(),
             record_type: record_type.into(),
             answers,
@@ -76,12 +118,14 @@ impl DnsResolver {
             source_revision: SOURCE_REVISION.into(),
             outcome: "noerror",
             error: None,
+            source,
+            attempts: attempts.to_vec(),
         };
         // An authoritative negative or decoding failure must never trigger forwarding.
         if let Some(packet) = self.zones.answer(&encode_query(0, &name, record_number)) {
             let answers =
                 decode_response(&packet, 0, record_number, &name).map_err(network_error)?;
-            return Ok(response(answers, "local".into()));
+            return Ok(response(answers, "local".into(), "local_zone", attempts));
         }
         let mut last_error = Error::new("dns_upstream", "no upstream configured");
         for upstream in self
@@ -89,6 +133,7 @@ impl DnsResolver {
             .select(name.split('.').map(str::as_bytes), &self.upstreams)
         {
             let upstream = *upstream;
+            let attempt_started = Instant::now();
             let query_id = query_id(upstream);
             let query = encode_query(query_id, &name, record_number);
             let query_name = name.clone();
@@ -118,12 +163,28 @@ impl DnsResolver {
             })
             .await
             .map_err(|_| Error::new("dns_worker", "DNS worker failed").with_kind("worker_error"))?;
+            let elapsed_ms = attempt_started.elapsed().as_millis() as u64;
             match result {
                 Ok(answers) => {
-                    return Ok(response(answers, upstream.to_string()));
+                    attempts.push(DnsAttempt {
+                        upstream: upstream.to_string(),
+                        outcome: "noerror",
+                        elapsed_ms,
+                    });
+                    return Ok(response(
+                        answers,
+                        upstream.to_string(),
+                        "upstream",
+                        attempts,
+                    ));
                 }
                 Err(error) => {
                     tracing::warn!(upstream = %upstream, error = %error, "DNS upstream failed");
+                    attempts.push(DnsAttempt {
+                        upstream: upstream.to_string(),
+                        outcome: error.kind().unwrap_or("transport_error"),
+                        elapsed_ms,
+                    });
                     last_error = error;
                 }
             }

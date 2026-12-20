@@ -20,5 +20,5 @@ leptos = { version = "=0.6.15", features = ["csr"] }
 gloo-net = "=0.5.0"
 gloo-timers = { version = "=0.3.0", features = ["futures"] }
 futures = "=0.3.34"
-web-sys = { version = "=0.3.107", features = ["Window", "Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlSelectElement", "KeyboardEvent", "HtmlFormElement", "MediaQueryList", "Storage", "Location", "History", "Node", "Event", "EventTarget"] }
+web-sys = { version = "=0.3.107", features = ["Window", "Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlSelectElement", "HtmlTextAreaElement", "KeyboardEvent", "HtmlFormElement", "MediaQueryList", "Storage", "Location", "History", "Node", "Event", "EventTarget", "HtmlCanvasElement", "CanvasRenderingContext2d", "CanvasWindingRule", "WebGl2RenderingContext", "WebGlShader", "WebGlProgram", "WebGlBuffer", "WebGlUniformLocation", "WebGlVertexArrayObject", "WebGlContextAttributes", "ResizeObserver", "ResizeObserverEntry", "ResizeObserverSize", "DomRect", "CssStyleDeclaration", "Performance", "MouseEvent", "PointerEvent", "FocusEvent", "HtmlDialogElement", "DomTokenList", "CustomEvent", "CustomEventInit"] }
 console_error_panic_hook = "=0.1.7"

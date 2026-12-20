@@ -1,0 +1,48 @@
+@layer views {
+  .auth-view { display: grid; justify-items: center; padding-block: var(--primitive-dimension-space-32); min-height: calc(100vh - var(--component-appbar-height)); align-content: start; }
+  .auth-card { width: min(920px, 100%); display: grid; gap: var(--primitive-dimension-space-20); padding: var(--primitive-dimension-space-24); background: var(--semantic-color-surface-card); border: 1px solid var(--semantic-color-line-subtle); border-radius: var(--primitive-dimension-radius-10); }
+  .auth-head { display: flex; align-items: flex-start; gap: var(--primitive-dimension-space-16); flex-wrap: wrap; }
+  .auth-head h1 { font: var(--semantic-typography-h1); }
+  .auth-status { display: flex; align-items: center; gap: var(--primitive-dimension-space-12); margin-inline-start: auto; }
+  .auth-body { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: var(--primitive-dimension-space-24); align-items: start; }
+  .auth-form { display: grid; gap: var(--primitive-dimension-space-12); align-content: start; }
+  .auth-form .button.primary { justify-self: start; min-width: 120px; }
+  .auth-form .field input { min-height: var(--primitive-dimension-target-touch); }
+  .auth-side { display: grid; gap: var(--primitive-dimension-space-12); align-content: start; }
+  .auth-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--primitive-dimension-space-8); }
+  .auth-fact { display: grid; gap: 2px; padding: var(--primitive-dimension-space-8) var(--primitive-dimension-space-12); background: var(--semantic-color-surface-inset); border-radius: var(--primitive-dimension-radius-6); min-width: 0; }
+  .auth-fact strong { font-size: var(--primitive-font-size-body); font-weight: var(--primitive-font-weight-h2); overflow-wrap: anywhere; }
+  .auth-fact .meta { font-size: var(--primitive-font-size-meta); }
+  .auth-help { font-size: var(--primitive-font-size-meta); }
+  .auth-help summary { color: var(--semantic-color-text-tertiary); min-height: 28px; display: inline-flex; align-items: center; }
+  .auth-help .meta { display: block; margin-block-start: 4px; }
+  .auth-strength { display: flex; align-items: baseline; gap: var(--primitive-dimension-space-8); }
+  .auth-strength strong { font-size: var(--primitive-font-size-body); }
+  .auth-settings-content { max-width: var(--primitive-dimension-page-width); }
+  .auth-settings .grid.wide-first { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+  .auth-settings .panel { display: grid; gap: var(--primitive-dimension-space-12); }
+  .auth-settings .field input { min-height: var(--primitive-dimension-target-touch); }
+  .auth-settings .recovery-codes { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--primitive-dimension-space-8); }
+  .auth-settings .recovery-codes li { padding: var(--primitive-dimension-space-8); background: var(--semantic-color-surface-inset); border-radius: var(--primitive-dimension-radius-6); font-family: var(--primitive-font-family-mono); font-size: var(--primitive-font-size-meta); }
+  .auth-settings .list-row { min-height: var(--primitive-dimension-row-default); }
+  .input-row { display: flex; align-items: stretch; gap: var(--primitive-dimension-space-8); }
+  .input-row input { flex: 1 1 auto; min-width: 0; }
+  .check-row { display: inline-flex; align-items: center; gap: var(--primitive-dimension-space-8); min-height: var(--primitive-dimension-target-min); font-size: var(--primitive-font-size-meta); color: var(--semantic-color-text-secondary); }
+  .check-row input { width: 16px; height: 16px; min-height: 0; accent-color: var(--semantic-color-accent-default); }
+
+  @media (max-width: 1023px) {
+    .auth-body { grid-template-columns: minmax(0, 1fr); }
+    .auth-settings .grid.wide-first { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 767px) {
+    .auth-view { padding-block: var(--primitive-dimension-space-16); }
+    .auth-card { padding: var(--primitive-dimension-space-16); }
+    .auth-facts { grid-template-columns: minmax(0, 1fr); }
+    .auth-status { margin-inline-start: 0; }
+    .auth-settings .grid.cols-2 { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 479px) {
+    .auth-form .button.primary { justify-self: stretch; }
+    .input-row { flex-direction: column; align-items: stretch; }
+  }
+}

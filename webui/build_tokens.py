@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
+import re
 from pathlib import Path
 
 
@@ -58,6 +58,25 @@ def variable(name: str) -> str:
     return "--" + name.replace(".", "-")
 
 
+def color_value(document, layer, token):
+    """Resolve a color token, emitting light-dark() for primitive-backed values."""
+    reference = token["$value"]
+    if reference == "none":
+        return "none"
+    if not reference.startswith("{"):
+        return reference
+    target = reference[1:-1]
+    if layer != "primitive" and not target.startswith("primitive."):
+        # A semantic alias of another semantic token keeps that token's theme
+        # switch; wrapping it in light-dark() would collapse the two themes.
+        return f"var({variable(target)})"
+    dark = resolve(document, reference)
+    if layer == "primitive":
+        return dark
+    light = token.get("$extensions", {}).get("loimi.mode", {}).get("light", reference)
+    return f"light-dark({resolve(document, light)}, {dark})"
+
+
 def generate(source: str) -> str:
     document = json.loads(source)
     validate(document)
@@ -65,23 +84,19 @@ def generate(source: str) -> str:
              ":root {", "  color-scheme: light dark;"]
     for layer in ("primitive", "semantic", "component"):
         for name, token in walk(document[layer]):
-            value = resolve(document, token["$value"])
+            value = token["$value"]
             if token["$type"] == "color":
-                if layer == "primitive":
-                    pass
-                elif token["$value"].startswith("{"):
-                    if layer == "component":
-                        # Component aliases keep the semantic role (and its theme values).
-                        value = f"var({variable(token['$value'][1:-1])})"
-                    else:
-                        light = token.get("$extensions", {}).get("loimi.mode", {}).get("light", token["$value"])
-                        value = value if value == "none" else f"light-dark({resolve(document, light)}, {value})"
-                else:
-                    light = token.get("$extensions", {}).get("loimi.mode", {}).get("light", token["$value"])
-                    value = value if value == "none" else f"light-dark({resolve(document, light)}, {value})"
+                value = color_value(document, layer, token)
             elif token["$type"] == "typography":
-                value = " ".join(resolve(document, value[key]) for key in
-                                 ("fontFamily", "fontSize", "fontWeight", "lineHeight"))
+                if isinstance(value, str) and value.startswith("{"):
+                    value = f"var({variable(value[1:-1])})"
+                else:
+                    parts = {key: resolve(document, value[key]) for key in
+                             ("fontFamily", "fontSize", "fontWeight", "lineHeight")}
+                    value = (f"{parts['fontWeight']} {parts['fontSize']}/{parts['lineHeight']} "
+                             f"{parts['fontFamily']}")
+            elif isinstance(value, str) and value.startswith("{"):
+                value = resolve(document, value)
             lines.append(f"  {variable(layer + '.' + name)}: {value};")
     lines += ["}", ""]
     return "\n".join(lines)
@@ -99,8 +114,8 @@ def walk(tokens, prefix=""):
 def validate(document) -> None:
     constraints = document["loimi"]["constraints"]
     primitive = document["primitive"]["color"]
-    surfaces = {mode: [primitive[f"chrome.{mode}"]["$value"], primitive[f"canvas.{mode}"]["$value"],
-                       primitive[f"card.{mode}"]["$value"], primitive[f"inset.{mode}"]["$value"]]
+    surfaces = {mode: [primitive[f"{role}.{mode}"]["$value"]
+                       for role in ("chrome", "canvas", "card", "inset")]
                 for mode in ("light", "dark")}
     brightness = lambda color: sum(c*w for c, w in zip(rgb(color), (.2126, .7152, .0722)))*255
     for mode, values in surfaces.items():
@@ -113,18 +128,42 @@ def validate(document) -> None:
                 ratio = contrast(primitive[f"{token}.{mode}"]["$value"], primitive[f"{surface}.{mode}"]["$value"])
                 minimum = 12 if token == "text-primary" else 4.5
                 if ratio < minimum:
-                    raise ValueError(f"{mode} {token}/{surface} contrast {ratio} < {minimum}")
-        if contrast(primitive[f"line-strong.{mode}"]["$value"], primitive[f"inset.{mode}"]["$value"]) < 3:
-            raise ValueError(f"{mode} interactive border contrast < 3")
+                    raise ValueError(f"{mode} {token}/{surface} contrast {ratio:.2f} < {minimum}")
+        for surface in ("chrome", "canvas", "card", "inset"):
+            if contrast(primitive[f"line-strong.{mode}"]["$value"], primitive[f"{surface}.{mode}"]["$value"]) < 3:
+                raise ValueError(f"{mode} line-strong/{surface} < 3")
+        for token in ("focus", "accent"):
+            for surface in ("chrome", "canvas", "card", "inset"):
+                if contrast(primitive[f"{token}.{mode}"]["$value"], primitive[f"{surface}.{mode}"]["$value"]) < 4.5:
+                    raise ValueError(f"{mode} {token}/{surface} < 4.5")
+        if contrast(primitive[f"accent-solid.{mode}"]["$value"], primitive[f"on-accent.{mode}"]["$value"]) < 4.5:
+            raise ValueError(f"{mode} on-accent solid contrast < 4.5")
         for status in ("success", "warn", "danger", "handoff", "info"):
             fg = primitive[f"status-{status}-fg.{mode}"]["$value"]
             bg = primitive[f"status-{status}-bg.{mode}"]["$value"]
-            if contrast(fg, bg) < 4.5 or not 5 <= delta_l(bg, primitive[f"card.{mode}"]["$value"]) <= 7.5:
-                raise ValueError(f"{mode} {status} contrast/delta-L invalid")
+            if contrast(fg, bg) < 4.5:
+                raise ValueError(f"{mode} {status} fg/bg contrast invalid")
+            if not 5 <= delta_l(bg, primitive[f"card.{mode}"]["$value"]) <= 7.5:
+                raise ValueError(f"{mode} {status} delta-L against card invalid")
+        for index in range(1, 9):
+            chart = primitive[f"chart-{index}.{mode}"]["$value"]
+            for surface in ("canvas", "card", "inset"):
+                if contrast(chart, primitive[f"{surface}.{mode}"]["$value"]) < 4.5:
+                    raise ValueError(f"{mode} chart-{index}/{surface} < 4.5")
     for layer in ("semantic", "component"):
         for name, token in walk(document[layer]):
             if token["$type"] == "color" and token["$value"].startswith("#"):
                 raise ValueError(f"raw color in {layer}.{name}")
+    allowed = set(constraints["typography"]["allowedFontSizesPx"])
+    for name, token in walk(document["primitive"]["font"]["size"]):
+        if int(token["$value"].removesuffix("px")) not in allowed:
+            raise ValueError(f"font size {name} not in the declared scale")
+    ui = primitive_ui = document["primitive"]["font"]["family"]["ui"]["$value"]
+    mono = document["primitive"]["font"]["family"]["mono"]["$value"]
+    if constraints["typography"]["uiFamilyMustContain"] not in ui:
+        raise ValueError("UI font stack must contain the installed CJK UI face")
+    if constraints["typography"]["monoFamilyMustContain"] not in mono:
+        raise ValueError("mono font stack must contain the installed CJK mono face")
 
 
 def main() -> None:

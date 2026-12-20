@@ -1,0 +1,42 @@
+@layer views {
+  /* V-32 指标与历史 / V-33 实时观测 / V-34 录制与回放 */
+  .obs-toolbar { display: flex; align-items: center; gap: var(--primitive-dimension-space-8); flex-wrap: wrap; margin-block-end: var(--primitive-dimension-space-8); }
+  .obs-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--primitive-dimension-space-8); align-items: stretch; margin-block-end: var(--primitive-dimension-space-12); }
+  .obs-coverage { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--primitive-dimension-space-12); padding: var(--primitive-dimension-space-8) var(--primitive-dimension-space-12); background: var(--semantic-color-surface-card); border: 1px solid var(--semantic-color-line-subtle); border-radius: var(--primitive-dimension-radius-6); grid-column: 1 / -1; }
+  .obs-first-screen { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: var(--primitive-dimension-space-16); align-items: start; }
+  .obs-first-screen > [data-block="trend"] { grid-row: 1 / span 2; }
+  .obs-trend { display: grid; gap: var(--primitive-dimension-space-8); align-content: start; min-width: 0; }
+  .obs-trend .panel-head, .obs-gaps .panel-head, .obs-unobserved .panel-head { display: flex; align-items: center; gap: var(--primitive-dimension-space-8); }
+  .obs-chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--primitive-dimension-space-8); }
+  .obs-first-screen .viz { min-height: 0; }
+  .obs-first-screen .viz canvas { max-height: 150px; }
+  .obs-gaps { display: grid; gap: var(--primitive-dimension-space-8); align-content: start; min-width: 0; }
+  .obs-unobserved { display: grid; gap: var(--primitive-dimension-space-8); align-content: start; min-width: 0; max-height: 130px; overflow: auto; }
+  .obs-live-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .obs-live-grid > [data-block="live"] { grid-column: 1 / -1; }
+  .obs-live-grid .viz { min-height: 0; }
+  .obs-live-grid > [data-block="freshness"], .obs-live-grid > [data-block="errors"], .obs-live-grid > [data-block="events"] { max-height: 250px; overflow-y: auto; }
+  .obs-live-strip { display: flex; align-items: center; gap: var(--primitive-dimension-space-8); flex-wrap: wrap; padding: var(--primitive-dimension-space-8) var(--primitive-dimension-space-12); background: var(--semantic-color-surface-card); border: 1px solid var(--semantic-color-line-subtle); border-radius: var(--primitive-dimension-radius-6); margin-block-end: var(--primitive-dimension-space-12); }
+  .obs-recording .obs-first-screen { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .obs-recording .obs-first-screen > section { display: grid; gap: var(--primitive-dimension-space-8); align-content: start; min-width: 0; }
+  .obs-recording h2 { display: flex; align-items: center; gap: var(--primitive-dimension-space-8); }
+  .obs-recording .step-chain { flex-wrap: wrap; }
+  .obs-recording .callout .stack { gap: 2px; }
+
+  @media (max-width: 1279px) {
+    .obs-first-screen, .obs-live-grid { grid-template-columns: minmax(0, 1fr); }
+    .obs-live-grid > [data-block="live"] { grid-column: auto; }
+    .obs-recording .obs-first-screen { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .obs-unobserved { max-height: none; }
+  }
+  @media (max-width: 1023px) {
+    .obs-recording .obs-first-screen { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 767px) {
+    .obs-chart-grid { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 479px) {
+    .obs-toolbar { align-items: stretch; }
+    .obs-live-strip { align-items: flex-start; }
+  }
+}

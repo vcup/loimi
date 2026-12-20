@@ -24,6 +24,31 @@ fn accepts_valid_config() {
 }
 
 #[test]
+fn accepts_config_without_any_dns_upstream() {
+    // A management or LAN gateway may intentionally run without outgoing DNS.
+    // Config validity must not require a resolver the deployment does not use.
+    for document in [
+        valid().replace(
+            "dns {\n    upstream \"1.1.1.1:53\"\n    timeout-ms 2000\n}",
+            "dns {}",
+        ),
+        valid().replace(
+            "dns {\n    upstream \"1.1.1.1:53\"\n    timeout-ms 2000\n}",
+            "",
+        ),
+    ] {
+        let config = Config::parse(&document).unwrap();
+        assert!(config.dns.upstreams.is_empty());
+        assert_eq!(config.management.listen.port(), 8080);
+    }
+    // A malformed value is still refused; only the empty list is relaxed.
+    let error =
+        Config::parse(&valid().replace("upstream \"1.1.1.1:53\"", "upstream \"127.0.0.1:0\""))
+            .unwrap_err();
+    assert_eq!(error.stage(), "config_dns_upstream");
+}
+
+#[test]
 fn rejects_unsupported_version() {
     let error = Config::parse(&valid().replace("schema 1", "schema 2")).unwrap_err();
     assert_eq!(error.stage(), "config_version");

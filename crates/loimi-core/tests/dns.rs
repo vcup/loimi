@@ -364,3 +364,28 @@ async fn maps_upstream_failure_to_structured_error() {
     assert!(matches!(error.stage(), "dns_timeout" | "dns_upstream"));
     assert_eq!(error.kind(), Some("upstream_unreachable"));
 }
+
+#[tokio::test]
+async fn an_empty_upstream_list_is_a_valid_resolver_that_fails_honestly() {
+    let text = r#"
+schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "0123456789abcdef0123456789abcdef"
+}
+"#;
+    let resolver = DnsResolver::new(&Config::parse(text).unwrap()).unwrap();
+    let error = resolver.resolve("example.test", "A").await.unwrap_err();
+    assert_eq!(error.stage(), "dns_upstream");
+    assert!(
+        error.kind().is_none(),
+        "no upstream is not a transport failure"
+    );
+    assert_eq!(error.message(), "no upstream configured");
+    let detailed = resolver.resolve_detailed("example.test", "AAAA").await;
+    assert!(
+        detailed.attempts.is_empty(),
+        "no imaginary upstream attempt"
+    );
+    assert_eq!(detailed.result.unwrap_err().stage(), "dns_upstream");
+}

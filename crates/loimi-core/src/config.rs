@@ -601,22 +601,11 @@ impl Config {
                 return Err(invalid());
             }
         }
-        if self.dns.upstreams.is_empty()
-            && self.dns.routes.is_empty()
-            && self.dns.lease_domain.is_none()
-            && self.dns.zones.is_empty()
-            && !self.dns.awaiting_lease
-            && self.uplinks.is_empty()
-            && !self
-                .wan
-                .as_ref()
-                .is_some_and(|w| w.mode == WanMode::Dhcp || w.peer.is_some())
-        {
-            return Err(Error::new(
-                "config_dns_upstream",
-                "at least one upstream is required",
-            ));
-        }
+        // An empty upstream list is a valid configuration. A gateway may run
+        // management/network/LAN without resolving external names, and DNS
+        // queries fail later with the named `dns_upstream` error only when they
+        // actually need an upstream. Requiring one up front made every such
+        // deployment fail `config check` for a feature it did not use.
         let mut seen = HashSet::new();
         for upstream in &self.dns.upstreams {
             if upstream.port() == 0 {
@@ -1013,13 +1002,6 @@ impl LanConfig {
                 ));
             }
         }
-        let capacity = u32::from(pool_end) - u32::from(pool_start) + 1;
-        if capacity < 2 {
-            return Err(Error::new(
-                "config_lan",
-                "lan pool must hold at least two addresses",
-            ));
-        }
         for (label, value, min, max) in [
             (
                 "lan.lease-seconds",
@@ -1042,15 +1024,6 @@ impl LanConfig {
                     format!("{label} must be between {min} and {max}"),
                 ));
             }
-        }
-        if let Some(lease) = self.lease_seconds
-            && let Some(offer) = self.offer_seconds
-            && offer >= lease
-        {
-            return Err(Error::new(
-                "config_lan",
-                "lan.offer-seconds must be smaller than lan.lease-seconds",
-            ));
         }
         if self
             .quarantine_seconds

@@ -3607,3 +3607,74 @@ fn config_check_refuses_remote_listen_without_tls_and_reports_tls_fields() {
     assert_eq!(report["status"], "valid");
     assert_eq!(report["listen"], "0.0.0.0:8787");
 }
+
+#[test]
+fn config_check_and_serve_accept_no_dns_upstream() {
+    let lifecycle = lock_server_lifecycle();
+    let address = free_address();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("loimi.kdl");
+    let state_path = dir.path().join("network-state.toml");
+    let text = format!(
+        r#"schema 1
+management {{
+    listen "{address}"
+    token "{TOKEN}"
+}}
+network {{
+    state-path {:?}
+}}
+"#,
+        state_path
+    );
+    std::fs::write(&config, &text).unwrap();
+    let checked = Command::new(env!("CARGO_BIN_EXE_loimi"))
+        .args(["config", "check", "--config"])
+        .arg(&config)
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(report["status"], "valid");
+
+    let mut server = Server {
+        child: spawn_serve(&config),
+        address,
+        _dir: dir,
+        config,
+        state: state_path,
+        tls: false,
+        _lifecycle: lifecycle,
+    };
+    wait_ready(&mut server);
+    let (status, error) = http(
+        &server.address,
+        "POST",
+        "/api/v1/dns/resolve",
+        Some(TOKEN),
+        Some(r#"{"name":"example.test","record_type":"A"}"#),
+    );
+    assert_eq!(status, 502, "{error}");
+    assert_eq!(error["stage"], "dns_upstream");
+    assert_eq!(error["kind"], "dns_upstream");
+    assert_eq!(error["outcome"], "dns_upstream");
+    assert_eq!(error["error"], "no upstream configured");
+    let (status, body) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["dns"]["upstreams"], json!([]));
+    let (status, _) = http(
+        &server.address,
+        "POST",
+        "/api/v1/dns/resolve",
+        Some(TOKEN),
+        Some(r#"{"name":"example.test","record_type":"A"}"#),
+    );
+    assert_eq!(
+        status, 502,
+        "the named failure is stable, not a startup state"
+    );
+}

@@ -281,7 +281,6 @@ fn lan_rejects_pool_outside_subnet_gateway_in_pool_and_bad_address() {
         ("address \"10.14.0.1/24\"", "address \"10.14.0.1\""),
         ("address \"10.14.0.1/24\"", "address \"10.14.0.0/24\""),
         ("address \"10.14.0.1/24\"", "address \"10.14.0.1/33\""),
-        ("pool-start \"10.14.0.100\"", "pool-start \"10.14.0.110\""),
     ] {
         let text = section().replace(from, to);
         let error = Config::parse(&base_config(&text)).expect_err(&format!("{from} -> {to}"));
@@ -306,16 +305,24 @@ fn lan_rejects_invalid_lease_timings_listen_and_upstreams() {
         let error = Config::parse(&base_config(&text)).expect_err(extra);
         assert_eq!(error.stage(), "config_lan", "{extra}");
     }
+    // A single-address pool is valid: the address is leased to one client at
+    // a time, and exhaustion is reported at DHCP time rather than by config.
+    let single = section().replace("pool-start \"10.14.0.100\"", "pool-start \"10.14.0.110\"");
+    let config = Config::parse(&base_config(&single)).unwrap();
+    let plan = LanPlan::from_config(&config).unwrap().unwrap();
+    assert_eq!(plan.pool().capacity(), 1);
+    assert!(plan.pool().leaseable(Ipv4Addr::new(10, 14, 0, 110)));
+
+    // An OFFER window need not be shorter than a later lease; the two windows
+    // govern different states and no code relies on their ordering.
     let offer_above_lease = section().replace(
         "lease-path",
         "lease-seconds 600\noffer-seconds 600\nlease-path",
     );
-    assert_eq!(
-        Config::parse(&base_config(&offer_above_lease))
-            .unwrap_err()
-            .stage(),
-        "config_lan"
-    );
+    let config = Config::parse(&base_config(&offer_above_lease)).unwrap();
+    let plan = LanPlan::from_config(&config).unwrap().unwrap();
+    assert_eq!(plan.offer_seconds(), 600);
+    assert_eq!(plan.lease_seconds(), 600);
 }
 
 #[test]
@@ -3921,6 +3928,46 @@ mod lifecycle {
         assert_eq!(status.reason, "lan_disabled");
         assert!(status.plan.is_none());
         assert!(status.nat.is_none());
+    }
+
+    #[test]
+    fn a_slice_without_dns_upstream_starts_and_refuses_external_queries() {
+        // No DNS resolver was configured. The gateway must still start; only the
+        // queries that would need an upstream are refused at query time.
+        let proc = proc_dir("0");
+        let runtime = FakeRuntime::new(false, false);
+        let text = format!(
+            "schema 1\nmanagement {{ listen \"127.0.0.1:8080\"; token \"0123456789abcdef0123456789abcdef\" }}\nlan {{\n{}\n}}\n",
+            section()
+        );
+        let config = Config::parse(&text).unwrap();
+        assert!(config.dns.upstreams.is_empty());
+        let plan = LanPlan::from_config(&config).unwrap().unwrap();
+        let service = LanService::new(
+            &config,
+            LanDependencies {
+                runtime: runtime.clone(),
+                nat: Arc::new(Forwarding::with_sysctl(
+                    &plan,
+                    Arc::new(ProcSysctl::new(proc.path().join("net/ipv4"))),
+                )),
+                leases: Arc::new(MemoryStore::default()),
+                clock: Arc::new(FixedClock(NOW)),
+            },
+        )
+        .unwrap();
+        let started = service.start().unwrap();
+        assert_eq!(started.state, "运行中");
+        let shown = started.plan.expect("plan view");
+        assert!(shown.dns_upstreams.is_empty());
+        assert_eq!(shown.dns_listen, "10.14.0.1:53");
+
+        let (_, dns) = runtime.handlers.lock().unwrap().clone().unwrap();
+        let query = dns_query(0xbeef, "example.test");
+        let reply = dns.handle_query(DnsTransport::Udp, &query).unwrap();
+        assert_eq!(&reply[..2], &0xbeefu16.to_be_bytes());
+        assert_eq!(reply[3] & 0x0f, 5, "an unconfigured upstream refuses");
+        service.stop().unwrap();
     }
 
     #[test]

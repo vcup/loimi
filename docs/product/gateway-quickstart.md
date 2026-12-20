@@ -32,7 +32,7 @@ management {
 ## 手动配置部署
 
 1. 按[依赖矩阵](runtime-requirements.md)准备匹配的 `rust-src` 和 `bpf-linker`，在仓库根目录运行 `make loimi-single`，得到内嵌 WebUI 和 ownct eBPF 对象的 `target/release/loimi`。如需单独打包 WebUI，运行 `make webui-build` 并收集 `webui/dist/`。
-2. 在私有目录 `/etc/loimi`创建 `loimi.kdl`（权限 `0600`），填入以下配置。令牌可用 `od -An -N32 -tx1 /dev/urandom | tr -d " \n"` 生成，不使用示例字面值。`upstream` 应指向部署环境实际可达的 DNS。若要远程管理，按上一节加入 `allow-remote`、`state-dir` 与 `tls`；只在本机使用可保留回环明文。
+2. 在私有目录 `/etc/loimi`创建 `loimi.kdl`（权限 `0600`），填入以下配置。令牌可用 `od -An -N32 -tx1 /dev/urandom | tr -d " \n"` 生成，不使用示例字面值。`upstream` 应指向部署环境实际可达的 DNS；不使用外部解析时可省略 `dns` 块，网关仍会启动，相关查询会返回具名失败。若要远程管理，按上一节加入 `allow-remote`、`state-dir` 与 `tls`；只在本机使用可保留回环明文。
 
 ```kdl
 schema 1

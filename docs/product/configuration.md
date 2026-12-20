@@ -55,7 +55,7 @@ loimi --config /etc/loimi/loimi.kdl serve
 
 - 第一行 `schema 1` 选择 Loimi 配置规则，不是产品版本，也不是 KDL 语法版本。文件采用 KDL v2。
 - 每行写一个节点。字符串用双引号，数值直接写，开关用 `#true`、`#false`。用 `//` 写行注释。
-- 花括号表示归属。`dns` 只写一次；增加解析器就在它里面另写一行 `upstream`，不写数组，也不重复整个块。不要依赖重复单值的“最后一项生效”。
+- 花括号表示归属。`dns` 只写一次；增加解析器就在它里面另写一行 `upstream`，不写数组，也不重复整个块。不要依赖重复单值的“最后一项生效”。`dns.upstream` 可省略：网关照常启动，需要外部解析的管理查询或 LAN 查询会在查询时返回具名失败/拒绝；只有确实使用 DNS 时再配置上游。
 - `network` 的 `state-path` 指向单独的状态文件。它仍可用 `.toml` 后缀；租约账本、转发记录与 WebUI 工作副本也不是用户配置。管理端单独保存 WAN 覆盖项和网络状态，不会改写 `loomi.kdl`。
 - `management.state-dir` 保存账号、会话、TLS 自签证书与 bootstrap 文件；`proxy.subscription-store` 保存 WebUI/远程 CLI 可写的订阅片段。二者都不应放在只读的 systemd 凭据副本目录。
 - 排查文件与实际线路不符时，也要检查[多线路和本地 DNS](gateway-quickstart.md#多线路和本地-dns)。
@@ -150,6 +150,6 @@ loimi --config /etc/loimi/loimi.kdl serve
 | 非回环监听被拒绝 | 是否同时设置 `allow-remote #true` 与 `management.tls` |
 | 远程 CLI 证书错误 | `--server` 主机名是否与 `tls.server-name`/证书 SAN 匹配；`--ca` 是否指向正确信任锚；系统时间是否准确 |
 | 远程 CLI 拒绝明文 | 非回环地址必须使用 `https://`；没有跳过证书校验的开关 |
-| `config_dns_upstream` | 仅运行管理服务时先用一个带非零端口的单播地址；检查重复项 |
+| `config_dns_upstream` | 检查已配置的 `dns.upstream` 不为零端口、不重复；未配置上游本身合法，查询时才返回 `dns_upstream` |
 | 预检通过但启动失败 | 检查监听冲突、目录权限和服务日志。网络配置还要核对接口及运行环境，不能用反复启动代替诊断 |
 | 订阅无法保存 | 是否设置 `subscription-store` 且父目录可写；是否授权 `manage-subscriptions`；主配置是否只读 |

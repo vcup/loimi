@@ -233,21 +233,13 @@ impl DnsService {
     /// Builds the forwarder from the plan's listen/upstream/timeout fields. The
     /// `config` argument is accepted so the caller cannot accidentally forward
     /// to the management resolver's upstreams when `lan.dns-upstream` differ.
+    /// An empty upstream list still builds: local zones and explicit routes keep
+    /// answering, and an ordinary query that would need an upstream is refused
+    /// when it arrives instead of preventing the gateway from starting.
     pub fn new(config: &Config, plan: &LanPlan) -> Result<Self, Error> {
         config
             .validate()
             .map_err(|_| Error::new("config_validation", "configuration is invalid"))?;
-        if plan.dns_upstreams().is_empty()
-            && !config.dns.awaiting_lease
-            && config.dns.zones.is_empty()
-            && config.dns.routes.is_empty()
-            && config.dns.lease_domain.is_none()
-        {
-            return Err(
-                Error::new("lan_dns", "at least one LAN DNS upstream is required")
-                    .with_kind("upstream_missing"),
-            );
-        }
         Ok(Self {
             validator: load_validator(config)?,
             tls: config

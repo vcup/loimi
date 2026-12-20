@@ -1,7 +1,7 @@
 mod fragment;
 use crate::{Config, Error};
 use Kind::*;
-pub(crate) use fragment::{load_local, load_path};
+pub(crate) use fragment::{load_local, load_local_unvalidated, load_path_unvalidated};
 use kdl::{KdlDocument, KdlValue};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -106,6 +106,14 @@ const FIELDS: &[Field] = &[
         "manage-subscriptions",
         "manage_subscriptions",
         Bool,
+        false,
+        false,
+    ),
+    Field::new(
+        "proxy",
+        "subscription-store",
+        "subscription_store",
+        Text,
         false,
         false,
     ),
@@ -607,12 +615,22 @@ impl Config {
         })
     }
     fn decode_document(text: &str, doc: &KdlDocument) -> Result<Self, Error> {
+        Self::decode_document_with(text, doc, true)
+    }
+    /// Decode with or without `validate`. The subscription store merge needs
+    /// the main configuration before validation: a rule in the main file may
+    /// name a `group:<subscription>` that only the store supplies, and
+    /// validating the main file alone would reject a configuration that is
+    /// valid once merged.
+    fn decode_document_with(text: &str, doc: &KdlDocument, validate: bool) -> Result<Self, Error> {
         if doc.nodes().first().map(|n| n.name().value()) != Some("schema") {
             return Err(err(text, 0, "schema", "expected schema 1 first"));
         }
         let config: Self = serde_json::from_value(decode(text, doc, "root", "root")?)
             .map_err(|_| err(text, 0, "root", "missing or invalid field"))?;
-        config.validate()?;
+        if validate {
+            config.validate()?;
+        }
         Ok(config)
     }
     pub fn to_kdl(&self) -> Result<String, Error> {

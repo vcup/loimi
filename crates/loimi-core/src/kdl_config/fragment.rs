@@ -48,7 +48,12 @@ fn read_file(directory: &File, name: &std::ffi::OsStr, limit: usize) -> Result<S
     Ok(text)
 }
 
-pub(crate) fn load_path(path: &Path) -> Result<Config, Error> {
+/// Load the main configuration without semantic validation. The subscription
+/// store merge needs this: a rule in the main file may name a
+/// `group:<subscription>` that only the store supplies, so validating the main
+/// file on its own would reject a configuration that is valid once merged.
+/// [`Config::load`] merges the store and validates the result.
+pub(crate) fn load_path_unvalidated(path: &Path) -> Result<Config, Error> {
     let original = std::fs::read_to_string(path)
         .map_err(|error| Error::new("config_read", format!("{}: {error}", path.display())))?;
     let doc = Config::parse_document(&original)?;
@@ -59,7 +64,7 @@ pub(crate) fn load_path(path: &Path) -> Result<Config, Error> {
         .filter_map(|n| n.children())
         .any(|body| body.nodes().iter().any(|n| n.name().value() == "include"));
     if !includes {
-        return Config::decode_document(&original, &doc);
+        return Config::decode_document_with(&original, &doc, false);
     }
     let parent = path
         .parent()
@@ -74,7 +79,7 @@ pub(crate) fn load_path(path: &Path) -> Result<Config, Error> {
     if text != original {
         return Err(invalid());
     }
-    Ok(expand(&text, &directory, doc)?.0)
+    Ok(expand(&text, &directory, doc, false)?.0)
 }
 
 fn record(hash: &mut Sha256, path: &str, text: &str) {
@@ -85,13 +90,21 @@ fn record(hash: &mut Sha256, path: &str, text: &str) {
 }
 
 pub(crate) fn load_local(text: &str, directory: &File) -> Result<(Config, String, bool), Error> {
-    expand(text, directory, Config::parse_document(text)?)
+    expand(text, directory, Config::parse_document(text)?, true)
+}
+
+pub(crate) fn load_local_unvalidated(
+    text: &str,
+    directory: &File,
+) -> Result<(Config, String, bool), Error> {
+    expand(text, directory, Config::parse_document(text)?, false)
 }
 
 fn expand(
     text: &str,
     directory: &File,
     mut doc: KdlDocument,
+    validate: bool,
 ) -> Result<(Config, String, bool), Error> {
     let mut remaining = MAX_BYTES;
     let mut paths = HashSet::new();
@@ -138,7 +151,11 @@ fn expand(
             body.nodes_mut().append(parsed.nodes_mut());
         }
     }
-    let config = Config::decode_document(text, &doc);
+    // With includes the merged document may still fail semantic validation:
+    // `Config::load` validates only after merging the subscription store, and a
+    // rule may name a `group:<subscription>` the store supplies. Structural
+    // errors stay `config_parse`; validation errors surface from the caller.
+    let config = Config::decode_document_with(text, &doc, validate);
     if paths.is_empty() {
         return Ok((config?, format!("{:x}", Sha256::digest(text)), false));
     }

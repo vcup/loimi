@@ -37,6 +37,11 @@ pub struct ProxyConfig {
     pub strict_affinity_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manage_subscriptions: Option<bool>,
+    /// Writable KDL fragment holding only subscription nodes. When set,
+    /// subscription edits go here instead of the (possibly read-only)
+    /// main configuration, and its subscriptions merge with the main file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription_store: Option<std::path::PathBuf>,
     #[serde(default)]
     pub nodes: Vec<Node>,
     #[serde(default)]
@@ -56,6 +61,26 @@ pub struct Chain {
 }
 impl ProxyConfig {
     pub fn validate(&self) -> Result<(), Error> {
+        if let Some(store) = &self.subscription_store {
+            if store.as_os_str().is_empty() {
+                return Err(Error::new(
+                    "config_proxy",
+                    "proxy.subscription-store must not be empty",
+                ));
+            }
+            if !store.is_absolute() {
+                return Err(Error::new(
+                    "config_proxy",
+                    "proxy.subscription-store must be an absolute path",
+                ));
+            }
+            if store.is_dir() {
+                return Err(Error::new(
+                    "config_proxy",
+                    "proxy.subscription-store must name a file, not a directory",
+                ));
+            }
+        }
         if self
             .strict_affinity_secs
             .is_some_and(|s| !(1..=86400).contains(&s))

@@ -1,5 +1,12 @@
-//! Local subscription edits. The revision covers the entire configuration.
+//! Local subscription edits.
+//!
+//! Without `proxy.subscription-store` the revision covers the entire main
+//! configuration and edits splice the main file. With a store, the main file
+//! and its includes stay read-only, edits land in the store fragment, and the
+//! revision is the SHA-256 of the store content (missing store = empty).
+use super::subscription::Subscription;
 use crate::Config;
+use kdl::KdlDocument;
 use serde_json::{Value, json};
 use std::{
     fs::{File, OpenOptions},
@@ -13,6 +20,8 @@ use std::{
 const IO: &str = "cannot access local configuration";
 const CONFLICT: &str = "configuration revision changed";
 const READ_ONLY: &str = "configuration with proxy includes is read-only";
+const DUPLICATE: &str = "duplicate subscription name";
+const INVALID_STORE: &str = "invalid subscription store";
 const LIMIT: usize = 8 * 1024 * 1024;
 // Keep all reads and the rename relative to the same locked directory inode.
 struct Target {
@@ -42,12 +51,19 @@ impl Target {
         let path = pinned(&directory).join(path.file_name().ok_or(IO)?);
         Ok(Self { directory, path })
     }
-    fn read(&self) -> Result<(String, u64), &'static str> {
-        let file = OpenOptions::new()
+    /// Read the target if it exists. A missing file is `None`; every other
+    /// refusal (symlink, hard link, loose permissions, wrong owner, oversize,
+    /// non-regular file) is `IO`.
+    fn read_optional(&self) -> Result<Option<(String, u64)>, &'static str> {
+        let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
             .open(&self.path)
-            .map_err(|_| IO)?;
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(IO),
+        };
         let meta = file.metadata().map_err(|_| IO)?;
         if !meta.is_file()
             || meta.nlink() != 1
@@ -64,7 +80,10 @@ impl Target {
         if text.len() > LIMIT {
             return Err(IO);
         }
-        Ok((text, meta.ino()))
+        Ok(Some((text, meta.ino())))
+    }
+    fn read(&self) -> Result<(String, u64), &'static str> {
+        self.read_optional()?.ok_or(IO)
     }
 }
 fn summary(config: Config, revision: String) -> Result<Value, &'static str> {
@@ -77,6 +96,134 @@ fn summary(config: Config, revision: String) -> Result<Value, &'static str> {
         .collect::<Vec<_>>();
     Ok(json!({"schema_version":1,"revision":revision,"subscriptions":names}))
 }
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn check_directory(directory: &File) -> Result<(), &'static str> {
+    let meta = directory.metadata().map_err(|_| IO)?;
+    if meta.mode() & 0o022 != 0 || meta.uid() != unsafe { libc::geteuid() } {
+        return Err(IO);
+    }
+    Ok(())
+}
+
+fn lock_directory(directory: &File) -> Result<(), &'static str> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match directory.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                if std::time::Instant::now() >= deadline {
+                    return Err(IO);
+                }
+            }
+            Err(_) => return Err(IO),
+        }
+    }
+}
+
+fn directory_identity(directory: &File) -> Result<(u64, u64), &'static str> {
+    let meta = directory.metadata().map_err(|_| IO)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+/// Why a store merge was refused. Local CLI callers only see a stable string;
+/// `Config::load` keeps the original validation error stage.
+enum MergeError {
+    Duplicate,
+    Store,
+    Config(crate::Error),
+}
+
+fn invalid_for(token: Option<&str>) -> &'static str {
+    if token.is_some() {
+        "forbidden"
+    } else {
+        "invalid configuration"
+    }
+}
+
+fn open_store(path: &Path) -> Result<Target, &'static str> {
+    let target = Target::open(path)?;
+    check_directory(&target.directory)?;
+    Ok(target)
+}
+
+/// Parse a store fragment: top-level `subscription` nodes only, no schema,
+/// proxy or include nodes. The fragment is decoded through the same KDL schema
+/// as the main file so a store cannot smuggle in fields the schema rejects.
+fn parse_store(text: &str, directory: &File) -> Result<Vec<Subscription>, MergeError> {
+    let document = KdlDocument::parse_v2(text).map_err(|_| MergeError::Store)?;
+    if document
+        .nodes()
+        .iter()
+        .any(|node| node.name().value() != "subscription")
+    {
+        return Err(MergeError::Store);
+    }
+    let wrapped = format!(
+        "schema 1\nmanagement {{ listen \"127.0.0.1:1\"; token \"0123456789abcdef0123456789abcdef\"; }}\ndns {{ upstream \"192.0.2.1:53\"; }}\nlan {{ enabled #true; interface \"lan0\"; address \"192.168.1.1/24\"; pool-start \"192.168.1.5\"; pool-end \"192.168.1.50\"; lease-path \"/tmp/test.leases\"; }}\nproxy {{ default \"reject\"; {text} }}"
+    );
+    let (config, _, _) = crate::kdl_config::load_local_unvalidated(&wrapped, directory)
+        .map_err(|_| MergeError::Store)?;
+    Ok(config
+        .proxy
+        .map(|proxy| proxy.subscriptions)
+        .unwrap_or_default())
+}
+
+fn merge_store_config(
+    config: &mut Config,
+    store_text: &str,
+    directory: &File,
+) -> Result<(), MergeError> {
+    let store = parse_store(store_text, directory)?;
+    let proxy = config.proxy.as_mut().ok_or(MergeError::Store)?;
+    let mut seen = std::collections::HashSet::new();
+    for subscription in proxy.subscriptions.iter().chain(store.iter()) {
+        if !seen.insert(subscription.name.clone()) {
+            return Err(MergeError::Duplicate);
+        }
+    }
+    proxy.subscriptions.extend(store);
+    config.validate().map_err(MergeError::Config)
+}
+
+/// Merge the writable subscription store into a loaded configuration.
+///
+/// `Config::load` calls this after decoding the main file (and its includes)
+/// without validation: a main rule may reference `group:<store-subscription>`,
+/// which only exists after the merge. A missing store is an empty store; the
+/// store must be an owner-only regular file in an owner-only directory, and
+/// the merged configuration is validated before returning.
+pub fn merge_store(config: &mut Config, store_path: &Path) -> Result<(), crate::Error> {
+    let store_error = || crate::Error::new("config_proxy", "invalid subscription store");
+    if config
+        .proxy
+        .as_ref()
+        .and_then(|proxy| proxy.subscription_store.as_deref())
+        != Some(store_path)
+    {
+        return Err(store_error());
+    }
+    let store = Target::open(store_path).map_err(|_| store_error())?;
+    check_directory(&store.directory).map_err(|_| store_error())?;
+    let text = store
+        .read_optional()
+        .map_err(|_| store_error())?
+        .map(|value| value.0)
+        .unwrap_or_default();
+    merge_store_config(config, &text, &store.directory).map_err(|error| match error {
+        MergeError::Duplicate => crate::Error::new("config_proxy", "duplicate subscription name"),
+        MergeError::Store => store_error(),
+        MergeError::Config(error) => error,
+    })
+}
+
 pub fn list(path: &Path) -> Result<Value, &'static str> {
     read_summary(path, None)
 }
@@ -84,7 +231,29 @@ pub fn list(path: &Path) -> Result<Value, &'static str> {
 fn read_summary(path: &Path, token: Option<&str>) -> Result<Value, &'static str> {
     let target = Target::open(path)?;
     let (text, _) = target.read()?;
-    let (config, revision, _) = load(&text, &target.directory, token)?;
+    let (mut config, main_revision, _) = load_main_unvalidated(&text, &target.directory, token)?;
+    let Some(store_path) = config
+        .proxy
+        .as_ref()
+        .and_then(|proxy| proxy.subscription_store.clone())
+    else {
+        config.validate().map_err(|_| invalid_for(token))?;
+        return summary(config, main_revision);
+    };
+    let store = open_store(&store_path).map_err(|_| INVALID_STORE)?;
+    let store_text = store
+        .read_optional()
+        .map_err(|_| INVALID_STORE)?
+        .map(|value| value.0)
+        .unwrap_or_default();
+    let revision = sha256_hex(store_text.as_bytes());
+    merge_store_config(&mut config, &store_text, &store.directory).map_err(
+        |error| match error {
+            MergeError::Duplicate => DUPLICATE,
+            MergeError::Store => INVALID_STORE,
+            MergeError::Config(_) => invalid_for(token),
+        },
+    )?;
     summary(config, revision)
 }
 pub fn update(
@@ -119,16 +288,30 @@ fn load(
     directory: &File,
     token: Option<&str>,
 ) -> Result<(Config, String, bool), &'static str> {
-    let invalid = if token.is_some() {
-        "forbidden"
-    } else {
-        "invalid configuration"
-    };
+    let invalid = invalid_for(token);
     let loaded = crate::kdl_config::load_local(text, directory).map_err(|_| invalid)?;
     let config = &loaded.0;
     if let Some(expected) = token
         && (config.management.token != expected
             || config.proxy.as_ref().and_then(|p| p.manage_subscriptions) != Some(true))
+    {
+        return Err("forbidden");
+    }
+    Ok(loaded)
+}
+
+/// Decode the main configuration without validating it, so a store can be
+/// discovered even when a main rule references a `group:` the store supplies.
+fn load_main_unvalidated(
+    text: &str,
+    directory: &File,
+    token: Option<&str>,
+) -> Result<(Config, String, bool), &'static str> {
+    let loaded = crate::kdl_config::load_local_unvalidated(text, directory)
+        .map_err(|_| invalid_for(token))?;
+    if let Some(expected) = token
+        && (loaded.0.management.token != expected
+            || loaded.0.proxy.as_ref().and_then(|p| p.manage_subscriptions) != Some(true))
     {
         return Err("forbidden");
     }
@@ -144,25 +327,27 @@ fn transaction(
 ) -> Result<Value, &'static str> {
     let target = Target::open(path)?;
     let directory = &target.directory;
-    let meta = directory.metadata().map_err(|_| IO)?;
-    if meta.mode() & 0o022 != 0 || meta.uid() != unsafe { libc::geteuid() } {
-        return Err(IO);
-    }
+    check_directory(directory)?;
     // Bound contention before reading permissions or accepting a revision.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        match directory.try_lock() {
-            Ok(()) => break,
-            Err(std::fs::TryLockError::WouldBlock) => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                if std::time::Instant::now() >= deadline {
-                    return Err(IO);
-                }
-            }
-            Err(_) => return Err(IO),
-        }
-    }
+    lock_directory(directory)?;
     let (before, inode) = target.read()?;
+    let (config, _, _) = load_main_unvalidated(&before, directory, token)?;
+    if let Some(store_path) = config
+        .proxy
+        .as_ref()
+        .and_then(|proxy| proxy.subscription_store.clone())
+    {
+        let main_identity = directory_identity(directory)?;
+        return store_transaction(
+            &config,
+            &store_path,
+            main_identity,
+            name,
+            expected,
+            token,
+            input,
+        );
+    }
     // Check the current local authorization under the same lock as the CAS.
     let (_, revision, included) = load(&before, directory, token)?;
     if included {
@@ -193,6 +378,71 @@ fn transaction(
     }
     temp.persist(&target.path).map_err(|_| IO)?;
     directory
+        .sync_all()
+        .map_err(|_| "configuration saved but directory sync failed")?;
+    Ok(result)
+}
+
+/// Edit the store fragment under the store directory lock. The main file and
+/// its includes are never written; they are read once to authorize the change
+/// and to validate the merged result.
+fn store_transaction(
+    main: &Config,
+    store_path: &Path,
+    main_identity: (u64, u64),
+    name: &str,
+    expected: &str,
+    token: Option<&str>,
+    input: impl FnOnce() -> Result<Option<String>, &'static str>,
+) -> Result<Value, &'static str> {
+    let store = open_store(store_path).map_err(|_| INVALID_STORE)?;
+    // The store may share its directory with the main file; locking the same
+    // directory twice through two file descriptions would block on ourselves.
+    if directory_identity(&store.directory)? != main_identity {
+        lock_directory(&store.directory)?;
+    }
+    let before = store.read_optional().map_err(|_| INVALID_STORE)?;
+    let text = before
+        .as_ref()
+        .map(|value| value.0.clone())
+        .unwrap_or_default();
+    if sha256_hex(text.as_bytes()) != expected {
+        return Err(CONFLICT);
+    }
+    let body = input()?;
+    let after = super::sub_edit::edit_store(&text, name, body.as_deref())
+        .map_err(|_| "invalid subscription change")?;
+    if after.len() > LIMIT {
+        return Err("configuration too large");
+    }
+    let mut merged = main.clone();
+    merge_store_config(&mut merged, &after, &store.directory).map_err(|error| match error {
+        MergeError::Duplicate => DUPLICATE,
+        // The new fragment did not decode: the request is the invalid part.
+        MergeError::Store => "invalid subscription change",
+        MergeError::Config(_) => invalid_for(token),
+    })?;
+    let result = summary(merged, sha256_hex(after.as_bytes()))?;
+    let mut temp = tempfile::NamedTempFile::new_in(pinned(&store.directory)).map_err(|_| IO)?;
+    temp.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|_| IO)?;
+    temp.write_all(after.as_bytes()).map_err(|_| IO)?;
+    temp.as_file().sync_all().map_err(|_| IO)?;
+    let current = store.read_optional().map_err(|_| INVALID_STORE)?;
+    let unchanged = match (&before, &current) {
+        (None, None) => true,
+        (Some((old_text, old_inode)), Some((new_text, new_inode))) => {
+            old_text == new_text && old_inode == new_inode
+        }
+        _ => false,
+    };
+    if !unchanged {
+        return Err(CONFLICT);
+    }
+    temp.persist(&store.path).map_err(|_| IO)?;
+    store
+        .directory
         .sync_all()
         .map_err(|_| "configuration saved but directory sync failed")?;
     Ok(result)
@@ -469,5 +719,371 @@ proxy { default "reject"; /* 留存 */ }
             update(&path, "feed", current, None).unwrap()["subscriptions"],
             json!([])
         );
+    }
+
+    // --- subscription-store -------------------------------------------------
+
+    fn store_base(store: &Path) -> String {
+        BASE.replace(
+            "proxy { default \"reject\"; /* 留存 */ }",
+            &format!(
+                "proxy {{ manage-subscriptions #true; subscription-store {:?}; subscription \"main-feed\" {{ url \"https://example.invalid/main-feed\"; interval-secs 60; }}; default \"reject\"; }}",
+                store.display().to_string()
+            ),
+        )
+    }
+
+    const STORE_SUB: &str =
+        r#"subscription "extra" { url "https://example.invalid/private-feed"; interval-secs 60; }"#;
+
+    #[test]
+    fn store_first_put_creates_a_private_fragment_and_never_writes_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        let store = dir.path().join("subscriptions.kdl");
+        let main = store_base(&store);
+        fs::write(&path, &main).unwrap();
+        let initial = list(&path).unwrap();
+        // A missing store is an empty store: the empty-string digest is stable.
+        assert_eq!(initial["revision"], revision(""));
+        assert_eq!(initial["subscriptions"], json!(["main-feed"]));
+        assert!(!store.exists());
+        let put = managed(
+            &path,
+            TOKEN,
+            Some((
+                "extra",
+                initial["revision"].as_str().unwrap(),
+                Some(STORE_SUB),
+            )),
+        )
+        .unwrap();
+        assert_eq!(put["subscriptions"], json!(["main-feed", "extra"]));
+        assert_eq!(put["revision"], revision(STORE_SUB));
+        assert_eq!(fs::read_to_string(&store).unwrap(), STORE_SUB);
+        assert_eq!(store.metadata().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(fs::read_to_string(&path).unwrap(), main);
+        assert!(!put.to_string().contains("private-feed"));
+        assert_eq!(list(&path).unwrap(), put);
+        assert_eq!(managed(&path, TOKEN, None).unwrap(), put);
+        // The revision covers the store, not the main file: touching the main
+        // file does not invalidate a pending store edit.
+        fs::write(&path, format!("// local edit\n{main}")).unwrap();
+        let deleted = managed(
+            &path,
+            TOKEN,
+            Some(("extra", put["revision"].as_str().unwrap(), None)),
+        )
+        .unwrap();
+        assert_eq!(deleted["subscriptions"], json!(["main-feed"]));
+        assert_eq!(deleted["revision"], revision(""));
+        assert_eq!(fs::read_to_string(&store).unwrap(), "");
+    }
+
+    #[test]
+    fn store_merges_with_main_and_rejects_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        let store = dir.path().join("subscriptions.kdl");
+        fs::write(&path, store_base(&store)).unwrap();
+        fs::write(
+            &store,
+            format!("// kept\n{STORE_SUB}\nsubscription \"second\" {{ url \"https://example.invalid/second\"; interval-secs 60; }}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o600)).unwrap();
+        let merged = list(&path).unwrap();
+        assert_eq!(
+            merged["subscriptions"],
+            json!(["main-feed", "extra", "second"])
+        );
+        // Config::load sees the same merged view and validates the result.
+        let config = Config::load(&path).unwrap();
+        assert_eq!(
+            config
+                .proxy
+                .unwrap()
+                .subscriptions
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["main-feed", "extra", "second"]
+        );
+        // A store entry that repeats a main/include name is a configuration
+        // error, not a silent override; the store text is left untouched.
+        let duplicate = STORE_SUB.replace("extra", "main-feed");
+        fs::write(&store, &duplicate).unwrap();
+        let error = Config::load(&path).unwrap_err();
+        assert_eq!(error.stage(), "config_proxy");
+        assert_eq!(error.message(), "duplicate subscription name");
+        assert_eq!(list(&path), Err(DUPLICATE));
+        assert_eq!(managed(&path, TOKEN, None), Err(DUPLICATE));
+        assert_eq!(fs::read_to_string(&store).unwrap(), duplicate);
+        // A put that would collide with a main name is refused before writing.
+        fs::write(&store, STORE_SUB).unwrap();
+        let rev = revision(STORE_SUB);
+        let colliding = STORE_SUB.replace("extra", "main-feed");
+        assert_eq!(
+            managed(
+                &path,
+                TOKEN,
+                Some(("main-feed", rev.as_str(), Some(&colliding)))
+            ),
+            Err(DUPLICATE)
+        );
+        assert_eq!(fs::read_to_string(&store).unwrap(), STORE_SUB);
+    }
+
+    #[test]
+    fn store_is_writable_while_an_included_main_stays_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        let part = dir.path().join("part.kdl");
+        let store = dir.path().join("subscriptions.kdl");
+        let main = store_base(&store).replace(
+            "default \"reject\";",
+            &format!(
+                "{}; include \"part.kdl\"; default \"reject\";",
+                FRAGMENT.replace("feed", "included")
+            ),
+        );
+        let contents = "// include stays read-only\n".to_owned();
+        fs::write(&path, &main).unwrap();
+        fs::write(&part, &contents).unwrap();
+        let initial = managed(&path, TOKEN, None).unwrap();
+        assert_eq!(initial["revision"], revision(""));
+        assert_eq!(initial["subscriptions"], json!(["main-feed", "included"]));
+        // Main config with includes is read-only for legacy edits, but the
+        // store remains the writable target.
+        // Deleting an included subscription through the store is refused
+        // because the store does not contain it; the include stays untouched.
+        assert_eq!(
+            managed(
+                &path,
+                TOKEN,
+                Some(("included", initial["revision"].as_str().unwrap(), None))
+            ),
+            Err("invalid subscription change")
+        );
+        let put = managed(
+            &path,
+            TOKEN,
+            Some((
+                "extra",
+                initial["revision"].as_str().unwrap(),
+                Some(STORE_SUB),
+            )),
+        )
+        .unwrap();
+        assert_eq!(
+            put["subscriptions"],
+            json!(["main-feed", "included", "extra"])
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), main);
+        assert_eq!(fs::read_to_string(&part).unwrap(), contents);
+        assert_eq!(fs::read_to_string(&store).unwrap(), STORE_SUB);
+        // The merged configuration validates through Config::load as well.
+        assert_eq!(
+            Config::load(&path)
+                .unwrap()
+                .proxy
+                .unwrap()
+                .subscriptions
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn store_validates_after_merge_so_rules_may_name_store_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        let store = dir.path().join("subscriptions.kdl");
+        let main = store_base(&store).replace(
+            "default \"reject\";",
+            "rule { action \"group:extra\"; }; default \"reject\";",
+        );
+        fs::write(&path, &main).unwrap();
+        // Without the store the main file alone does not validate; with the
+        // store merged in, the group reference resolves.
+        assert_eq!(
+            crate::kdl_config::load_path_unvalidated(&path)
+                .unwrap()
+                .validate()
+                .unwrap_err()
+                .stage(),
+            "config_proxy"
+        );
+        // Until a store supplies the group, even an authenticated read fails
+        // closed (`forbidden` is how the token path reports an invalid local
+        // configuration, so it never leaks the reason). The operator creates
+        // the first fragment locally or through the CLI, then the merged view
+        // validates and HTTP/CLI edits resume.
+        assert_eq!(managed(&path, TOKEN, None), Err("forbidden"));
+        fs::write(&store, STORE_SUB).unwrap();
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o600)).unwrap();
+        let initial = managed(&path, TOKEN, None).unwrap();
+        assert_eq!(initial["subscriptions"], json!(["main-feed", "extra"]));
+        let rev = initial["revision"].as_str().unwrap();
+        let rotated = STORE_SUB.replace("private-feed", "rotated");
+        let put = managed(&path, TOKEN, Some(("extra", rev, Some(rotated.as_str())))).unwrap();
+        assert_eq!(put["subscriptions"], json!(["main-feed", "extra"]));
+        assert_eq!(
+            Config::load(&path)
+                .unwrap()
+                .proxy
+                .unwrap()
+                .subscriptions
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn store_cas_invalid_fragments_and_unsafe_paths_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        let store = dir.path().join("subscriptions.kdl");
+        fs::write(&path, store_base(&store)).unwrap();
+        let initial = list(&path).unwrap();
+        let rev = initial["revision"].as_str().unwrap();
+        assert_eq!(
+            managed(&path, TOKEN, Some(("extra", "wrong", Some(STORE_SUB)))),
+            Err(CONFLICT)
+        );
+        assert!(!store.exists());
+        for bad in [
+            "private {",
+            "schema 1",
+            "proxy { default \"reject\"; }",
+            r#"subscription "other" { url "https://example.invalid/x"; interval-secs 60; }"#,
+            r#"subscription "extra" { url "ftp://bad"; interval-secs 60; }"#,
+        ] {
+            assert!(
+                managed(&path, TOKEN, Some(("extra", rev, Some(bad)))).is_err(),
+                "{bad}"
+            );
+            assert!(!store.exists(), "{bad}");
+        }
+        assert_eq!(list(&path).unwrap(), initial);
+        let put = managed(&path, TOKEN, Some(("extra", rev, Some(STORE_SUB)))).unwrap();
+        assert_eq!(fs::read_to_string(&store).unwrap(), STORE_SUB);
+        // An invalid replacement leaves the existing store byte-identical.
+        let current = put["revision"].as_str().unwrap();
+        assert_eq!(
+            managed(&path, TOKEN, Some(("extra", current, Some("private {")))),
+            Err("invalid subscription change")
+        );
+        assert_eq!(fs::read_to_string(&store).unwrap(), STORE_SUB);
+        // Editing preserves comments and other nodes in the store.
+        let commented = format!("// top\n{STORE_SUB}\n// bottom\n");
+        fs::write(&store, &commented).unwrap();
+        let rev = revision(&commented);
+        let updated = STORE_SUB.replace("private-feed", "updated");
+        let replaced = managed(
+            &path,
+            TOKEN,
+            Some(("extra", rev.as_str(), Some(updated.as_str()))),
+        )
+        .unwrap();
+        let saved = fs::read_to_string(&store).unwrap();
+        assert!(
+            saved.starts_with("// top\n") && saved.ends_with("\n// bottom\n"),
+            "{saved}"
+        );
+        assert!(saved.contains("updated"));
+        assert_eq!(replaced["revision"], revision(&saved));
+    }
+
+    #[test]
+    fn store_refuses_links_loose_permissions_and_unowned_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        let store = dir.path().join("subscriptions.kdl");
+        fs::write(&path, store_base(&store)).unwrap();
+        let initial = list(&path).unwrap();
+        let rev = initial["revision"].as_str().unwrap();
+        // Store symlink.
+        let target = dir.path().join("real.kdl");
+        fs::write(&target, STORE_SUB).unwrap();
+        std::os::unix::fs::symlink(&target, &store).unwrap();
+        assert_eq!(list(&path), Err(INVALID_STORE));
+        assert_eq!(
+            managed(&path, TOKEN, Some(("extra", rev, Some(STORE_SUB)))),
+            Err(INVALID_STORE)
+        );
+        fs::remove_file(&store).unwrap();
+        // Store hard link.
+        fs::write(&store, STORE_SUB).unwrap();
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o600)).unwrap();
+        let alias = dir.path().join("alias.kdl");
+        fs::hard_link(&store, &alias).unwrap();
+        assert_eq!(list(&path), Err(INVALID_STORE));
+        fs::remove_file(&alias).unwrap();
+        // Store writable by group/other. Read bits are not the boundary: like
+        // the main file, only group/other *write* is refused.
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o666)).unwrap();
+        assert_eq!(list(&path), Err(INVALID_STORE));
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(list(&path).is_ok());
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(list(&path).is_ok());
+        // Store parent directory writable by others. The store lives in its own
+        // state directory here so the main file's directory stays private.
+        let state = dir.path().join("state");
+        fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        let store = state.join("subscriptions.kdl");
+        fs::rename(dir.path().join("subscriptions.kdl"), &store).unwrap();
+        fs::write(&path, store_base(&store)).unwrap();
+        let rev = list(&path).unwrap()["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(list(&path).is_ok());
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(list(&path), Err(INVALID_STORE));
+        assert_eq!(
+            managed(&path, TOKEN, Some(("extra", &rev, Some(STORE_SUB)))),
+            Err(INVALID_STORE)
+        );
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        // A store that is a directory is refused too.
+        fs::remove_file(&store).unwrap();
+        fs::create_dir(&store).unwrap();
+        assert_eq!(list(&path), Err(INVALID_STORE));
+    }
+
+    #[test]
+    fn store_permission_and_cas_checks_run_under_the_store_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        let store = dir.path().join("subscriptions.kdl");
+        fs::write(&path, store_base(&store)).unwrap();
+        let initial = list(&path).unwrap();
+        let rev = initial["revision"].as_str().unwrap().to_owned();
+        let put = || managed(&path, TOKEN, Some(("extra", &rev, Some(STORE_SUB))));
+        let results = std::thread::scope(|scope| {
+            let other = scope.spawn(put);
+            [put(), other.join().unwrap()]
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(results.contains(&Err(CONFLICT)));
+        assert_eq!(fs::read_to_string(&store).unwrap(), STORE_SUB);
+        assert_eq!(store.metadata().unwrap().mode() & 0o777, 0o600);
+        // The store requires the same local authorization as the legacy path.
+        let disabled = store_base(&store).replace("manage-subscriptions #true; ", "");
+        fs::write(&path, &disabled).unwrap();
+        let current = revision(STORE_SUB);
+        assert_eq!(managed(&path, TOKEN, None), Err("forbidden"));
+        assert_eq!(
+            managed(&path, TOKEN, Some(("extra", &current, None))),
+            Err("forbidden")
+        );
+        assert_eq!(fs::read_to_string(&store).unwrap(), STORE_SUB);
+        // Local CLI edits do not require manage-subscriptions (they already
+        // need local access); only the authorization flag for HTTP is checked.
+        let deleted = update(&path, "extra", &current, None).unwrap();
+        assert_eq!(deleted["subscriptions"], json!(["main-feed"]));
     }
 }

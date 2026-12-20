@@ -60,6 +60,96 @@ pub(super) fn edit(text: &str, name: &str, replacement: Option<&str>) -> Result<
     Ok(output)
 }
 
+/// Edit one named subscription in a store fragment. The store holds only
+/// top-level `subscription` nodes (comments and whitespace are fine); the
+/// same splice-and-reparse discipline as [`edit`] keeps every other node and
+/// comment byte-identical.
+pub(super) fn edit_store(
+    text: &str,
+    name: &str,
+    replacement: Option<&str>,
+) -> Result<String, String> {
+    let doc = KdlDocument::parse_v2(text).map_err(|_| INVALID)?;
+    let matches = |n: &KdlNode| {
+        n.name().value() == "subscription" && n.get(0).and_then(|v| v.as_string()) == Some(name)
+    };
+    let mut candidates = doc.nodes().iter().filter(|n| matches(n));
+    let old = candidates.next();
+    if candidates.next().is_some() {
+        return Err(INVALID.into());
+    }
+    let mut output = text.to_owned();
+    match replacement {
+        Some(input) => {
+            let parsed = KdlDocument::parse_v2(input).map_err(|_| INVALID)?;
+            let [new] = parsed.nodes() else {
+                return Err(INVALID.into());
+            };
+            if !matches(new) || new.children().is_none() {
+                return Err(INVALID.into());
+            }
+            let body = &input[new.span().offset()..new.span().offset() + new.span().len()];
+            if let Some(old) = old {
+                let start = old.span().offset();
+                let end = start + old.span().len();
+                output.replace_range(start..end, body);
+            } else {
+                let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+                let lead = if text.is_empty() || text.ends_with('\n') {
+                    ""
+                } else {
+                    newline
+                };
+                output.push_str(&format!("{lead}{body}"));
+            }
+        }
+        None => {
+            let old = old.ok_or(INVALID)?;
+            let start = old.span().offset();
+            let end = start + old.span().len();
+            if text[end..].starts_with(';') {
+                output.remove(end);
+            }
+            output.replace_range(start..end, "");
+        }
+    }
+    verify_store_scope(text, &output, name, replacement.is_some())?;
+    Ok(output)
+}
+
+/// Compare the store before and after the splice with the target subscription
+/// removed. Any change to a neighboring node (or to the target's position) is
+/// a splice bug and is refused before anything is written.
+fn verify_store_scope(before: &str, after: &str, name: &str, present: bool) -> Result<(), String> {
+    // Compare the decoded subscriptions, not KDL nodes: node equality includes
+    // trivia, and the splice legitimately changes the whitespace around a node.
+    let without_target = |text: &str| -> Result<
+        (Vec<super::subscription::Subscription>, Option<usize>),
+        String,
+    > {
+        let wrapped = format!(
+            "schema 1\nmanagement {{ listen \"127.0.0.1:1\"; token \"0123456789abcdef0123456789abcdef\"; }}\ndns {{ upstream \"192.0.2.1:53\"; }}\nlan {{ enabled #true; interface \"lan0\"; address \"192.168.1.1/24\"; pool-start \"192.168.1.5\"; pool-end \"192.168.1.50\"; lease-path \"/tmp/test.leases\"; }}\nproxy {{ default \"reject\"; {text} }}"
+        );
+        let mut config = Config::parse_kdl(&wrapped).map_err(|_| INVALID.to_owned())?;
+        let subs = &mut config.proxy.as_mut().ok_or(INVALID)?.subscriptions;
+        let position = subs.iter().position(|s| s.name == name);
+        if let Some(index) = position {
+            subs.remove(index);
+        }
+        Ok((subs.clone(), position))
+    };
+    let (original, old) = without_target(before)?;
+    let (result, new) = without_target(after)?;
+    if original != result
+        || new.is_some() != present
+        || (present && old.is_some() && old != new)
+        || (!present && old.is_none())
+    {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
+
 // Reparse both documents to catch changes to neighboring nodes caused by
 // comments, terminators or continuations across the splice boundary.
 fn verify_scope(before: &str, after: &str, name: &str, present: bool) -> Result<(), String> {

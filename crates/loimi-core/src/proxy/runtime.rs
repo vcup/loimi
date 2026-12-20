@@ -2209,6 +2209,7 @@ mod tests {
             borrow_dns_health: None,
             strict_affinity_secs: None,
             manage_subscriptions: None,
+            subscription_store: None,
             nodes: vec![],
             groups: vec![],
             rules: vec![],

@@ -331,8 +331,24 @@ pub(crate) fn validate_resolvers(addresses: &[SocketAddr]) -> Result<(), Error> 
 }
 
 impl Config {
+    /// Load the configuration from disk.
+    ///
+    /// The main file (and any proxy includes) is decoded without validation
+    /// first, then the writable `proxy.subscription-store` is merged in, and
+    /// only the merged configuration is validated: a rule in the main file may
+    /// name a `group:<subscription>` that only the store supplies.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
-        crate::kdl_config::load_path(path.as_ref())
+        let path = path.as_ref();
+        let mut config = crate::kdl_config::load_path_unvalidated(path)?;
+        if let Some(store) = config
+            .proxy
+            .as_ref()
+            .and_then(|proxy| proxy.subscription_store.clone())
+        {
+            crate::proxy::sub_store::merge_store(&mut config, &store)?;
+        }
+        config.validate()?;
+        Ok(config)
     }
 
     pub fn validate(&self) -> Result<(), Error> {

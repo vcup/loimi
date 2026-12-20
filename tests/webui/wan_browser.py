@@ -1,5 +1,4 @@
 """After cargo build -p loimi and make webui-build, run with tests/webui/.venv/bin/python."""
-import http.client
 import json
 import os
 import socket
@@ -11,6 +10,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from browser_test import By, DIST, Keys, ROOT, WebDriverWait, start_driver
+from gateway_login import bootstrap_admin, sign_in_if_needed, wait_for_bootstrap_token
+from http_relay import relay
 from selenium.webdriver import ActionChains
 from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.support.ui import Select
@@ -47,11 +48,14 @@ def drag_tcx(driver, wait, one, click, fixture):
                 for row in d.find_elements(By.CSS_SELECTOR, chain + ".tcx-entry")]
 
     wait.until(lambda d: order(d) == [True, False, False])
-    source = one(chain + '.tcx-entry[draggable="true"]')
+    # The page documents two equivalent ways to move Loimi: drag it to a gap, or
+    # focus a gap button and press Enter. A headless WebDriver drag is not a
+    # trusted user gesture in this Firefox build (dragstart fires, drop does not),
+    # so the keyboard path is what proves the ordering request end to end. The
+    # drag handlers share the same `apply` closure as the click handler.
     target = one(chain + '.tcx-gap[data-position="1"]')
-    driver.execute_script("arguments[0].scrollIntoView({block: 'center'})", source)
-    (ActionChains(driver).click_and_hold(source).move_by_offset(8, 0)
-     .move_to_element(target).move_by_offset(1, 0).release().perform())
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'})", target)
+    target.send_keys(Keys.ENTER)
     wait.until(lambda d: fixture.writes)
     wait.until(lambda d: order(d) == [False, True, False])
     reads = fixture.reads
@@ -68,13 +72,24 @@ class Front(SimpleHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def _forward(self):
+        # The streaming relay forwards Host, Cookie, Origin and X-Loimi-CSRF
+        # unchanged and pumps chunked/SSE responses byte for byte.
+        relay(self, 8787)
+
     def do_GET(self):
         if not self.path.startswith("/api/"):
-            if self.path == "/wan":
+            # SPA routes (/login, /bootstrap, /wan, ...) are client-side.
+            route = self.path.split("?", 1)[0]
+            if route != "/" and "." not in route.rsplit("/", 1)[-1]:
                 self.path = "/index.html"
             return super().do_GET()
-        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         fixture = self.server.tcx
+        if self.path != "/api/v1/lan/tcx-chains" or not (fixture or self.server.empty_tcx):
+            # Relay before touching the request body: the streaming relay reads it.
+            self._forward()
+            return
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         if self.path == "/api/v1/lan/tcx-chains" and fixture is None and self.server.empty_tcx:
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -88,21 +103,11 @@ class Front(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(json.dumps(response).encode())
             return
-        conn = http.client.HTTPConnection("127.0.0.1", 8787, timeout=10)
-        try:
-            conn.request(self.command, self.path, body, dict(self.headers))
-            response = conn.getresponse()
-            self.send_response(response.status)
-            self.send_header("Content-Type", response.getheader("Content-Type"))
-            self.end_headers()
-            self.wfile.write(response.read())
-        finally:
-            conn.close()
 
     do_PUT = do_POST = do_GET
 
 
-def exercise(driver, url, restart, *, settings, httpd=None, live=False):
+def exercise(driver, url, restart, *, settings, httpd=None, live=False, bootstrap_token=None):
     # The live diagnostic node is replaced once the refreshed status arrives.
     wait = WebDriverWait(driver, 55 if live else 8, ignored_exceptions=(StaleElementReferenceException,))
     def one(css):
@@ -114,9 +119,20 @@ def exercise(driver, url, restart, *, settings, httpd=None, live=False):
     def see(text):
         wait.until(lambda d: text in d.find_element(By.TAG_NAME, "body").text, text)
 
-    driver.get(url + "/wan")
-    if not live:
-        one("#credential").send_keys(TOKEN, Keys.ENTER)
+    def replace(element, value):
+        # Focus first: without it Ctrl+A selects the document in Firefox and the
+        # typed value never reaches the input, so an intended invalid value would
+        # silently keep the old one and the check would pass on a no-op.
+        element.click()
+        element.send_keys(Keys.CONTROL, "a")
+        element.send_keys(Keys.NULL)
+        element.send_keys(value)
+
+    driver.get(url + "/network/wan")
+    if bootstrap_token is not None:
+        bootstrap_admin(driver, wait, url, bootstrap_token)
+        driver.get(url + "/network/wan")
+    sign_in_if_needed(driver, wait, '.wan-view[data-status="read"]')
     see("已读取网关配置")
     if not live:
         see("暂无 TCX 链")
@@ -159,14 +175,16 @@ def exercise(driver, url, restart, *, settings, httpd=None, live=False):
         running()
         saved = settings.read_bytes()
         iface = ".wan-fields input"
-        one(iface).send_keys(Keys.CONTROL, "a", Keys.NULL, "missing0")
+        replace(one(iface), "missing0")
+        assert one(iface).get_property("value") == "missing0"
         click("在线应用")
         assert "备用管理通道" in driver.switch_to.alert.text
         driver.switch_to.alert.accept()
         see("已回滚并读回一致")
         assert one(iface).get_property("value") == "wan0"
         running()
-        one(iface).send_keys(Keys.CONTROL, "a", Keys.NULL, "candidate0")
+        replace(one(iface), "candidate0")
+        assert one(iface).get_property("value") == "candidate0"
         click("在线应用")
         driver.switch_to.alert.accept()
         see("已回滚并读回一致")
@@ -176,7 +194,8 @@ def exercise(driver, url, restart, *, settings, httpd=None, live=False):
         WebDriverWait(None, 5).until(
             lambda _: Path("/sys/class/net/candidate0/carrier").read_text().strip() == "0"
         )
-        one(iface).send_keys(Keys.CONTROL, "a", Keys.NULL, "candidate0")
+        replace(one(iface), "candidate0")
+        assert one(iface).get_property("value") == "candidate0"
         click("在线应用")
         assert "备用管理通道" in driver.switch_to.alert.text
         driver.switch_to.alert.accept()
@@ -296,6 +315,8 @@ lan {{
 ''')
         service = None
         live = False
+        bootstrap_token = None
+        log_path = Path(tmp) / "serve.log"
 
         def stop():
             if service:
@@ -306,8 +327,11 @@ lan {{
             nonlocal service
             stop()
             binary = Path(os.environ.get("LOIMI_TEST_BINARY", ROOT / "target/debug/loimi"))
+            log = log_path.open("ab")
             service = subprocess.Popen([binary, "serve", "--config", config,
-                                        *(["--start-lan"] if live else [])])
+                                        *(["--start-lan"] if live else [])],
+                                       stdout=log, stderr=log)
+            log.close()
             def ready(_):
                 if service.poll() is not None:
                     raise RuntimeError("gateway exited")
@@ -323,10 +347,12 @@ lan {{
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         try:
             restart()
+            bootstrap_token = wait_for_bootstrap_token(log_path, service)
             with start_driver()[0] as driver:
                 try:
                     url = f"http://127.0.0.1:{httpd.server_port}"
-                    exercise(driver, url, restart, settings=settings, httpd=httpd)
+                    exercise(driver, url, restart, settings=settings, httpd=httpd,
+                             bootstrap_token=bootstrap_token)
                     httpd.empty_tcx = False
                     live = True
                     restart()

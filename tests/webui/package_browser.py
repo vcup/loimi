@@ -1,58 +1,86 @@
-"""Run tests/webui/.venv/bin/python -B tests/webui/package_browser.py after packaging."""
+"""Run tests/webui/.venv/bin/python -B tests/webui/package_browser.py after packaging.
+
+Serves the standalone WebUI tarball from one origin and forwards API traffic to a
+real `loimi` process on another. The browser creates the administrator from the
+one-time bootstrap link (served through the proxy origin) and signs in with a
+password; the proxy must forward cookies, Origin and X-Loimi-CSRF and relay every
+Set-Cookie header, because that is what a reverse proxy in front of Loimi does.
+
+Selectors come from the v0.8.0 DOM contract ([data-view-id="V-05"]/["V-08"] and
+the stable auth ids), not from layout.
+"""
 import os
-import secrets
 import socket
 import subprocess
 import tarfile
 import tempfile
 import threading
-from contextlib import closing
 from functools import partial
-from http.client import HTTPConnection
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from browser_test import By, Keys, ROOT, WebDriverWait, start_driver
+from browser_test import By, ROOT, WebDriverWait, start_driver
+from gateway_login import (bootstrap_admin, sign_in, wait_for_bootstrap_token)
+from http_relay import relay
+
+OVERVIEW_READY = '[data-view-id="V-05"][data-view-state="ready"]'
+WAN_READY = '[data-view-id="V-08"]:is([data-view-state="ready"], [data-view-state="empty"])'
 
 
 class Site(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def _forward(self):
+        def status(line):
+            if self.path == "/api/v1/wan/config" and b" 200 " in line:
+                self.server.reads += 1
+
+        relay(self, self.server.backend, on_status=status)
+
     def do_GET(self):
         if self.path.startswith("/api/"):
-            with closing(HTTPConnection("127.0.0.1", self.server.backend, timeout=5)) as conn:
-                headers = {"Authorization": self.headers["Authorization"]} if "Authorization" in self.headers else {}
-                conn.request("GET", self.path, headers=headers)
-                response = conn.getresponse()
-                if self.path == "/api/v1/wan/config" and response.status == 200:
-                    self.server.reads += 1
-                self.send_response(response.status)
-                self.send_header("Content-Type", response.getheader("Content-Type"))
-                self.end_headers()
-                self.wfile.write(response.read())
+            self._forward()
             return
-        if self.path == "/wan":
+        # SPA routes (/login, /bootstrap, /wan, /overview, ...) are client-side:
+        # serve the one index.html for any path that is not a real asset.
+        route = self.path.split("?", 1)[0]
+        if route != "/" and "." not in route.rsplit("/", 1)[-1]:
             self.path = "/index.html"
         super().do_GET()
 
+    def do_POST(self):
+        self._forward()
 
-def exercise(site, token):
-    url = f"http://127.0.0.1:{site.server_port}/wan"
-    os.environ["LOIMI_WEBUI_BROWSER_KIND"] = "chrome"
+    def do_PUT(self):
+        self._forward()
+
+    def do_DELETE(self):
+        self._forward()
+
+
+def exercise(site, bootstrap_token):
+    url = f"http://127.0.0.1:{site.server_port}"
+    os.environ["LOIMI_WEBUI_BROWSER_KIND"] = "firefox"
     with start_driver()[0] as driver:
-        wait = WebDriverWait(driver, 12)
-        driver.get(url)
-        wait.until(lambda d: d.find_element(By.ID, "credential")).send_keys(token, Keys.ENTER)
+        wait = WebDriverWait(driver, 20)
+        bootstrap_admin(driver, wait, url, bootstrap_token)
+        assert "/login" in driver.current_url, driver.current_url
+        sign_in(driver, wait, ready_css=OVERVIEW_READY)
+        driver.get(url + "/network/wan")
         for attempt in range(2):
             if attempt:
                 driver.refresh()
-            wait.until(lambda d: "已读取网关配置" in d.find_element(By.CLASS_NAME, "wan-view").text)
-            assert driver.current_url == url and site.reads > 0
-            assert token not in driver.page_source
-            assert token not in driver.execute_script("return JSON.stringify(localStorage)")
+            wait.until(lambda d: d.find_elements(By.CSS_SELECTOR, WAN_READY))
+            assert driver.current_url == url + "/network/wan" and site.reads > 0
+            assert bootstrap_token not in driver.page_source
+            assert "loimi-e2e-admin-password-2026" not in driver.page_source
+            assert driver.execute_script("return sessionStorage.getItem('loimi.credential')") is None
+            assert "loimi_session" not in driver.execute_script("return document.cookie"), (
+                "the session cookie must be HttpOnly (invisible to page script)")
             site.reads = 0
-        print("Chrome", driver.capabilities["browserVersion"], "PASS standalone /wan login and reload with API reads")
+        print(driver.capabilities["browserName"], driver.capabilities["browserVersion"],
+              "PASS standalone /wan bootstrap, login and reload with API reads")
 
 
 def main():
@@ -60,13 +88,13 @@ def main():
         public = Path(tmp) / "public"
         with tarfile.open(ROOT / "target/loimi-webui.tar.gz") as archive:
             archive.extractall(public, filter="data")
-        token = secrets.token_hex(24)
         handler = partial(Site, directory=str(public))
         with ThreadingHTTPServer(("127.0.0.1", 0), handler) as site:
             site.reads = 0
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
                 site.backend = sock.getsockname()[1]
+            token = os.urandom(24).hex()
             Path(tmp, "gateway.kdl").write_text(f'''schema 1
 management {{
     listen "127.0.0.1:{site.backend}"
@@ -75,12 +103,24 @@ management {{
 dns {{ upstream "192.0.2.1:53"; }}
 network {{ state-path "{tmp}/network.toml"; }}
 ''')
+            log = Path(tmp, "serve.log")
             command = [ROOT / "target/release/loimi", "serve", "--config", "gateway.kdl"]
-            with subprocess.Popen(command, cwd=tmp, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL) as service:
+            with log.open("wb") as stream, subprocess.Popen(
+                    command, cwd=tmp, stdout=stream, stderr=stream) as service:
                 threading.Thread(target=site.serve_forever, daemon=True).start()
                 try:
-                    exercise(site, token)
+                    def ready(_):
+                        if service.poll() is not None:
+                            raise RuntimeError("gateway exited")
+                        try:
+                            with socket.create_connection(("127.0.0.1", site.backend), timeout=1):
+                                return True
+                        except ConnectionRefusedError:
+                            return False
+
+                    WebDriverWait(None, 5).until(ready)
+                    bootstrap_token = wait_for_bootstrap_token(log, service)
+                    exercise(site, bootstrap_token)
                     assert service.poll() is None
                 finally:
                     site.shutdown()

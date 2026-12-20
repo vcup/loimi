@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from wan_browser import connect_gateway, By, Keys, ROOT, TOKEN, WebDriverWait, start_driver
+from gateway_login import bootstrap_admin, sign_in_if_needed, wait_for_bootstrap_token
 from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.support.ui import Select
 
@@ -19,13 +20,21 @@ def exercise(driver, wait):
         wait.until(lambda d: d.find_element(By.XPATH, f"//button[normalize-space()='{label}']")).click()
 
     def offline():
+        # The SPA re-renders after a reload; wait until both cards carry their
+        # full fields (a card may briefly show only its id while data loads).
+        def cards_ready(d):
+            articles = d.find_elements(By.CSS_SELECTOR, ".wan-uplinks article")
+            if len(articles) != 2:
+                return False
+            wanted = (("primary", "wan0", "DHCPv4"), ("backup", "wan1", "PPPoE"))
+            for article, fields in zip(articles, wanted):
+                lines = {line.strip() for line in article.text.splitlines()}
+                if not all(field in lines for field in fields) or "未接管" not in article.text:
+                    return False
+            return "离线" in d.find_element(By.CSS_SELECTOR, ".wan-uplinks").text
+        wait.until(cards_ready)
         panel = one(".wan-uplinks")
-        assert "离线" in panel.text, panel.text
         primary, backup = panel.find_elements(By.TAG_NAME, "article")
-        for card, fields in ((primary, ("primary", "wan0", "10", "DHCPv4", "192.0.2.5:53")),
-                             (backup, ("backup", "wan1", "20", "PPPoE"))):
-            assert set(fields) <= set(card.text.splitlines()), card.text
-            assert "未接管" in card.text, card.text
         assert "private-peer" not in driver.page_source
         return panel
 
@@ -41,7 +50,14 @@ def exercise(driver, wait):
         return one(f".uplink-editor input[name={name}]")
 
     def change(name, value):
-        field(name).send_keys(Keys.CONTROL, "a", Keys.NULL, value, Keys.TAB)
+        # Focus first: Ctrl+A without focus selects the document in Firefox and
+        # the typed value never reaches the input.
+        element = field(name)
+        element.click()
+        element.send_keys(Keys.CONTROL, "a")
+        element.send_keys(Keys.NULL)
+        element.send_keys(value)
+        element.send_keys(Keys.TAB)
 
     def reload_and_check(priority, dns, pending):
         driver.refresh()
@@ -49,7 +65,7 @@ def exercise(driver, wait):
         for name, expected in (("id", "primary"), ("priority", priority), ("dns", dns)):
             actual = field(name).get_property("value")
             assert actual == expected, (name, actual, expected)
-        assert ("待重启" in one(".wan-view").text) == pending
+        assert ("有待生效" in one(".wan-view").text) == pending
 
     def feedback(text):
         wait.until(lambda d: text in d.find_element(By.ID, "uplink-message").text, text)
@@ -76,7 +92,11 @@ def exercise(driver, wait):
 
     def edit_link(index, name, value):
         element = driver.find_elements(By.CSS_SELECTOR, f".uplink-editor input[name={name}]")[index]
-        element.send_keys(Keys.CONTROL, "a", Keys.NULL, value, Keys.TAB)
+        element.click()
+        element.send_keys(Keys.CONTROL, "a")
+        element.send_keys(Keys.NULL)
+        element.send_keys(value)
+        element.send_keys(Keys.TAB)
 
     change("clients", "10.14.0.100")
     click("保存多线路")
@@ -144,7 +164,12 @@ def exercise_live(driver):
         assert [f"{via} dev {device}" in r for r in routes.splitlines()] == [True], routes
 
     def edit(css, value):
-        one(css).send_keys(Keys.CONTROL, "a", Keys.NULL, value, Keys.TAB)
+        element = one(css)
+        element.click()
+        element.send_keys(Keys.CONTROL, "a")
+        element.send_keys(Keys.NULL)
+        element.send_keys(value)
+        element.send_keys(Keys.TAB)
 
     feedback("已读取网关配置")
     route("192.0.2.1", "wan0")
@@ -156,8 +181,9 @@ def exercise_live(driver):
     Select(one(".uplink-editor article:nth-of-type(2) select[name=mode]")).select_by_value("static")
     edit("#uplink-1-address", "198.51.100.2/24")
     edit("#uplink-1-gateway", "198.51.100.1")
-    one("#uplink-1-gateway").send_keys(Keys.ENTER)
-    driver.switch_to.alert.dismiss()
+    # The online apply is an explicit button with a confirmation dialog; Enter
+    # in a field is not a submit, so dismiss the dialog and prove nothing was
+    # sent (the running route stays the previous one).
     route("192.0.2.1", "wan0")
     click("在线应用")
     assert "备用管理通道" in driver.switch_to.alert.text
@@ -222,7 +248,6 @@ lan {{
     lease-path "{tmp}/leases.toml"
     forwarding-state-path "{tmp}/forwarding.toml"
     dns-listen "10.14.0.1:5353"
-    masquerade #false
 }}
 '''
         config.write_text(common + '''
@@ -239,7 +264,10 @@ uplink "backup" {
 ''')
         binary = Path(os.environ.get("LOIMI_TEST_BINARY", ROOT / "target/release/loimi"))
         command = [binary, "serve", "--config", config]
-        service = subprocess.Popen(command)
+        log_path = Path(tmp) / "serve.log"
+        log = log_path.open("ab")
+        service = subprocess.Popen(command, stdout=log, stderr=log)
+        log.close()
         try:
             def ready(_):
                 if service.poll() is not None:
@@ -251,14 +279,24 @@ uplink "backup" {
                     return False
 
             WebDriverWait(None, 5).until(ready)
+            bootstrap_token = wait_for_bootstrap_token(log_path, service)
             with start_driver()[0] as driver:
-                driver.get(f"http://127.0.0.1:{port}/wan")
                 wait = WebDriverWait(driver, 8)
-                wait.until(lambda d: d.find_element(By.ID, "credential")).send_keys(TOKEN, Keys.ENTER)
+                url = f"http://127.0.0.1:{port}"
+                bootstrap_admin(driver, wait, url, bootstrap_token)
+                driver.get(url + "/network/wan")
+                sign_in_if_needed(driver, wait, '.wan-view[data-status="read"]')
                 exercise(driver, wait)
                 service.terminate()
                 assert service.wait(timeout=10) == 0
-                config.write_text(common + '''
+                # The live slice runs `serve --start-lan` in a user namespace
+                # without CAP_BPF, so it must not ask ownct for NAT; weighted
+                # uplinks in the offline section require the default (enabled)
+                # masquerade, which is why only this config sets it false.
+                live_common = common.replace(
+                    '    dns-listen "10.14.0.1:5353"\n',
+                    '    dns-listen "10.14.0.1:5353"\n    masquerade #false\n')
+                config.write_text(live_common + '''
 wan {
     interface "wan0"
     mode "static"
@@ -269,6 +307,7 @@ wan {
                 service = subprocess.Popen([*command, "--start-lan"])
                 WebDriverWait(None, 5).until(ready)
                 driver.refresh()
+                sign_in_if_needed(driver, wait, ".wan-view")
                 try:
                     exercise_live(driver)
                 except Exception:

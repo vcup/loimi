@@ -1,6 +1,6 @@
 # 验证编排与组织策略
 
-适用于 v0.4.0。产品准入以[验收清单](product/v0.4.0-acceptance.md)为准。历史验证方法和耗时见 `git show 4b9ab3a:docs/verification-orchestration.md`。
+适用于 v0.4.0 起。v0.7.0 的产品准入以 [v0.7.0 验收](product/v0.7.0-acceptance.md) 为准，历史基线见 [v0.4.0 验收](product/v0.4.0-acceptance.md)。历史验证方法和耗时见 `git show 4b9ab3a:docs/verification-orchestration.md`。
 
 机器可读策略见 [`config/verification.json`](../config/verification.json)。[`tools/verify.py`](../tools/verify.py) 消费该配置执行检查并生成报告；本文与配置冲突时，先修复策略或实现，不得由执行者临时选择更弱的规则。
 
@@ -63,12 +63,12 @@ make help                    # 查看入口与用途
 `make webui-verify` 依赖 `webui-test` 与 `webui-browser-test`：
 
 - `webui-test` 校验设计令牌、运行 Python/Rust wire-model 测试，并通过 wasm target 构建公开 UI；
-- `webui-browser-test` 先执行 `webui-build`（令牌检查、wasm 构建、trunk release），再用真实浏览器/Selenium 验证凭据门、总览、接口表格/拓扑、DNS 查询、配置写入、计划/确认、冲突、operation、未知态刷新锁、错误态、主题与响应式行为；`WEBUI_BROWSER=chrome` 选择 Chrome/Chromium（当前证据为 Chrome 157），`WEBUI_BROWSER=firefox` 选择 Firefox，留空时自动探测；
+- `webui-browser-test` 先执行 `webui-build`（令牌检查、wasm 构建、trunk release），再用真实浏览器/Selenium 验证 v0.7.0 的登录/引导/会话与 CSRF、路由导航（`/overview`、`/network/interfaces`、`/network/routes`、`/wan`、`/lan`、`/dns`、`/proxy`、`/operations`、`/maintenance`、`/settings`）、接口表格/拓扑、DNS 查询与路径、图表与证据标签、配置写入、计划/确认、冲突、operation、未知态刷新锁、错误态、主题与响应式行为。浏览器 fixture 已实现 auth/status/session/login/logout/sessions、cookie+CSRF+Origin、observability series/SSE/routes、operations 列表、maintenance、subscriptions 与拓扑字段（不含 password/TOTP 端点），不存管理令牌到 `sessionStorage`/`localStorage`；2026-12-18 在 Firefox 164.0a1 上通过 814 项检查（48 张截图，报告 `webui/artifacts/browser-report.json`，run `20261218T051820Z-e8e795b6`，dist sha256 `d138ded36db246051c089ef1678fe338c2534b16fd9d94db8d99e33b1df66222`，`report.py` 校验通过）。`WEBUI_BROWSER=chrome` 选择 Chrome/Chromium（本轮未跑 Chrome），`WEBUI_BROWSER=firefox` 选择 Firefox，留空时自动探测；
 - 浏览器测试使用合同形状的本地 fixture API，产物在 `webui/artifacts/`；它不连接生产后端，因此**不证明浏览器到真实网关的端到端联调**。
 
 浏览器门禁的环境前置必须显式满足：`WEBUI_PYTHON` 指定的解释器（默认 `python3`）安装 Selenium 4；可用 `make webui-browser-env` 在默认 `tests/webui/.venv` 创建环境并安装锁定依赖，再以 `make webui-browser-test WEBUI_PYTHON=tests/webui/.venv/bin/python` 或 `make webui-verify WEBUI_PYTHON=tests/webui/.venv/bin/python` 运行。该环境目标是可选复现入口，不会自动成为门禁依赖。Firefox 需要 `PATH` 上的 `geckodriver` 与 Firefox binary（默认 `/opt/firefox-nightly/firefox`，可用 `LOIMI_WEBUI_FIREFOX` 覆盖）；Chrome 需要 chromedriver（`PATH`、`LOIMI_WEBUI_CHROMEDRIVER` 或 Selenium Manager 缓存）与 Chrome binary（`LOIMI_WEBUI_CHROME` 或缓存）。`WEBUI_BROWSER` 可选 `firefox`（默认）、`chrome` 或留空自动探测；缺解释器依赖、浏览器或匹配 driver 时按失败/不可用处理，不得跳过浏览器层。
 
-浏览器结果只从 `webui/artifacts/browser-report.json` 读取，包括运行标识、检查名与数量、截图和 dist 摘要。核验时用 `tests/webui/report.py` 对照当次 `webui/dist`；报告不能替代真实后端或 KVM 证据。
+浏览器结果只从 `webui/artifacts/browser-report.json` 读取，包括运行标识、检查名与数量、截图和 dist 摘要。核验时用 `tests/webui/report.py` 对照当次 `webui/dist`；报告不能替代真实后端或 KVM 证据。`single_binary.py`、`package_browser.py`、`multi_browser.py`、`wan_browser.py` 通过 `tests/webui/gateway_login.py` 使用真实二进制完成引导（启动日志中的一次性链接）与登录流程，不以静态管理令牌代替；引导不自动登录，完成后跳 `/login?reason=setup-complete`，且管理令牌与 bootstrap token 不得进入浏览器存储或 URL。`package_browser.py`/`multi_browser.py`/`wan_browser.py` 的前置反向代理使用 `tests/webui/http_relay.py` 逐字节转发响应（保留 `Set-Cookie`、`Host`/`Origin`/`Cookie`/`X-Loimi-CSRF` 与 SSE 分块流），不缓冲整包响应。四个真实二进制脚本已于 2026-12-18 在 Firefox 164.0a1 上全部通过；`browser_test.py` 的 814 项 fixture 检查通过，`webui/artifacts/browser-report.json` 的 run 为 `20261218T051820Z-e8e795b6`（48 张截图、dist sha256 `d138ded36db24605…`）。
 
 ### 4.3 gateway/client/upstream 三 VM 场景
 

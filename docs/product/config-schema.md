@@ -23,6 +23,7 @@
 | `proxy/geosite` | 字符串 | 0..1 |
 | `proxy/probe-http` | IP:端口 | 0..n |
 | `proxy/manage-subscriptions` | `#true` / `#false` | 0..1 |
+| `proxy/subscription-store` | 字符串 | 0..1 |
 | `proxy/probe-dns` | IP:端口 | 0..n |
 | `proxy/borrow-dns-health` | `#true` / `#false` | 0..1 |
 | `proxy/strict-affinity-secs` | U64 | 0..1 |
@@ -86,6 +87,13 @@
 | `management/listen` | IP:端口 | 1 |
 | `management/token` | 敏感字符串 | 1 |
 | `management/allow-remote` | `#true` / `#false` | 0..1 |
+| `management/state-dir` | 字符串 | 0..1 |
+| `management/public-url` | 字符串 | 0..1 |
+| `management/tls` | 子节点块 | 0..1 |
+| `management/tls/cert-file` | 字符串 | 0..1 |
+| `management/tls/key-file` | 字符串 | 0..1 |
+| `management/tls/server-name` | 字符串 | 0..1 |
+| `management/tls/ca-file` | 字符串 | 0..1 |
 | `network/state-path` | 字符串 | 0..1 |
 | `dns/upstream` | IP:端口 | 0..n |
 | `dns/tls` | 子节点块 | 0..n |

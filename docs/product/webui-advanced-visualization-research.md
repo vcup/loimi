@@ -1,6 +1,6 @@
 # Loimi WebUI 前沿可视化能力研究
 
-状态：**研究文档；未实现；本文不修改任何既有设计文档或代码**。研究日期 2026-12-09（Asia/Tokyo）。本文是 [`docs/product/v0.1.0-webui-design.md`](./v0.1.0-webui-design.md) §7「可交互 SVG 拓扑」与 [`docs/ui/`](../ui/) 框架层之外的**增量研究**，为"是否、以及如何把 2D/3D 拓扑、DNS 路径、流量/NAT/路由、地图、时序与实时监控引入管理 WebUI"提供一手证据与可判定的落地建议。
+状态：**研究文档；v0.7.0 起部分落地（时序图、接口拓扑、DNS 路径、代理流量与 SSE），地图/3D/NAT 会话表未实现；v0.8.0 已按用户指令撤销「图形是第二编码 / 等价表格」定位并落地手写 Canvas 2D / WebGL2 组件库（见 §12）**；研究日期 2026-12-09（Asia/Tokyo）。本文是 [`docs/product/v0.1.0-webui-design.md`](./v0.1.0-webui-design.md) §7「可交互 SVG 拓扑」与 [`docs/ui/`](../ui/) 框架层之外的**增量研究**，为"是否、以及如何把 2D/3D 拓扑、DNS 路径、流量/NAT/路由、地图、时序与实时监控引入管理 WebUI"提供一手证据与可判定的落地建议。v0.7.0 的实际范围与证据见 [v0.7.0 验收](v0.7.0-acceptance.md) §9；**本节以下保留研究时的“未实现”表述作为当时基线，不代表 v0.7.0 现状**。
 
 ## 0. 本文是什么 / 不是什么
 
@@ -59,10 +59,10 @@
 | 事实 | 位置 |
 | --- | --- |
 | Leptos **0.6.15** `csr`、gloo-net 0.5.0、gloo-timers 0.3.0、web-sys **0.3.107**（feature 列表不含任何 canvas / observer 类型）、wasm-bindgen 0.2.130、js-sys 0.3.107 | [`webui/Cargo.toml`](../../webui/Cargo.toml) |
-| 现有拓扑是 **Leptos `view!` 生成的 SVG**：固定 `viewBox`、节点按后端顺序排列、roving tabindex、方向键 / Home / End、`aria-pressed`、显式 SVG 焦点矩形；接口数 > 64 退化为表格；窄屏（≤ 639px）隐藏图形并给"显示表格"出口；**不画对端**（"对端未观察"） | [`webui/src/ui.rs`](../../webui/src/ui.rs) `:536-585`、`:668-734`；[`webui/style.css`](../../webui/style.css) `:100-113`、`:181-184` |
-| 令牌：三层（primitive / semantic / component），`component.topology.*` 已有 19 个槽位；`design-tokens.css` 由 `build_tokens.py` 生成，`tests/webui/test_webui.py` 断言 CSS 与 JSON 逐字相等；新增 component 槽位会改变生成的 CSS | [`webui/design-tokens.json`](../../webui/design-tokens.json) `meta.v020.tokenDecision`；[`webui/build_tokens.py`](../../webui/build_tokens.py)；[`mk/webui.mk`](../../mk/product/webui.mk) `:26-33` |
+| 现有拓扑是 **Leptos `view!` 生成的 SVG**：固定 `viewBox`、节点按后端顺序排列、roving tabindex、方向键 / Home / End、`aria-pressed`、显式 SVG 焦点矩形；接口数 > 64 退化为表格；窄屏（≤ 639px）隐藏图形并给"显示表格"出口；**不画对端**（"对端未观察"） | **v0.8.0 已废弃**：旧 `webui/src/ui.rs`、旧 `webui/style.css` 与旧 SVG 拓扑已删除；v0.8.0 拓扑为 `webui/src/components/viz/topology.rs` 的 Canvas 2D `TopologyGraph`（见 §12） |
+| 令牌：三层（primitive / semantic / component），`component.topology.*` 已有 19 个槽位；`design-tokens.css` 由 `build_tokens.py` 生成；新增 component 槽位会改变生成的 CSS | **v0.8.0 已替换**：`webui/design-tokens.json`（`meta.version` 0.8.0）与 [`webui/build_tokens.py`](../../webui/build_tokens.py)；令牌由 `--check` 与 `tests/webui/test_style.py` 校验；图表色板为 `--semantic-color-chart-1..8` |
 | 构建与门禁：`trunk build` + `wasm32-unknown-unknown`；`make webui-verify` = fmt + clippy(`-D warnings`) + test + 真实浏览器测试 | [`mk/webui.mk`](../../mk/product/webui.mk) `:23-56` |
-| 渲染形态声明 `I-（CSR 子集）`、离线等级 **L0**、无流式端点（v0.1.0 §1.2、v0.2.0 §1.2 明确"不做自动轮询 / 实时流"） | [`docs/product/v0.1.0-webui-design.md`](./v0.1.0-webui-design.md) §1.2–§1.3；[`docs/product/v0.2.0-webui-design.md`](./v0.2.0-webui-design.md) §1.2–§1.3 |
+| 渲染形态声明 `I-（CSR 子集）`、离线等级 **L0**、无流式端点（v0.1.0 §1.2、v0.2.0 §1.2 明确"不做自动轮询 / 实时流"） | **v0.8.0 现状**：仍为单一 CSR 形态；`/api/v1/observability/stream`（SSE）已由 v0.7.0 后端提供；离线/离线包未实现；见 [`webui-redesign.md`](../ui/webui-redesign.md) §2 |
 | 设计原则 P-1（界面不得比系统知道得更多）、P-8（关联不是同一性）、P-10（尺度守恒）；S-9.1–S-9.3（规模策略、取数五态）、S-12.1–S-12.6（颜色非唯一通道、实时更新不得成为理解前提） | [`docs/ui/design-framework.md`](../ui/design-framework.md) §2、§3.9、§3.12 |
 | 本机工具链（主代理实测）：`rustc 1.100.1`、`trunk` 在 `/usr/bin/trunk`；PATH 中**无** `wasm-pack`、无 `wasm-opt` | `rustc --version`；`which trunk wasm-pack wasm-opt` |
 
@@ -210,7 +210,11 @@
 
 ## 4. 按视图的信息架构（提案）
 
-**原则**：每个图形都是**同一响应的第二编码**，不是新数据源；表格是等价文本呈现；每个图形元素带**证据层**标签。证据层四分（本文提出的设计抽象）：
+> **v0.8.0 改判（用户指令覆盖）**：本节「每个图形都是**同一响应的第二编码**，不是新数据源；**表格是等价文本呈现**」的定位**已被 v0.8.0 撤销**。现行规则：图形是**第一等呈现**（结构、趋势、分布、关系、异常用图表/拓扑/时间线/矩阵/栅格）；表格**不是**图形的默认等价物，只在逐行逐列精确查值或字段对比时使用；精确值一步可达（数据表/抽屉/浮层）；图形须比表格多给可判读洞察；证据层标签保留。见 [`docs/ui/information-architecture.md`](../ui/information-architecture.md) §5、[`docs/ui/visual-spec.md`](../ui/visual-spec.md) §7、[`docs/ui/webui-redesign.md`](../ui/webui-redesign.md) §11。
+>
+> **仍有效的部分**：本节证据层四分（observed / derived / inferred / illustrative）、AV-1–AV-9 的领域研究与「不得呈现」清单继续作为背景；`等价表格` 仍作为无障碍与精确值通道保留（`data-viz-table`），但不再是「图形定位」的替代理由。
+
+**原则（v0.8.0 修订）**：图形是**结构、趋势、分布、关系、异常的首选呈现**，不是第二编码；每个图形元素带**证据层**标签；精确值通过数据表/抽屉/浮层一步可达。证据层四分（本文提出的设计抽象）：
 
 - `observed`：后端直接观察到的字段（如 conntrack tuple、`link_state`、dnsmasq 日志行）。
 - `derived`：由 observed 经确定性规则计算（如 `ip route get` 的 FIB 演算、negative TTL = `min(SOA.MINIMUM, SOA TTL)`）。
@@ -365,6 +369,10 @@
 
 ## 10. 对现有文档的反馈（只登记，不修改）
 
+> **v0.8.0 落地状态（2026-12-18）**：本节「未实现/范围张力」与建议保留为研究时点记录；v0.8.0 已按用户指令撤销「图形是第二编码 + 等价表格」并落地手写 Canvas 2D / WebGL2 组件库（见 §12）。以下旧文不改写。
+>
+> **v0.7.0 落地状态（2026-12-17）**：本节的“未实现/范围张力”是研究时点记录。v0.7.0 已实现 SVG 时序图（真实采样、gap 断开、无零填充、等价表格、键盘/读屏、reduced motion）、真实字段的接口拓扑、DNS 解析路径与上游健康（缺数据处显示 unobserved）、代理流量/会话摘要与 SSE；**未实现** P3 地图/3D/WebGL、NAT 会话表、路由 FIB 视图与逐查询缓存命中来源，原因见 [v0.7.0 验收](v0.7.0-acceptance.md) §15 与实现说明。证据状态以该验收文档为准。
+
 1. [`information-architecture.md:190`](../ui/information-architecture.md#L190) 写"**不做**：通用图表框架、仪表盘画布、自由布局面板。数据面不需要。"——与本文 AV-6 / AV-7（时序与实时）存在**范围张力**。建议的调和方式：保留"不做通用框架"，把图形限定为"同一响应的第二编码 + 证据层标签 + 等价表格"，并由 owner 裁定是否接受这一读法。
 2. [`information-architecture.md:188`](../ui/information-architecture.md#L188) 把"拓扑图"列为 **P2**（服务 5 个能力）；本文 AV-1 建议提到 P1，因为它承载分组语义（netns / VRF / bridge）且是 P-8 的主要风险面。
 3. v0.1.0 §7.3 "**不提供平移 / 缩放控件**"——当拓扑引入分组与聚合后，平移 / 缩放成为必需；WCAG 2.2 SC 2.5.7 要求非拖拽替代，需在后续版本重新声明。
@@ -399,3 +407,37 @@
 - **AV-1 – AV-9**：九个候选视图及其证据层、数据源与禁止项（§4）。
 - **AC-01 – AC-34**：可判定验收标准（§8）。
 - **降级链**（WebGL2 → Canvas 2D → SVG → 等价数据表）：由同一场景模型驱动的四级呈现。
+
+---
+
+## 12. v0.8.0 落地（2026-12-18；用户指令撤销第二编码定位后实际建成的内容）
+
+本节只描述**实际建成**的实现，不含测试结果、通过数、运行 ID、截图数或 dist 哈希；验收证据待集成验证后填写（由 lead 记录真实命令与结果）。
+
+**定位变化**：v0.8.0 用户指令撤销了「图形是同一响应的第二编码」「等价表格」的定位与「不做通用图表框架」的限制；图形成为结构、趋势、分布、关系、异常的第一等呈现，表格只用于逐行逐列精确查值或字段对比，精确值一步可达（数据表/抽屉/浮层）。研究中的证据层四分（observed / derived / inferred / illustrative）与「不得呈现」清单保留。
+
+**实际交付的组件**（[`webui/src/components/viz/`](../../webui/src/components/viz)，手写 Canvas 2D / WebGL2，零第三方图表库、零新增依赖）：
+
+| 组件 | 渲染 | 关键行为 |
+| --- | --- | --- |
+| `TimeSeriesChart` | Canvas 2D | 多序列共享时间轴；gap 区段着色、**不插值、不补零**；`None` 样本断线；键盘读数（←/→/Home/End）；`数据表` 披露；证据徽标；ResizeObserver；主题重绘 |
+| `BarChart` | Canvas 2D | 横向条 + 标签 + 数值；空值 `未观察`；`数据表` |
+| `Heatmap` | Canvas 2D | 行×列矩阵；缺失格单独画法；`数据表`；图例/caption |
+| `Timeline` | Canvas 2D | 行/泳道 + 事件；`数据表` |
+| `TopologyGraph` | Canvas 2D | 分层布局（`viz/layout.rs`）；只画真实节点/边，指向缺失节点的边被丢弃；键盘选择节点；`数据表`；不画虚构对端/互联网 |
+| `MetricRaster` | **WebGL2**，失败回退 Canvas 2D | 指标栅格；`data-renderer="webgl2\|canvas2d"`；WebGL2 上下文不可用/丢失时回退；`数据表` |
+| `Sparkline` | Canvas 2D | KPI/行内趋势；不画 gap |
+| `VizDataTable` / `VizFrame` | DOM | 共用外壳：标题、证据徽标、图例、读数（`data-viz-readout`，`aria-live="polite"`）、`details[data-viz-table]`（`数据表`）、空数据 `data-empty`、caption |
+
+**共同契约**：`<figure class="viz" data-viz>`；`<canvas data-chart="…" role="img" aria-label="…" tabindex="0">`；颜色从 CSS 自定义属性读取（`getComputedStyle`/token 读取），主题变化重绘；`ResizeObserver` + DPR；空数据/未观察显式；`prefers-reduced-motion` 下无动画。
+
+**与研究的对应关系**：
+- 已落地：时序图（AV-6）、实时观测（AV-7，SSE 由 `/api/v1/observability/stream` 提供）、接口/挂载点/路径拓扑（AV-1 的部分）、DNS 查询路径（AV-4 的部分，受后端能力限制）、流量/会话摘要（AV-3 的部分）。
+- 未实现、不主张：AV-8 地图、AV-9 3D/WebGL 拓扑、NAT/conntrack 会话表（无后端）、逐查询缓存命中来源（无后端）、`Donut`、`PathFlow`、`PoolMatrix`、`Topology3D` 组件。
+- 缺口视图（19 个）不显示伪造运行数据；以 `GapState` + 示意蓝图（`evidence="illustrative"`）呈现。
+
+**降级与无障碍**：WebGL2 → Canvas 2D → DOM 表/文本；`role="img"` + `aria-label` + 键盘读数 + 图例 + `数据表`；颜色不作唯一通道（状态字形 + 证据形状）；图表不放在 `chrome` 表面（浅色 chart-2 对 chrome 4.37:1 < 4.5）。
+
+**样式与令牌**：`webui/charts.css` 已删除；图表样式在 `webui/css/40-viz.css`，随 `webui/css/*.css` 经 `build_css.py` 合成为 `style.css`；图表 8 色为 `--semantic-color-chart-1..8`（深/浅双主题，对 canvas/card/inset 全部 ≥4.5:1，见 [`visual-spec.md`](../ui/visual-spec.md) §7）。
+
+**文档**：现行规则见 [`webui-redesign.md`](../ui/webui-redesign.md)、[`visual-spec.md`](../ui/visual-spec.md) §6–§7、[`information-architecture.md`](../ui/information-architecture.md) §5；本文 §4 与 §10 的旧建议保留为研究时点记录，不再作为现行依据。

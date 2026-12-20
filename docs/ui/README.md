@@ -1,8 +1,8 @@
 # `docs/ui/`：管理 Web UI 设计文档
 
-状态：**设计文档目录；v0.1.0 管理 WebUI 已实现**。v0.1.0 的实现是 **Leptos CSR**（[`webui/`](../../webui)，crate `loimi-webui`），其规格见 [`docs/product/v0.1.0-webui-design.md`](../product/v0.1.0-webui-design.md)。本目录仍**只存放设计文档**，不含实现、不含视觉资产、不含上一轮的中间产物。
+状态：**v0.8.0 完整重构已实现、通过集成验证并已本地提交（有意未签名，见 webui-redesign.md §10.2）**。v0.8.0 整体重写 WebUI：Leptos 0.6 CSR（[`webui/`](../../webui)，crate `loimi-webui`）+ 手写 Canvas 2D / WebGL2，零新增依赖；旧 v0.1.0–v0.7.0 WebUI 的代码、路由、样式、组件已废弃，**不做兼容层**。本目录的现行设计文档：设计基线 [`webui-redesign.md`](./webui-redesign.md)、39 视图 [`view-design.md`](./view-design.md)（生成）、62 能力 [`capability-ledger.md`](./capability-ledger.md)（生成）、视觉规范 [`visual-spec.md`](./visual-spec.md)、信息架构 [`information-architecture.md`](./information-architecture.md)。**验收证据见 [webui-redesign.md](./webui-redesign.md) §10.1**（由 lead 实际运行记录）；旧 v0.7.0 验收中的 WebUI 证据只适用于已移除的旧 UI，不得引用于新 UI（见 [v0.7.0 验收](../product/v0.7.0-acceptance.md) 顶部横幅）。
 
-**范围边界（避免误读）**：v0.1.0 只实现 **status / 网络接口 / DNS 查询** 垂直切片；本目录其余文档描述的 **62 个固定能力 ID 与 39 个视图均未实现**。
+**范围边界（避免误读）**：v0.8.0 交付的是 **39 个视图（12 个域 + 门禁）**；62 个固定能力 ID 的 UI 覆盖按 [`capability-ledger.md`](./capability-ledger.md) 登记（当前：已实现 6、部分实现 19、设计未实现 37），**缺口显式**，不声称未实现的能力已交付。本目录存放设计文档与生成文档，不含实现代码与视觉资产。
 
 ## 这个目录是什么
 
@@ -25,11 +25,19 @@ Loimi 的管理面不是一套通用 DevOps 面板，而是**多个自治模型�
 
 | 文档 | 状态 | 内容 |
 | --- | --- | --- |
-| [`scope-inventory.md`](./scope-inventory.md) | **当前有效** | 范畴总账：62 个能力 ID 逐条落点、两套视图的切分、声明式系统类比的边界、UI 必表达的硬约束清单 |
-| [`spec-review.md`](./spec-review.md) | **当前有效** | 本目录成文过程的独立核对记录：逐条结论、发现的错误、仍无法核实项 |
+| [`webui-redesign.md`](./webui-redesign.md) | **v0.8.0 现行基线** | 公开设计基线：六条用户硬要求、技术决策、IA/路由、视觉语言、组件/可视化库、状态、文案预算、缺口政策、生成源、验证计划与变更记录 |
+| [`visual-spec.md`](./visual-spec.md) | **v0.8.0 现行（令牌唯一规范来源）** | 新色板与对比度表、字号/字体、间距/布局、组件规格、图表调色板与规则、主题、密度、无障碍、<1024 降级只读、文案预算、变更记录；v0.1.0/v0.7.0 表已作废 |
+| [`information-architecture.md`](./information-architecture.md) | **v0.8.0 现行** | 12 个域 + 门禁、39 个规范路由、路由约定、详情路由、命令面板、可视化优先规则；A/B 双域与「不做图表框架」已撤销 |
+| [`view-design.md`](./view-design.md) | **v0.8.0 现行（机器生成，勿手改）** | 39 个视图的规范路由、类型、能力、3–5 个操作者问题与首屏键、必需状态、后端端点、缺口说明；由 [`webui/build_views.py`](../../webui/build_views.py) 从 [`webui/views.json`](../../webui/views.json) 生成 |
+| [`capability-ledger.md`](./capability-ledger.md) | **v0.8.0 现行（机器生成，勿手改）** | 62 个固定能力 ID 的 UI 交付覆盖（已实现/部分实现/设计未实现/尚未核查/不支持）、视图落点、后端端点与说明；由 `build_views.py` 从 [`webui/capabilities.json`](../../webui/capabilities.json) 生成 |
+| [`scope-inventory.md`](./scope-inventory.md) | **v0.8.0 现行（§3/§5 已改判）** | 范畴总账：62 个能力 ID 逐条落点、声明式系统类比的边界、UI 必表达的硬约束清单；§5 的 6 类呈现映射改为图表优先；覆盖状态见 `capability-ledger.md` |
+| [`spec-review.md`](./spec-review.md) | 历史（v0.1.0 设计期） | 本目录成文过程的独立核对记录：逐条结论、发现的错误、仍无法核实项 |
 | [`declarative-model.md`](./declarative-model.md) | **当前有效，已与 `scope-inventory.md §2.2` 对齐** | 面向使用者的解释性文档（为什么"未知"不是失败、为什么配置与实际会分离）。§10 术语对照已标注近似度，§11 列出与 k8s 类比的四条断裂点 |
-| [`bootstrap.md`](./bootstrap.md) | **当前有效（用户已定方向）** | 首次启动引导：随机 token 附 URL → 创建管理员 → 失效。唯一判定是「是否已有用户」；含 token 规格、恢复路径、单管理员影响 |
-| [`information-architecture.md`](./information-architecture.md) | **当前有效** | 两套导航树（A 运维 8 组 / 二级 33 项；B 概览 + 16 领域 + 3 支撑 = 20 行）、路由约定、组件库优先级。两树均覆盖全部 62 个 ID（可复跑验证） |
+| [`bootstrap.md`](./bootstrap.md) | **当前有效（认证合同不变；v0.8.0 视图重设计）** | 首次启动引导：随机 token 附 URL → 创建管理员 → 失效。唯一判定是「是否已有用户」；含 token 规格、本地与远程恢复路径、单管理员影响、登录限速与 cookie/CSRF。v0.8.0 只重设计 `/bootstrap`、`/login`、`/settings` 的界面与路由，认证合同不变 |
+| [`data-contract.md`](./data-contract.md) | **当前有效；v0.8.0 新增 §6 DOM 数据属性契约** | 实体唯一前缀（R1）、L1 12 词表（R3）、证据四档、`schema_version`、未观察；§4 旧域强调色作废；§6 列 `data-view-*`/`data-q`/`data-block`/`data-l1`/`data-evidence`/`data-gap`/`data-error-state`/`data-readonly-reason` 等 DOM 契约 |
+| [`design-framework.md`](./design-framework.md) | **当前有效（131 条标准未重写；§6 已加 v0.8.0 说明）** | 10 条原则、15 个维度、131 条可判定标准；§6 实现边界：Rust/Leptos CSR + 手写 Canvas 2D/WebGL2，F-11/R-120 状态不变，呈现默认图表优先，S-9.1 上限保留 |
+| [`requirements-mined.md`](./requirements-mined.md) | **当前有效 + 文末 v0.8.0 改判** | 212 条 UI 约束（R-001–R-212）；文末「v0.8.0 改判（用户指令覆盖）」列出 R-175/R-176/R-177/R-160/R-162/R-183 等的现行裁定与仍有效条款 |
+| [`view-inventory.md`](./view-inventory.md) | **背景 + v0.8.0 状态横幅** | 39 个视图的 13 项特质分析与拆分判据；v0.8.0 起 39 视图已落为设计面（见 `view-design.md`）；A/B 双域与离线/离线包列不再是现行 IA |
 
 ## 本轮新增：设计框架层
 
@@ -85,9 +93,23 @@ Loimi 的管理面不是一套通用 DevOps 面板，而是**多个自治模型�
 
 **v0.1.0 的实际交付形态（2026-12-08）**：v0.1.0 WebUI 以 **Leptos CSR**（静态壳 + 客户端渲染 + `HttpPort`）交付，**不是**上面的 SSR + islands 结论。该形态在 [`docs/product/v0.1.0-webui-design.md`](../product/v0.1.0-webui-design.md) §1.3(b) 被声明为 **v0.1.0 已接受的显式渲染目标 `I-（CSR 子集）`**（离线等级 L0，界面元信息行可见）。本目录的**选型研究结论本身未被修改**——两者是"研究推荐"与"v0.1.0 交付"的关系，**不得互相覆盖**：既不得把 v0.1.0 的 CSR 交付改写成研究结论已变更，也不得用研究结论否定 v0.1.0 已接受的形态。`design-framework.md` S-15.1 的渲染目标枚举（`I` / `II` / `I+II`）尚未增补 CSR 形态，属框架文档滞后。
 
+**v0.8.0 的技术形态（2026-12-18）**：**Leptos 0.6.15 CSR + 手写 Canvas 2D / WebGL2，零新增依赖**；ADR-0002（自有源码全 Rust）继续有效；Trunk 构建产出 `design-tokens-*.css` + `style-*.css`（`style.css` 由 `webui/css/*.css` 合成，`charts.css` 已删除）。**不交付 SSR/islands、离线/离线包、A/B 双域**；上述选型研究与离线研究保留为背景，不是 v0.8.0 的交付承诺。详见 [`webui-redesign.md`](./webui-redesign.md) §2。
+
+**旧文档处置**：`visual-spec.md` 已按 v0.8.0 重写（旧表作废）；`information-architecture.md` 已按 12 域重写（A/B 双域与旧路由撤销）；`scope-inventory.md` §3/§5 已改判；`requirements-mined.md` 文末追加「v0.8.0 改判（用户指令覆盖）」；`design-framework.md` 只改 §6 实现边界（131 条标准未重写）；`view-inventory.md` 加状态横幅（逐视图特质分析保留为背景）；`data-contract.md` 新增 §6 DOM 数据属性契约并作废 §4 旧域强调色；`bootstrap.md` 加 v0.8.0 视图重设计说明（认证合同不变）；`docs/product/{v0.1.0-webui-design,v0.2.0-webui-design,v0.7.0-acceptance,webui-advanced-visualization-research}.md` 加状态横幅/改判；`webui-package.md` 更新构建产物与路由表。
+
 **选型的关键约束**：框架选型服务于 `design-framework.md` 的 131 条标准，**不因技术便利而降低标准**。若某标准被证明无框架可满足，应记为冲突（`design-framework.md §7`），而非删除标准。
 
-**样式层的归属**：样式实现方案（CSS 处理、令牌生成、主题切换、现代 CSS 特性）**不在 `visual-spec.md` 内**——该文是视觉规范，只保留"令牌以本文表格为唯一来源"与"主题必须在首屏前确定"两条可判定的硬要求（其 §11），其余归 [`styling-layer.md`](../research/styling-layer.md)。
+### v0.8.0 生成文档与构建命令
+
+| 生成物 | 源 | 命令 |
+| --- | --- | --- |
+| [`view-design.md`](./view-design.md)、[`capability-ledger.md`](./capability-ledger.md)、`webui/src/{view_meta,catalog}.rs` | [`webui/views.json`](../../webui/views.json)、[`webui/capabilities.json`](../../webui/capabilities.json) | `python3 webui/build_views.py`（`--check` 校验；**勿手改生成物**） |
+| `webui/design-tokens.css` | [`webui/design-tokens.json`](../../webui/design-tokens.json) | `python3 webui/build_tokens.py`（`--check` 校验） |
+| `webui/style.css` | `webui/css/*.css` | `python3 webui/build_css.py`（`--check` 校验） |
+
+`make webui-build` 先运行三个 `--check`，再 `cargo build --locked -p loimi-webui --target wasm32-unknown-unknown` 与 `trunk build --release`（见 [`mk/product/webui.mk`](../../mk/product/webui.mk)）。`docs/ui/view-design.md` 与 `docs/ui/capability-ledger.md` 是生成文档，改动源 JSON 后必须重新生成，不要直接编辑。
+
+**样式层的归属**：样式实现方案（CSS 处理、令牌生成、主题切换、现代 CSS 特性）**不在 `visual-spec.md` 内**——该文是视觉规范，只保留"令牌以本文表格为唯一来源"与"主题必须在首屏前确定"两条可判定的硬要求（其 §11），其余归 [`styling-layer.md`](../research/styling-layer.md)。**v0.8.0 的实际样式链路**：`webui/design-tokens.json` → `webui/build_tokens.py` → `design-tokens.css`（`light-dark()` 双主题）；`webui/css/*.css`（`00-base`…`99-responsive` + 视图 CSS）→ `webui/build_css.py` → `style.css`；`webui/views.json` + `webui/capabilities.json` → `webui/build_views.py` → `webui/src/{view_meta,catalog}.rs` + `docs/ui/{view-design,capability-ledger}.md`。三个生成器均支持 `--check`，`make webui-build` 先跑三个 `--check`。
 
 ## 三条约定
 
@@ -109,9 +131,9 @@ Loimi 的管理面不是一套通用 DevOps 面板，而是**多个自治模型�
 
 若本目录与能力矩阵冲突，以能力矩阵为准。
 
-### 3. 本文档不声称任何能力已实现
+### 3. 本文档不声称任何能力已实现（v0.8.0 更新）
 
-v0.1.0 **已有程序实现**（`crates/loimi`、`webui/`），但**只覆盖 status / 网络接口 / DNS 查询垂直切片**；62 个固定能力 ID 与 39 个视图**均未实现**。UI 文档描述的是**设计目标**，不是产品现状；除 v0.1.0 切片已实现的部分外，任何"UI 应显示 X"的表述都不意味着 X 现在存在。实现与设计的偏离以 [`docs/product/v0.1.0-webui-design.md`](../product/v0.1.0-webui-design.md) §16 为准（该文 §15 验收清单尚未对实现逐条执行）。
+v0.8.0 已把 39 个视图与 62 个能力的设计落为 `webui/views.json` / `webui/capabilities.json` 与生成文档；**实现覆盖按能力逐条登记**，不按页数、不按文档篇幅：当前 **已实现 6 / 部分实现 19 / 设计未实现 37**（见 [`capability-ledger.md`](./capability-ledger.md)）。该覆盖只描述「UI 按后端实际能力可交付的程度」，**不声称逐能力实时运行状态**；运行态证据必须来自实际端点，无证据的能力不编造。设计文档中「UI 应显示 X」不意味着 X 现在有真实数据；缺口视图只呈现设计态蓝图（标 `示意（非事实）`）。旧「62 个能力与 39 个视图均未实现」的说法已过时，不再沿用；v0.8.0 的验收证据见 [webui-redesign.md](./webui-redesign.md) §10.1。
 
 ## 与其它设计文档的阅读顺序
 

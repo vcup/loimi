@@ -2,6 +2,8 @@
 
 状态：深入设计提案，未实现、未编译、未运行参考程序或验收。本文回答管理入口如何完成一次可解释的变更；不建立控制所有领域的全局模型。产品要求以[需求](<../../requirements.md>)、[主设计](<../../design.md>)、[模型关系合同](<../../model-map.md>)和[能力矩阵](<../../capability-matrix.md>)为准；用语见[管理术语](<GLOSSARY.md>)。
 
+**v0.7.0 实现状态（2026-12-17）**：管理认证/引导/会话/TLS/远程 CLI/维护完成/运维列表已进入实现；本文仍保留设计层的语义合同与未闭合项。引导与恢复的具体机制见 [UI 引导](../../ui/bootstrap.md)；v0.7.0 的可判定验收向量见 [v0.7.0 验收](../../product/v0.7.0-acceptance.md)。**无头部署下“本地命令是唯一恢复路径”不成立**：远程恢复经 TLS + Bearer 管理令牌调用 `/api/v1/admin/*`，本地命令保留为逃生路径。
+
 - **F**：固定版本一手源码或已取得规范可直接支持的事实；静态路径分析不等于运行结果。
 - **D**：Loimi 的语义合同；包括对参考行为的有意改进，不冒充上游已有能力。
 - **U**：未读完的 leaf、依赖或尚待运行证明的事项；不是删除能力的许可。
@@ -88,7 +90,7 @@
 | 执行结果 | 配置持久化状态与运行效果分别报告；`applied_revision`只在owner确认后赋值；无法观察为unknown，尚未执行为not_started，明确无需执行为not_applicable |
 | 能力描述 | schema、稳定能力ID/作用域、支持的method/动作/模式、依赖与资源claim、`live/new_work/pause_drain/handoff`热切换路径、可查询期限、可取消阶段、需要的外部daemon/数据源。unsupported、配置disabled、暂时unavailable分别表示；参考的restart-only行为可作迁移说明，不是Loimi能力开关的合格实现 |
 
-**D：管理身份只用于本次入口操作归属。** 不从它推导网络设备或应用主体。兼容adapter保留参考认证行为的可观察合同；Loimi原生新安装不默默采用`root/root`或开放地址，具体引导方案作为U决策。读取/错误/日志不得因query token、source path或provider credential泄露而改变默认隐私预期；这属于管理接口和诊断输出，不构成强制插件权限系统。
+**D：管理身份只用于本次入口操作归属。** 不从它推导网络设备或应用主体。兼容adapter保留参考认证行为的可观察合同；Loimi原生新安装不默默采用`root/root`或开放地址。引导方案由 [UI 引导](../../ui/bootstrap.md) 给出：单管理员、一次性 bootstrap token 只用于首次建号、不自动登录、可选 TOTP/恢复码；浏览器使用服务端会话 cookie + CSRF，管理令牌保留为 Bearer 的 CLI/break-glass 凭据。读取/错误/日志不得因query token、source path或provider credential泄露而改变默认隐私预期；这属于管理接口和诊断输出，不构成强制插件权限系统。
 
 ## 4. 正常端到端流程
 

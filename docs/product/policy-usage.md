@@ -38,9 +38,9 @@ JSON
 - 已有流将整个 `flow` 换为 `{"existing":{"slot":0,"generation":1}}`。调用者须保存原槽位和正整数连接代际，重连或换设备时更新代际，不重排槽位。仅在原槽仍属于命中规则、代际一致且可用时保留，否则返回 `{"decision":"deny","reason":"binding_invalid"}`，不迁移。
 - 除权重和下标外整数均为无符号 64 位。所有字段必填，不接受未知字段。整份快照先校验，非法输入报错而非返回选路结果。
 
-## 从本地账本评估
+## 从账本评估（隔离实验）
 
-使用[隔离实验](wan-isolation.md)的私有目录。先用 `loimi quota add` 配好各维度限额，再用 `target/debug/examples/wan_lab --state-dir "$state" quota` 写入实验样本。所有步骤指定同一绝对路径 `--state-dir "$state"`，勿使用生产状态目录。
+使用[隔离实验](wan-isolation.md)的私有目录。先用 `loimi quota add` 配好各维度限额，再用 `target/debug/examples/wan_lab --state-dir "$state" quota` 写入实验样本。所有步骤指定同一绝对路径 `--state-dir "$state"`，勿使用生产状态目录。该实验在网关主机的仓库工作树中运行，不依赖本机浏览器或 WebUI。
 
 在上述输入顶层添加 `quota_at`（有符号 64 位 Unix 秒），例如实验样本时间为 100 时设置 `"quota_at":100`。将每条线路的 `remaining_bytes` 替换为 `"quota":{"sim":1,"outlet":1,"group":1}`，按各自最新样本填写正整数 32 位编号和 `generation`。出口不得重复。两种模式不能混用。
 

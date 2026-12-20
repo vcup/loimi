@@ -1,17 +1,38 @@
 # 基础网关部署：配置预检与管理服务
 
-本文适用于采用 [KDL 配置](configuration.md)的版本。CLI 命令及参数详见[命令参考](cli.md)。先在隔离虚拟机验证管理服务，再从独立控制台切换到网关。网关会修改地址、路由和转发状态。
+本文适用于采用 [KDL 配置](configuration.md)的版本。CLI 命令及参数详见[命令参考](cli.md)。**Loimi 通常无头运行，管理员在主机之外操作**：管理面是嵌入式 WebUI 与 TLS 远程 CLI，不要求本机浏览器、本机终端或本机 CLI；只有管理面完全不可达时才使用本地逃生命令。先在隔离虚拟机验证管理服务，再从独立控制台切换到网关。网关会修改地址、路由和转发状态。
 
 ## 单文件试用
 
-在当前用户拥有的空私有目录中放入 `loimi`，运行 `./loimi quickstart`。`./loimi` 只显示帮助。打开 `http://127.0.0.1:8787/`，从自动生成的 `0600` 文件 `loimi.kdl` 读取管理令牌。不要分享文件或令牌。再次启动沿用原令牌。修改配置后使用 `./loimi serve`，需要接管网络时在核对接口后显式使用 `./loimi serve --start-lan`。
+在当前用户拥有的空私有目录中放入 `loimi`，运行 `./loimi quickstart`。`./loimi` 只显示帮助。`quickstart` 生成 `0600` 的 `loimi.kdl` 与显式 state-dir，启动回环管理服务，并在启动日志打印一次性 bootstrap 链接。打开该链接创建管理员账号（不自动登录，完成后跳登录页），再用新凭据登录 WebUI。不要分享配置或令牌。再次启动沿用原令牌。修改配置后使用 `./loimi serve`，需要接管网络时在核对接口后显式使用 `./loimi serve --start-lan`。
 
 交付物不需要外置页面、Wasm、BPF 对象或反向代理。当前 Linux 构建仍使用系统 C 运行库；WAN 管理需要 `ip`，ownct NAT 需要支持 TCX 的 Linux 6.6+。升级前先用旧版停止网关，确认旧挂载已清理，保留其他程序的过滤器。启用托管 PPPoE 还需要 pppd 和对应插件。只为实际启用的协议提供内核能力，无需为管理页面加载转发模块。旧版启用 netfilter 时先用旧程序停止服务并确认旧规则已清理，再替换二进制。
+
+### 远程管理的最小配置
+
+要在主机之外管理，管理监听需要显式允许远程并提供 TLS。自签证书会在 state dir 自动生成；生产也可使用外部证书。
+
+```
+management {
+    listen "0.0.0.0:8787"
+    token "EXAMPLE_ONLY_REPLACE_BEFORE_USE_0000"
+    allow-remote #true
+    state-dir "/var/lib/loomi/management"
+    public-url "https://gw.example:8787"
+    tls {
+        server-name "gw.example"
+    }
+}
+```
+
+完整示例见[配置手册](configuration.md#一份可远程管理的配置)。
+
+非回环监听缺少 `allow-remote #true` 或 `management.tls` 会被配置校验与启动拒绝。远程 CLI 必须用 `https://` 并校验证书；不提供跳过校验的开关。
 
 ## 手动配置部署
 
 1. 按[依赖矩阵](runtime-requirements.md)准备匹配的 `rust-src` 和 `bpf-linker`，在仓库根目录运行 `make loimi-single`，得到内嵌 WebUI 和 ownct eBPF 对象的 `target/release/loimi`。如需单独打包 WebUI，运行 `make webui-build` 并收集 `webui/dist/`。
-2. 在私有目录 `/etc/loimi`创建 `loimi.kdl`（权限 `0600`），填入以下配置。令牌可用 `od -An -N32 -tx1 /dev/urandom | tr -d " \n"` 生成，不使用示例字面值。`upstream` 应指向部署环境实际可达的 DNS。
+2. 在私有目录 `/etc/loimi`创建 `loimi.kdl`（权限 `0600`），填入以下配置。令牌可用 `od -An -N32 -tx1 /dev/urandom | tr -d " \n"` 生成，不使用示例字面值。`upstream` 应指向部署环境实际可达的 DNS。若要远程管理，按上一节加入 `allow-remote`、`state-dir` 与 `tls`；只在本机使用可保留回环明文。
 
 ```kdl
 schema 1
@@ -19,6 +40,7 @@ schema 1
 management {
     listen "127.0.0.1:8787"
     token "EXAMPLE_ONLY_REPLACE_BEFORE_USE_0000"
+    state-dir "/var/lib/loomi/management"
 }
 
 dns {
@@ -27,12 +49,12 @@ dns {
 }
 
 network {
-    state-path "/var/lib/loimi/network-state.toml"
+    state-path "/var/lib/loomi/network-state.toml"
 }
 ```
 
 3. 运行 `target/release/loimi --config /etc/loimi/loimi.kdl config check`。成功显示 `Config valid`（`-o json` 返回 `"status":"valid"`）；同时报告管理监听地址和是否配置 LAN，不输出令牌。此命令不绑定端口、不启动服务或验证实际 DNS 连通性。
-4. 用同一配置运行 `target/release/loimi --config /etc/loimi/loimi.kdl serve`；另一个终端运行 `target/release/loimi --config /etc/loimi/loimi.kdl status` 验证管理 API。`config_read` 表示配置文件无法读取；`config_parse` 表示不能解析；`listen` 表示服务无法绑定配置的管理地址。 在本机浏览器打开 `http://127.0.0.1:8787/` 检查内嵌页面。切换到 systemd 前停止前台服务。
+4. 用同一配置运行 `target/release/loimi --config /etc/loimi/loimi.kdl serve`。从管理员所在机器验证：本机可运行 `loimi --config /etc/loimi/loimi.kdl status`；远程用 `loimi --server https://gw.example:8787 --ca <证书> status`（自签证书从 state dir 导出或使用 `--ca`）。`config_read` 表示配置文件无法读取；`config_parse` 表示不能解析；`listen` 表示服务无法绑定配置的管理地址。在浏览器打开管理地址（回环明文或 HTTPS），用启动日志中的 bootstrap 链接建号后登录。切换到 systemd 前停止前台服务。
 
 ## 安装管理服务
 
@@ -47,9 +69,33 @@ DESTDIR="$stage" sh packaging/install.sh target/release/loimi
 
 目标 Linux 主机需要 systemd 247 或更新版本和 GNU coreutils。确认安装路径后，在目标机以管理员身份执行 `DESTDIR=/ sh packaging/install.sh target/release/loimi`。安装器同时部署[六种 shell 的补全](cli.md#shell-补全)，不改用户启动文件，不启动服务。再显式执行 `systemctl daemon-reload` 和 `systemctl start loimi`。用 `journalctl -u loimi -b` 诊断启动失败，或用 `systemctl stop loimi` 停止。该单元提供管理 API 和 WebUI，不获得配置 LAN 所需的网络管理权限。不要将带有生成令牌的暂存目录打包分发。
 
+### 为什么 systemd 配置副本是只读的
+
+`loimi.service` 与 `loimi-gateway.service` 使用 `LoadCredential=loomi.kdl:/etc/loimi/loomi.kdl`，把 `/etc/loimi/loomi.kdl` 复制到 systemd 的只读凭据目录（服务内为 `%d/loomi.kdl`）。`DynamicUser=yes`（管理单元）或 root（网关单元）运行的服务不应写这份副本；**也不应把订阅或状态写回 `/etc/loimi`**。因此：
+
+- 账号、会话、TLS 自签证书（`tls-self-signed.*`）与 `bootstrap.json` 写入 `management.state-dir`（安装器生成的最小配置已写 `/var/lib/loomi/management`），位于 `StateDirectory=loomi`（`/var/lib/loomi`，0700，`UMask=0077`）内。
+- WebUI/远程 CLI 可写的订阅写入 `proxy.subscription-store`（推荐 `/var/lib/loomi/subscriptions.kdl`），不写只读凭据副本。安装器生成的最小配置不含 `lan`/`proxy` 块，因此**不会**自动写 `subscription-store`；启用代理时在你的 `proxy` 块中加入 `subscription-store` 与 `manage-subscriptions #true`。
+- 修改 `/etc/loimi/loomi.kdl` 本身仍由部署方/配置管理完成；改完运行 `loimi --config /etc/loimi/loomi.kdl config check`，再 `systemctl restart loimi`。日常的订阅、维护、会话与密码操作不需要编辑该文件。
+
+systemd 单元示例（管理单元）：
+
+```ini
+[Service]
+Type=exec
+DynamicUser=yes
+LoadCredential=loomi.kdl:/etc/loimi/loomi.kdl
+StateDirectory=loomi
+StateDirectoryMode=0700
+UMask=0077
+ExecStartPre=/usr/local/bin/loimi --config %d/loomi.kdl config check
+ExecStart=/usr/local/bin/loimi --config %d/loomi.kdl serve
+```
+
+`loimi-gateway.service` 以 root 运行并限制 capability 为 `CAP_BPF CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW`，同时设置 `RuntimeDirectory=loomi`。`DynamicUser=yes` 的管理单元不能写 `/etc/loimi`，也不能写 root 所有的目录；自定义 `state-dir`/`subscription-store` 必须位于服务可写且持久的目录。
+
 ## 升级与回滚
 
-从旧版回滚所需的外置资源也应随旧版保存。升级前备份当前二进制、shell 补全、systemd 单元和私有状态。安装器使用已有 KDL 配置预检候选二进制，成功后才替换文件；二进制、补全和单元分别原子替换，不构成跨文件事务。安装后执行 `systemctl daemon-reload` 和 `systemctl restart loimi`（网关模式改用 `systemctl restart loimi-gateway`），再用 `loimi --config /etc/loimi/loimi.kdl status` 确认 API 实际可用。失败时停止服务、恢复上一版二进制、补全及单元，然后重新加载并启动；若升级改变了状态格式，需先确认兼容性或恢复对应备份。
+从旧版回滚所需的外置资源也应随旧版保存。升级前备份当前二进制、shell 补全、systemd 单元和私有状态（含 `/var/lib/loomi` 下的 state-dir 与订阅 store）。安装器使用已有 KDL 配置预检候选二进制，成功后才替换文件；二进制、补全和单元分别原子替换，不构成跨文件事务。安装后执行 `systemctl daemon-reload` 和 `systemctl restart loimi`（网关模式改用 `systemctl restart loimi-gateway`），再用 `loimi --server https://gw.example:8787 --ca <证书> status`（或本机配置路径）确认 API 实际可用。失败时停止服务、恢复上一版二进制、补全及单元，然后重新加载并启动；若升级改变了状态格式，需先确认兼容性或恢复对应备份。
 
 ## 与其他网络服务共存
 
@@ -99,7 +145,7 @@ wan {
 
 ## 实验网关配置
 
-安装器同时部署两个互斥单元。`loimi` 使用动态用户。`loimi-gateway` 以 root 运行，能力包括 BPF、网络管理、绑定低端口和原始套接字。切换时管理连接会中断，请保留独立控制台。
+安装器同时部署两个互斥单元。`loimi` 使用动态用户。`loimi-gateway` 以 root 运行，能力包括 BPF、网络管理、绑定低端口和原始套接字。切换时管理连接会中断；远程操作时准备另一条管理路径（例如仍可达的 HTTPS/WebUI 或本地逃生命令），不要只依赖当前浏览器会话。
 
 在安装器配置中追加上面任选一个 `wan` 和下面的 `lan`。按实际网络替换接口、地址和 DNS。确保 eth1 已启用、LAN 无其他 DHCP 服务，且 DNS 可经 wan0 到达。示例适用于对称路由。
 
@@ -114,7 +160,7 @@ lan {
     address "10.14.0.1/24"
     pool-start "10.14.0.100"
     pool-end "10.14.0.109"
-    lease-path "/var/lib/loimi/leases.toml"
+    lease-path "/var/lib/loomi/leases.toml"
     forwarding-state-path "/run/loimi/forwarding.toml"
     lease-seconds 3600
     dns-upstream "10.13.0.3:53"

@@ -137,15 +137,29 @@ VLESS、VMess 和 Trojan 节点可设置 `http-upgrade #true`，通过 `ws-host`
 
 在 `proxy` 内添加 `chain "path" { hop "first"; hop "last"; }` 后，用 `node:path` 选择代理链。各跳按声明顺序连接，只能引用不同的本地节点，长度为 2 至 8 跳。链当前只接受 TCP。
 
-## 在本机管理订阅
+## 订阅存储与远程管理
 
-以下三个命令直接读写 `--config` 指定的本地 KDL 文件，无需启动守护进程。配置中须已有 `proxy` 块。请用配置文件所有者的身份操作，并确保父目录可写。先列出订阅名和文件版本。
+Loimi 通常无头运行，订阅管理应能通过 WebUI、管理 API 与远程 CLI 完成，不依赖编辑主配置或写只读的 systemd 凭据副本。配置中须已有 `proxy` 块；推荐设置可写片段 `proxy.subscription-store`（绝对路径，例如 `/var/lib/loomi/subscriptions.kdl`）：
+
+```kdl
+proxy {
+    manage-subscriptions #true
+    subscription-store "/var/lib/loomi/subscriptions.kdl"
+    default "reject"
+}
+```
+
+设置 store 后，`proxy subscription list/put/delete`、WebUI `/proxy` 与鉴权管理 API 操作该 store；它与主配置及 include 片段中的订阅合并，重名是配置错误而不是静默覆盖。**未配置 store 时**，三个命令仍直接读写 `--config` 指定的本地 KDL 文件（本地开发与既有 harness）；此时不要在 systemd 只读凭据副本上编辑。主配置与 `include` 片段始终只读。
+
+> **v0.7.0 实现状态**：`subscription-store` 配置字段、合并、重名拒绝、CLI/管理 API 的 list/put/delete 与 revision 已落地；`loimi-core` 的 16 项 `sub_store` 单元测试与 `tests/product/subscriptions.rs` 7 项产品测试通过（含 store 首次写入、合并/重名、include 只读、CAS 与权限拒绝）；CLI 手工冒烟与重名报错亦通过。WebUI `/proxy` 的订阅编辑由浏览器门禁覆盖；store 的后端行为与远程 API 已由产品测试验证，见 [v0.7.0 验收](v0.7.0-acceptance.md) §7。
+
+以下示例在配置了 store 时操作 store。先列出订阅名和文件版本：
 
 ```sh
 loimi proxy subscription list -o json --config loimi.kdl
 ```
 
-将输出中的 `revision` 赋给变量 `rev`。它是整个配置文件原始内容的 SHA-256 十六进制摘要，修改注释也会使它变化。`proxy group list` 返回的组版本和运行时 `generation` 各自独立。
+将输出中的 `revision` 赋给变量 `rev`。它是 store（未配置 store 时为主配置）原始内容的 SHA-256 十六进制摘要，修改注释也会使它变化。`proxy group list` 返回的组版本和运行时 `generation` 各自独立。
 
 新增或完整替换 `extra` 时，将以下内容保存为权限 `0600` 的 `extra.kdl`，换成自有地址。片段只能包含一个同名 `subscription` 节点。
 
@@ -160,15 +174,15 @@ subscription "extra" {
 loimi proxy subscription put -o json extra --file extra.kdl --expected-revision "$rev" --config loimi.kdl
 ```
 
-删除前先解除对该订阅的引用，并从最新的查询或保存结果更新 `rev`。
+删除前先解除对该订阅的引用，并从最新的查询或保存结果更新 `rev`。远程执行时给命令加 `--server https://<主机>:<端口> --ca <证书>`（或配置中的 TLS 地址）；管理 API 使用同一套版本与冲突规则。
 
 ```sh
 loimi proxy subscription delete -o json extra --expected-revision "$rev" --config loimi.kdl
 ```
 
-主配置和输入片段均须是当前用户拥有的 UTF-8 普通文件，每份最多 8 MiB。文件只能有一个硬链接，路径各级均不能使用符号链接。主配置所在目录须归当前用户所有，目录和两个文件都不能允许组或其他用户写入。保存后主配置权限为 `0600`。目录锁协调 Loimi 编辑命令，使用其他编辑器时请避免并发保存。写入前校验整份配置，通过后在同目录原子替换主文件。遇到版本冲突时重新读取并核对变更。若提示文件已保存但目录同步失败，先检查磁盘内容再决定是否重试。
+store、主配置和输入片段均须是运行用户拥有的 UTF-8 普通文件，每份最多 8 MiB。文件只能有一个硬链接，路径各级均不能使用符号链接。目标文件所在目录须归当前用户所有，目录和文件都不能允许组或其他用户写入。保存后文件权限为 `0600`。目录锁协调 Loimi 编辑命令，使用其他编辑器时请避免并发保存。写入前校验整份配置，通过后在同目录原子替换目标文件。遇到版本冲突时重新读取并核对变更。若提示文件已保存但目录同步失败，先检查磁盘内容再决定是否重试。
 
-保存只更新磁盘。要让运行中的代理应用变更，确认守护进程启动时使用同一路径，再执行 `loimi proxy reload --config loimi.kdl`，通过 `loimi proxy status -o json --config loimi.kdl` 核对 `generation` 和订阅状态。重载失败时原运行配置继续生效，磁盘变更仍保留。
+保存只更新磁盘。要让运行中的代理应用变更，执行 `loimi proxy reload`（或在 WebUI 中重载），再核对 `generation` 和订阅状态。远程执行时加 `--server`/`--ca`。重载失败时原运行配置继续生效，磁盘变更仍保留。
 
 ## 在线操作与出口限制
 
@@ -188,15 +202,15 @@ loimi proxy subscription delete -o json extra --expected-revision "$rev" --confi
 
 本地组可设 `strategy "min-latency"`。订阅的 url-test 组使用本地测量。延迟样本有效期 120 秒。TCP 和 UDP 独立计量。Clash 的 `udp`、`tfo` 和 Quantumult X 的 `udp-relay`、`fast-open` 控制节点传输选项。本地节点使用 `udp #false` 禁止 UDP。HTTP CONNECT 不启用 TCP 快速打开。
 
-## WebUI 订阅管理
+## WebUI 订阅管理与只读配置
 
 本地配置的 `proxy` 块内可写 `include "nodes.kdl"`。片段直接写节点、组、规则等块内条目，按引用位置展开后统一校验。只接受同目录的 `.kdl` 普通文件，禁止重复、嵌套、目录跳转和链接。多文件配置要求主文件及片段归运行用户所有，组和其他用户不可写。最多 32 个片段，每个不超过 1 MiB，含主文件合计不超过 4 MiB。
 
-订阅列表版本覆盖主文件和按顺序读取的片段名称与内容。多文件配置的订阅管理只读，在线写入返回 403。请在本地编辑后重载。重载失败时仍使用上次成功的配置。
+订阅列表版本覆盖主文件、按顺序读取的片段名称与内容，以及配置的 store。主配置多文件（include）只读，在线写入主配置返回 403；设置 `subscription-store` 后写入落在可写 store，不需要编辑只读主配置或 `%d/loomi.kdl`。重载失败时仍使用上次成功的配置。
 
-在本地 `proxy` 块中显式设置 `manage-subscriptions #true` 并重启后，管理令牌持有者可新增、完整替换和删除订阅。这项权限允许指定下载 URL、解析器、接口和委托策略，只授予可信管理员。请使用可信管理网络或加密通道。默认关闭，在线重载不能开启权限。移除磁盘授权或更换磁盘令牌会阻止旧令牌继续编辑订阅，其他管理接口仍需重启才能切换令牌。
+在 `proxy` 块中显式设置 `manage-subscriptions #true` 并重启后，已认证的管理员（WebUI 会话或 Bearer 管理令牌）可新增、完整替换和删除订阅。这项权限允许指定下载 URL、解析器、接口和委托策略，只授予可信管理员；远程管理必须使用 TLS。默认关闭，在线重载不能开启权限。移除磁盘授权或更换磁盘令牌会阻止旧令牌继续编辑订阅，其他管理接口仍需重启才能切换令牌。
 
-页面仅显示名称和版本。保存时提交一个完整的 KDL 订阅节点，JSON 请求不得超过 64 KiB。冲突时重新打开并核对版本。保存后单独重载。默认 systemd 凭据副本只读，请用本地命令编辑源配置后重启服务。
+页面仅显示名称和版本。保存时提交一个完整的 KDL 订阅节点，JSON 请求不得超过 64 KiB。冲突时重新打开并核对版本。保存后单独重载。systemd 部署下请配置 `proxy.subscription-store` 指向可写状态目录（例如 `/var/lib/loomi/subscriptions.kdl`）；`/etc/loimi/loomi.kdl` 与 `%d/loomi.kdl` 是部署方/只读凭据副本，不要作为订阅写入目标。
 
 ## 订阅和诊断
 

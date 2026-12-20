@@ -1,197 +1,224 @@
-# Loimi 管理 Web UI：信息架构
+# Loimi 管理 Web UI：信息架构（v0.8.0）
 
-状态：**设计提案，未实现**。本文把 [`scope-inventory.md`](./scope-inventory.md) 的 62 个能力组织成两套导航树，并给出路由约定。
+状态：**v0.8.0 重构设计基线，已落为路由表与视图元数据；视图实现与验收进行中**。本文定义 12 个域 + 门禁、39 个规范路由、路由约定与可视化优先规则。逐视图的问题/首屏键/状态/端点/能力落点见 [`view-design.md`](./view-design.md)（机器生成，与 [`webui/views.json`](../../webui/views.json) 同源）；本文不复制那张表。
 
 前置：
-- 范畴与能力落点见 [`scope-inventory.md`](./scope-inventory.md)（62 个 ID，行为唯一来源是 [功能矩阵](../capability-matrix.md)）。
-- 两套视图的能力关系见该文 §3.4：**功能重叠，B ⊇ A**。
-- 引导流程见 [`bootstrap.md`](./bootstrap.md)。
+- 范畴与 62 个能力 ID 的覆盖分母见 [`scope-inventory.md`](./scope-inventory.md)；行为唯一来源是 [功能矩阵](../capability-matrix.md)。
+- 视觉语言与组件见 [`visual-spec.md`](./visual-spec.md)；设计基线与六条硬要求见 [`webui-redesign.md`](./webui-redesign.md)。
+- 引导流程与认证合同见 [`bootstrap.md`](./bootstrap.md)；数据契约见 [`data-contract.md`](./data-contract.md)。
+
+**历史注**：v0.1.0–v0.7.0 的「A 运维 8 组 / 二级 33 项」与「B 模型 20 行」两套导航树、A/B 双域模式切换（`?mode=operator|model`）与旧路由（`/network/routes`、`/wan`、`/lan`、`/dns/resolve`、`/proxy`、`/operations` 等）已随 v0.8.0 完整重构**整体废弃**，不再保留兼容层。本文只保留历史注，不再把两棵树列为现行 IA。
+
+---
 
 ## 0. 设计约束（先于导航）
 
 | 约束 | 出处 | 对 IA 的影响 |
 | --- | --- | --- |
-| 62 个能力必须都有可达落点 | [scope-inventory §0](./scope-inventory.md) | 导航树必须能穷举，不能有"以后再补"的能力 |
-| owner 是多个自治模型，不是单一 controller | [design.md §1](../design.md) | **不做**全局健康度、全局配置版本、总览"一切正常" |
-| operation 是独立一级对象 | [runtime-composition §2](../runtime-composition.md) | operation 必须有独立列表与独立 URL，不是某行的日志 |
-| 控制面自恢复：不能停用最后一个可写入口 | [runtime-composition §3](../runtime-composition.md) | UI 必须预留"另一个入口"的引导，且在尝试停用最后一个时明确拒绝 |
-| 能力 ID + scope 是寻址单位 | [runtime-composition §2](../runtime-composition.md) | B 视图的每个页面地址必须含 id + scope |
-| 普通设备无需 CA；"信赖网络"不是设备类型 | [model-map §2](../model-map.md) | 设备列表不得有 Trusted/Ordinary 分类 |
-| 递归 DNS 与权威 DNS 是独立运行职能 | [矩阵 L-DNS-04](../capability-matrix.md) | A 里两者是不同页面，不能合成一个"DNS 设置" |
+| 62 个能力必须都有可达落点 | [scope-inventory §0](./scope-inventory.md) | 39 个视图覆盖全部 62 个能力；缺口视图显式呈现 |
+| owner 是多个自治模型，不是单一 controller | [design.md §1](../design.md) | **不做**全局健康度、全局配置版本、总览「一切正常」 |
+| operation 是独立一级对象 | [runtime-composition §2](../runtime-composition.md) | `/runtime/operations` 是独立视图，`/runtime/operations/{id}` 是详情路由；不是某行的日志 |
+| 控制面自恢复：不能停用最后一个可写入口 | [runtime-composition §3](../runtime-composition.md) | 系统域与运行时域保留可写入口与恢复说明；<1024 写入口具名禁用 |
+| 能力 ID + scope 是寻址单位 | [runtime-composition §2](../runtime-composition.md) | 能力目录与能力详情走 `/runtime/capabilities/{id}`；scope 走 query，不进路径 |
+| 普通设备无需 CA；「信赖网络」不是设备类型 | [model-map §2](../model-map.md) | 设备/租约列表不得有 Trusted/Ordinary 分类 |
+| 递归 DNS 与权威 DNS 是独立运行职能 | [矩阵 L-DNS-04](../capability-matrix.md) | `/dns/views` 与 `/dns/authoritative` 是不同视图，不能合成一个「DNS 设置」 |
+| 更多信息、更少解释性文字；每视图 3–5 个操作者问题，首屏可答 | 用户硬要求 4；[webui-redesign.md](./webui-redesign.md) | 每个视图有 3–5 个问题键与 `data-q` 首屏答案；文案预算见 §7 |
+| 可视化优先：结构/趋势/分布/关系/异常用图表，表格仅查值/对比 | 用户硬要求 5；[webui-redesign.md](./webui-redesign.md) | 组件库与视图默认呈现以图表/拓扑/时间线/矩阵为主；表格不是默认 |
 
-## 1. A 运维视图（Operator）：按任务域
+---
+
+## 1. 现行导航：12 个域 + 门禁
 
 ### 1.1 设计原则
 
-- 分组依据是**用户要做的事**，不是模型。用户问"这台设备为什么上不了网"，需要一次进入一个地方，而不是先判断这是 DNS 还是出口问题。
-- 每组第一项是**该组的默认落地页**（点组名直接进入，不需要先展开）。
-- 侧栏只显示组名（一级），组内子项在页面顶部的**域内标签栏**出现，不占侧栏。
-- **禁止**出现模型名作导航项（不能有"资源协调"组）。
+- 导航按**运维任务域**组织：12 个可点击域（overview、network、dns、routing、egress、http、traffic、trust、runtime、observability、integrations、system）+ 独立门禁（gate：`/login`、`/bootstrap`、`/settings`，不占 rail）。
+- 顶栏（52px）+ 左侧域栏（232px，<1024 收为 64px 图标栏）+ 页内域标签栏（40px）+ 页头 + 内容。**没有模式指示器**，不区分 A/B 域。
+- 域根路由重定向到该域的第一个视图；**39 个视图**是唯一的设计面（V-01–V-39）。
+- **禁止**出现模型名作导航项（不能有「资源协调」组）；模型名只作行的归属/能力标签。
+- 每个域内的视图由 `domain tabs` 切换；`overview`、`routing`、`traffic` 只有单视图，不显示标签栏。
+- 命令面板（`Ctrl/Cmd+K`）可跳转到任意视图、能力与操作；`/` 与域根重定向由路由层处理。
 
-### 1.2 导航树（8 组）
+### 1.2 域与路由表（现行，唯一来源）
 
-```
-总览            /overview                         待处置 · 当前状态摘要
-接入            /network                          
-  ├ 接口与链路    /network/interfaces              L-NET-01 · L-NET-02 · L-WAN-01 · L-WAN-02
-  ├ 地址与租约    /network/leases                  L-LAN-01 · L-LAN-05
-  ├ 启动交付      /network/boot                    L-LAN-02 · L-LAN-03 · L-LAN-04 · L-LAN-06
-  ├ IPv6 与 RA    /network/ipv6                    L-IP6-01
-  └ WiFi          /network/wifi                    L-WIFI-01
-解析            /dns
-  ├ 解析视图      /dns/views                       L-DNS-01 · L-DNS-02 · D-DNS-01 · D-DNS-02 · D-DNS-03
-  ├ 本地名        /dns/local                       L-DNS-03
-  ├ 权威区        /dns/authoritative               L-DNS-04
-  └ DNSSEC 与 EDNS /dns/dnssec                     L-DNS-05 · L-DNS-06
-分流            /routing
-  ├ 策略流        /routing/policies                L-ROUTE-01 · D-PATH-01 · D-RULE-01
-  ├ 防火墙        /routing/firewall                L-FW-01
-  ├ NAT           /routing/nat                     L-NAT-01
-  └ 规则数据      /routing/geo                     L-GEO-01
-出站            /egress
-  ├ 节点          /egress/nodes                    D-NODE-01 · D-TRANS-01
-  ├ 分组与健康    /egress/groups                   D-GROUP-01
-  └ 订阅          /egress/subscriptions            D-SUB-01
-流量            /traffic
-  ├ 连接与会话    /traffic/sessions                D-CAP-01 · A-TRAFFIC-01 · A-PROTO-01
-  ├ HTTP 交换     /traffic/http                    A-REQ-01 · L-GW-01
-  ├ 加密与升级    /traffic/crypto                  A-CRYPTO-01 · A-LIFE-01
-  └ 应用          /traffic/apps                    A-APP-01
-信任            /trust
-  ├ 证书与 ACME   /trust/certs                     L-CERT-01
-  └ TLS 终结      /trust/tls                       A-TLS-01 · D-SNIFF-01
-运行时          /runtime
-  ├ 能力目录      /runtime/capabilities            [全部 62 个能力的运维侧入口]
-  ├ 扩展          /runtime/extensions              P-HOST-01 · P-LIFE-01
-  ├ 数据面        /runtime/datapath                L-BPF-01 · D-HOOK-01 · D-NS-01 · D-MARK-01 · D-OFFLOAD-01 · L-TPROXY-01 · D-RELOAD-01
-  └ 变更记录      /runtime/operations              [所有 operation，独立一级对象]
-系统            /system
-  ├ 容器          /system/docker                   L-DOCKER-01
-  ├ 动态 DNS      /system/ddns                     L-DDNS-01
-  ├ 配置与备份    /system/config                   L-OPS-01 · D-CFG-01 · D-CLI-01 · D-UNSUP-01
-  ├ 观测          /system/observability            L-OBS-01 · D-OBS-01
-  ├ 诊断录制      /system/capture                  L-LAN-06 的事件流 / 录制
-  ├ 协作          /system/assistance               A-ASSIST-01（**限「待批准 / 接管 / 结果」三端**，不提供工坊写路径，见 `design-framework.md` §7.4 R-30）
-  └ 访问与安全    /system/access                   L-UI-01 · D-API-01
-```
+| 域 key | 标题 | 根路由（重定向到） | 首视图 | 图标 | rail |
+| --- | --- | --- | --- | --- | --- |
+| `overview` | 总览 | `/overview` | `/overview` | `overview` | 是 |
+| `network` | 网络 | `/network` → `/network/interfaces` | `/network/interfaces` | `network` | 是 |
+| `dns` | 解析 | `/dns` → `/dns/views` | `/dns/views` | `dns` | 是 |
+| `routing` | 分流 | `/routing` → `/routing/policies` | `/routing/policies` | `routing` | 是 |
+| `egress` | 出站 | `/egress` → `/egress/nodes` | `/egress/nodes` | `egress` | 是 |
+| `http` | HTTP 应用 | `/http` → `/http/rules` | `/http/rules` | `http` | 是 |
+| `traffic` | 流量 | `/traffic` → `/traffic/sessions` | `/traffic/sessions` | `traffic` | 是 |
+| `trust` | 信任 | `/trust` → `/trust/certs` | `/trust/certs` | `trust` | 是 |
+| `runtime` | 运行时 | `/runtime` → `/runtime/capabilities` | `/runtime/capabilities` | `runtime` | 是 |
+| `observability` | 观测 | `/observability` → `/observability/metrics` | `/observability/metrics` | `observability` | 是 |
+| `integrations` | 集成 | `/integrations` → `/integrations/docker` | `/integrations/docker` | `integrations` | 是 |
+| `system` | 系统 | `/system` → `/system/access` | `/system/access` | `system` | 是 |
+| `gate` | 门禁 | `/login` | `/bootstrap` | `lock` | 否 |
 
-**计数核对**：8 个一级组；二级共 **33** 项（脚本：`├`/`└` 计数 33）；62 个能力全部有落点（`/runtime/capabilities` 是兜底，覆盖全部 62 个）。
+**计数核对**：12 个 rail 域 + 1 个 gate；39 个视图；域根重定向由 `webui/src/router.rs` 与 `webui/views.json` 的 `domains[].root`/`route` 共同约束，`tests/webui/test_view_contract.py` 断言域根指向一个存在的视图路由。
 
-### 1.3 总览页必须回答的三个问题
+**与设计基线的差异（已核对，以 `views.json` 为准）**：`.scratch/webui-redesign/design.md` §2 表中写 `/dns`→`/dns/explain`、`/egress`→`/egress/groups`；实际 `webui/views.json` 与 `router.rs` 为 `/dns`→`/dns/views`、`/egress`→`/egress/nodes`。本文按实际生成物写，并已报告 lead。
 
-`/overview` 是三块，顺序固定：
+### 1.3 39 个规范路由（视图 → 路由）
 
-1. **要处理什么**（待处置队列）——`needs_recovery`、交接未完成、operation unknown、等待批准。每行 = 对象 + 哪个视图偏离 + 一个行动。
-2. **哪些能力被阻断**（能力状态摘要）——**只收有 owner 且可精确枚举的两类阻断**：① 祖先压制（module `disabled` 而子项自身 `desired=enabled`）；② 依赖阻断（必需 provider 未启用致 `plan` 拒绝，附精确 activation 清单）。**不得**收全部 62 个的开关状态，**不得**出现跨模块相加的"共 N 个关着"。可判定谓词：「部署需要」≡ 自身 `desired=enabled` 且被某 owner 的 `plan` 判为可执行（见 `design-framework.md` S-7.7 第二段、§7.4 R-21）。
-3. **最近发生了什么**（事件流）——带 owner 与本地 ID，只指路不结论。
+| 视图 | 规范路由 | 标题 | 域 | 类型 | 首屏问题数 |
+| --- | --- | --- | --- | --- | ---: |
+| V-01 | `/bootstrap` | 首次引导 | gate | implemented | 3 |
+| V-02 | `/login`（别名 `/settings`） | 登录与管理会话 | gate | implemented | 4 |
+| V-03 | `/system/access` | 系统与接入 | system | partial | 4 |
+| V-04 | `/system/config` | 配置导入导出与备份 | system | gap | 3 |
+| V-05 | `/overview` | 待处置队列 | overview | implemented | 4 |
+| V-06 | `/runtime/capabilities`（+`/{id}`） | 能力目录与能力详情 | runtime | partial | 4 |
+| V-07 | `/network/interfaces` | 接口、区域、桥与 WiFi | network | implemented | 5 |
+| V-08 | `/network/wan` | 上联与寻址 | network | implemented | 5 |
+| V-09 | `/network/leases` | 地址租约与设备 | network | implemented | 4 |
+| V-10 | `/network/boot` | 启动协调与交付 | network | gap | 4 |
+| V-11 | `/network/ipv6` | IPv6 前缀与 RA | network | gap | 3 |
+| V-12 | `/routing/policies` | 分流策略 | routing | partial | 4 |
+| V-13 | `/dns/views` | 解析视图与规则 | dns | partial | 4 |
+| V-14 | `/dns/local` | 本地名与来源 | dns | gap | 3 |
+| V-15 | `/dns/authoritative` | 权威区与 AXFR | dns | gap | 3 |
+| V-16 | `/dns/explain` | 查询解释 | dns | implemented | 4 |
+| V-17 | `/dns/cache` | 答案贡献与缓存投影 | dns | gap | 3 |
+| V-18 | `/egress/nodes` | 出口节点与协议链 | egress | partial | 4 |
+| V-19 | `/egress/groups` | 分组、选择与健康 | egress | implemented | 4 |
+| V-20 | `/egress/subscriptions` | 订阅与 provider | egress | implemented | 4 |
+| V-21 | `/trust/certs` | 证书材料与签发 | trust | gap | 3 |
+| V-22 | `/trust/tls` | 信任关系与终结范围 | trust | gap | 3 |
+| V-23 | `/http/rules` | 反向代理规则 | http | gap | 3 |
+| V-24 | `/http/exchanges` | HTTP 交换 | http | gap | 3 |
+| V-25 | `/http/apps` | 应用宿主与插件视图 | http | gap | 3 |
+| V-26 | `/traffic/sessions` | 承载与协议会话 | traffic | partial | 4 |
+| V-27 | `/runtime/extensions` | 扩展目录与运行代 | runtime | gap | 3 |
+| V-28 | `/runtime/composition` | 运行组合 | runtime | gap | 3 |
+| V-29 | `/runtime/datapath` | 资源、claim 与数据面 | runtime | partial | 4 |
+| V-30 | `/runtime/operations`（+`/{id}`） | operation 账本 | runtime | implemented | 4 |
+| V-31 | `/runtime/config` | 配置层与覆盖 | runtime | partial | 4 |
+| V-32 | `/observability/metrics` | 指标与历史 | observability | implemented | 4 |
+| V-33 | `/observability/live` | 实时观测 | observability | implemented | 4 |
+| V-34 | `/observability/recording` | 录制与回放 | observability | gap | 3 |
+| V-35 | `/integrations/docker` | 容器 | integrations | gap | 3 |
+| V-36 | `/integrations/ddns` | 动态 DNS | integrations | gap | 3 |
+| V-37 | `/integrations/rule-data` | 规则数据集 | integrations | gap | 3 |
+| V-38 | `/system/assistance` | 协作任务与授权 | system | gap | 3 |
+| V-39 | `/system/workshop` | 制作工坊 | system | gap | 3 |
 
-**明确不做**：单一"系统健康"分数、全局"一切正常"横幅、合并所有模型的计数（如"活动会话 2431"这种跨协议相加值）。理由见 [scope-inventory §2.2](./scope-inventory.md)。
+独立路由：`/login`（V-02）、`/settings`（V-02 会话管理别名）、`/bootstrap`（V-01）、`/maintenance`（维护窗口工具，不属于 39 视图）、`/`（重定向 `/overview`）。
 
-## 2. B 模型视图（Model）：按模型与能力
+**类型**：`implemented`（按后端实际能力完整交付）12 个、`partial`（有真实端点但部分能力无后端）8 个、`gap`（无后端，按设计态呈现、不显示伪造运行数据）19 个。逐视图问题、状态、端点与能力见 [`view-design.md`](./view-design.md)。
 
-### 2.1 设计原则
+**能力落点**：39 个视图覆盖全部 62 个能力 ID；覆盖状态（已实现 6 / 部分实现 19 / 设计未实现 37）见 [`capability-ledger.md`](./capability-ledger.md)。
 
-- 组织单位是 **12 个自治模型 → 62 个能力 ID**。这是实现者与审计者的心智。
-- 每一行的主键是 `CompositionTarget { kind: module|capability, id, scope }`。
-- 页面默认展开，不做任务化收敛——这是它存在的理由。
-- **禁止**用任务化措辞掩盖能力 ID 与 scope。
+---
 
-### 2.2 导航树（16 个领域行 + 3 个支撑行 + 概览 = 20 行）
-
-```
-概览            /model                            capability 总数、按模型分布、异常分布（不合并）
-网络            /model/network                    L-NET-01 · L-NET-02 · L-WAN-01 · L-WAN-02 · L-LAN-01…06 · L-IP6-01 · L-WIFI-01
-名称解析        /model/dns                        L-DNS-01…06 · D-DNS-01…03
-出站运输        /model/egress                     D-NODE-01 · D-TRANS-01 · D-SUB-01 · D-GROUP-01
-承载与协议      /model/protocols                  A-TRAFFIC-01 · A-PROTO-01 · A-CRYPTO-01 · A-LIFE-01 · D-SNIFF-01
-TLS             /model/tls                        A-TLS-01 · L-CERT-01
-HTTP            /model/http                       A-REQ-01 · L-GW-01
-应用            /model/apps                       A-APP-01
-扩展运行时      /model/extensions                 P-HOST-01 · P-LIFE-01
-资源协调        /model/resources                  [claim 视图，不单列能力]
-转发与数据面    /model/datapath                   L-BPF-01 · D-HOOK-01 · D-NS-01 · D-MARK-01 · D-OFFLOAD-01 · L-TPROXY-01 · D-CAP-01 · L-ROUTE-01 · L-FW-01 · L-NAT-01 · D-PATH-01
-管理装配        /model/management                 L-OPS-01 · L-UI-01 · D-CFG-01 · D-API-01 · D-CLI-01 · D-UNSUP-01 · D-RELOAD-01
-诊断            /model/diagnostics                L-OBS-01 · D-OBS-01 · L-LAN-06
-规则            /model/rules                      D-RULE-01
-集成            /model/integrations               L-DOCKER-01 · L-DDNS-01
-规则数据        /model/rule-data                  L-GEO-01
-智能协作        /model/assistance                 A-ASSIST-01
-—— 支撑 ——
-运行组合        /model/composition                全部 62 个能力的热重组入口（describe/plan/apply/inspect）
-操作账本        /model/operations                 所有 operation（与 A 的 /runtime/operations 是同一对象集）
-资源与 claim    /model/claims                     资源身份、claim、conflict
-```
-
-**计数核对**：概览 1 行 + 领域 16 行 + 支撑 3 行 = **20 行**（脚本：行首非空白且非 `—— 支撑 ——` 的条目）。**16 个领域行不等于 12 个自治模型的一一对应**：`转发与数据面` 属网络模型、`规则`/`集成`/`规则数据` 是跨模型的领域行（分别承载 `D-RULE-01`、`L-DOCKER-01`/`L-DDNS-01`、`L-GEO-01`）。"12 模型 + 3 支撑"这一旧口径是从 `GLOSSARY-MAP.md` 的模型数直接推的，与导航实际行数不符，已按实测改为本行计数。
-
-### 2.3 能力详情页（B 视图的核心）
-
-每个能力 ID 的详情页固定六段：
-
-1. **身份**：ID、scope、owner module、provider、descriptor 支持的动作与模式
-2. **五视图**：desired / effective / applied / actual / operation，各自的来源与 revision
-3. **依赖**：必需依赖、可选依赖、反向依赖（consumer）、循环检测结果
-4. **资源**：claim 身份、当前状态（available/claimed/foreign/conflict/drift/recovery）
-5. **热切换合同**：`live` / `new_work` / `pause_drain` / `handoff`，以及取消阶段与保留期
-6. **操作**：最近 operation、可用动作（enable/disable/replace/handoff）
-
-## 3. 两套视图的关系
-
-### 3.1 切换
-
-- 顶栏一个显式模式开关，当前模式始终可见。
-- **切换保持对象上下文**：在同一能力上从 A 切到 B，落在同一个能力详情页；若该对象在另一侧没有对应页，落在该侧默认页并说明。
-- 模式进 URL：`?mode=model`，可深链、可后退。
-
-### 3.2 能力关系（用户已裁定）
-
-**B 是 A 的超集**：同一批状态显示、同一套写路径；A 的每个操作在 B 都有等价入口，B 额外暴露 A 收敛掉的操作。
-
-因此：
-- **同一对象在两边的状态词必须一字不差**（同一数据源、同一词表）；
-- 实施时须能回答"A 的这个按钮在 B 走哪条路径"，答不上来即 B 有缺口；
-- 反向不成立：B 的更多能力不是特权，是 A 主动收敛的省事。
-
-### 3.3 重叠的实现机制
-
-1. **稳定 URL + 双向深链**：每个对象、每条能力在两侧各有稳定地址，跨过去的落点保持对象上下文。
-2. **共享设计令牌与组件**：同一套色板、字阶、状态词表。
-3. **共享数据合同**：两侧读同一管理 seam，不允许一侧自己拼接状态。
-
-## 4. 路由约定
+## 2. 路由约定
 
 | 规则 | 形式 | 例 |
 | --- | --- | --- |
-| A 视图对象 | `/<domain>/<collection>/<id>` | `/network/leases/l-8f3a` |
-| B 视图能力 | `/model/<model>/<capability_id>?scope=<scope>` | `/model/dns/loimi.dns.resolve.v1?scope=lan0` |
-| operation（独立对象，两视图共用） | `/operations/<operation_id>` | `/operations/op-4c19` |
-| 模式 | `?mode=operator\|model` | `/operations/op-4c19?mode=model` |
-| scope | query 参数，不进路径 | 同上 |
-| 引导 | `/bootstrap?t=<token>` | 见 bootstrap.md |
+| 视图 | `/<domain>/<view>` | `/network/interfaces`、`/dns/explain` |
+| 域根 | `/<domain>` → 该域首视图 | `/network` → `/network/interfaces` |
+| 能力详情 | `/runtime/capabilities/{capability_id}` | `/runtime/capabilities/L-DNS-01` |
+| operation 详情 | `/runtime/operations/{operation_id}` | `/runtime/operations/op-4c19` |
+| 门禁 | `/bootstrap?t=<token>`、`/login`、`/settings` | 见 [`bootstrap.md`](./bootstrap.md) |
+| 独立页 | `/maintenance` | 维护窗口工具 |
+| 查询参数 | `?if=`、`?destination=`、`?source=`、`?window=` 等走 query，不进路径 | `/network/interfaces?if=lan0` |
+| 根 | `/` → `/overview` | — |
 
-**operation 的地址在两套视图里相同**——它是同一对象，只是从不同入口到达。这是 §3.3 机制 1 的具体体现。
+**重定向**：`/` 与 12 个域根由客户端路由 `replaceState` 到规范路径；不保留旧路由的别名或重定向（旧 `/network/routes`、`/wan`、`/lan`、`/dns/resolve`、`/proxy`、`/operations` 均为未知路径 → 具名未找到页）。`/settings` 是 V-02 的别名（会话管理面），不是旧设置页的兼容层。
 
-## 5. 组件库的含义
+**未知路由**：渲染具名「未找到」页并列出 12 个域入口；不静默回落到总览。
 
-据 [scope-inventory §5](./scope-inventory.md)，62 个能力里 39 个的主面是**列表-详情**，只有 9 个需要图形/矩阵。因此组件库的重心：
+**SPA 路由表**：[`crates/loimi/src/embedded_ui.rs`](../../crates/loimi/src/embedded_ui.rs) 的 `SPA_ROUTES` 必须包含 39 个规范视图路由、11 个非视图域根（`/overview` 已是视图路由）、`/settings`、`/maintenance`、2 个详情路由、`/`，共 **55 条**；`tests/webui/test_view_contract.py` 断言其与 `webui/views.json` 一致；未列入的路径由服务端返回 404（JSON 错误 envelope）。
 
-| 优先级 | 组件 | 服务的能力数 |
+**标题与位置**：每个视图有 `page_title`；面包屑为 `总览 / <域> / <视图>`；当前域在 rail 上 `aria-current="page"`，当前视图在域标签栏上 `aria-current="page"`；浏览器标签标题 `<视图标题> · Loimi`。
+
+**命令面板**：`Ctrl/Cmd+K` 打开；空查询列出全部视图，非空查询过滤视图与能力（能力跳 `/runtime/capabilities/{id}`）；`↑↓` 选择、`Enter` 打开、`Esc` 关闭；`[data-palette]`、`#palette-input`、`[data-palette-result]`。**当前实现未接入 operation 条目**（设计基线中的「操作」项待补）。
+
+---
+
+## 3. 详情路由
+
+| 对象 | 路由 | 说明 |
 | --- | --- | --- |
-| P0 | 数据表（列配置、筛选、排序、行选择、虚拟滚动） | 39 |
-| P0 | 详情抽屉 / 详情页骨架（六段式） | 39 |
-| P0 | 状态单元（点 + 词 + 生效链 4 点） | 全部 62 |
-| P0 | 表单控件族（文本、数字、选择、开关、多值、密钥引用） | 全部 |
-| P0 | operation 时间线 | 全部 |
-| P1 | Plan 评审面板（步骤、不可逆点、有效期） | 全部变更 |
-| P1 | 矩阵表（二维状态网格） | 4 |
-| P1 | 编辑器（结构化文本 + 诊断） | 2 |
-| P2 | 拓扑图 | 5 |
+| 能力 | `/runtime/capabilities/{id}` | 能力目录 V-06 的详情态；`id` 为 62 个固定能力 ID 之一；`router::capability_id()` 解析 |
+| operation | `/runtime/operations/{id}` | operation 账本 V-30 的详情态；`router::operation_id()` 解析；`?idempotency_key=` 由后端支持，用于重查 |
 
-**不做**：通用图表框架、仪表盘画布、自由布局面板。数据面不需要。
+**详情路由行为**：详情路由是同一视图的深度态（不是新视图）；对象不存在时显示具名未找到/错误态与返回入口；不得静默落回列表。`/runtime/operations` 的 `?id=` / `?idempotency_key=` 查询参数用于查值，不改变路径。
 
-## 6. 未决
+---
 
-1. **A 的二级项目前 33 项**，是否需要进一步收敛（部分组合可能可以合并成单页多标签）。当前保留细粒度以确保 62 个能力都有明确落点。
-2. ~~**`/runtime/capabilities` 作为兜底**：两者的关系需确认是"同一页两种呈现"还是"两个页面共享数据"。~~ **已裁定（2026-12-06）→ `design-framework.md` §7.4 R-25：同一页两种呈现**。同一 seam、同一词表、同一 revision 集；canonical 身份地址在 B 侧路由，`/runtime/capabilities` 是 A 的集合级域内入口，对象级落点须解析到同一 canonical 并携带同一状态（S-7.5）。
-3. ~~**总览的"哪些能力关着"** 需要定义"部署需要但未启用"的判定依据。~~ **已裁定 → §7.4 R-21**：改判为"哪些能力被阻断"，谓词与两类阻断见 §1.3 第 2 条与 `design-framework.md` S-7.7。
-4. ~~**移动/窄屏**：B 视图本质是密集工作台，窄屏下是否只提供只读？~~ **已裁定 → §7.4 R-29**：只读，但性质是"未声明视口（<1024px）下的降级"，不是"移动形态"；写入口必须显式禁用并给具名原因；不新增视图、不声明 <1024 布局基线。
+## 4. 与旧 IA 的撤销说明（A/B 双域模式不再适用）
+
+**A/B 双域模式（A 运维 / B 模型）已从现行设计中撤销**，理由：
+1. 用户指令撤销了「表格优先 / 图形是第二编码」的框架，39 个视图成为唯一设计面；两棵树是同一批视图的两种导航组织，保留它们只会复制路由与组件。
+2. 现行 39 个视图按 12 个任务域组织，`/runtime/capabilities` 与 `/runtime/capabilities/{id}` 已承担能力目录与能力详情；B 树的 `/model/*` 路由与 `?mode=` 参数不再存在。
+3. 双域强调色（A `#7FA8F0` / B `#4FD1C5`）与 `accent-model` 令牌已删除；现行只有一个强调色（深 `#6FD3F2` / 浅 `#0E6C85`），域识别由 rail 当前项、域标签栏、面包屑与图标承担，**不靠按域换色**。
+
+**`data-contract.md` §4 的域强调色条款（A 蓝 / B 青）随之作废**；该文件 §4 现为「已知违反项（历史）」，v0.8.0 的新 DOM 数据属性契约见该文 §6。
+
+**仍保留的约束**：同一对象的状态词逐字一致（同一数据源、同一词表）；写路径唯一（`plan → apply` + operation 账本）；稳定 URL 与深链；`operation` 只有一个身份地址（`/runtime/operations/{id}`）。
+
+---
+
+## 5. 可视化优先规则（撤销旧 §5 的「不做图表框架 / 图形是第二编码」）
+
+### 5.1 撤销声明
+
+以下旧条款**整体撤销**，不再作为设计或评审依据：
+1. 「**不做**：通用图表框架、仪表盘画布、自由布局面板。数据面不需要。」（旧 §5）
+2. 「39/62 是列表-详情，图形/矩阵类合计仅 9 条，不值得为它们做重型可视化框架」与「组件库重心在表格」（旧 §5、旧 `scope-inventory.md` §5）。
+3. 「每个图形都是**同一响应的第二编码**，不是新数据源；**表格是等价文本呈现**」（旧 §5 的 v0.7.0 细化与可视化研究 §4）。
+4. 「**不以表格为默认呈现**」的反面表述：旧组件库以 `DataTable` 为 P0 重心、图形为 P2 的优先级表。
+
+### 5.2 现行规则
+
+1. **图形优先**：结构、趋势、分布、关系、异常使用图表/拓扑/时间线/矩阵/栅格；**不以表格为默认呈现**。
+2. **表格仅用于逐行逐列精确查值或字段对比**；表格不是图形的默认替代。
+3. **图形必须比表格多给可判读洞察**：趋势、形状、分布、排序、关联、异常；只换皮不增加洞察的图不算交付。
+4. **精确值一步可达**：图表自带 `数据表` 披露（`data-viz-table`）、抽屉或浮层；不能要求用户从像素反推。
+5. **每个图形标注证据档**：直接观察 / 确定性推导 / 推断 / 示意（非事实）；缺口视图的蓝图必须标 `示意（非事实）`。
+6. **降级链**：WebGL2 → Canvas 2D → DOM 表/文本；`MetricRaster` 在 WebGL2 不可用时回退 Canvas 2D；空数据 `data-empty`；未观察显示 `未观察`；**不插值、不补零、不画虚构对端/互联网/流量动画**。
+7. **无障碍**：`role="img"` + `aria-label`、键盘读数（`data-viz-readout` + `aria-live`）、图例、数据表、`prefers-reduced-motion`；颜色不作唯一通道。
+8. **不得在图形上直接放写按钮**；写入口在表单/抽屉/对话框。
+
+### 5.3 组件库重心（现行）
+
+| 类别 | 组件 | 说明 |
+| --- | --- | --- |
+| 图表 | `TimeSeriesChart`、`BarChart`、`Heatmap`、`Timeline`、`TopologyGraph`、`MetricRaster`（WebGL2）、`Sparkline`、`VizDataTable`、`VizFrame` | 手写 Canvas 2D / WebGL2；无第三方图表库；均带数据表、读数、ResizeObserver、主题重绘 |
+| 结构 | `AppBar`、`Rail`、`DomainTabs`、`PageHeader`、`Block` | 壳与页头；`data-block` 区块 |
+| 状态 | `StatusGlyph`、`EvidenceBadge`、`Chip`、`Notice`、`Kpi`、`Freshness` | 12 词表 + 形状；证据四档；KPI ≤3 |
+| 数据 | `DataTable`、`KeyValue`、`CodeBlock`、`CopyButton`、`RelativeTime` | 仅查值/对比；精确值 |
+| 交互 | `Button`、`IconButton`、`Segmented`、`Field`、`ErrorSummary`、`Drawer`、`Dialog`、`Toast`、`CommandPalette` | 主按钮 ≤1；抽屉/对话框/命令面板焦点与 Esc |
+| 状态呈现 | `Loading`、`EmptyState`、`ErrorState`、`GapState` | loading/empty/error/gap；stale 由 `Freshness` |
+
+**设计契约中尚未实现的组件**：`Donut`、`PathFlow`、`PoolMatrix`、`Topology3D` 不主张已存在；不得在文档或界面中声称已交付。
+
+---
+
+## 6. 状态与首屏
+
+- 根元素 `main` 内的视图根带 `data-view-id`、`data-view-route`、`data-view-state`（`ready|loading|error|empty|gap`）。
+- 每个视图声明 3–5 个操作者问题；首屏 `data-q` 键与 `views.json` 的 `first_screen` 一致，必须在 1440×900 判定视口内不滚动可见。
+- 必需状态：`implemented`/`partial` 至少 `loading`、`error`、`ready`；`gap` 至少 `loading`、`error`、`gap`；`empty` 与 `stale` 按视图声明。
+- `stale` 仍为 `ready`，但带 `Freshness stale=true`；`gap` 视图显示 `GapState` + 示意蓝图，**绝不显示假运行数据**。
+- 写入口在 `<1024` 禁用并具名 `[data-readonly-reason]`；主按钮每屏 ≤1。
+
+---
+
+## 7. 文案预算
+
+- 页面级 `PageHeader.note` ≤ 1 句（缺口/安全/状态/证据/错误/无障碍文本豁免）。
+- 信息块内默认 0 句解释性文字；禁止在 `section[data-block]` 内放解释性 `<p>`；允许 `[data-status-text]`、`[data-gap-note]`、`[data-evidence-note]`、`[data-error]`、`[data-a11y]`、`.viz-caption`、`.viz-legend`。
+- 错误文案必须给下一步；不得出现「本机浏览器」「本机终端」「本机 CLI」「本地改配置重启」等旧假设。
+
+---
+
+## 8. 未决与历史
+
+1. **旧 A 树二级项是否收敛**（R-173①）：随 A/B 双域撤销而关闭；39 个视图即现行设计面。
+2. **`/runtime/capabilities` 与 `/model/composition` 的关系**（R-173②）：B 树撤销，`/model/composition` 不存在；能力详情走 `/runtime/capabilities/{id}`，运行组合在 `/runtime/composition`（V-28，gap 视图）。
+3. **总览「哪些能力被阻断」**（R-173③）：现行 `/overview` 回答 `attention`、`pulse`、`last-change`、`freshness` 四个问题；不设计全局健康分。
+4. **窄屏**：已裁定 <1024 降级只读（`design-framework.md` R-29）；v0.8.0 沿用。
+5. **离线与离线包**：`offline-resilience.md` 的 L0–L4 与离线包可见性**不是 v0.8.0 的现行 IA**；离线/离线包能力未实现，不在主张内（见 [`view-inventory.md`](./view-inventory.md) 状态横幅）。

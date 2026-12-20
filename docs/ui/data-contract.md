@@ -1,6 +1,8 @@
 # UI 数据契约（跨页一致性基准）
 
-状态：**设计提案**。本文定义设计稿中所有跨页实体的**唯一标识、字段集与取值词表**。
+状态：**设计提案；v0.8.0 更新（见 §6 与 §4 注）**。本文定义设计稿中所有跨页实体的**唯一标识、字段集与取值词表**。
+
+> **v0.8.0 注**：R1（唯一前缀）、R3（L1 12 词表）、证据四档（observed / derived / inferred / illustrative）、`schema_version` 与「未观察不补零」继续有效；**§4 的旧域强调色（A 蓝 `#7FA8F0` / B 青 `#4FD1C5`）已随 A/B 双域撤销而作废**，现行强调色只有一个（深 `#6FD3F2` / 浅 `#0E6C85`，见 [`visual-spec.md`](./visual-spec.md) §2）。新增 §6「DOM 数据属性契约」：把同一份契约在客户端 DOM 上表达为 `data-*` 属性（浏览器测试与视图实现的接口）。
 
 ## 0. 为什么需要这份文档
 
@@ -155,7 +157,9 @@
 
 **不统一的地方**（待修）：部分页面只有中文，部分中英并排，部分英文优先。
 
-## 4. 已知违反项（待修）
+## 4. 已知违反项（历史；v0.8.0 已随重写作废）
+
+> **v0.8.0 注**：本节列的是 v0.1.0–v0.7.0 旧设计稿的违反项；旧 UI 已整体重写，这些页面（A09/A11/A16/A17 等）与旧域强调色（A 蓝 / B 青）**不再存在**。**§4 的旧域强调色条款（A `#7FA8F0` / B `#4FD1C5`）作废**：v0.8.0 只有一个强调色（深 `#6FD3F2` / 浅 `#0E6C85`），域识别不靠按域换色；状态词表（§R3）与证据四档仍为现行契约。下表保留为历史记录。
 
 | 问题 | 范围 | 严重度 |
 | --- | --- | --- |
@@ -176,3 +180,52 @@
 3. **跨页校验脚本**：同一实体的属性值在跨页必须一致，不一致即报错
 
 第 1 项最关键——它把"散落在数页之间的一致性"变成**单一可查阅源**。
+
+**v0.8.0 现状**：单一可查阅源改为机器生成——[`view-design.md`](./view-design.md)（39 视图的问题/首屏键/状态/端点/能力）与 [`capability-ledger.md`](./capability-ledger.md)（62 能力的覆盖与缺口），分别由 [`webui/views.json`](../../webui/views.json)、[`webui/capabilities.json`](../../webui/capabilities.json) 经 `webui/build_views.py` 生成；旧「ID-REGISTRY 页」不再作为独立页面。
+
+---
+
+## 6. DOM 数据属性契约（v0.8.0 新增：同一契约的客户端表达）
+
+本节把 R1/R3、证据四档与状态/错误/缺口语义落到 DOM 的 `data-*` 属性上；浏览器测试与视图实现以这些属性为接口。属性是**契约的客户端表达**，不引入第二套词表或第二套证据轴。
+
+| 属性 | 取值 | 所在元素 / 含义 | 对应规则 |
+| --- | --- | --- | --- |
+| `data-view-id` | `V-01`…`V-39` | 视图根（`main` 内）；声明当前视图 | 视图身份；与 `views.json` 一致 |
+| `data-view-route` | 规范路由（如 `/network/interfaces`） | 视图根；声明当前规范路由 | 路由唯一性 |
+| `data-view-state` | `ready` / `loading` / `error` / `empty` / `gap` | 视图根；当前呈现状态（`stale` 仍为 `ready`，由 `data-stale` 表达） | 状态可判定；五态不得混用 |
+| `data-q` | `views.json` 的 `first_screen` 键 | 首屏答案元素；每个问题键对应一个 `data-q` | 每视图 3–5 个操作者问题、1440×900 首屏可答 |
+| `data-block` | 区块 key | `section[data-block]`；区块身份 | 区块内不得放解释性 `<p>`（文案预算） |
+| `data-l1` | 12 个 L1 词之一 | `span.status`；L1 判断词 | R3 唯一词表；词表外值显示 `未知` 并保留原词 |
+| `data-weak` | `true` / `false` | `span.status`；弱/强标记（强标记 ≤3/屏） | 强标记预算 |
+| `data-shape` | `dot` / `ring` / `diamond` / `square` / `unknown` / `half` / `diamond-open` / `slash` / `dashed-square` / `dotted-square` / `ring-open` / `broken-ring` | 状态字形或证据徽标形状 | 颜色不作唯一通道（形状 + 文字） |
+| `data-evidence` | `observed` / `derived` / `inferred` / `illustrative` | `span.evidence` 与证据徽标 | 证据四档；未观察不补零 |
+| `data-gap` | `true` | 缺口容器 | 缺口显式，不隐藏 |
+| `data-gap-status` | `设计未实现` / `尚未核查` / `不支持` / `暂不可用` | 缺口容器；缺口词 | 缺口词来自 12 词表 |
+| `data-error-state` | —（容器） | 错误态容器；内含 `data-error-kind`、`data-error-message`、`data-error-next` 与重试按钮（当前实现为 `Button`，未使用 `data-retry` 属性） | 错误必须具名 kind/stage 并给下一步 |
+| `data-error-kind` / `data-stage` | 网关错误 kind / stage | 错误态；具名失败 | 不得把失败原因说得比网关更具体 |
+| `data-empty-state` | —（容器） | 真实空态（与错误、未观察区分） | 空态 ≠ 错误 ≠ 未知 |
+| `data-loading` | —（容器，`aria-busy="true"`） | 加载骨架 | 取数五态之一 |
+| `data-stale` | `true` / `false` | `[data-freshness]`；观察是否过期 | stale 具名；不得把旧快照当当前状态 |
+| `data-readonly-reason` | 具名原因文本（含 `1024`） | 写入口被禁用的位置 | `<1024` 降级只读；写入口禁用并具名 |
+| `data-page-note` | ≤1 句 | 页头说明 | 页面级文案预算 |
+| `data-gap-note` | 缺口/边界说明 | 缺口态或页头 | 豁免文案预算；说明缺什么/为什么/下一步 |
+| `data-viz-table` | —（`details` 容器） | 图表精确值数据表 | 精确值一步可达 |
+| `data-viz-readout` | 读数文本（`aria-live="polite"`） | 图表键盘读数 | 键盘可达 + 读屏 |
+| `data-table` | —（`table`） | 精确值表格（仅查值/对比） | 表格不是默认呈现 |
+| `data-chart` | `series` / `bars` / `heatmap` / `timeline` / `topology` / `raster` / `sparkline` | `canvas` 图表类型 | 图形优先；canvas `role="img"` + `aria-label` |
+| `data-renderer` | `webgl2\|canvas2d` | `MetricRaster` 画布 | WebGL2 失败回退 Canvas 2D |
+| `data-palette` / `data-palette-result` | — | 命令面板与结果 | 命令面板可达性 |
+| `data-drawer` / `data-dialog` / `data-toast` | — | 抽屉 / 对话框 / Toast | 焦点、Esc、`role` 语义 |
+| `data-tabs` / `data-tab-route` | — | 域标签栏与标签 | 当前视图 `aria-current="page"` |
+| `data-rail` / `data-domain` | — | 域侧栏与域项 | 当前域 `aria-current="page"` |
+| `data-pulse` / `data-pulse="gateway\|sampler\|proxy"` | `ok` / `warn` / `danger` / `off` | 顶栏脉冲条 | 壳层状态，不替代视图证据 |
+| `data-freshness` | —（容器） | 观察时刻 | 与 `data-stale` 配合 |
+| `data-row-key` | 实体主键 | 表格行 | 行身份可追溯 |
+| `data-kpi` | 键 | KPI 元素（≤3/屏） | 每屏 KPI 上限 |
+
+**约束**：
+- 这些属性**不新增状态词或证据档**；`data-l1` 必须取 12 词之一，`data-evidence` 必须取四值之一。
+- 视图根只允许一个 `data-view-state`；`stale` 不单独成为 `data-view-state` 值。
+- 浏览器测试与视图实现只依赖本表与 [`visual-spec.md`](./visual-spec.md) §6 的 DOM 契约；新增/改名的属性必须同步本表。
+- 具体实现见 [`webui/src/views/mod.rs`](../../webui/src/views/mod.rs)（`data-view-*`）、[`webui/src/components/primitives.rs`](../../webui/src/components/primitives.rs)（`data-l1`、`data-evidence`、`data-error-state`、`data-gap`、`data-empty-state`、`data-drawer`、`data-dialog`、`data-toast`、`data-table`）、[`webui/src/components/shell.rs`](../../webui/src/components/shell.rs)（`data-appbar`、`data-rail`、`data-tabs`、`data-breadcrumb`、`data-page-title`、`data-palette`）与 [`webui/src/components/viz/mod.rs`](../../webui/src/components/viz/mod.rs)（`data-viz-table`、`data-viz-readout`）。

@@ -330,12 +330,131 @@ def lan_leases() -> dict:
 
 def wan_config() -> dict:
     return {"interface": "eth0", "mode": "static", "ipv6": False,
-            "peer": None, "address": "192.0.2.2", "gateway": "192.0.2.1"}
+            "address": "192.0.2.2", "gateway": "192.0.2.1"}
+
+
+# ---- WAN write semantics ---------------------------------------------------
+
+WAN_KEYS = {"interface", "mode", "ipv6", "device", "username", "password",
+            "address", "gateway"}
+WAN_MODES = ("static", "dhcp", "pppoe")
+
+
+class WanError(Exception):
+    """A WAN write the gateway would refuse with 400 config_wan."""
+
+
+def redact_wan(wan):
+    """The API never reads a PPPoE password back; strip it before replying."""
+    if not isinstance(wan, dict):
+        return wan
+    return {key: value for key, value in wan.items() if key != "password"}
+
+
+LAN_INTERFACE = "eth1"
+
+
+def _valid_netdev(name) -> bool:
+    return (isinstance(name, str) and 0 < len(name) < 16
+            and name not in ("lo", ".", "..") and not name.startswith("-")
+            and all(char.isascii() and (char.isalnum() or char in "-_.")
+                    for char in name))
+
+
+def _valid_username(name) -> bool:
+    return (isinstance(name, str) and 0 < len(name) <= 253
+            and all(char.isascii() and (char.isalnum() or char in "@._+-")
+                    for char in name))
+
+
+def _valid_password(password) -> bool:
+    return (isinstance(password, str) and 0 < len(password.encode("utf-8")) <= 254
+            and not any(char in password for char in "\r\n\0"))
+
+
+def merge_wan_config(candidate, old_config, old_password):
+    """Validate one single-line WAN write; return (public_config, saved_password).
+
+    Mirrors the managed PPPoE rules: a PPPoE line carries device, username and
+    a write-only password; a blank password keeps the saved secret only when
+    the saved line was PPPoE, and a first PPPoE configuration has none to
+    inherit. Non-PPPoE modes refuse credential fields. The returned public
+    config never includes the password. Error text never echoes a secret.
+    """
+    if candidate is None:
+        return None, None
+    if not isinstance(candidate, dict):
+        raise WanError("invalid WAN configuration or expected value")
+    if set(candidate) - WAN_KEYS:
+        raise WanError("invalid WAN configuration or expected value")
+    interface = candidate.get("interface")
+    if not _valid_netdev(interface):
+        raise WanError("invalid WAN interface")
+    mode = candidate.get("mode", "static")
+    if mode not in WAN_MODES:
+        raise WanError("invalid WAN mode")
+    ipv6 = candidate.get("ipv6", False)
+    if not isinstance(ipv6, bool):
+        raise WanError("invalid WAN IPv6 flag")
+    address = candidate.get("address")
+    gateway = candidate.get("gateway")
+    if mode == "pppoe":
+        device = candidate.get("device")
+        username = candidate.get("username")
+        password = candidate.get("password")
+        if not _valid_netdev(device) or device == interface:
+            raise WanError("invalid PPPoE device")
+        if device == LAN_INTERFACE:
+            raise WanError("wan.device must differ from lan.interface")
+        if not _valid_username(username):
+            raise WanError("invalid PPPoE username")
+        if password is None or password == "":
+            if not (isinstance(old_config, dict)
+                    and old_config.get("mode") == "pppoe" and old_password):
+                raise WanError("invalid PPPoE password")
+            password = old_password
+        elif not _valid_password(password):
+            raise WanError("invalid PPPoE password")
+        if address is not None or gateway is not None:
+            raise WanError("dynamic WAN cannot specify static address or gateway")
+        return {
+            "interface": interface, "mode": mode, "ipv6": ipv6,
+            "device": device, "username": username,
+            "address": None, "gateway": None,
+        }, password
+    if any(candidate.get(field) is not None
+           for field in ("device", "username", "password")):
+        raise WanError("WAN credential fields require PPPoE")
+    if mode == "static":
+        if not isinstance(address, str) or not isinstance(gateway, str):
+            raise WanError("static WAN requires address and gateway")
+    else:
+        if address is not None or gateway is not None:
+            raise WanError("dynamic WAN cannot specify static address or gateway")
+        address = gateway = None
+    return {
+        "interface": interface, "mode": mode, "ipv6": ipv6,
+        "address": address, "gateway": gateway,
+    }, None
+
+
+def apply_wan_update(raw: dict, old_config, old_password):
+    """Apply a single-line PUT/POST body; return (public_config, saved_password).
+
+    The fixture models a single-line WAN. Multi-uplink bodies are refused
+    rather than silently dropped; the browser gate exercises multi-uplink
+    writes against the real binary (multi_browser.py).
+    """
+    if not isinstance(raw, dict) or set(raw) - {"expected", "config"}:
+        raise WanError("invalid WAN configuration or expected value")
+    if "config" not in raw:
+        raise WanError("invalid WAN configuration or expected value")
+    return merge_wan_config(raw["config"], old_config, old_password)
 
 
 def wan_status() -> dict:
     captured = now_iso()
-    config = Api.wan_config
+    config = redact_wan(Api.wan_config)
     iface = interfaces()["interfaces"][1]
     return {
         "schema_version": 1, "captured_at": captured, "source_revision": SOURCE_REVISION,
@@ -348,9 +467,10 @@ def wan_status() -> dict:
 
 
 def wan_config_doc() -> dict:
+    config = redact_wan(Api.wan_config)
     return {"schema_version": 1, "captured_at": now_iso(),
-            "source_revision": SOURCE_REVISION, "config": Api.wan_config,
-            "active": Api.wan_config, "uplinks": [], "active_uplinks": [],
+            "source_revision": SOURCE_REVISION, "config": config,
+            "active": config, "uplinks": [], "active_uplinks": [],
             "read_only": False, "restart_required": False}
 
 
@@ -568,7 +688,7 @@ def overview_doc() -> dict:
             "wan": {
                 "evidence": "observed", "captured_at": captured,
                 "interface": "eth0", "mode": "static",
-                "config": Api.wan_config, "active": Api.wan_config,
+                "config": redact_wan(Api.wan_config), "active": redact_wan(Api.wan_config),
                 "uplinks": [], "active_uplinks": [], "read_only": False,
                 "restart_required": False, "offline": False,
                 "observation": {"address_match": True, "gateway_match": True,
@@ -845,7 +965,10 @@ class Api:
     sub_posts: list = []
     maintenance: list = []
     wan_config = {"interface": "eth0", "mode": "static", "ipv6": False,
-                  "peer": None, "address": "192.0.2.2", "gateway": "192.0.2.1"}
+                  "address": "192.0.2.2", "gateway": "192.0.2.1"}
+    # Saved PPPoE secret. Private to the fixture: readbacks only carry
+    # redact_wan(Api.wan_config), so a password can never leak into a response.
+    wan_password = None
     wan_apply = {"schema_version": 1, "operation_id": None, "status": "idle"}
     tcx_order = "last"
     tcx_chains = [
@@ -887,7 +1010,8 @@ class Api:
         cls.sub_names = ["来源", "备用来源"]
         cls.sub_posts = []
         cls.wan_config = {"interface": "eth0", "mode": "static", "ipv6": False,
-                          "peer": None, "address": "192.0.2.2", "gateway": "192.0.2.1"}
+                          "address": "192.0.2.2", "gateway": "192.0.2.1"}
+        cls.wan_password = None
         cls.wan_apply = {"schema_version": 1, "operation_id": None, "status": "idle"}
         cls.tcx_order = "last"
         cls.tcx_chains = [
@@ -1591,6 +1715,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(409, failure("wan_apply", "revision_conflict",
                                         "WAN configuration changed; reload before saving"))
                 return
+            try:
+                config, password = apply_wan_update(
+                    raw, Api.wan_config, Api.wan_password)
+            except WanError as error:
+                self.reply(400, failure("config_wan", "invalid_request", str(error)))
+                return
+            Api.wan_config, Api.wan_password = config, password
             Api.wan_apply = {"schema_version": 1, "operation_id": 1, "status": "applied"}
             self.reply(202, Api.wan_apply)
             return
@@ -1651,11 +1782,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(409, failure("wan_conflict", "revision_conflict",
                                         "WAN configuration changed; reload before saving"))
                 return
-            candidate = raw.get("config")
-            if isinstance(candidate, dict):
-                merged = dict(Api.wan_config)
-                merged.update(candidate)
-                Api.wan_config = merged
+            try:
+                config, password = apply_wan_update(
+                    raw, Api.wan_config, Api.wan_password)
+            except WanError as error:
+                self.reply(400, failure("config_wan", "invalid_request", str(error)))
+                return
+            Api.wan_config, Api.wan_password = config, password
             self.reply(200, wan_config_doc())
             return
         match = re.fullmatch(r"/api/v1/network/interfaces/([^/]+)/config", path)

@@ -128,7 +128,7 @@ uplink "primary" {
 }
 uplink "backup" {
     priority 20
-    wan { interface "ppp0"; mode "pppoe"; peer "provider"; }
+    wan { interface "ppp0"; mode "pppoe"; device "eth2"; username "account@isp"; password "secret\"quote\\slash"; }
 }
 "#,
     ]);
@@ -136,5 +136,10 @@ uplink "backup" {
     assert_eq!(c.uplinks[0].quota.as_ref().unwrap().group, 8);
     assert_eq!(c.uplinks[0].probe.unwrap().failures, 3);
     assert_eq!(c.uplinks[0].maintenance_line, Some(7));
-    assert_eq!(c.uplinks[1].wan.peer.as_deref(), Some("provider"));
+    assert_eq!(c.uplinks[1].wan.device.as_deref(), Some("eth2"));
+    assert_eq!(c.uplinks[1].wan.username.as_deref(), Some("account@isp"));
+    assert_eq!(
+        c.uplinks[1].wan.password.as_deref(),
+        Some("secret\"quote\\slash")
+    );
 }

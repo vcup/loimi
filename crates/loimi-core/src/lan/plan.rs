@@ -633,7 +633,9 @@ uplink "wan2" {
         w.address = None;
         w.gateway = None;
         assert!(c.validate().is_err());
-        c.uplinks[1].wan.peer = Some("isp".into());
+        c.uplinks[1].wan.device = Some("eth2".into());
+        c.uplinks[1].wan.username = Some("isp".into());
+        c.uplinks[1].wan.password = Some("secret".into());
         c.validate().unwrap();
         assert!(LanPlan::from_config(&c).is_err());
         let ip = Ipv4Addr::new(203, 0, 113, 1);

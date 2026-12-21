@@ -143,6 +143,107 @@ fn storage() -> ApiError {
     )
 }
 
+/// The API never reads a password back. A missing or empty password on input
+/// means "keep the saved password", so the readback shape and a blank form
+/// field both round-trip.
+fn redact_wan(wan: &mut WanConfig) {
+    wan.password = None;
+}
+
+fn blank_password(wan: &WanConfig) -> bool {
+    wan.password.as_deref().is_none_or(str::is_empty)
+}
+
+fn redacted_config(config: &Config) -> Config {
+    let mut redacted = config.clone();
+    if let Some(wan) = &mut redacted.wan {
+        redact_wan(wan);
+    }
+    for link in &mut redacted.uplinks {
+        redact_wan(&mut link.wan);
+    }
+    redacted
+}
+
+fn same_wan(a: &Option<WanConfig>, b: &Option<WanConfig>) -> bool {
+    let strip = |wan: &Option<WanConfig>| {
+        let mut wan = wan.clone();
+        if let Some(wan) = &mut wan {
+            redact_wan(wan);
+        }
+        wan
+    };
+    strip(a) == strip(b)
+}
+
+fn same_links(a: &[loimi_core::uplinks::Uplink], b: &[loimi_core::uplinks::Uplink]) -> bool {
+    let strip = |links: &[loimi_core::uplinks::Uplink]| {
+        let mut links = links.to_vec();
+        for link in &mut links {
+            redact_wan(&mut link.wan);
+        }
+        links
+    };
+    strip(a) == strip(b)
+}
+
+/// A blank password on save means "keep the currently stored one". Validation
+/// later rejects a new PPPoE line that has no previous secret to inherit.
+fn inherit_wan(wan: &mut Option<WanConfig>, old: &Option<WanConfig>) {
+    let Some(wan) = wan else { return };
+    if wan.mode != WanMode::Pppoe || !blank_password(wan) {
+        return;
+    }
+    wan.password = old
+        .as_ref()
+        .filter(|old| old.mode == WanMode::Pppoe)
+        .and_then(|old| old.password.clone());
+}
+
+fn inherit_links(links: &mut [loimi_core::uplinks::Uplink], old: &[loimi_core::uplinks::Uplink]) {
+    for link in links {
+        if link.wan.mode != WanMode::Pppoe || !blank_password(&link.wan) {
+            continue;
+        }
+        link.wan.password = old
+            .iter()
+            .find(|old| old.id == link.id && old.wan.mode == WanMode::Pppoe)
+            .and_then(|old| old.wan.password.clone());
+    }
+}
+
+// Cross-mode saves have no stable slot to inherit from. A blank password is
+// matched to a saved PPPoE line with the same device and account, so switching
+// between single and multi mode does not demand retyping an unchanged secret.
+fn saved_passwords(config: &Config) -> Vec<(String, String, String)> {
+    config
+        .wan
+        .iter()
+        .chain(config.uplinks.iter().map(|link| &link.wan))
+        .filter(|wan| wan.mode == WanMode::Pppoe)
+        .filter_map(|wan| {
+            Some((
+                wan.device.clone()?,
+                wan.username.clone()?,
+                wan.password.clone()?,
+            ))
+        })
+        .collect()
+}
+
+fn inherit_matching(wan: &mut WanConfig, saved: &[(String, String, String)]) {
+    if wan.mode != WanMode::Pppoe || !blank_password(wan) {
+        return;
+    }
+    let (Some(device), Some(username)) = (wan.device.as_deref(), wan.username.as_deref()) else {
+        return;
+    };
+    wan.password = saved
+        .iter()
+        .find(|(saved_device, saved_user, _)| saved_device == device && saved_user == username)
+        .map(|(_, _, password)| password.clone());
+}
+
 fn update_settings(desired: &mut Config, update: Update, online: bool) -> Result<(), ApiError> {
     let conflict = || {
         ApiError::new(
@@ -155,29 +256,38 @@ fn update_settings(desired: &mut Config, update: Update, online: bool) -> Result
     let parse = |value| serde_json::from_value::<Option<WanConfig>>(value).map_err(|_| invalid());
     match update {
         Update::Single { expected, config } if !multi => {
-            if parse(expected)? != desired.wan {
+            if !same_wan(&parse(expected)?, &desired.wan) {
                 return Err(conflict());
             }
-            desired.wan = parse(config)?;
+            let mut next = parse(config)?;
+            inherit_wan(&mut next, &desired.wan);
+            desired.wan = next;
         }
         Update::Multi {
             expected_uplinks,
             uplinks,
         } if multi => {
-            if expected_uplinks != desired.uplinks {
+            if !same_links(&expected_uplinks, &desired.uplinks) {
                 return Err(conflict());
             }
             if uplinks.is_empty() {
                 return Err(invalid());
             }
-            desired.uplinks = uplinks;
+            let mut next = uplinks;
+            inherit_links(&mut next, &desired.uplinks);
+            desired.uplinks = next;
         }
         Update::ToMulti { expected, uplinks } if online && !multi => {
-            if parse(expected)? != desired.wan {
+            if !same_wan(&parse(expected)?, &desired.wan) {
                 return Err(conflict());
             }
             if uplinks.is_empty() {
                 return Err(invalid());
+            }
+            let saved = saved_passwords(desired);
+            let mut uplinks = uplinks;
+            for link in &mut uplinks {
+                inherit_matching(&mut link.wan, &saved);
             }
             desired.wan = None;
             desired.uplinks = uplinks;
@@ -186,11 +296,16 @@ fn update_settings(desired: &mut Config, update: Update, online: bool) -> Result
             expected_uplinks,
             config,
         } if online && multi => {
-            if expected_uplinks != desired.uplinks {
+            if !same_links(&expected_uplinks, &desired.uplinks) {
                 return Err(conflict());
             }
+            let saved = saved_passwords(desired);
+            let mut next = parse(config)?;
+            if let Some(wan) = &mut next {
+                inherit_matching(wan, &saved);
+            }
             desired.uplinks.clear();
-            desired.wan = parse(config)?;
+            desired.wan = next;
         }
         _ => return Err(conflict()),
     }
@@ -327,7 +442,17 @@ fn runtime_settings(
             .map_err(|_| storage())?;
         dir.sync_all().map_err(|_| storage())?;
     }
+    let restart_required = if multi {
+        desired.uplinks != active.uplinks || desired.wan.is_some()
+    } else {
+        desired.wan != active.wan || !desired.uplinks.is_empty()
+    };
+    // Every response below is readback: both the saved and the running config
+    // drop the write-only password. Restart detection above compares the full
+    // values, so a saved password change still asks for a restart.
+    let active = redacted_config(active);
     if multi {
+        let desired = redacted_config(&desired);
         let selected = active
             .uplinks
             .iter()
@@ -376,15 +501,16 @@ fn runtime_settings(
         return Ok(Json(json!({
             "uplink_status": status,
             "schema_version": 1, "config": desired.wan, "active": selected.map(|link| &link.wan),
-            "restart_required": desired.uplinks != active.uplinks || desired.wan.is_some(), "read_only": waiting,
+            "restart_required": restart_required, "read_only": waiting,
             "uplinks": desired.uplinks, "active_uplinks": active.uplinks,
             "active_uplink": selected.map(|link| &link.id),
             "active_uplink_ids": ids,
             "offline": ids.is_empty(),
         })));
     }
+    let desired = redacted_config(&desired);
     Ok(Json(
-        json!({"schema_version":1,"config":desired.wan,"active":active.wan,"uplinks":desired.uplinks,"active_uplinks":[],"read_only":waiting,"restart_required":desired.wan!=active.wan || !desired.uplinks.is_empty()}),
+        json!({"schema_version":1,"config":desired.wan,"active":active.wan,"uplinks":desired.uplinks,"active_uplinks":[],"read_only":waiting,"restart_required":restart_required}),
     ))
 }
 
@@ -429,7 +555,10 @@ pub(crate) async fn put_config(
 }
 pub(crate) async fn status(State(state): State<AppState>) -> Reply {
     run(move || {
-        let wan = &state.wan.wan;
+        let mut wan = state.wan.wan.clone();
+        if let Some(wan) = &mut wan {
+            redact_wan(wan);
+        }
         let mut reply = runtime_settings(
             &state.wan,
             None,
@@ -440,7 +569,7 @@ pub(crate) async fn status(State(state): State<AppState>) -> Reply {
         reply.0["wan"] = json!(wan);
         reply.0["interface"] = Value::Null;
         reply.0["observation"] = Value::Null;
-        if let Some(w) = wan {
+        if let Some(w) = &wan {
             let observation = match w.mode {
                 WanMode::Static => w.plan().and_then(|p| p.status()),
                 WanMode::Dhcp => loimi_core::wan_dhcp::status(&w.interface),
@@ -735,5 +864,344 @@ dns { upstream "192.0.2.1:53"; }
         .unwrap();
         load_override(&mut c).unwrap();
         assert!(c.wan.is_none());
+    }
+
+    #[test]
+    fn pppoe_password_is_write_only_and_inherited_on_save() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut c = Config::parse(
+            r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
+wan {
+    interface "ppp0"
+    mode "pppoe"
+    device "eth1"
+    username "account@isp"
+    password "saved-secret"
+}
+"#,
+        )
+        .unwrap();
+        c.network.state_path = folder.path().join("ledger");
+        let initial = settings(&c, None).unwrap().0;
+        let text = initial.to_string();
+        assert!(!text.contains("saved-secret"), "{text}");
+        assert_eq!(initial["config"]["device"], "eth1");
+        assert_eq!(initial["config"]["username"], "account@isp");
+        assert!(initial["config"].get("password").is_none(), "{text}");
+        assert_eq!(initial["restart_required"], false);
+
+        // Round-tripping the redacted readback keeps the stored password. One
+        // changed field makes the request distinguishable; the password is
+        // still not required, and the response never echoes it.
+        let readback = initial["config"].clone();
+        let mut next = readback.clone();
+        next["interface"] = json!("ppp1");
+        let response = settings(
+            &c,
+            Some(Update::Single {
+                expected: readback.clone(),
+                config: next,
+            }),
+        )
+        .unwrap()
+        .0;
+        assert!(!response.to_string().contains("saved-secret"));
+        // Running config in the reply is redacted as well; desired is ppp1.
+        assert_eq!(response["active"]["interface"], "ppp0");
+        assert!(response["active"].get("password").is_none());
+        let status = settings(&c, None).unwrap().0;
+        assert!(!status.to_string().contains("saved-secret"));
+        assert_eq!(status["active"]["interface"], "ppp0");
+        assert_eq!(status["config"]["interface"], "ppp1");
+        assert_eq!(status["restart_required"], true);
+        assert!(status["active"].get("password").is_none());
+        load_override(&mut c).unwrap();
+        let saved = c.wan.as_ref().unwrap();
+        assert_eq!(saved.interface, "ppp1");
+        assert_eq!(saved.password.as_deref(), Some("saved-secret"));
+        assert_eq!(saved.username.as_deref(), Some("account@isp"));
+
+        let current = settings(&c, None).unwrap().0["config"].clone();
+        // An explicit new password replaces the stored one.
+        let mut replacement = current.clone();
+        replacement["password"] = json!("new-secret");
+        replacement["device"] = json!("eth2");
+        let response = settings(
+            &c,
+            Some(Update::Single {
+                expected: current.clone(),
+                config: replacement,
+            }),
+        )
+        .unwrap()
+        .0;
+        assert!(!response.to_string().contains("new-secret"));
+        load_override(&mut c).unwrap();
+        assert_eq!(
+            c.wan.as_ref().unwrap().password.as_deref(),
+            Some("new-secret")
+        );
+        // Changing the account while leaving the password out keeps the saved
+        // secret: a blank password always means "keep".
+        let current = settings(&c, None).unwrap().0["config"].clone();
+        let mut other = current.clone();
+        other["username"] = json!("other@isp");
+        other.as_object_mut().unwrap().remove("password");
+        let ok = settings(
+            &c,
+            Some(Update::Single {
+                expected: current,
+                config: other,
+            }),
+        )
+        .unwrap()
+        .0;
+        assert!(!ok.to_string().contains("new-secret"));
+        assert_eq!(ok["restart_required"], true);
+        load_override(&mut c).unwrap();
+        assert_eq!(
+            c.wan.as_ref().unwrap().password.as_deref(),
+            Some("new-secret")
+        );
+
+        // A first PPPoE configuration has no previous secret to inherit, so a
+        // blank password is rejected rather than silently stored empty.
+        let dir = tempfile::tempdir().unwrap();
+        let blank = test_config(dir.path());
+        let error = settings(
+            &blank,
+            Some(Update::Single {
+                expected: Value::Null,
+                config: json!({
+                    "interface": "ppp0", "mode": "pppoe", "device": "eth1",
+                    "username": "account@isp", "password": ""
+                }),
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(error.status_code(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn pppoe_uplink_password_is_write_only_and_inherited_by_id() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut c = Config::parse(
+            r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
+uplink "primary" {
+    priority 10
+    wan {
+        interface "wan0"
+        mode "dhcp"
+    }
+}
+uplink "backup" {
+    priority 20
+    wan {
+        interface "ppp0"
+        mode "pppoe"
+        device "eth1"
+        username "account@isp"
+        password "line-secret"
+    }
+}
+"#,
+        )
+        .unwrap();
+        c.network.state_path = folder.path().join("ledger");
+        let initial = settings(&c, None).unwrap().0;
+        assert!(!initial.to_string().contains("line-secret"));
+        assert_eq!(initial["uplinks"][1]["wan"]["device"], "eth1");
+        assert!(initial["uplinks"][1]["wan"].get("password").is_none());
+        assert!(
+            initial["active_uplinks"][1]["wan"]
+                .get("password")
+                .is_none()
+        );
+
+        let old = initial["uplinks"].clone();
+        let mut new = old.clone();
+        new[1]["priority"] = json!(30);
+        let response = settings(
+            &c,
+            Some(serde_json::from_value(json!({"expected_uplinks":old,"uplinks":new})).unwrap()),
+        )
+        .unwrap()
+        .0;
+        assert!(!response.to_string().contains("line-secret"));
+        load_override(&mut c).unwrap();
+        assert_eq!(c.uplinks[1].priority, 30);
+        assert_eq!(c.uplinks[1].wan.password.as_deref(), Some("line-secret"));
+
+        // Changing the uplink id breaks inheritance; it must carry the password.
+        let mut renamed = old.clone();
+        renamed[1]["id"] = json!("backup2");
+        let error = settings(
+            &c,
+            Some(
+                serde_json::from_value(json!({"expected_uplinks":new,"uplinks":renamed})).unwrap(),
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(error.status_code(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn cross_mode_pppoe_save_inherits_by_device_and_username() {
+        let mut config = Config::parse(
+            r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
+wan {
+    interface "ppp0"
+    mode "pppoe"
+    device "eth1"
+    username "account@isp"
+    password "cross-secret"
+}
+"#,
+        )
+        .unwrap();
+        let to_multi: Update = serde_json::from_value(json!({
+            "expected": {
+                "interface": "ppp0", "mode": "pppoe", "device": "eth1",
+                "username": "account@isp"
+            },
+            "uplinks": [
+                {"id": "primary", "priority": 10, "wan": {
+                    "interface": "ppp0", "mode": "pppoe", "device": "eth1",
+                    "username": "account@isp"
+                }},
+                {"id": "backup", "priority": 20, "wan": {
+                    "interface": "ppp1", "mode": "pppoe", "device": "eth2",
+                    "username": "other@isp", "password": "backup-secret"
+                }}
+            ]
+        }))
+        .unwrap();
+        update_settings(&mut config, to_multi, true).unwrap();
+        assert_eq!(
+            config.uplinks[0].wan.password.as_deref(),
+            Some("cross-secret")
+        );
+        assert_eq!(
+            config.uplinks[1].wan.password.as_deref(),
+            Some("backup-secret")
+        );
+
+        // A new line with no saved secret and no typed password is refused.
+        let mut fresh = Config::parse(
+            r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
+wan {
+    interface "ppp0"
+    mode "pppoe"
+    device "eth1"
+    username "account@isp"
+    password "cross-secret"
+}
+"#,
+        )
+        .unwrap();
+        let missing: Update = serde_json::from_value(json!({
+            "expected": {
+                "interface": "ppp0", "mode": "pppoe", "device": "eth1",
+                "username": "account@isp"
+            },
+            "uplinks": [
+                {"id": "primary", "priority": 10, "wan": {
+                    "interface": "ppp0", "mode": "pppoe", "device": "eth1",
+                    "username": "account@isp"
+                }},
+                {"id": "backup", "priority": 20, "wan": {
+                    "interface": "ppp1", "mode": "pppoe", "device": "eth2",
+                    "username": "other@isp"
+                }}
+            ]
+        }))
+        .unwrap();
+        assert!(update_settings(&mut fresh, missing, true).is_err());
+
+        // Same for the reverse direction: a multi-uplink PPPoE line becomes the
+        // single WAN and keeps its secret; a different account does not.
+        let mut multi = Config::parse(
+            r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
+uplink "primary" {
+    priority 10
+    wan {
+        interface "ppp0"
+        mode "pppoe"
+        device "eth1"
+        username "account@isp"
+        password "multi-secret"
+    }
+}
+"#,
+        )
+        .unwrap();
+        let to_single: Update = serde_json::from_value(json!({
+            "expected_uplinks": multi.uplinks,
+            "config": {
+                "interface": "ppp0", "mode": "pppoe", "device": "eth1",
+                "username": "account@isp"
+            }
+        }))
+        .unwrap();
+        update_settings(&mut multi, to_single, true).unwrap();
+        assert_eq!(
+            multi.wan.as_ref().unwrap().password.as_deref(),
+            Some("multi-secret")
+        );
+
+        let mut other = Config::parse(
+            r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
+uplink "primary" {
+    priority 10
+    wan {
+        interface "ppp0"
+        mode "pppoe"
+        device "eth1"
+        username "account@isp"
+        password "multi-secret"
+    }
+}
+"#,
+        )
+        .unwrap();
+        let different: Update = serde_json::from_value(json!({
+            "expected_uplinks": other.uplinks,
+            "config": {
+                "interface": "ppp0", "mode": "pppoe", "device": "eth1",
+                "username": "other@isp"
+            }
+        }))
+        .unwrap();
+        assert!(update_settings(&mut other, different, true).is_err());
     }
 }

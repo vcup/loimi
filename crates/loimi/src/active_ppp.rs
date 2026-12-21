@@ -1,5 +1,5 @@
 use super::{Error, Route, watch};
-use loimi_core::pppoe::{self, Session};
+use loimi_core::pppoe::{self, PppoeCredentials, Session};
 use std::{net::Ipv4Addr, time::Duration};
 
 // A reconnect may reuse the address while replacing the device.
@@ -37,7 +37,7 @@ fn observe(
 // for pppd. Neither should stall DHCP renewals or another PPP session.
 pub(super) fn run(
     interface: String,
-    peer: String,
+    credentials: PppoeCredentials,
     ipv6: bool,
     index: usize,
     mut shutdown: watch::Receiver<bool>,
@@ -60,7 +60,7 @@ pub(super) fn run(
         })
     };
     while !*shutdown.borrow() {
-        match Session::start_weighted(&interface, &peer, ipv6) {
+        match Session::start_weighted(&interface, credentials.clone(), ipv6) {
             Ok(mut session) => {
                 loop {
                     if let Err(error) = session.check() {
@@ -99,6 +99,9 @@ pub(super) fn run(
 fn weighted_ppp_dns() {
     let (mut config, mut lease) = super::fixture();
     config.uplinks[0].wan.mode = loimi_core::config::WanMode::Pppoe;
+    config.uplinks[0].wan.device = Some("eth0".into());
+    config.uplinks[0].wan.username = Some("user".into());
+    config.uplinks[0].wan.password = Some("secret".into());
     let state = serde_json::json!({"reason":"configured","ifindex":3,"address":"198.51.100.2"});
     let a = Ipv4Addr::new(198, 51, 100, 53);
     let b = lease.server;
@@ -129,7 +132,9 @@ fn weighted_ppp_pending_dns() {
     let (mut config, _) = super::fixture();
     config.uplinks.truncate(1);
     config.uplinks[0].wan.mode = loimi_core::config::WanMode::Pppoe;
-    config.uplinks[0].wan.peer = Some("a".into());
+    config.uplinks[0].wan.device = Some("eth0".into());
+    config.uplinks[0].wan.username = Some("user".into());
+    config.uplinks[0].wan.password = Some("secret".into());
     config.dns.upstreams.clear();
     assert!(super::project(&config, &[None]).dns.awaiting_lease);
     let state = serde_json::json!({"reason":"configured","ifindex":3,"address":"198.51.100.2"});
@@ -147,7 +152,9 @@ fn weighted_ppp_pending_dns() {
 fn weighted_ppp_reconnect() {
     let (mut config, lease) = super::fixture();
     config.uplinks[0].wan.mode = loimi_core::config::WanMode::Pppoe;
-    config.uplinks[0].wan.peer = Some("a".into());
+    config.uplinks[0].wan.device = Some("eth0".into());
+    config.uplinks[0].wan.username = Some("user".into());
+    config.uplinks[0].wan.password = Some("secret".into());
     let mut state = serde_json::json!({
         "reason":"default_external","ifindex":3,"address":"198.51.100.2","foreign_defaults":1
     });

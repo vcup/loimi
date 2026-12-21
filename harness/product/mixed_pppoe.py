@@ -21,13 +21,8 @@ from pppoe_smoke import ACCOUNT, PASSWORD
 
 
 def prepare_ppp(root):
-    (root / "etc/ppp/peers").mkdir(parents=True)
-    peer = root / "etc/ppp/peers/loimi-wan"
-    peer.write_text(f"plugin pppoe.so\nnic-wan1\nifname ppp0\nuser {ACCOUNT}\nnoauth\nnoipdefault\ndefaultroute\nmtu 1492\nmru 1492\n")
-    peer.chmod(0o600)
-    secrets = root / "etc/ppp/pap-secrets"
-    secrets.write_text(f"{ACCOUNT} * {PASSWORD}\n")
-    secrets.chmod(0o600)
+    # Managed PPPoE owns its +ua credentials and passes every pppd option on the
+    # command line; the guest intentionally has no /etc/ppp peers or secrets.
     (root / "run").mkdir(exist_ok=True)
     (root / "var").mkdir(exist_ok=True)
     (root / "var/run").symlink_to("../run")
@@ -136,7 +131,9 @@ priority 11
 wan {{
 mode "pppoe"
 interface "ppp0"
-peer "loimi-wan"
+device "wan1"
+username "{ACCOUNT}"
+password "{PASSWORD}"
 }}
 }}
 lan {{{lan}""")

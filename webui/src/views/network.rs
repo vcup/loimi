@@ -1221,7 +1221,11 @@ struct WanForm {
     interface: RwSignal<String>,
     address: RwSignal<String>,
     gateway: RwSignal<String>,
-    peer: RwSignal<String>,
+    /// Managed PPPoE credentials. `password` is write-only: it starts blank on
+    /// every load and is never populated from a readback.
+    device: RwSignal<String>,
+    username: RwSignal<String>,
+    password: RwSignal<String>,
     ipv6: RwSignal<bool>,
     /// Multi-uplink draft rows. Numeric fields stay strings while editing so a
     /// half-typed value can be validated (and named) instead of silently coerced.
@@ -1246,7 +1250,9 @@ impl WanForm {
             interface: RwSignal::new(String::new()),
             address: RwSignal::new(String::new()),
             gateway: RwSignal::new(String::new()),
-            peer: RwSignal::new(String::new()),
+            device: RwSignal::new(String::new()),
+            username: RwSignal::new(String::new()),
+            password: RwSignal::new(String::new()),
             ipv6: RwSignal::new(false),
             rows: RwSignal::new(Vec::new()),
             rows_version: RwSignal::new(0),
@@ -1262,7 +1268,11 @@ impl WanForm {
         self.interface.set(text_at(value, "interface"));
         self.address.set(text_at(value, "address"));
         self.gateway.set(text_at(value, "gateway"));
-        self.peer.set(text_at(value, "peer"));
+        self.device.set(text_at(value, "device"));
+        self.username.set(text_at(value, "username"));
+        // The API never returns a password. Every load (saved, running,
+        // previous) therefore starts blank, which means "keep the saved one".
+        self.password.set(String::new());
         self.ipv6.set(
             value
                 .get("ipv6")
@@ -1361,13 +1371,22 @@ fn draft_row(uplink: &serde_json::Value) -> serde_json::Value {
             "interface": text_at(&wan, "interface"),
             "address": text_or_empty(wan.get("address")),
             "gateway": text_or_empty(wan.get("gateway")),
-            "peer": text_or_empty(wan.get("peer")),
+            "device": text_at(&wan, "device"),
+            "username": text_at(&wan, "username"),
+            // Never read a password back from the API; a draft always starts
+            // blank and only holds what the operator just typed.
+            "password": "",
             "ipv6": wan.get("ipv6").and_then(serde_json::Value::as_bool).unwrap_or(false),
         },
     })
 }
 
 fn draft_from_single(form: &WanForm) -> serde_json::Value {
+    let password = if form.mode.get_untracked() == "pppoe" {
+        form.password.get_untracked()
+    } else {
+        String::new()
+    };
     serde_json::json!({
         "id": "primary",
         "priority": "10",
@@ -1380,10 +1399,143 @@ fn draft_from_single(form: &WanForm) -> serde_json::Value {
             "interface": form.interface.get_untracked(),
             "address": form.address.get_untracked(),
             "gateway": form.gateway.get_untracked(),
-            "peer": form.peer.get_untracked(),
+            "device": form.device.get_untracked(),
+            "username": form.username.get_untracked(),
+            "password": password,
             "ipv6": form.ipv6.get_untracked(),
         },
     })
+}
+
+/// What the gateway can keep when a PPPoE password is left blank. Readback
+/// never includes the secret itself, so only the saved identities are kept:
+/// the single-line PPPoE `(device, username)` and each uplink's
+/// `(id, device, username)`. This mirrors the backend inheritance rules:
+/// same-line saves inherit by old mode, multi saves by uplink id, and
+/// single ↔ multi switches by matching device and account.
+#[derive(Clone, Default)]
+struct SavedSecrets {
+    single: Option<(String, String)>,
+    links: Vec<(String, String, String)>,
+}
+
+impl SavedSecrets {
+    fn from_saved(current_config: &serde_json::Value, saved_uplinks: &[serde_json::Value]) -> Self {
+        let single = (text_at(current_config, "mode") == "pppoe").then(|| {
+            (
+                text_at(current_config, "device"),
+                text_at(current_config, "username"),
+            )
+        });
+        let links = saved_uplinks
+            .iter()
+            .filter_map(|uplink| {
+                let wan = uplink.get("wan")?;
+                (text_at(wan, "mode") == "pppoe").then(|| {
+                    (
+                        text_at(uplink, "id"),
+                        text_at(wan, "device"),
+                        text_at(wan, "username"),
+                    )
+                })
+            })
+            .collect();
+        Self { single, links }
+    }
+
+    /// `Update::Single` keeps the saved secret whenever the saved line was
+    /// PPPoE, regardless of the new device or account.
+    fn keeps_single(&self) -> bool {
+        self.single.is_some()
+    }
+
+    /// `Update::Multi` keeps the secret only for the same uplink id.
+    fn keeps_link(&self, id: &str) -> bool {
+        self.links.iter().any(|(link, _, _)| link == id)
+    }
+
+    /// Switching between single and multi matches a saved PPPoE line by its
+    /// physical device and account.
+    fn keeps_matching(&self, device: &str, username: &str) -> bool {
+        self.single
+            .as_ref()
+            .is_some_and(|(saved_device, saved_username)| {
+                saved_device == device && saved_username == username
+            })
+            || self.links.iter().any(|(_, saved_device, saved_username)| {
+                saved_device == device && saved_username == username
+            })
+    }
+}
+
+fn valid_netdev_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() < 16
+        && !matches!(name, "lo" | "." | "..")
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
+/// Validate the managed-PPPoE credential trio. `saved` says whether a blank
+/// password can keep an existing secret on the gateway. Returns the trimmed
+/// device, trimmed username and the password to send (`None` keeps the saved
+/// one). Messages never include the password value.
+fn pppoe_credentials(
+    device: &str,
+    username: &str,
+    password: &str,
+    interface: &str,
+    saved: impl FnOnce(&str, &str) -> bool,
+) -> Result<(String, String, Option<String>), (&'static str, &'static str)> {
+    let device = device.trim();
+    if device.is_empty() {
+        return Err(("device", "请填写物理以太网接口。"));
+    }
+    if !valid_netdev_name(device) {
+        return Err((
+            "device",
+            "物理以太网接口须为 1–15 个字母、数字或 -_.，不能以 - 开头，也不能是 lo。",
+        ));
+    }
+    if device == interface {
+        return Err(("device", "物理以太网接口必须与出口接口不同。"));
+    }
+    let username = username.trim();
+    if username.is_empty() {
+        return Err(("username", "请填写运营商账号。"));
+    }
+    if username.len() > 253
+        || !username
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"@._+-".contains(&byte))
+    {
+        return Err((
+            "username",
+            "运营商账号仅限字母、数字及 @._+-，最长 253 字节。",
+        ));
+    }
+    // Passwords are never trimmed: leading and trailing spaces are significant.
+    let password = if password.is_empty() {
+        if !saved(device, username) {
+            return Err(("password", "没有可沿用的已保存密码，请填写运营商密码。"));
+        }
+        None
+    } else {
+        if password.len() > 254
+            || password
+                .bytes()
+                .any(|byte| matches!(byte, b'\r' | b'\n' | 0))
+        {
+            return Err((
+                "password",
+                "运营商密码不能包含回车、换行或 NUL，最长 254 字节。",
+            ));
+        }
+        Some(password.to_string())
+    };
+    Ok((device.to_string(), username.to_string(), password))
 }
 
 /// Validate the draft rows and convert them to the wire shape. Mirrors the
@@ -1391,12 +1543,22 @@ fn draft_from_single(form: &WanForm) -> serde_json::Value {
 /// 400. Returns (row index, field suffix, message).
 fn prepare_rows(
     rows: Vec<serde_json::Value>,
+    saved: &SavedSecrets,
+    switching: bool,
 ) -> Result<Vec<serde_json::Value>, (usize, &'static str, &'static str)> {
     use std::collections::HashSet;
     use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
     let mut ids: HashSet<String> = HashSet::new();
     let mut interfaces: HashSet<String> = HashSet::new();
+    let mut devices: HashSet<String> = HashSet::new();
     let mut clients: HashSet<Ipv4Addr> = HashSet::new();
+    // A PPPoE physical device may not shadow any line's logical interface.
+    let logical: HashSet<String> = rows
+        .iter()
+        .filter_map(|row| row.get("wan"))
+        .map(|wan| text_at(wan, "interface"))
+        .filter(|iface| !iface.is_empty())
+        .collect();
     let weighted = rows
         .iter()
         .any(|row| !text_at(row, "weight").trim().is_empty());
@@ -1518,11 +1680,44 @@ fn prepare_rows(
             }
             wire["dns_upstreams"] = serde_json::json!(servers);
         }
-        let peer = text_at(&wan, "peer").trim().to_string();
-        if text_at(&wan, "mode") == "pppoe" && !peer.is_empty() {
-            wire["wan"]["peer"] = serde_json::json!(peer);
+        let mode = text_at(&wan, "mode");
+        if mode == "pppoe" {
+            // Blank means "keep the saved secret". A plain multi save inherits
+            // by uplink id; switching single → multi matches a saved PPPoE line
+            // by its physical device and account. Anything else needs a typed
+            // password, so a new line is never stored without one.
+            let keeps = |device: &str, username: &str| {
+                if switching {
+                    saved.keeps_matching(device, username)
+                } else {
+                    saved.keeps_link(&id)
+                }
+            };
+            let (device, username, password) = pppoe_credentials(
+                &text_at(&wan, "device"),
+                &text_at(&wan, "username"),
+                &text_at(&wan, "password"),
+                &iface,
+                keeps,
+            )
+            .map_err(|(field, message)| (index, field, message))?;
+            if logical.contains(&device) {
+                return Err((
+                    index,
+                    "device",
+                    "物理以太网接口不能与任何线路的出口接口相同。",
+                ));
+            }
+            if !devices.insert(device.clone()) {
+                return Err((index, "device", "物理以太网接口不能重复。"));
+            }
+            wire["wan"]["device"] = serde_json::json!(device);
+            wire["wan"]["username"] = serde_json::json!(username);
+            if let Some(password) = password {
+                wire["wan"]["password"] = serde_json::json!(password);
+            }
         }
-        if text_at(&wan, "mode") == "static" {
+        if mode == "static" {
             let address = text_at(&wan, "address").trim().to_string();
             let gateway = text_at(&wan, "gateway").trim().to_string();
             wire["wan"]["address"] = serde_json::json!(address);
@@ -1535,6 +1730,19 @@ fn prepare_rows(
 
 fn focus_field(index: usize, field: &str) {
     let id = format!("uplink-{index}-{field}");
+    if let Some(element) = crate::state::window()
+        .document()
+        .and_then(|document| document.get_element_by_id(&id))
+    {
+        let _ = element.set_attribute("aria-describedby", "uplink-message");
+        if let Some(input) = element.dyn_ref::<web_sys::HtmlInputElement>() {
+            let _ = input.focus();
+        }
+    }
+}
+
+fn focus_wan_field(field: &str) {
+    let id = format!("wan-{field}");
     if let Some(element) = crate::state::window()
         .document()
         .and_then(|document| document.get_element_by_id(&id))
@@ -1755,10 +1963,18 @@ fn wan_ready(app: App, data: WanData, form: WanForm, reload: RwSignal<u32>) -> i
             let single = form.mode.get_untracked();
             let multi_now = form.multi.get_untracked();
             let switching = saved_uplinks.is_empty();
+            let saved_secrets = SavedSecrets::from_saved(&current_config, &saved_uplinks);
             // Switching single → multi is only accepted by the online apply path
             // (ToMulti); a plain save would send an expected_uplinks the gateway
             // cannot match. Treat it as an apply, with the same confirmation.
             let apply = apply || (multi_now && switching);
+            // Leaving multi mode for single is likewise an online apply only;
+            // a plain save would be refused by the gateway after a round trip.
+            if !multi_now && !saved_uplinks.is_empty() && !apply {
+                form.note.set("多线路配置只能在线应用为单线路。".into());
+                form.note_tone.set(Tone::Danger);
+                return;
+            }
             let mut next = if single.is_empty() {
                 serde_json::Value::Null
             } else {
@@ -1770,14 +1986,45 @@ fn wan_ready(app: App, data: WanData, form: WanForm, reload: RwSignal<u32>) -> i
                     "gateway": if single == "static" { serde_json::json!(form.gateway.get_untracked().trim()) } else { serde_json::Value::Null },
                 })
             };
-            if single == "pppoe" {
-                let name = form.peer.get_untracked();
-                let name = name.trim();
-                next["peer"] = serde_json::json!((!name.is_empty()).then_some(name));
+            // A multi save is validated from the draft rows; the single form may
+            // still hold an unrelated half-edited PPPoE line after a layout
+            // switch, so it must not block that save.
+            if !multi_now && single == "pppoe" {
+                // A plain save keeps the saved secret only when the saved line
+                // was PPPoE; switching multi → single matches a saved PPPoE
+                // line by its physical device and account instead.
+                let keeps = |device: &str, username: &str| {
+                    if saved_uplinks.is_empty() {
+                        saved_secrets.keeps_single()
+                    } else {
+                        saved_secrets.keeps_matching(device, username)
+                    }
+                };
+                match pppoe_credentials(
+                    &form.device.get_untracked(),
+                    &form.username.get_untracked(),
+                    &form.password.get_untracked(),
+                    form.interface.get_untracked().trim(),
+                    keeps,
+                ) {
+                    Ok((device, username, password)) => {
+                        next["device"] = serde_json::json!(device);
+                        next["username"] = serde_json::json!(username);
+                        if let Some(password) = password {
+                            next["password"] = serde_json::json!(password);
+                        }
+                    }
+                    Err((field, message)) => {
+                        form.note.set(message.to_string());
+                        form.note_tone.set(Tone::Danger);
+                        focus_wan_field(field);
+                        return;
+                    }
+                }
             }
             let body = if multi_now {
                 let rows = form.rows.get_untracked();
-                match prepare_rows(rows) {
+                match prepare_rows(rows, &saved_secrets, switching) {
                     Ok(wire) => {
                         if apply && switching {
                             serde_json::json!({"expected": current_config.clone(), "uplinks": wire})
@@ -1794,12 +2041,6 @@ fn wan_ready(app: App, data: WanData, form: WanForm, reload: RwSignal<u32>) -> i
                 }
             } else if apply && !saved_uplinks.is_empty() {
                 serde_json::json!({"expected_uplinks": saved_uplinks.clone(), "config": next})
-            } else if !apply && !saved_uplinks.is_empty() && single.is_empty() {
-                // Removing the WAN while multi is saved is not a save; only apply
-                // can leave multi mode.
-                form.note.set("多线路配置只能在线应用为单线路。".into());
-                form.note_tone.set(Tone::Danger);
-                return;
             } else {
                 serde_json::json!({"expected": current_config.clone(), "config": next})
             };
@@ -2022,14 +2263,27 @@ fn wan_ready(app: App, data: WanData, form: WanForm, reload: RwSignal<u32>) -> i
 
     let edit_row = Callback::new(
         move |(index, key, value): (usize, &'static str, serde_json::Value)| {
+            // The address/credential fields appear only for their mode: re-render
+            // the row when the mode itself changes (typing in text fields must not).
+            let mode_change = key == "/wan/mode";
+            // Never keep a typed secret around once the row is no longer a PPPoE
+            // line; the draft carries it only while the field shows.
+            let leaving_pppoe = mode_change && value.as_str() != Some("pppoe");
             form.rows.update(|rows| {
                 if let Some(row) = rows.get_mut(index) {
+                    if leaving_pppoe
+                        && let Some(wan) = row
+                            .get_mut("wan")
+                            .and_then(serde_json::Value::as_object_mut)
+                    {
+                        for field in ["device", "username", "password"] {
+                            wan.insert(field.to_string(), serde_json::json!(""));
+                        }
+                    }
                     set_pointer(row, key, value);
                 }
             });
-            // The address/peer fields appear only for their mode: re-render the
-            // row when the mode itself changes (typing in text fields must not).
-            if key == "/wan/mode" {
+            if mode_change {
                 form.rows_version.update(|value| *value += 1);
             }
         },
@@ -2044,7 +2298,7 @@ fn wan_ready(app: App, data: WanData, form: WanForm, reload: RwSignal<u32>) -> i
                 "prefer_clients": "",
                 "dns_upstreams": "",
                 "probe": {"tcp": "", "failures": ""},
-                "wan": {"mode": "dhcp", "interface": "", "address": "", "gateway": "", "peer": "", "ipv6": false},
+                "wan": {"mode": "dhcp", "interface": "", "address": "", "gateway": "", "device": "", "username": "", "password": "", "ipv6": false},
             }));
         });
         form.rows_version.update(|value| *value += 1);
@@ -2382,7 +2636,14 @@ fn wan_ready(app: App, data: WanData, form: WanForm, reload: RwSignal<u32>) -> i
                                 <div class="field">
                                     <label for="wan-mode">"接入方式"</label>
                                     <select id="wan-mode" name="mode" prop:value=move || form.mode.get()
-                                        on:change=move |event| form.mode.set(event_target_value(&event))>
+                                        on:change=move |event| {
+                                            let value = event_target_value(&event);
+                                            // A typed secret only lives while PPPoE is selected.
+                                            if value != "pppoe" {
+                                                form.password.set(String::new());
+                                            }
+                                            form.mode.set(value);
+                                        }>
                                         <option value="">"移除 WAN 配置"</option>
                                         <option value="dhcp">"DHCPv4"</option>
                                         <option value="static">"静态 IPv4"</option>
@@ -2413,10 +2674,31 @@ fn wan_ready(app: App, data: WanData, form: WanForm, reload: RwSignal<u32>) -> i
                                 })}
                                 {move || (form.mode.get() == "pppoe").then(|| view! {
                                     <div class="field">
-                                        <label for="wan-peer">"PPP 对端配置名（可选）"</label>
-                                        <input id="wan-peer" name="peer" type="text" autocomplete="off"
-                                            prop:value=move || form.peer.get()
-                                            on:input=move |event| form.peer.set(event_target_value(&event))/>
+                                        <label for="wan-device">"物理以太网接口"</label>
+                                        <input id="wan-device" name="device" type="text" maxlength="15" required
+                                            autocomplete="off" autocapitalize="none" spellcheck="false"
+                                            aria-describedby="wan-device-hint"
+                                            prop:value=move || form.device.get()
+                                            on:input=move |event| form.device.set(event_target_value(&event))/>
+                                        <span id="wan-device-hint" class="field-hint meta">"如 eth1；须与出口接口不同"</span>
+                                    </div>
+                                    <div class="field">
+                                        <label for="wan-username">"运营商账号"</label>
+                                        <input id="wan-username" name="username" type="text" maxlength="253" required
+                                            autocomplete="off" autocapitalize="none" spellcheck="false"
+                                            aria-describedby="wan-username-hint"
+                                            prop:value=move || form.username.get()
+                                            on:input=move |event| form.username.set(event_target_value(&event))/>
+                                        <span id="wan-username-hint" class="field-hint meta">"字母、数字及 @._+-"</span>
+                                    </div>
+                                    <div class="field">
+                                        <label for="wan-password">"运营商密码"</label>
+                                        <input id="wan-password" name="password" type="password" maxlength="254"
+                                            autocomplete="off" placeholder="留空沿用已保存密码"
+                                            aria-describedby="wan-password-hint"
+                                            prop:value=move || form.password.get()
+                                            on:input=move |event| form.password.set(event_target_value(&event))/>
+                                        <span id="wan-password-hint" class="field-hint meta">"只写：读回不显示；留空沿用已保存密码，填写则替换"</span>
                                     </div>
                                 })}
                                 {move || (!form.mode.get().is_empty()).then(|| view! {
@@ -2475,7 +2757,11 @@ fn wan_ready(app: App, data: WanData, form: WanForm, reload: RwSignal<u32>) -> i
                                     let failures = text_at(&probe, "failures");
                                     let address_value = text_at(&wan, "address");
                                     let gateway_value = text_at(&wan, "gateway");
-                                    let peer_value = text_at(&wan, "peer");
+                                    let device_value = text_at(&wan, "device");
+                                    let username_value = text_at(&wan, "username");
+                                    // The draft's own typed secret (empty after every
+                                    // load); it is never populated from API readback.
+                                    let password_value = text_at(&wan, "password");
                                     let single = form.rows.get_untracked().len() <= 1;
                                     view! {
                                         <article class="uplink-row" data-uplink-index=index>
@@ -2562,10 +2848,31 @@ fn wan_ready(app: App, data: WanData, form: WanForm, reload: RwSignal<u32>) -> i
                                                 })}
                                                 { (mode_value == "pppoe").then(|| view! {
                                                     <div class="field">
-                                                        <label for=format!("uplink-{index}-peer")>"PPP 对端配置名（可选）"</label>
-                                                        <input id=format!("uplink-{index}-peer") name="peer" type="text"
-                                                            prop:value=peer_value
-                                                            on:input=move |event| edit_row.call((index, "/wan/peer", serde_json::json!(event_target_value(&event))))/>
+                                                        <label for=format!("uplink-{index}-device")>"物理以太网接口"</label>
+                                                        <input id=format!("uplink-{index}-device") name="device" type="text" maxlength="15"
+                                                            autocomplete="off" autocapitalize="none" spellcheck="false"
+                                                            aria-describedby=format!("uplink-{index}-device-hint")
+                                                            prop:value=device_value
+                                                            on:input=move |event| edit_row.call((index, "/wan/device", serde_json::json!(event_target_value(&event))))/>
+                                                        <span id=format!("uplink-{index}-device-hint") class="field-hint meta">"如 eth1；须与出口接口不同"</span>
+                                                    </div>
+                                                    <div class="field">
+                                                        <label for=format!("uplink-{index}-username")>"运营商账号"</label>
+                                                        <input id=format!("uplink-{index}-username") name="username" type="text" maxlength="253"
+                                                            autocomplete="off" autocapitalize="none" spellcheck="false"
+                                                            aria-describedby=format!("uplink-{index}-username-hint")
+                                                            prop:value=username_value
+                                                            on:input=move |event| edit_row.call((index, "/wan/username", serde_json::json!(event_target_value(&event))))/>
+                                                        <span id=format!("uplink-{index}-username-hint") class="field-hint meta">"字母、数字及 @._+-"</span>
+                                                    </div>
+                                                    <div class="field">
+                                                        <label for=format!("uplink-{index}-password")>"运营商密码"</label>
+                                                        <input id=format!("uplink-{index}-password") name="password" type="password" maxlength="254"
+                                                            autocomplete="off" placeholder="留空沿用已保存密码"
+                                                            aria-describedby=format!("uplink-{index}-password-hint")
+                                                            prop:value=password_value
+                                                            on:input=move |event| edit_row.call((index, "/wan/password", serde_json::json!(event_target_value(&event))))/>
+                                                        <span id=format!("uplink-{index}-password-hint") class="field-hint meta">"只写：读回不显示；留空沿用已保存密码，填写则替换"</span>
                                                     </div>
                                                 })}
                                             </div>

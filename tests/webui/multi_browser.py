@@ -36,6 +36,12 @@ def exercise(driver, wait):
         panel = one(".wan-uplinks")
         primary, backup = panel.find_elements(By.TAG_NAME, "article")
         assert "private-peer" not in driver.page_source
+        # The password is write-only: neither the raw config nor the editor may
+        # echo the saved secret, and the credential inputs start blank.
+        assert "private-pass" not in driver.page_source
+        assert one("#uplink-1-password").get_property("value") == ""
+        assert one("#uplink-1-device").get_property("value") == "upstream1"
+        assert one("#uplink-1-username").get_property("value") == "private-user"
         return panel
 
     for width in (1280, 390):
@@ -259,7 +265,7 @@ uplink "primary" {
 }
 uplink "backup" {
     priority 20
-    wan { interface "wan1"; mode "pppoe"; peer "private-peer"; }
+    wan { interface "wan1"; mode "pppoe"; device "upstream1"; username "private-user"; password "private-pass"; }
 }
 ''')
         binary = Path(os.environ.get("LOIMI_TEST_BINARY", ROOT / "target/release/loimi"))

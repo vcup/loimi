@@ -12,7 +12,7 @@ from lan_cold_boot import HARNESS, ROOT, TOKEN, VM_BUILDER, copy_extras, load_vm
 from wan_smoke import CONFIG, check_guest_runtime
 
 from active_wan import PROBE, STATUS
-from mixed_pppoe import prepare_ppp
+from mixed_pppoe import ACCOUNT, PASSWORD, prepare_ppp
 
 INIT = """#!/bin/sh
 set -eu
@@ -109,7 +109,6 @@ def main():
             shutil.copy2(HARNESS / "roles" / name, root / name)
 
         prepare_ppp(root)
-        template = (root / "etc/ppp/peers/loimi-wan").read_text()
         ac = (root / "ac.py").read_text().replace(' or payload != b"backup"', "")
         prefix, rest = CONFIG.split("wan {")
         ac = ac.replace("if local not in options:",
@@ -117,11 +116,13 @@ def main():
         lan = rest.split("lan {")[1].replace('wan-interface "wan0"', "")
         links = []
         for i in range(2):
-            peer = root / f"etc/ppp/peers/loimi-{i}"
-            peer.write_text(template.replace("wan1", f"wan{i}").replace("ppp0", f"ppp{i}"))
-            peer.chmod(0o600)
             # Each AC negotiates its own subnet and reports its slot on the wire.
             program = ac.replace("c00002", f"c0000{2+i}").replace("192.0.2.", f"192.0.{2+i}.")
+            # Distinct per-line accounts prove each uplink uses its own credentials.
+            username, password = f"dual-user-{i}", f"dual-secret-{i}"
+            program = program.replace(f"ACCOUNT = {ACCOUNT!r}", f"ACCOUNT = {username!r}")
+            program = program.replace(f"PASSWORD = {PASSWORD!r}", f"PASSWORD = {password!r}")
+            assert f"ACCOUNT = {username!r}" in program and f"PASSWORD = {password!r}" in program
             (root / f"ac{i}.py").write_text(program.replace('f" 1 {socket', f'f" {i} {{socket'))
             links.append(f'''uplink "link{i}" {{
 priority {10+i}
@@ -129,7 +130,9 @@ weight {i+1}
 wan {{
 mode "pppoe"
 interface "ppp{i}"
-peer "loimi-{i}"
+device "wan{i}"
+username "{username}"
+password "{password}"
 }}
 }}
 ''')

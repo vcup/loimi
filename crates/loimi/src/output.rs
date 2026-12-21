@@ -414,7 +414,15 @@ fn wan(action: &WanAction, v: &Value) -> String {
 fn wan_config(v: &Value) -> String {
     let [interface, mode, address, gateway, ipv6] =
         fields(v, ["interface", "mode", "address", "gateway", "ipv6"]);
-    format!("{interface}  {mode}  address {address}  gateway {gateway}  IPv6: {ipv6}")
+    let mut out =
+        format!("{interface}  {mode}  address {address}  gateway {gateway}  IPv6: {ipv6}");
+    // PPPoE names the physical device and account; the password is write-only
+    // and never part of any API readback.
+    if mode == "pppoe" {
+        let [device, username] = fields(v, ["device", "username"]);
+        out.push_str(&format!("  device {device}  username {username}"));
+    }
+    out
 }
 
 fn proxy(action: &ProxyAction, v: &Value) -> String {
@@ -921,6 +929,13 @@ mod tests {
             json!({"uplinks":[{"id":"a", "observation":null, "error":"wan_dhcp"}]}),
         );
         assert!(local.contains("selection unknown") && local.contains("wan_dhcp"));
+        let pppoe = render(
+            "wan config",
+            json!({"config":{"interface":"ppp0", "mode":"pppoe", "device":"eth1",
+                "username":"account@isp", "ipv6":false},
+                "uplinks":[], "active":null, "restart_required":false}),
+        );
+        assert!(pppoe.contains("device eth1") && pppoe.contains("username account@isp"));
     }
 
     #[test]

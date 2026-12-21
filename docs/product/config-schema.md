@@ -143,7 +143,9 @@
 | `wan/interface` | 字符串 | 1 |
 | `wan/mode` | `static` / `dhcp` / `pppoe` | 0..1 |
 | `wan/ipv6` | `#true` / `#false` | 0..1 |
-| `wan/peer` | 字符串 | 0..1 |
+| `wan/device` | 字符串 | 0..1 |
+| `wan/username` | 敏感字符串 | 0..1 |
+| `wan/password` | 敏感字符串 | 0..1 |
 | `wan/address` | 字符串 | 0..1 |
 | `wan/gateway` | IPv4 | 0..1 |
 | `uplink/priority` | U32 | 1 |

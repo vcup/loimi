@@ -1,30 +1,70 @@
-use super::{Session, nameservers, valid_interface};
+use super::{PppoeCredentials, Session, nameservers, valid_interface};
 use std::{
     env, fs, io,
     net::Ipv4Addr,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
-    path::PathBuf,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
     process::Command,
 };
 
 const PREFIX: &str = "/run/loimi-ppp-";
+// pppd's defaults are system hooks (/etc/ppp/ip-down, auth-up, ...). Our
+// managed session owns only ip-up/ipv6-up; every other hook points into the
+// private state directory at a name that never exists, so an inherited system
+// script cannot run. Options without a priority flag can still be overridden by
+// /etc/ppp/options.<device>; the administrator owns that boundary.
+const UNUSED_HOOKS: &[&str] = &[
+    "ip-down-script",
+    "ip-pre-up-script",
+    "auth-up-script",
+    "auth-down-script",
+    "net-init-script",
+    "net-pre-up-script",
+    "net-down-script",
+];
 pub(super) struct State(PathBuf);
 
 impl State {
-    pub(super) fn configure(cmd: &mut Command, ipv6: bool) -> io::Result<Self> {
+    pub(super) fn configure(
+        cmd: &mut Command,
+        credentials: &PppoeCredentials,
+        ipv6: bool,
+    ) -> io::Result<Self> {
         let uuid = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
         let path = PathBuf::from(format!("{PREFIX}{}", uuid.trim()));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         let state = Self(path);
-        cmd.args(["noresolvconf", "ip-up-script"])
-            .arg(env::current_exe()?)
-            .arg("ipparam")
-            .arg(&state.0);
-        if ipv6 {
-            cmd.args(["nodefaultroute6", "ipv6-up-script"])
-                .arg(env::current_exe()?);
-        }
+        write_credentials(&state.0, credentials)?;
+        add_options(cmd, &state.0, ipv6, &env::current_exe()?);
         Ok(state)
+    }
+}
+
+fn write_credentials(dir: &Path, credentials: &PppoeCredentials) -> io::Result<()> {
+    use io::Write;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.join("credentials"))?;
+    file.write_all(format!("{}\n{}\n", credentials.username, credentials.password).as_bytes())
+}
+
+fn add_options(cmd: &mut Command, dir: &Path, ipv6: bool, exe: &Path) {
+    cmd.arg("+ua")
+        .arg(dir.join("credentials"))
+        .arg("ip-up-script")
+        .arg(exe)
+        .arg("ipparam")
+        .arg(dir);
+    for hook in UNUSED_HOOKS {
+        cmd.arg(hook).arg(dir.join(format!("unused-{hook}")));
+    }
+    if ipv6 {
+        cmd.arg("ipv6-up-script")
+            .arg(exe)
+            .arg("ipv6-down-script")
+            .arg(dir.join("unused-ipv6-down-script"));
     }
 }
 impl Drop for State {
@@ -148,7 +188,11 @@ fn weighted_identity_and_cleanup() {
         hook: Some(State(path.clone())),
         child: Some(child),
         interface: "ppp0".into(),
-        peer: String::new(),
+        credentials: PppoeCredentials {
+            device: "eth0".into(),
+            username: "user".into(),
+            password: "secret".into(),
+        },
         route: None,
     };
     let local = Ipv4Addr::new(192, 0, 2, 1);
@@ -169,4 +213,63 @@ fn weighted_identity_and_cleanup() {
     assert_eq!(session.session_dns(7, local), Some(vec![]));
     session.stop().unwrap();
     assert!(!path.exists());
+}
+
+#[test]
+fn credentials_stay_in_private_file_and_out_of_arguments() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir
+        .path()
+        .join("loimi-ppp-01234567-89ab-cdef-0123-456789abcdef");
+    fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+    let credentials = PppoeCredentials {
+        device: "eth1".into(),
+        username: "account@isp".into(),
+        password: "p@ss \"word\" $HOME".into(),
+    };
+    write_credentials(&state, &credentials).unwrap();
+    let file = state.join("credentials");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "account@isp\np@ss \"word\" $HOME\n"
+    );
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(&state).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+
+    let mut cmd = Command::new("pppd");
+    add_options(&mut cmd, &state, false, Path::new("/opt/loimi"));
+    let args: Vec<_> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(args.contains(&"+ua".into()));
+    assert!(args.contains(&file.to_string_lossy().into_owned()));
+    assert!(
+        args.iter()
+            .all(|a| !a.contains("p@ss") && !a.contains("account@isp"))
+    );
+    for hook in UNUSED_HOOKS {
+        let i = args.iter().position(|a| a == hook).unwrap();
+        assert_eq!(
+            args[i + 1],
+            state.join(format!("unused-{hook}")).to_string_lossy(),
+            "{hook}"
+        );
+        assert!(!Path::new(&args[i + 1]).exists());
+    }
+    let i = args.iter().position(|a| a == "ip-up-script").unwrap();
+    assert_eq!(args[i + 1], "/opt/loimi");
+    let i = args.iter().position(|a| a == "ipparam").unwrap();
+    assert_eq!(args[i + 1], state.to_string_lossy());
+
+    // A second credential file in the same state directory is refused.
+    assert!(write_credentials(&state, &credentials).is_err());
 }

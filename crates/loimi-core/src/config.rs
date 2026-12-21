@@ -23,7 +23,7 @@ pub struct Config {
     pub proxy: Option<crate::proxy::config::ProxyConfig>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WanConfig {
     pub interface: String,
@@ -32,7 +32,11 @@ pub struct WanConfig {
     #[serde(default)]
     pub ipv6: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub peer: Option<String>,
+    pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
     /// Negotiated local IPv4, supplied only by the managed PPP session.
     #[serde(skip)]
     pub ppp_address: Option<std::net::Ipv4Addr>,
@@ -41,6 +45,23 @@ pub struct WanConfig {
     pub dhcp_server: Option<std::net::Ipv4Addr>,
     pub address: Option<String>,
     pub gateway: Option<std::net::Ipv4Addr>,
+}
+
+impl std::fmt::Debug for WanConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WanConfig")
+            .field("interface", &self.interface)
+            .field("mode", &self.mode)
+            .field("ipv6", &self.ipv6)
+            .field("device", &self.device)
+            .field("username", &self.username.as_ref().map(|_| "<redacted>"))
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("ppp_address", &self.ppp_address)
+            .field("dhcp_server", &self.dhcp_server)
+            .field("address", &self.address)
+            .field("gateway", &self.gateway)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -659,22 +680,27 @@ impl Config {
                     "wan.interface must differ from lan.interface",
                 ));
             }
-            if wan.interface.is_empty()
-                || wan.interface.len() >= libc::IFNAMSIZ
-                || matches!(wan.interface.as_str(), "lo" | "." | "..")
-                || wan.interface.starts_with('-')
-                || !wan
-                    .interface
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-            {
+            if !crate::pppoe::valid_interface(&wan.interface) {
                 return Err(Error::new("config_wan", "invalid WAN interface"));
             }
-            if let Some(peer) = &wan.peer {
-                if wan.mode != WanMode::Pppoe {
-                    return Err(Error::new("wan", "peer requires PPPoE"));
+            let pppoe = [
+                ("device", wan.device.as_deref()),
+                ("username", wan.username.as_deref()),
+                ("password", wan.password.as_deref()),
+            ];
+            if wan.mode == WanMode::Pppoe {
+                wan.pppoe_credentials()?;
+                if self.lan.interface.as_deref() == wan.device.as_deref() {
+                    return Err(Error::new(
+                        "config_wan",
+                        "wan.device must differ from lan.interface",
+                    ));
                 }
-                crate::pppoe::validate_peer(peer)?;
+            } else if let Some((field, _)) = pppoe.iter().find(|(_, value)| value.is_some()) {
+                return Err(Error::new(
+                    "config_wan",
+                    format!("wan.{field} requires PPPoE"),
+                ));
             }
             if wan.mode != WanMode::Static {
                 if wan.address.is_some() || wan.gateway.is_some() {
@@ -718,10 +744,36 @@ impl Config {
 }
 
 impl WanConfig {
+    /// Connection identity for a managed PPPoE session. Missing fields are a
+    /// configuration error; callers validated the config before reaching here.
+    pub fn pppoe_credentials(&self) -> Result<crate::pppoe::PppoeCredentials, Error> {
+        let missing = |field: &str| Error::new("config_wan", format!("PPPoE requires wan.{field}"));
+        let credentials = crate::pppoe::PppoeCredentials {
+            device: self.device.clone().ok_or_else(|| missing("device"))?,
+            username: self.username.clone().ok_or_else(|| missing("username"))?,
+            password: self.password.clone().ok_or_else(|| missing("password"))?,
+        };
+        if !crate::pppoe::valid_device(&credentials.device) {
+            return Err(Error::new("config_wan", "invalid PPPoE device"));
+        }
+        if credentials.device == self.interface {
+            return Err(Error::new(
+                "config_wan",
+                "wan.device must differ from wan.interface",
+            ));
+        }
+        if !crate::pppoe::valid_username(&credentials.username) {
+            return Err(Error::new("config_wan", "invalid PPPoE username"));
+        }
+        if !crate::pppoe::valid_password(&credentials.password) {
+            return Err(Error::new("config_wan", "invalid PPPoE password"));
+        }
+        Ok(credentials)
+    }
     pub(crate) fn weighted_address(&self) -> Result<std::net::Ipv4Addr, Error> {
         match self.mode {
             WanMode::Static => Ok(self.plan()?.address),
-            WanMode::Pppoe if self.peer.is_some() => self.ppp_address.ok_or_else(|| {
+            WanMode::Pppoe => self.ppp_address.ok_or_else(|| {
                 Error::new("config_wan", "weighted PPP requires address projection")
             }),
             _ => Err(Error::new(
@@ -1339,5 +1391,98 @@ dns { upstream "192.0.2.1:53"; }
             let error = Config::parse(&text).unwrap_err();
             assert_eq!(error.stage(), "config_proxy", "{bad}");
         }
+    }
+
+    fn with_wan(body: &str) -> Result<Config, Error> {
+        Config::parse(&format!("{BASE}wan {{ {body} }}"))
+    }
+
+    #[test]
+    fn pppoe_requires_private_device_and_credentials() {
+        let good = with_wan(
+            r#"interface "ppp0"; mode "pppoe"; device "eth1"; username "account@isp"; password "p\"w \\ secret";"#,
+        )
+        .unwrap();
+        let wan = good.wan.as_ref().unwrap();
+        assert_eq!(wan.device.as_deref(), Some("eth1"));
+        assert_eq!(wan.username.as_deref(), Some("account@isp"));
+        assert_eq!(wan.password.as_deref(), Some("p\"w \\ secret"));
+        let text = good.to_kdl().unwrap();
+        assert!(text.contains("password \"p\\\"w \\\\ secret\""), "{text}");
+        assert_eq!(Config::parse(&text).unwrap(), good);
+        // Secret values never reach Debug output.
+        let debug = format!("{wan:?}");
+        assert!(
+            !debug.contains("account@isp")
+                && !debug.contains("secret")
+                && debug.contains("<redacted>")
+        );
+        assert!(!format!("{good:?}").contains("secret"));
+
+        for body in [
+            r#"interface "ppp0"; mode "pppoe"; username "u"; password "p";"#,
+            r#"interface "ppp0"; mode "pppoe"; device "eth1"; password "p";"#,
+            r#"interface "ppp0"; mode "pppoe"; device "eth1"; username "u";"#,
+            r#"interface "ppp0"; mode "pppoe"; device "ppp0"; username "u"; password "p";"#,
+            r#"interface "ppp0"; mode "pppoe"; device "lo"; username "u"; password "p";"#,
+            r#"interface "ppp0"; mode "pppoe"; device "eth 1"; username "u"; password "p";"#,
+            r#"interface "ppp0"; mode "pppoe"; device "eth1"; username "bad user"; password "p";"#,
+            r#"interface "ppp0"; mode "pppoe"; device "eth1"; username "u"; password "";"#,
+            "interface \"ppp0\"; mode \"pppoe\"; device \"eth1\"; username \"u\"; password \"bad\\npassword\";",
+            r#"interface "wan0"; mode "dhcp"; device "eth1";"#,
+            r#"interface "wan0"; mode "dhcp"; username "u";"#,
+            r#"interface "wan0"; mode "dhcp"; password "p";"#,
+            r#"interface "wan0"; mode "static"; address "192.0.2.2/24"; gateway "192.0.2.1"; device "eth1";"#,
+        ] {
+            let error = with_wan(body).unwrap_err();
+            assert_eq!(error.stage(), "config_wan", "{body}: {error}");
+            assert!(!error.to_string().contains("secret"), "{body}");
+        }
+        assert!(with_wan(r#"interface "ppp0"; mode "pppoe"; device "eth1"; username "bad user"; password "secret""#)
+            .unwrap_err()
+            .to_string()
+            .find("bad user")
+            .is_none());
+        // Length limits mirror pppd's +ua reader.
+        let long_user = "u".repeat(crate::pppoe::USERNAME_MAX);
+        assert!(with_wan(&format!(
+            r#"interface "ppp0"; mode "pppoe"; device "eth1"; username "{long_user}"; password "p";"#
+        ))
+        .is_ok());
+        let long_password = "p".repeat(crate::pppoe::PASSWORD_MAX);
+        assert!(with_wan(&format!(
+            r#"interface "ppp0"; mode "pppoe"; device "eth1"; username "u"; password "{long_password}";"#
+        ))
+        .is_ok());
+        for (user, password) in [
+            ("u".repeat(crate::pppoe::USERNAME_MAX + 1), "p".into()),
+            ("u".into(), "p".repeat(crate::pppoe::PASSWORD_MAX + 1)),
+        ] {
+            assert!(
+                with_wan(&format!(
+                    r#"interface "ppp0"; mode "pppoe"; device "eth1"; username "{user}"; password "{password}";"#
+                ))
+                .is_err()
+            );
+        }
+        // The removed peers-file reference is an unknown node, not an alias.
+        let error = with_wan(r#"interface "ppp0"; mode "pppoe"; peer "provider";"#).unwrap_err();
+        assert_eq!(error.stage(), "config_parse");
+        // The physical device may not be the LAN interface either.
+        let lan = format!(
+            "{BASE}lan {{
+    enabled #true
+    interface \"lan0\"
+    address \"10.14.0.1/24\"
+    pool-start \"10.14.0.100\"
+    pool-end \"10.14.0.110\"
+    lease-path \"/tmp/leases.toml\"
+}}
+wan {{ interface \"ppp0\"; mode \"pppoe\"; device \"lan0\"; username \"u\"; password \"secret\"; }}"
+        );
+        let error = Config::parse(&lan).unwrap_err();
+        assert_eq!(error.stage(), "config_wan");
+        assert!(error.message().contains("lan.interface"));
+        assert!(!error.to_string().contains("secret"));
     }
 }

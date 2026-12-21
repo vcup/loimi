@@ -11,7 +11,7 @@
 | 使用随附网关服务 | 支持 `LoadCredential` 的 systemd、0600 配置、可写状态目录。以 root 调整转发 sysctl，权限边界含 `CAP_BPF`、`CAP_NET_ADMIN`、`CAP_NET_BIND_SERVICE`、`CAP_NET_RAW` | [网关 unit](../../packaging/loimi-gateway.service) |
 | ownct NAT | IPv4 转发、BPF 系统调用、TCX 双向链接支持。无需外置 `.o`、clsact、nftables、iptables 或 nf_conntrack | [ownct](../../crates/loimi-core/src/ownct.rs) |
 | WAN、DHCP 和 IPv6 | iproute2 的 `ip` 需在 PATH 中且可通过 `/usr/bin/ip` 调用，支持 JSON 输出。原始链路收发需 packet socket，双栈需内核 IPv6 | [WAN 管理接口](../../crates/loimi/src/wan_api.rs)、[WAN 模型](../../crates/loimi-core/src/wan.rs)、[DHCP](../../crates/loimi-core/src/dhcp_client.rs)、[IPv6](../../crates/loimi-core/src/ipv6.rs) |
-| 仅有线 PPPoE | `/usr/sbin/pppd`、PPPoE 插件、内核 PPP/PPPoE 支持和受保护的 peer 配置 | [拨号实现](../../crates/loimi-core/src/pppoe.rs) |
+| 仅有线 PPPoE | `/usr/sbin/pppd`、系统 PPPoE 插件、内核 PPP/PPPoE 支持、root 权限，以及 Loimi 配置中的 `device`/`username`/`password`（无需手写 peer 文件或 secrets 文件） | [拨号实现](../../crates/loimi-core/src/pppoe.rs) |
 | 仅需 USB 模式切换时 | udev 规则触发 `usb_modeswitch`。不使用 ModemManager 或 `mmcli` | [验收范围](v0.4.0-acceptance.md) |
 
 ## 运行验证

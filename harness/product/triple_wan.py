@@ -12,7 +12,7 @@ from lan_cold_boot import HARNESS, ROOT, TOKEN, VM_BUILDER, copy_extras, load_vm
 from wan_smoke import CONFIG, check_guest_runtime
 
 from dual_dhcp import DHCP, PEER
-from mixed_pppoe import prepare_ppp
+from mixed_pppoe import ACCOUNT, PASSWORD, prepare_ppp
 
 INIT = """#!/bin/sh
 set -eu
@@ -174,7 +174,9 @@ weight 2
 wan {{
 mode "pppoe"
 interface "ppp0"
-peer "loimi-wan"
+device "wan1"
+username "{ACCOUNT}"
+password "{PASSWORD}"
 }}
 }}
 

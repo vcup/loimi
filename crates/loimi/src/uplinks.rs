@@ -1,6 +1,7 @@
 use super::{serve_access, serve_waiting};
 use loimi_core::{
     Config, Error,
+    config::WanMode,
     uplinks::{Uplink, select},
 };
 use std::{
@@ -16,7 +17,7 @@ pub(super) mod live_policy;
 // A managed PPP interface may not exist until the peer starts. Bound
 // acquisition by session readiness rather than physical carrier alone.
 fn eligible(link: &Uplink) -> bool {
-    link.wan.peer.is_some()
+    link.wan.mode == WanMode::Pppoe
         || std::fs::read_to_string(format!("/sys/class/net/{}/carrier", link.wan.interface))
             .is_ok_and(|s| s.trim() == "1")
 }

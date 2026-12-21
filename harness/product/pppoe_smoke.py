@@ -34,6 +34,10 @@ for module in e1000 slhc ppp_generic pppox pppoe; do insmod /$module.ko.zst; don
 ip link set eth0 name eth1
 ip link set eth1 up
 [[ ! -e /sys/class/net/ppp0 && -z $(ip -4 route show default) ]]
+# Loimi owns the connection identity; no peer or secrets file may exist.
+for path in /etc/ppp/peers /etc/ppp/peers/loimi-wan /etc/ppp/pap-secrets /etc/ppp/chap-secrets /etc/ppp/options /etc/ppp/resolv.conf; do
+    [[ ! -e $path ]]
+done
 if [[ -e /managed ]]; then
     ip link set lo up
     for module in veth; do insmod /$module.ko.zst; done
@@ -54,9 +58,41 @@ if [[ -e /managed ]]; then
     fi
     /loimi --config /wan.kdl serve --start-lan >/tmp/serve.log 2>&1 &
 else
-    pppd call loimi-wan nodetach logfd 1 &
+    # Test peer: explicit options and a private two-line +ua file, no peer file.
+    # /root persists across systemd's /run tmpfs mount; the file is 0600 root.
+    # pppd 2.5.5 only accepts tty options before the plugin's nic-<dev>.
+    pppd nocrtscts nolock local plugin pppoe.so nic-eth1 ifname ppp0 \
+        +ua /root/loimi-external-ppp/credentials \
+        nodetach logfd 1 noipdefault defaultroute usepeerdns hide-password noresolvconf \
+        noauth noproxyarp mtu 1492 mru 1492 \
+        lcp-echo-interval 20 lcp-echo-failure 3 &
 fi
 pid=$!
+check_managed_state() {
+    python3 - <<'PY'
+import glob, os, stat
+
+dirs = glob.glob("/run/loimi-ppp-*")
+assert len(dirs) == 1, dirs
+directory = dirs[0]
+info = os.stat(directory)
+assert stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700 and info.st_uid == 0, (directory, oct(info.st_mode), info.st_uid)
+expected = open("/expected-credentials").read()
+assert expected.endswith("\n") and expected.count("\n") == 2, "unexpected expected-credentials shape"
+path = os.path.join(directory, "credentials")
+info = os.stat(path)
+assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and info.st_uid == 0, (path, oct(info.st_mode), info.st_uid)
+assert open(path).read() == expected, "managed PPP credentials do not match the configured account"
+# The ip-up hook runs just after IPCP; wait for its private record file.
+import time
+for _ in range(100):
+    if os.path.exists(os.path.join(directory, "dns")):
+        break
+    time.sleep(0.05)
+else:
+    raise AssertionError(("missing dns hook record", os.listdir(directory)))
+PY
+}
 check_session() {
     for i in {1..250}; do
         kill -0 "$pid"
@@ -70,7 +106,9 @@ check_session() {
     echo "$addr"
     [[ $addr == *"inet 192.0.2.$1 peer 192.0.2.1/32"* ]]
     [[ $(ip link show ppp0) == *"mtu 1492 "* ]]
+    [[ ! -e /etc/ppp/resolv.conf ]]
     if [[ -e /managed ]]; then
+        check_managed_state
         # Loimi's own default identity: dev, proto static, prefsrc, no gateway,
         # metric 0. The external lan0 default must still coexist.
         ip -j -4 route show table main default dev ppp0 | python3 -c 'import json, sys; r = json.load(sys.stdin); assert len(r) == 1, r; r = r[0]; assert r["dst"] == "default" and r["protocol"] == "static" and r.get("prefsrc") == sys.argv[1] and r.get("metric", 0) == 0 and r.get("gateway") is None, r' "192.0.2.$1"
@@ -226,6 +264,12 @@ if [[ -e /managed ]]; then
     echo REDIAL_OK
     kill -TERM "$pid"
     wait "$pid"
+    python3 - <<'PY'
+from pathlib import Path
+
+password = Path("/expected-credentials").read_text().splitlines()[1]
+assert password not in Path("/tmp/serve.log").read_text(), "PPP password leaked into the serve log"
+PY
     while IFS= read -r line; do echo "$line"; done < /tmp/serve.log
     [[ ! -e /sys/class/net/ppp0 ]]
     [[ -z $(ip -4 route show default dev ppp0) ]]
@@ -235,8 +279,14 @@ if [[ -e /managed ]]; then
         python3 /tcx.py lan0 "$direction" 0
     done
     python3 -c 'import glob; assert not glob.glob("/run/loimi-ppp-*")'
+    for path in /etc/ppp/peers /etc/ppp/peers/loimi-wan /etc/ppp/pap-secrets /etc/ppp/chap-secrets /etc/ppp/resolv.conf; do
+        [[ ! -e $path ]]
+    done
     echo MANAGED_STOP_OK
 fi
+for path in /etc/ppp/peers/loimi-wan /etc/ppp/pap-secrets /etc/ppp/chap-secrets /etc/ppp/resolv.conf; do
+    [[ ! -e $path ]]
+done
 echo PPPOE_OK
 """
 
@@ -264,7 +314,9 @@ upstream "192.0.2.53:53"
 wan {{
 mode "pppoe"
 interface "ppp0"
-{'peer "loimi-wan"' if managed else ""}
+device "eth1"
+username "{ACCOUNT}"
+password "{PASSWORD}"
 ipv6 #{str(ipv6).lower()}
 }}
 lan {{
@@ -281,13 +333,24 @@ wan-interface "ppp0"
 """)
     (root / "check").write_text(CHECK.replace("@TOKEN@", TOKEN))
     (root / "usr/sbin").symlink_to("bin")
-    (root / "etc/ppp/peers").mkdir(parents=True)
-    peer = root / "etc/ppp/peers/loimi-wan"
-    peer.write_text(f"plugin pppoe.so\nnic-eth1\nifname ppp0\nuser {ACCOUNT}\nnoauth\nnoipdefault\ndefaultroute\nmtu 1492\nmru 1492\n")
-    peer.chmod(0o600)
-    secrets = root / "etc/ppp/pap-secrets"
-    secrets.write_text(f"{ACCOUNT} * {PASSWORD}\n")
-    secrets.chmod(0o600)
+    # An empty /etc/ppp makes the negative peers/secrets/resolv.conf checks
+    # meaningful: pppd would create resolv.conf here if noresolvconf were lost.
+    ppp = root / "etc/ppp"
+    ppp.mkdir(mode=0o700)
+    ppp.chmod(0o700)
+    if managed:
+        expected = root / "expected-credentials"
+        expected.write_text(f"{ACCOUNT}\n{PASSWORD}\n")
+        expected.chmod(0o600)
+    else:
+        # systemd mounts a fresh tmpfs on /run in this guest, so the external
+        # pppd's +ua file lives under /root instead of the initramfs /run.
+        external = root / "root/loimi-external-ppp"
+        external.mkdir(mode=0o700)
+        external.chmod(0o700)
+        credentials = external / "credentials"
+        credentials.write_text(f"{ACCOUNT}\n{PASSWORD}\n")
+        credentials.chmod(0o600)
     (root / "var/run").symlink_to("../run")
     modules = "e1000 slhc ppp_generic pppox pppoe"
     if managed:
@@ -521,8 +584,13 @@ def main():
                     vm.kill()
                     serial.seek(0)
                     output = serial.read()
-                    if any(value.encode() in output for value in (ACCOUNT, PASSWORD, TOKEN)):
-                        raise SystemExit("Credential exposed in guest output")
+                    for line in output.splitlines():
+                        if PASSWORD.encode() in line or TOKEN.encode() in line:
+                            raise SystemExit("Credential exposed in guest output")
+                        # The WAN API readback reports the configured PPPoE
+                        # username, but never the password or token.
+                        if ACCOUNT.encode() in line and not line.startswith(b"WAN_API "):
+                            raise SystemExit("Credential exposed in guest output")
                     print(output.decode(errors="replace"))
             if args.reject_first and (not rejected or b"default dev ppp0" not in output):
                 raise SystemExit("Missing rejection or route evidence")
@@ -539,6 +607,11 @@ def main():
                     raise SystemExit(f"Missing PPPoE UDP probes, observed sessions {observed}")
                 snapshots = [json.loads(line[8:]) for line in output.splitlines() if line.startswith(b"WAN_API ")]
                 for api, address in zip(snapshots, ("192.0.2.2", "192.0.2.3"), strict=True):
+                    for section in ("config", "active"):
+                        identity = {"mode": "pppoe", "interface": "ppp0",
+                                    "device": "eth1", "username": ACCOUNT}
+                        if not identity.items() <= api[section].items() or "password" in api[section]:
+                            raise SystemExit("WAN API exposed the wrong PPPoE identity")
                     active = {"mode": "pppoe", "interface": "ppp0", "address": address,
                               "carrier": True, "main_default_matches": True,
                               "foreign_defaults": 1, "reason": "default_shared"}

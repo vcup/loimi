@@ -1637,12 +1637,13 @@ async fn serve_access(
     let ppp_interface = supervised_ppp(effective.wan.as_ref(), start_lan).map(str::to_owned);
     let mut ppp = None;
     if let Some(w) = effective.wan.as_ref().filter(|_| start_lan)
-        && let Some(peer) = &w.peer
+        && w.mode == loimi_core::config::WanMode::Pppoe
     {
+        let credentials = w.pppoe_credentials()?;
         ppp = Some(if w.ipv6 {
-            loimi_core::pppoe::Session::start_ipv6(&w.interface, peer)?
+            loimi_core::pppoe::Session::start_ipv6(&w.interface, credentials)?
         } else {
-            loimi_core::pppoe::Session::start(&w.interface, peer)?
+            loimi_core::pppoe::Session::start(&w.interface, credentials)?
         });
     }
     let mut ipv6 = if let Some(w) = effective
@@ -2229,15 +2230,17 @@ dns { upstream "192.0.2.1:53"; }
 
     #[test]
     fn ppp_supervision_includes_external_links_only_when_starting_lan() {
-        let mut wan: loimi_core::config::WanConfig = serde_json::from_value(json!({
-            "interface":"ppp0", "mode":"pppoe"
+        let wan: loimi_core::config::WanConfig = serde_json::from_value(json!({
+            "interface":"ppp0",
+            "mode":"pppoe",
+            "device":"eth1",
+            "username":"user",
+            "password":"secret"
         }))
         .unwrap();
-        for peer in [None, Some("isp".to_owned())] {
-            wan.peer = peer;
-            assert_eq!(supervised_ppp(Some(&wan), true), Some("ppp0"));
-            assert_eq!(supervised_ppp(Some(&wan), false), None);
-        }
+        assert_eq!(supervised_ppp(Some(&wan), true), Some("ppp0"));
+        assert_eq!(supervised_ppp(Some(&wan), false), None);
+        assert!(!format!("{wan:?}").contains("secret"));
     }
 
     #[test]

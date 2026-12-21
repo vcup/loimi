@@ -78,9 +78,7 @@ pub(crate) fn validate(config: &Config) -> Result<(), Error> {
         ));
     }
     for u in &config.uplinks {
-        if !matches!(u.weight, Some(1..=256))
-            || (u.wan.mode == WanMode::Pppoe && u.wan.peer.is_none())
-        {
+        if !matches!(u.weight, Some(1..=256)) {
             return Err(Error::new(
                 "config_wan",
                 "weighted uplinks require weight 1..256 and static, DHCP or managed PPPoE IPv4",

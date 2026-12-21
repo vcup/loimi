@@ -146,7 +146,8 @@ pub fn validate(config: &Config) -> Result<(), Error> {
                 .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
             || config.lan.interface.as_deref() == Some(dev)
             || config.uplinks.iter().any(|other| {
-                other.wan.interface == dev && (other.id != link.id || other.wan.peer.is_some())
+                other.wan.interface == dev
+                    && (other.id != link.id || other.wan.mode == crate::config::WanMode::Pppoe)
             })
             || !counters.insert(dev)
         {
@@ -158,6 +159,29 @@ pub fn validate(config: &Config) -> Result<(), Error> {
     }
     let mut ids = HashSet::new();
     let mut interfaces = HashSet::new();
+    for link in &config.uplinks {
+        if !interfaces.insert(link.wan.interface.clone()) {
+            return Err(Error::new("config_wan", "duplicate uplink interface"));
+        }
+    }
+    let mut devices = HashSet::new();
+    for link in &config.uplinks {
+        let Some(device) = &link.wan.device else {
+            continue;
+        };
+        if link.wan.mode != crate::config::WanMode::Pppoe {
+            continue;
+        }
+        if interfaces.contains(device) {
+            return Err(Error::new(
+                "config_wan",
+                "uplink device conflicts with a logical interface",
+            ));
+        }
+        if !devices.insert(device) {
+            return Err(Error::new("config_wan", "duplicate uplink device"));
+        }
+    }
     let mut projected = config.clone();
     projected.uplinks.clear();
     for link in &config.uplinks {
@@ -170,9 +194,6 @@ pub fn validate(config: &Config) -> Result<(), Error> {
             || !ids.insert(&link.id)
         {
             return Err(Error::new("config_wan", "invalid or duplicate uplink id"));
-        }
-        if !interfaces.insert(&link.wan.interface) {
-            return Err(Error::new("config_wan", "duplicate uplink interface"));
         }
         if let Some(probe) = link.probe {
             let ip = probe.tcp.ip();
@@ -413,7 +434,9 @@ uplink "a" {
                 interface: id.into(),
                 mode: crate::config::WanMode::Dhcp,
                 ipv6: false,
-                peer: None,
+                device: None,
+                username: None,
+                password: None,
                 address: None,
                 gateway: None,
             },
@@ -431,5 +454,62 @@ uplink "a" {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn pppoe_devices_are_unique_and_do_not_shadow_interfaces() {
+        let text = r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+lan {
+    enabled #true
+    interface "lan0"
+    address "10.14.0.1/24"
+    pool-start "10.14.0.100"
+    pool-end "10.14.0.110"
+    lease-path "/tmp/leases.toml"
+}
+uplink "a" {
+    priority 1
+    weight 1
+    wan { interface "ppp0"; mode "pppoe"; device "eth1"; username "user"; password "secret"; }
+}
+uplink "b" {
+    priority 2
+    weight 1
+    wan { interface "ppp1"; mode "pppoe"; device "eth2"; username "user"; password "secret"; }
+}
+"#;
+        Config::parse(text).unwrap();
+        // Two sessions cannot share one physical interface.
+        let duplicate = text.replace(r#"device "eth2""#, r#"device "eth1""#);
+        let error = Config::parse(&duplicate).unwrap_err();
+        assert_eq!(error.stage(), "config_wan");
+        assert!(error.message().contains("duplicate uplink device"));
+        // A physical device cannot be another line's logical interface.
+        let shadow = text.replace(r#"device "eth2""#, r#"device "ppp0""#);
+        let error = Config::parse(&shadow).unwrap_err();
+        assert_eq!(error.stage(), "config_wan");
+        assert!(!error.to_string().contains("secret"));
+        // The physical device may not be the LAN interface either.
+        let lan = text.replace(r#"device "eth2""#, r#"device "lan0""#);
+        let error = Config::parse(&lan).unwrap_err();
+        assert_eq!(error.stage(), "config_wan");
+        // A device used by a static line is not a PPPoE device and is ignored.
+        let mixed = text.replace(
+            r#"uplink "b" {
+    priority 2
+    weight 1
+    wan { interface "ppp1"; mode "pppoe"; device "eth2"; username "user"; password "secret"; }
+}"#,
+            r#"uplink "b" {
+    priority 2
+    weight 1
+    wan { interface "wan1"; mode "dhcp"; }
+}"#,
+        );
+        Config::parse(&mixed).unwrap();
     }
 }

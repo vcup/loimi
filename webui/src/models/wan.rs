@@ -9,8 +9,17 @@ pub struct WanConfig {
     pub mode: String,
     #[serde(default)]
     pub ipv6: Option<bool>,
-    #[serde(default)]
-    pub peer: Option<String>,
+    /// Physical Ethernet device used by the managed PPPoE session. The API
+    /// returns it on readback; it is `None` outside PPPoE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// ISP account for the managed PPPoE session, also returned on readback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Write-only PPPoE secret. The API never returns it; a blank value on
+    /// write means "keep the saved password".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
     #[serde(default)]
     pub address: Option<String>,
     #[serde(default)]
@@ -22,8 +31,6 @@ pub struct Uplink {
     #[serde(default)]
     pub id: String,
     #[serde(default)]
-    pub interface: String,
-    #[serde(default)]
     pub priority: i64,
     #[serde(default)]
     pub weight: i64,
@@ -31,18 +38,14 @@ pub struct Uplink {
     pub prefer_clients: Vec<String>,
     #[serde(default)]
     pub dns_upstreams: Vec<String>,
+    /// Probe settings are opaque here; the WAN view reads the raw JSON.
     #[serde(default)]
-    pub probe: Option<String>,
+    pub probe: Option<serde_json::Value>,
+    /// The real wire shape nests the WAN block under `wan`; reusing
+    /// [`WanConfig`] keeps its credential and skip-serialising rules in one
+    /// place.
     #[serde(default)]
-    pub failures: Option<u64>,
-    #[serde(default)]
-    pub mode: Option<String>,
-    #[serde(default)]
-    pub address: Option<String>,
-    #[serde(default)]
-    pub gateway: Option<String>,
-    #[serde(default)]
-    pub peer: Option<String>,
+    pub wan: WanConfig,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -162,4 +165,54 @@ pub struct WanApplyRequest<'a> {
 pub struct WanUplinksRequest<'a> {
     pub expected_uplinks: &'a str,
     pub uplinks: &'a [Uplink],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pppoe_readback_keeps_device_and_username_but_never_a_password() {
+        let json = r#"{"schema_version":1,"captured_at":"2026-12-18T18:00:00Z","source_revision":"loimi-0.8.0","config":{"interface":"ppp0","mode":"pppoe","ipv6":false,"device":"eth1","username":"account@isp","address":null,"gateway":null},"active":null,"uplinks":[],"active_uplinks":[]}"#;
+        let status: WanStatus = serde_json::from_str(json).unwrap();
+        let wan = status.config.unwrap();
+        assert_eq!(wan.device.as_deref(), Some("eth1"));
+        assert_eq!(wan.username.as_deref(), Some("account@isp"));
+        assert!(wan.password.is_none());
+        // Serialising the decoded readback keeps the write-only slot absent so
+        // it can be posted back as `expected`/`config` without inventing one.
+        let value = serde_json::to_value(&wan).unwrap();
+        assert_eq!(value["device"], "eth1");
+        assert_eq!(value["username"], "account@isp");
+        assert!(value.get("password").is_none(), "{value}");
+    }
+
+    #[test]
+    fn pppoe_request_serialises_a_typed_password_only_when_given() {
+        let mut wan = WanConfig {
+            interface: "ppp0".into(),
+            mode: "pppoe".into(),
+            device: Some("eth1".into()),
+            username: Some("account@isp".into()),
+            ..WanConfig::default()
+        };
+        let value = serde_json::to_value(&wan).unwrap();
+        assert!(value.get("password").is_none(), "{value}");
+        wan.password = Some("typed-secret".into());
+        let value = serde_json::to_value(&wan).unwrap();
+        assert_eq!(value["password"], "typed-secret");
+    }
+
+    #[test]
+    fn uplink_readback_carries_credentials_without_the_password() {
+        // The wire nests the WAN block under `wan` (core `Uplink`). Readback
+        // carries device and username; the password is never returned.
+        let json = r#"{"id":"backup","priority":20,"wan":{"interface":"wan1","mode":"pppoe","ipv6":false,"device":"eth2","username":"line@isp","address":null,"gateway":null}}"#;
+        let uplink: Uplink = serde_json::from_str(json).unwrap();
+        assert_eq!(uplink.wan.device.as_deref(), Some("eth2"));
+        assert_eq!(uplink.wan.username.as_deref(), Some("line@isp"));
+        assert!(uplink.wan.password.is_none());
+        let value = serde_json::to_value(&uplink).unwrap();
+        assert!(value["wan"].get("password").is_none(), "{value}");
+    }
 }

@@ -57,6 +57,7 @@ loimi --config /etc/loimi/loimi.kdl serve
 - 每行写一个节点。字符串用双引号，数值直接写，开关用 `#true`、`#false`。用 `//` 写行注释。
 - 花括号表示归属。`dns` 只写一次；增加解析器就在它里面另写一行 `upstream`，不写数组，也不重复整个块。不要依赖重复单值的“最后一项生效”。`dns.upstream` 可省略：网关照常启动，需要外部解析的管理查询或 LAN 查询会在查询时返回具名失败/拒绝；只有确实使用 DNS 时再配置上游。
 - `network` 的 `state-path` 指向单独的状态文件。它仍可用 `.toml` 后缀；租约账本、转发记录与 WebUI 工作副本也不是用户配置。管理端单独保存 WAN 覆盖项和网络状态，不会改写 `loomi.kdl`。
+- PPPoE 由 Loimi 托管拨号：在 `wan`（或每条 `uplink` 的 `wan`）中写 `interface`、`mode "pppoe"`、`device`、`username`、`password`；没有 `peer` 字段，也无需手写 pppd 对端配置或 secrets 文件。`device` 是物理以太网接口，`interface` 是逻辑 PPP 接口，两者必须不同。`password` 只写：API/CLI 读回与 WebUI 不显示已保存值，WebUI/API 写入时留空表示保留已保存密码。详见[有线 PPPoE 托管拨号](pppoe.md)。
 - `management.state-dir` 保存账号、会话、TLS 自签证书与 bootstrap 文件；`proxy.subscription-store` 保存 WebUI/远程 CLI 可写的订阅片段。二者都不应放在只读的 systemd 凭据副本目录。
 - 排查文件与实际线路不符时，也要检查[多线路和本地 DNS](gateway-quickstart.md#多线路和本地-dns)。
 
@@ -69,7 +70,7 @@ loimi --config /etc/loimi/loimi.kdl serve
 | 设置自签证书名与客户端校验名 | `management` → `tls { server-name; }` | 同时作为自签 SAN 与客户端 SNI/校验名 |
 | 让 WebUI 能写订阅 | `proxy` → `manage-subscriptions #true` 与 `subscription-store` | store 必须绝对路径且可写；主配置与 include 片段仍只读 |
 | 调整默认解析器 | `dns` → `upstream` | 地址带端口，IPv6 例如 `"[2606:4700:4700::1111]:53"`；不要重复 |
-| 使用单个出口 | [静态 WAN](gateway-quickstart.md#静态-wan-配置) 或 [DHCP](gateway-quickstart.md#dhcp-上联) | 只选一个 `wan` 块 |
+| 使用单个出口 | [静态 WAN](gateway-quickstart.md#静态-wan-配置)、[DHCP](gateway-quickstart.md#dhcp-上联) 或 [PPPoE](pppoe.md) | 只选一个 `wan` 块；PPPoE 另需 `device`、`username`、`password`，且 `device` 与 `interface` 不同 |
 | 为客户端分配地址 | [实验网关配置](gateway-quickstart.md#实验网关配置) | 先确认广播域中没有其他发租者；普通 `serve` 不会启动 LAN |
 | 设置主备线路 | [多线路和本地 DNS](gateway-quickstart.md#多线路和本地-dns) | 用多个 `uplink` 替换顶层 `wan`；保留各线路 ID |
 
@@ -91,6 +92,9 @@ loimi --config /etc/loimi/loimi.kdl serve
 | `zone/serial` | 1 | 修改区域后按部署策略递增 |
 | `lan/enabled` | `#false` | 启用后需提供地址池、接口和租约路径 |
 | `lan/tcx-order` | `last` | `first` 或 `last` |
+| `wan/device` | 未设置 | 仅 `mode "pppoe"` 必填，且非 PPPoE 模式不得出现；不等于 `wan/interface`；须为已存在的以太网接口（拨号时生效） |
+| `wan/username` | 未设置 | 仅 `mode "pppoe"` 必填；ASCII 字母、数字及 `@._+-`，最长 253 字节 |
+| `wan/password` | 未设置 | 仅 `mode "pppoe"` 必填；非空，不含回车、换行或 NUL，最长 254 字节；只写，读回不显示 |
 
 ## TLS 与远程访问
 
@@ -153,3 +157,4 @@ loimi --config /etc/loimi/loimi.kdl serve
 | `config_dns_upstream` | 检查已配置的 `dns.upstream` 不为零端口、不重复；未配置上游本身合法，查询时才返回 `dns_upstream` |
 | 预检通过但启动失败 | 检查监听冲突、目录权限和服务日志。网络配置还要核对接口及运行环境，不能用反复启动代替诊断 |
 | 订阅无法保存 | 是否设置 `subscription-store` 且父目录可写；是否授权 `manage-subscriptions`；主配置是否只读 |
+| PPPoE 无法拨号或预检失败 | 是否同时给出 `device`、`username`、`password` 且 `device != interface`；`device` 是否已存在且为以太网接口；是否有其他 DHCP/静态 WAN 或 PPP 程序占用该接口；全局 PPP 选项是否冲突；见[有线 PPPoE 托管拨号](pppoe.md) |

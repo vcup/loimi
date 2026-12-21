@@ -94,7 +94,7 @@ fn project(config: &Config, routes: &[Option<Route>]) -> Config {
         && config
             .uplinks
             .iter()
-            .any(|link| link.wan.mode == WanMode::Dhcp || link.wan.peer.is_some());
+            .any(|link| matches!(link.wan.mode, WanMode::Dhcp | WanMode::Pppoe));
     if effective.uplinks.is_empty() {
         effective.lan.masquerade = Some(false);
         effective.lan.wan_interface = None;
@@ -143,15 +143,15 @@ pub(super) async fn run(
     let mut leased = Vec::new();
     let mut workers = JoinSet::new();
     for (index, link) in config.uplinks.iter().enumerate() {
-        if link.wan.mode == WanMode::Pppoe
-            && let Some(peer) = link.wan.peer.clone()
-        {
+        if link.wan.mode == WanMode::Pppoe {
             let interface = link.wan.interface.clone();
+            let credentials = link.wan.pppoe_credentials()?;
             let shutdown = stop.subscribe();
             let updates = updates.clone();
             let ipv6 = link.wan.ipv6;
-            workers
-                .spawn_blocking(move || ppp::run(interface, peer, ipv6, index, shutdown, updates));
+            workers.spawn_blocking(move || {
+                ppp::run(interface, credentials, ipv6, index, shutdown, updates)
+            });
             continue;
         }
         if link.wan.mode != WanMode::Dhcp {

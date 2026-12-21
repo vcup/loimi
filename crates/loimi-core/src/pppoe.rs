@@ -9,159 +9,105 @@ use std::{
 pub use weighted::weighted_hook;
 
 use std::{
-    fs, io,
-    os::unix::fs::MetadataExt,
     process::{Child, Stdio},
     time::{Duration, Instant},
 };
 
-fn invalid() -> Error {
-    Error::new("pppoe", "invalid or insecure PPP peer configuration")
+/// pppd reads `+ua` with `fgets` into `MAXNAMELEN`/`MAXSECRETLEN` (256) buffers
+/// using `fgets(buf, 256 - 1, ...)`: 254 characters plus NUL at most. A username
+/// line must also leave room for its newline, so the limits are 253 and 254 bytes.
+pub const USERNAME_MAX: usize = 253;
+pub const PASSWORD_MAX: usize = 254;
+
+/// Managed PPPoE connection identity. The password is only ever written to the
+/// private `+ua` file; it is absent from `Debug` output and from command arguments.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PppoeCredentials {
+    pub device: String,
+    pub username: String,
+    pub password: String,
 }
 
-pub fn validate_peer(peer: &str) -> Result<(), Error> {
-    if peer.is_empty()
-        || peer.len() > 64
-        || !peer.as_bytes()[0].is_ascii_alphanumeric()
-        || !peer
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-    {
-        return Err(invalid());
-    }
-    Ok(())
-}
-
-fn protected(path: &str) -> Result<bool, Error> {
-    match fs::symlink_metadata(path) {
-        Ok(m) if m.is_file() && m.uid() == 0 && m.mode() & 0o7777 == 0o600 => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        _ => Err(invalid()),
+impl std::fmt::Debug for PppoeCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PppoeCredentials")
+            .field("device", &self.device)
+            .finish_non_exhaustive()
     }
 }
 
-fn valid_account(account: &str) -> bool {
-    let value = account
-        .strip_prefix('"')
-        .and_then(|a| a.strip_suffix('"'))
-        .unwrap_or(account);
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"@._+-".contains(&b))
-}
-
-fn profile(text: &str, interface: &str) -> Result<(), Error> {
-    let mut required = [false; 4];
-    for line in text.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let fields: Vec<_> = line.split_ascii_whitespace().collect();
-        let slot = match fields.as_slice() {
-            ["plugin", "pppoe.so" | "rp-pppoe.so"] => 0,
-            [nic]
-                if nic
-                    .strip_prefix("nic-")
-                    .is_some_and(|s| valid_interface(s) && s != interface) =>
-            {
-                1
-            }
-            ["ifname", name] if *name == interface => 2,
-            ["user", account] if valid_account(account) => 3,
-            [
-                "noauth" | "noipdefault" | "defaultroute" | "usepeerdns" | "hide-password"
-                | "refuse-eap" | "refuse-pap" | "refuse-chap" | "refuse-mschap"
-                | "refuse-mschap-v2",
-            ] => continue,
-            ["mtu" | "mru", n] if n.parse::<u16>().is_ok_and(|v| (576..=1492).contains(&v)) => {
-                continue;
-            }
-            ["lcp-echo-interval" | "lcp-echo-failure", n]
-                if n.parse::<u16>().is_ok_and(|v| v > 0) =>
-            {
-                continue;
-            }
-            _ => return Err(invalid()),
+impl PppoeCredentials {
+    pub fn new(device: &str, username: &str, password: &str) -> Result<Self, Error> {
+        let credentials = Self {
+            device: device.into(),
+            username: username.into(),
+            password: password.into(),
         };
-        if std::mem::replace(&mut required[slot], true) {
-            return Err(invalid());
+        credentials.validate()?;
+        Ok(credentials)
+    }
+
+    /// Reject values pppd cannot or must not read from the `+ua` file. Messages
+    /// name the field only, never the supplied value.
+    pub fn validate(&self) -> Result<(), Error> {
+        for (valid, message) in [
+            (valid_device(&self.device), "invalid PPPoE device"),
+            (valid_username(&self.username), "invalid PPPoE username"),
+            (valid_password(&self.password), "invalid PPPoE password"),
+        ] {
+            if !valid {
+                return Err(Error::new("pppoe", message));
+            }
         }
+        Ok(())
     }
-    if required.contains(&false) {
-        return Err(invalid());
-    }
-    Ok(())
 }
 
-fn valid_interface(name: &str) -> bool {
+fn valid_interface_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() < libc::IFNAMSIZ
-        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && !matches!(name, "lo" | "." | "..")
+        && !name.starts_with('-')
         && name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
 }
 
-pub fn preflight(interface: &str, peer: &str) -> Result<(), Error> {
-    validate_peer(peer)?;
-    for dir in ["/etc/ppp", "/etc/ppp/peers"] {
-        let m = fs::symlink_metadata(dir).map_err(|_| invalid())?;
-        if !m.is_dir() || m.uid() != 0 || m.mode() & 0o022 != 0 {
-            return Err(invalid());
-        }
-    }
-    let path = format!("/etc/ppp/peers/{peer}");
-    let pap = protected("/etc/ppp/pap-secrets")?;
-    let chap = protected("/etc/ppp/chap-secrets")?;
-    if !valid_interface(interface) || !protected(&path)? || !(pap || chap) {
-        return Err(invalid());
-    }
-    profile(&fs::read_to_string(path).map_err(|_| invalid())?, interface)
+pub fn valid_interface(name: &str) -> bool {
+    valid_interface_name(name)
 }
 
-/// Own only the foreground child, never a PID read from disk.
-pub struct Session {
-    hook: Option<weighted::State>,
-    weighted: bool,
-    ipv6: bool,
-    child: Option<Child>,
-    interface: String,
-    peer: String,
-    route: Option<(u64, Ipv4Addr)>,
+pub fn valid_device(name: &str) -> bool {
+    valid_interface_name(name)
 }
 
-impl Session {
-    pub fn start(interface: &str, peer: &str) -> Result<Self, Error> {
-        Self::start_session(interface, peer, false, false)
-    }
+pub fn valid_username(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= USERNAME_MAX
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"@._+-".contains(&b))
+}
 
-    /// Run IPv6CP alongside IPCP; router discovery and PD belong to the caller.
-    pub fn start_ipv6(interface: &str, peer: &str) -> Result<Self, Error> {
-        Self::start_session(interface, peer, false, true)
-    }
+pub fn valid_password(password: &str) -> bool {
+    !password.is_empty()
+        && password.len() <= PASSWORD_MAX
+        && !password.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0))
+}
 
-    /// The weighted route owner checks conflicts and publishes the default.
-    pub fn start_weighted(interface: &str, peer: &str, ipv6: bool) -> Result<Self, Error> {
-        Self::start_session(interface, peer, true, ipv6)
-    }
-
-    fn start_session(
-        interface: &str,
-        peer: &str,
-        weighted: bool,
-        ipv6: bool,
-    ) -> Result<Self, Error> {
-        preflight(interface, peer)?;
-        // An existing default route is external configuration and may coexist.
-        // Only a same-name PPP interface makes starting pppd ambiguous.
-        if status(interface)?["reason"] != "interface_missing" {
-            return Err(Error::new("pppoe", "PPP interface already present"));
-        }
-        let mut command = Command::new("/usr/sbin/pppd");
-        command.args([
-            "call",
-            peer,
+fn pppd_command(interface: &str, credentials: &PppoeCredentials, ipv6: bool) -> Command {
+    let mut command = Command::new("/usr/sbin/pppd");
+    // pppd switches its option channel from the tty channel to the PPPoE
+    // plugin's channel as soon as it reads `nic-<device>`. TTY-only options
+    // (`nocrtscts`, `nolock`, `local`) are no longer recognised after that
+    // switch and pppd exits with "unrecognized option"; keep them first.
+    command
+        .args(["nocrtscts", "nolock", "local"])
+        .arg("plugin")
+        .arg("pppoe.so")
+        .arg(format!("nic-{}", credentials.device))
+        .args(["ifname", interface])
+        .args([
             "nodetach",
             "persist",
             "maxfail",
@@ -172,9 +118,81 @@ impl Session {
             "nodefaultroute",
             "usepeerdns",
             "hide-password",
-        ]);
-        command.arg(if ipv6 { "+ipv6" } else { "noipv6" });
-        let hook = Some(weighted::State::configure(&mut command, ipv6)?);
+            "noresolvconf",
+            "noauth",
+            "noproxyarp",
+            "mtu",
+            "1492",
+            "mru",
+            "1492",
+            "lcp-echo-interval",
+            "20",
+            "lcp-echo-failure",
+            "3",
+        ])
+        .arg(if ipv6 { "+ipv6" } else { "noipv6" });
+    if ipv6 {
+        command.arg("nodefaultroute6");
+    }
+    command
+}
+
+/// Own only the foreground child, never a PID read from disk.
+pub struct Session {
+    hook: Option<weighted::State>,
+    weighted: bool,
+    ipv6: bool,
+    child: Option<Child>,
+    interface: String,
+    credentials: PppoeCredentials,
+    route: Option<(u64, Ipv4Addr)>,
+}
+
+impl Session {
+    pub fn start(interface: &str, credentials: PppoeCredentials) -> Result<Self, Error> {
+        Self::start_session(interface, credentials, false, false)
+    }
+
+    /// Run IPv6CP alongside IPCP; router discovery and PD belong to the caller.
+    pub fn start_ipv6(interface: &str, credentials: PppoeCredentials) -> Result<Self, Error> {
+        Self::start_session(interface, credentials, false, true)
+    }
+
+    /// The weighted route owner checks conflicts and publishes the default.
+    pub fn start_weighted(
+        interface: &str,
+        credentials: PppoeCredentials,
+        ipv6: bool,
+    ) -> Result<Self, Error> {
+        Self::start_session(interface, credentials, true, ipv6)
+    }
+
+    fn start_session(
+        interface: &str,
+        credentials: PppoeCredentials,
+        weighted: bool,
+        ipv6: bool,
+    ) -> Result<Self, Error> {
+        if !valid_interface(interface) {
+            return Err(Error::new("pppoe", "invalid PPP interface"));
+        }
+        credentials.validate()?;
+        if credentials.device == interface {
+            return Err(Error::new(
+                "pppoe",
+                "PPPoE device must differ from interface",
+            ));
+        }
+        // An existing default route is external configuration and may coexist.
+        // Only a same-name PPP interface makes starting pppd ambiguous.
+        if status(interface)?["reason"] != "interface_missing" {
+            return Err(Error::new("pppoe", "PPP interface already present"));
+        }
+        let mut command = pppd_command(interface, &credentials, ipv6);
+        let hook = Some(
+            weighted::State::configure(&mut command, &credentials, ipv6)
+                .map_err(|_| Error::new("pppoe", "cannot prepare private PPP runtime state"))?,
+        );
         let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -186,7 +204,7 @@ impl Session {
             ipv6,
             child: Some(child),
             interface: interface.into(),
-            peer: peer.into(),
+            credentials,
             hook,
             route: None,
         })
@@ -305,10 +323,11 @@ impl Session {
         cleanup
     }
     pub fn redial(&mut self) -> Result<(), Error> {
-        preflight(&self.interface, &self.peer)?;
+        self.credentials.validate()?;
         let weighted = self.weighted;
+        let credentials = self.credentials.clone();
         self.stop()?;
-        *self = Self::start_session(&self.interface, &self.peer, weighted, self.ipv6)?;
+        *self = Self::start_session(&self.interface, credentials, weighted, self.ipv6)?;
         Ok(())
     }
     pub fn dns(&self) -> Result<Vec<Ipv4Addr>, Error> {
@@ -352,7 +371,7 @@ fn query(args: &[&str]) -> Result<Vec<Value>, Error> {
     serde_json::from_slice(&output.stdout).map_err(|_| Error::new("pppoe", "invalid ip JSON"))
 }
 
-/// Read current namespace state without opening provider profiles or credentials.
+/// Read current namespace state without opening credentials or private state.
 pub fn status(interface: &str) -> Result<Value, Error> {
     // Include links without IPv4 while IPCP is negotiating.
     let links = query(&["address", "show"])?;
@@ -567,30 +586,130 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strict_profile_and_redaction() {
-        assert!(validate_peer("loimi-wan").is_ok());
-        for name in ["", "../local", "--help", "a b", "a/b"] {
-            assert!(validate_peer(name).is_err())
-        }
-        let ok = "plugin pppoe.so
-nic-eth1
-ifname ppp0
-user demo@isp
-mtu 1492
-";
-        assert!(profile(ok, "ppp0").is_ok());
-        assert!(profile(ok, "ppp1").is_err());
-        for bad in [
-            "password PRIVATE",
-            "file /tmp/options",
-            "debug",
-            "plugin extra.so",
-            "ifname ppp0",
-            "mru 1500",
+    fn credential_validation_and_redaction() {
+        assert!(valid_device("eth1"));
+        for name in [
+            "",
+            "lo",
+            ".",
+            "..",
+            "-eth1",
+            "a b",
+            "a/b",
+            "abcdefghijklmnop",
         ] {
-            let err = profile(&format!("{ok}{bad}"), "ppp0").unwrap_err();
-            assert!(!err.to_string().contains("PRIVATE"));
+            assert!(!valid_device(name), "{name}");
         }
+        for name in ["demo@isp", "user+tag", "a.b-c_d"] {
+            assert!(valid_username(name), "{name}");
+        }
+        let long_user = "u".repeat(USERNAME_MAX);
+        let long_password = "p".repeat(PASSWORD_MAX);
+        assert!(valid_username(&long_user));
+        for name in ["", "a b", "a/b", "a\nb"] {
+            assert!(!valid_username(name), "{name}");
+        }
+        assert!(!valid_username(&"u".repeat(USERNAME_MAX + 1)));
+        for password in ["secret", "p@ss \"word\" $HOME", long_password.as_str()] {
+            assert!(valid_password(password), "{password}");
+        }
+        for password in ["", "line\nbreak", "cr\rhere", "nul\0byte"] {
+            assert!(!valid_password(password), "{password:?}");
+        }
+        assert!(!valid_password(&"p".repeat(PASSWORD_MAX + 1)));
+
+        let credentials = PppoeCredentials::new("eth1", "demo@isp", "PRIVATE-SECRET").unwrap();
+        let debug = format!("{credentials:?}");
+        assert!(
+            debug.contains("eth1")
+                && !debug.contains("PRIVATE-SECRET")
+                && !debug.contains("demo@isp")
+        );
+        let error = PppoeCredentials::new("eth1", "bad user", "PRIVATE-SECRET").unwrap_err();
+        assert!(!error.to_string().contains("PRIVATE-SECRET"));
+        assert!(!error.to_string().contains("bad user"));
+
+        let command = pppd_command("ppp0", &credentials, true);
+        let args: Vec<_> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args[..10],
+            [
+                "nocrtscts",
+                "nolock",
+                "local",
+                "plugin",
+                "pppoe.so",
+                "nic-eth1",
+                "ifname",
+                "ppp0",
+                "nodetach",
+                "persist"
+            ]
+        );
+        // pppd 2.5.5 switches to the PPPoE plugin option table at `nic-<dev>`;
+        // tty options after that point are rejected as unrecognized.
+        let plugin = args.iter().position(|a| a == "plugin").unwrap();
+        let nic = args.iter().position(|a| a == "nic-eth1").unwrap();
+        for tty in ["nocrtscts", "nolock", "local"] {
+            let at = args.iter().position(|a| a == tty).unwrap();
+            assert!(
+                at < plugin && plugin < nic,
+                "{tty} must precede plugin/nic: {args:?}"
+            );
+        }
+        assert!(
+            args.iter()
+                .all(|a| !a.contains("PRIVATE-SECRET") && !a.contains("demo@isp"))
+        );
+        for option in [
+            "noipdefault",
+            "nodefaultroute",
+            "usepeerdns",
+            "hide-password",
+            "noresolvconf",
+            "noauth",
+            "noproxyarp",
+            "nocrtscts",
+            "nolock",
+            "local",
+            "+ipv6",
+            "nodefaultroute6",
+        ] {
+            assert!(args.iter().any(|a| a == option), "{option}");
+        }
+        let value = |option: &str| {
+            let i = args.iter().position(|a| a == option).unwrap();
+            args[i + 1].clone()
+        };
+        assert_eq!(value("mtu"), "1492");
+        assert_eq!(value("mru"), "1492");
+        assert_eq!(value("lcp-echo-interval"), "20");
+        assert_eq!(value("lcp-echo-failure"), "3");
+        let without = pppd_command("ppp0", &credentials, false);
+        let args: Vec<_> = without
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"noipv6".into()) && !args.contains(&"+ipv6".into()));
+        assert!(!args.contains(&"nodefaultroute6".into()));
+
+        // Session::start validates before touching the network or spawning pppd.
+        let error = match Session::start(
+            "ppp0",
+            PppoeCredentials {
+                device: "ppp0".into(),
+                username: "user".into(),
+                password: "secret".into(),
+            },
+        ) {
+            Ok(_) => panic!("same device and interface must be refused"),
+            Err(error) => error,
+        };
+        assert_eq!(error.stage(), "pppoe");
+        assert!(!error.to_string().contains("secret"));
     }
     #[test]
     fn dns_and_owned_child_cleanup() {
@@ -609,7 +728,11 @@ nameserver junk"
             hook: None,
             child: Some(Command::new("sleep").arg("30").spawn().unwrap()),
             interface: String::new(),
-            peer: String::new(),
+            credentials: PppoeCredentials {
+                device: "eth0".into(),
+                username: "user".into(),
+                password: "secret".into(),
+            },
             route: None,
         };
         session.check().unwrap();

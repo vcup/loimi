@@ -76,8 +76,18 @@ impl LanSurface {
     /// silently pretends the slice is absent.
     pub fn new(config: &Config) -> Result<Self, Error> {
         let mut effective = config.clone();
-        effective.lan.tcx_order = crate::api::tcx::desired(config)?;
+        effective.lan.tcx_order = match crate::api::tcx::desired(config) {
+            Ok(order) => order,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "cannot read private TCX order; using configured order"
+                );
+                config.lan.tcx_order
+            }
+        };
         let source = config.clone();
+        let fallback_order = config.lan.tcx_order;
         let config = &effective;
         let plan = LanPlan::from_config(config).map_err(|error| {
             // `LanConfig::validate` names the stage but not a kind; a management
@@ -95,7 +105,16 @@ impl LanSurface {
                 LanDependencies {
                     runtime: Arc::new(loimi_core::lan::SocketLanRuntime::new()),
                     nat: loimi_core::lan::backend::nat_controller_with_order(plan, move || {
-                        crate::api::tcx::desired(&source)
+                        match crate::api::tcx::desired(&source) {
+                            Ok(order) => Ok(order),
+                            Err(error) => {
+                                tracing::warn!(
+                                    %error,
+                                    "cannot read private TCX order; using configured order"
+                                );
+                                Ok(fallback_order)
+                            }
+                        }
                     })?,
                     leases: Arc::new(TomlLeaseStore::new(plan.lease_path())),
                     clock: Arc::new(loimi_core::lan::SystemClock),
@@ -593,7 +612,6 @@ mod tests {
             management: ManagementConfig {
                 listen: "127.0.0.1:9000".parse().unwrap(),
                 token: "0123456789abcdef0123456789abcdef".into(),
-                allow_remote: false,
                 state_dir: None,
                 public_url: None,
                 tls: None,
@@ -769,7 +787,14 @@ mod tests {
         assert_eq!(error.stage(), "lan_start");
         assert_eq!(error.kind(), Some("apply_failed"));
         let status = surface.status().unwrap();
-        assert_eq!(status.state, "需恢复", "{}", status.reason);
+        // A confirmed unwind returns to `已停用`: nothing is left owned, so the
+        // slice owes no recovery and can be retried without repair.
+        assert_eq!(status.state, "已停用", "{}", status.reason);
+        assert!(
+            status.reason.starts_with("apply_failed:"),
+            "{}",
+            status.reason
+        );
         assert!(
             !status.book_opened,
             "the book was never published, so it is not owned"
@@ -777,7 +802,7 @@ mod tests {
         let leases = surface.leases().unwrap();
         assert_eq!(
             leases["opened"], false,
-            "a closed book under `需恢复` must not claim to be open"
+            "a closed book after a confirmed failed start must not claim to be open"
         );
         // Core's own placeholder: the configured pool, zeroed counts.
         assert_eq!(leases["summary"]["capacity"], 11);
@@ -873,10 +898,11 @@ mod tests {
 
     #[test]
     fn invalid_lan_configuration_fails_at_the_configuration_stage() {
-        // Half-configured: enabled without a pool. The surface must refuse to
-        // exist rather than serve an endpoint that pretends no LAN is configured.
+        // Half-configured: an explicit pool start without its end. A pool that
+        // names neither end is derived from `lan.address`, but one named end
+        // still needs the other; the surface must refuse to exist rather than
+        // serve an endpoint that pretends no LAN is configured.
         let mut half = enabled_lan();
-        half.pool_start = None;
         half.pool_end = None;
         let error = LanSurface::new(&config(half))
             .err()

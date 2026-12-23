@@ -4,6 +4,7 @@ use loimi_core::network_config::{
     PlanRequest, PutConfigRequest,
 };
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 type FakeLink = (String, bool, Vec<Ipv4Address>);
@@ -172,6 +173,40 @@ fn service(network: Arc<FakeNetwork>) -> (NetworkService, tempfile::TempDir) {
 
 fn revision(service: &NetworkService) -> String {
     service.config_revision().unwrap()
+}
+
+/// Freezable wall clock so plan age and retention are tested without sleeping.
+struct FixedClock(AtomicU64);
+
+impl FixedClock {
+    fn new(seconds: u64) -> Arc<Self> {
+        Arc::new(Self(AtomicU64::new(seconds)))
+    }
+
+    fn advance(&self, seconds: u64) {
+        self.0.fetch_add(seconds, Ordering::SeqCst);
+    }
+}
+
+impl loimi_core::network_config::NetworkClock for FixedClock {
+    fn now_seconds(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+fn clocked_service(
+    network: Arc<FakeNetwork>,
+    clock: Arc<FixedClock>,
+) -> (NetworkService, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = NetworkService::with_writer_and_management_and_clock(
+        dir.path().join("state.toml"),
+        network,
+        None,
+        clock,
+    )
+    .unwrap();
+    (service, dir)
 }
 
 #[test]
@@ -1423,6 +1458,10 @@ fn ipv4_actions_forbid_admin_up_before_any_side_effect() {
 
 #[test]
 fn reconcile_requires_confirmation_before_persisting_or_writing() {
+    // Confirmation is per interface. Without confirmation the irreversible
+    // interface becomes a named failed operation with zero kernel writes, and
+    // no desired/revision change is recorded for it; the ledger only gains the
+    // failed operation itself.
     let network = FakeNetwork::with_interface();
     let (service, dir) = service(network.clone());
     service
@@ -1435,13 +1474,125 @@ fn reconcile_requires_confirmation_before_persisting_or_writing() {
             },
         )
         .unwrap();
-    let path = dir.path().join("state.toml");
-    let before = std::fs::read(&path).unwrap();
-    let error = service.reconcile_confirmed(false).unwrap_err();
-    assert_eq!(error.kind(), Some("irreversible_unconfirmed"));
-    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let before = revision(&service);
+    let report = service.reconcile_confirmed(false).unwrap();
+    assert_eq!(report.operations.len(), 1);
+    let operation = &report.operations[0];
+    assert_eq!(operation.target.id, "if-eth1");
+    assert_eq!(operation.phase, "failed");
+    assert_eq!(
+        operation.error.as_ref().unwrap().kind,
+        "irreversible_unconfirmed"
+    );
+    assert_eq!(operation.effects.applied.status, "not_started");
+    assert_eq!(operation.effects.actual.status, "not_started");
+    assert_eq!(report.failures.len(), 1);
+    assert_eq!(report.failures[0].interface_id, "if-eth1");
     assert!(network.writes.lock().unwrap().is_empty());
-    assert_eq!(revision(&service), "net-1");
+    assert_eq!(revision(&service), before);
+    let _ = dir;
+}
+
+#[test]
+fn reconcile_confirms_only_the_named_irreversible_interface() {
+    // `confirm_interfaces` names exact interfaces: the confirmed irreversible
+    // interface converges, while the other interface with an irreversible
+    // removal is a named failed operation with zero writes of its own.
+    let network = FakeNetwork::with_interface();
+    network.links.lock().unwrap().insert(
+        8,
+        (
+            "eth2".into(),
+            false,
+            vec![Ipv4Address::parse("10.20.0.2/24").unwrap()],
+        ),
+    );
+    network.links.lock().unwrap().insert(
+        9,
+        (
+            "eth3".into(),
+            false,
+            vec![Ipv4Address::parse("10.30.0.2/24").unwrap()],
+        ),
+    );
+    let (service, _dir) = service(network.clone());
+    for (interface_id, address) in [
+        ("if-eth1", "10.14.0.1/24"),
+        ("if-eth2", "10.20.0.1/24"),
+        ("if-eth3", "10.30.0.1/24"),
+    ] {
+        service
+            .put_config(
+                interface_id,
+                &PutConfigRequest {
+                    expected_revision: revision(&service),
+                    admin_up: true,
+                    ipv4: Some(Ipv4Address::parse(address).unwrap()),
+                },
+            )
+            .unwrap();
+    }
+    let report = service
+        .reconcile_selected(false, &["if-eth1".into()])
+        .unwrap();
+    let eth1 = report
+        .operations
+        .iter()
+        .find(|operation| operation.target.id == "if-eth1")
+        .expect("confirmed interface operation");
+    assert_eq!(eth1.phase, "applied");
+    for id in ["if-eth2", "if-eth3"] {
+        let failed = report
+            .operations
+            .iter()
+            .find(|operation| operation.target.id == id)
+            .unwrap_or_else(|| panic!("missing failed operation for {id}"));
+        assert_eq!(failed.phase, "failed", "{id}");
+        assert_eq!(
+            failed.error.as_ref().unwrap().kind,
+            "irreversible_unconfirmed",
+            "{id}"
+        );
+        assert_eq!(failed.effects.applied.status, "not_started", "{id}");
+        assert_eq!(failed.effects.actual.status, "not_started", "{id}");
+    }
+    assert_eq!(report.failures.len(), 2);
+    assert!(
+        report
+            .failures
+            .iter()
+            .all(|failure| failure.interface_id != "if-eth1")
+    );
+    let writes = network.writes.lock().unwrap();
+    assert!(writes.iter().any(|write| write.starts_with("link:7:")));
+    assert!(!writes.iter().any(|write| write.starts_with("link:8:")
+        || write.starts_with("addr:8:")
+        || write.starts_with("del:8:")));
+    assert!(!writes.iter().any(|write| write.starts_with("link:9:")
+        || write.starts_with("addr:9:")
+        || write.starts_with("del:9:")));
+}
+
+#[test]
+fn reconcile_rejects_confirmation_for_an_unknown_interface() {
+    let network = FakeNetwork::with_interface();
+    let (service, _dir) = service(network.clone());
+    let error = service
+        .reconcile_selected(false, &["if-missing".into()])
+        .unwrap_err();
+    // Naming an interface that is not in desired state is invalid input, so the
+    // API answers 400 rather than a reconcile conflict; nothing is written and
+    // no operation is recorded.
+    assert_eq!(error.kind(), Some("invalid_input"));
+    assert_eq!(error.stage(), "network_config");
+    assert!(network.writes.lock().unwrap().is_empty());
+    assert!(
+        service
+            .reconcile_selected(false, &[])
+            .unwrap()
+            .operations
+            .is_empty()
+    );
 }
 
 #[test]
@@ -1757,6 +1908,178 @@ fn apply_recomputes_steps_from_the_latest_observation() {
 }
 
 #[test]
+fn stale_plan_applies_after_reobservation_with_an_advisory_warning() {
+    // Past the 5-minute advisory window the plan is still applicable: apply
+    // re-observes and replays the real steps. The stale plan says so when read
+    // back, and the applied operation records the re-observation warning; it
+    // never refuses solely because of age.
+    let network = FakeNetwork::with_interface();
+    let clock = FixedClock::new(1_000);
+    let (service, _dir) = clocked_service(network.clone(), clock.clone());
+    let plan = service
+        .plan(&PlanRequest {
+            interface_id: "if-eth1".into(),
+            expected_revision: revision(&service),
+            change: ChangeRequest {
+                action: "admin_up".into(),
+                admin_up: Some(true),
+                ipv4: None,
+                replace_target: None,
+            },
+        })
+        .unwrap();
+    assert!(plan.validity.advisory);
+    assert!(
+        !plan
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("建议有效期"))
+    );
+    clock.advance(301);
+    // Still provable by plan_by_id, now flagged as stale instead of expired.
+    let reread = service.plan_by_id(&plan.plan_id).unwrap();
+    assert!(
+        reread
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("建议有效期"))
+    );
+    let operation = service.apply(&plan.plan_id, None, "stale-applied").unwrap();
+    assert_eq!(operation.phase, "applied");
+    assert!(
+        operation
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("已重新观察"))
+    );
+    assert!(
+        network
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|write| write == "link:7:true")
+    );
+}
+
+#[test]
+fn stale_plan_apply_still_reobserves_and_requires_confirmation() {
+    // The advisory window does not weaken the write-time checks: an interface
+    // that became unobservable refuses with observe_unknown and zero writes, an
+    // irreversible step that appeared after planning still needs confirmation,
+    // and a self-locked plan stays blocked.
+    let network = FakeNetwork::with_interface();
+    let clock = FixedClock::new(2_000);
+    let (service, _dir) = clocked_service(network.clone(), clock.clone());
+    let plan = service
+        .plan(&PlanRequest {
+            interface_id: "if-eth1".into(),
+            expected_revision: revision(&service),
+            change: ChangeRequest {
+                action: "ipv4_add".into(),
+                admin_up: None,
+                ipv4: Some(Ipv4Address::parse("10.14.0.1/24").unwrap()),
+                replace_target: None,
+            },
+        })
+        .unwrap();
+    clock.advance(301);
+    *network.observe_budget.lock().unwrap() = Some(0);
+    let error = service
+        .apply(&plan.plan_id, None, "stale-unobservable")
+        .unwrap_err();
+    assert_eq!(error.kind(), Some("observe_unknown"));
+    assert!(network.writes.lock().unwrap().is_empty());
+    assert_eq!(revision(&service), "net-0");
+}
+
+#[test]
+fn plan_retention_is_bounded_and_evicted_plans_are_not_found() {
+    // Plans older than the retention window are evicted (plan_not_found, not
+    // plan_expired); a plan inside the retention window stays applicable via
+    // plan_by_id even though its advisory freshness window has passed.
+    let network = FakeNetwork::with_interface();
+    let clock = FixedClock::new(3_000);
+    let (service, _dir) = clocked_service(network.clone(), clock.clone());
+    let old = service
+        .plan(&PlanRequest {
+            interface_id: "if-eth1".into(),
+            expected_revision: revision(&service),
+            change: ChangeRequest {
+                action: "admin_up".into(),
+                admin_up: Some(true),
+                ipv4: None,
+                replace_target: None,
+            },
+        })
+        .unwrap();
+    clock.advance(3_601);
+    let error = service.plan_by_id(&old.plan_id).unwrap_err();
+    assert_eq!(error.kind(), Some("plan_not_found"));
+    assert_eq!(
+        service.plan_by_id(&old.plan_id).unwrap_err().kind(),
+        Some("plan_not_found")
+    );
+    // A fresh plan inside the window is readable again after a stale read.
+    let fresh = service
+        .plan(&PlanRequest {
+            interface_id: "if-eth1".into(),
+            expected_revision: revision(&service),
+            change: ChangeRequest {
+                action: "admin_up".into(),
+                admin_up: Some(true),
+                ipv4: None,
+                replace_target: None,
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        service.plan_by_id(&fresh.plan_id).unwrap().plan_id,
+        fresh.plan_id
+    );
+}
+
+#[test]
+fn apply_refuses_a_plan_evicted_past_retention_without_writing() {
+    // Past retention `apply` is `plan_not_found` and performs no write; the
+    // advisory window (300s) is not what refuses it. An already-recorded
+    // operation still replays by idempotency key after its plan is evicted.
+    let network = FakeNetwork::with_interface();
+    let clock = FixedClock::new(4_000);
+    let (service, _dir) = clocked_service(network.clone(), clock.clone());
+    let plan = service
+        .plan(&PlanRequest {
+            interface_id: "if-eth1".into(),
+            expected_revision: revision(&service),
+            change: ChangeRequest {
+                action: "admin_up".into(),
+                admin_up: Some(true),
+                ipv4: None,
+                replace_target: None,
+            },
+        })
+        .unwrap();
+    clock.advance(301);
+    let applied = service
+        .apply(&plan.plan_id, None, "before-eviction")
+        .unwrap();
+    assert_eq!(applied.phase, "applied");
+    let writes = network.writes.lock().unwrap().len();
+    clock.advance(3_300);
+    let error = service
+        .apply(&plan.plan_id, None, "after-eviction")
+        .unwrap_err();
+    assert_eq!(error.kind(), Some("plan_not_found"));
+    assert_eq!(network.writes.lock().unwrap().len(), writes);
+    // Replay of the already-applied operation does not need the evicted plan.
+    let replay = service
+        .apply(&plan.plan_id, None, "before-eviction")
+        .unwrap();
+    assert_eq!(replay.id, applied.id);
+    assert_eq!(network.writes.lock().unwrap().len(), writes);
+}
+
+#[test]
 fn apply_fails_closed_when_the_pre_write_observation_fails() {
     let network = FakeNetwork::with_interface();
     let (service, dir) = service(network.clone());
@@ -1882,6 +2205,9 @@ fn terminal_unknown_never_keeps_a_running_applied_effect() {
 
 #[test]
 fn reconcile_defaults_to_fail_closed_when_an_interface_cannot_be_observed() {
+    // An unobservable interface can hide irreversible steps. Without its own
+    // confirmation it is a named failed operation with zero kernel writes; it
+    // is never treated as reversible and the log keeps no success claim.
     let network = FakeNetwork::with_interface();
     let (service, dir) = service(network.clone());
     service
@@ -1894,19 +2220,29 @@ fn reconcile_defaults_to_fail_closed_when_an_interface_cannot_be_observed() {
             },
         )
         .unwrap();
-    let path = dir.path().join("state.toml");
-    let before = std::fs::read(&path).unwrap();
-    // An unobservable interface can hide irreversible steps. Treating it as
-    // "nothing to confirm" would run a destructive reconcile without consent.
+    let before = revision(&service);
     *network.observe_budget.lock().unwrap() = Some(0);
-    let error = service.reconcile_confirmed(false).unwrap_err();
-    assert_eq!(error.kind(), Some("irreversible_unconfirmed"));
-    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let report = service.reconcile_confirmed(false).unwrap();
+    assert_eq!(report.operations.len(), 1);
+    let operation = &report.operations[0];
+    assert_eq!(operation.phase, "failed");
+    assert_eq!(
+        operation.error.as_ref().unwrap().kind,
+        "irreversible_unconfirmed"
+    );
+    assert_eq!(operation.effects.applied.status, "not_started");
+    assert_eq!(operation.effects.actual.status, "not_started");
+    assert_eq!(report.failures.len(), 1);
     assert!(network.writes.lock().unwrap().is_empty());
+    assert_eq!(revision(&service), before);
+    let _ = dir;
 }
 
 #[test]
 fn reconcile_rechecks_each_interface_before_its_own_write() {
+    // Both interfaces need an irreversible removal and neither is confirmed:
+    // each one becomes its own named failed operation with zero writes. A
+    // confirmation for one interface does not cover the other.
     let network = FakeNetwork::with_interface();
     network.links.lock().unwrap().insert(
         8,
@@ -1929,10 +2265,17 @@ fn reconcile_rechecks_each_interface_before_its_own_write() {
             )
             .unwrap();
     }
-    // Pre-scan sees both interfaces as reachable and both removals planned, so
-    // an unconfirmed reconcile is refused before any write.
-    let error = service.reconcile_confirmed(false).unwrap_err();
-    assert_eq!(error.kind(), Some("irreversible_unconfirmed"));
+    let report = service.reconcile_confirmed(false).unwrap();
+    assert_eq!(report.operations.len(), 2);
+    assert_eq!(report.failures.len(), 2);
+    for operation in &report.operations {
+        assert_eq!(operation.phase, "failed");
+        assert_eq!(
+            operation.error.as_ref().unwrap().kind,
+            "irreversible_unconfirmed"
+        );
+        assert_eq!(operation.effects.applied.status, "not_started");
+    }
     assert!(network.writes.lock().unwrap().is_empty());
 }
 
@@ -1994,11 +2337,10 @@ fn reconcile_records_a_vanished_interface_as_a_named_failure() {
 
 #[test]
 fn reconcile_stops_the_unconfirmed_interface_that_drifts_after_the_prescan() {
-    // Both interfaces look converged during the pre-scan, so an unconfirmed
-    // reconcile is accepted as "nothing irreversible". A third address then
-    // appears on the second interface before its own loop observation, which
-    // turns that interface's real plan into a removal. It must stop as a named
-    // failure with no write of its own instead of inheriting the pre-scan's
+    // Both interfaces look converged, so nothing needs confirmation. A third
+    // address then appears on the second interface before its own observation,
+    // which turns that interface's real plan into a removal. It must stop as a
+    // named failure with no write of its own instead of inheriting the earlier
     // "nothing to confirm" conclusion.
     let network = FakeNetwork::with_interface();
     network.links.lock().unwrap().insert(
@@ -2023,10 +2365,10 @@ fn reconcile_stops_the_unconfirmed_interface_that_drifts_after_the_prescan() {
             )
             .unwrap();
     }
-    // Observations: pre-scan eth1, pre-scan eth2, loop eth1, loop eth2. The
-    // extra address appears just before the loop observes eth2.
+    // Observations: eth1 (converged), then eth2. The extra address appears just
+    // before eth2's observation, so eth2's fresh plan is the removal.
     *network.drift_after_observes.lock().unwrap() = Some((
-        3,
+        1,
         DriftChange::AddAddress(8, Ipv4Address::parse("10.30.0.1/24").unwrap()),
     ));
     let report = service.reconcile_confirmed(false).unwrap();

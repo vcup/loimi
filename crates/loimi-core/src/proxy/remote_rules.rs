@@ -11,7 +11,49 @@ pub struct RemoteRules {
     entries: Vec<(Condition, Action)>,
     needs_domain: bool,
     unresolved: usize,
-    direct_cutoff: Option<usize>,
+}
+
+/// Result of evaluating a remote rule list. `Unresolved` is not a decision to
+/// reject: an earlier rule could not be evaluated, so the caller must fall back
+/// to its own explicit default instead of treating the packet as denied.
+/// `Matched` carries whether a DIRECT action may still be honoured; an
+/// unevaluable rule earlier in the list disables direct fallthrough.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RouteDecision<'a> {
+    Matched(&'a Action, bool),
+    Unmatched,
+    Unresolved,
+}
+
+/// How often a decision had to fall back to the local default because a rule
+/// could not be evaluated. Shared across route reloads of one proxy generation.
+#[derive(Debug, Default)]
+pub struct UnresolvedState {
+    pub rules: usize,
+    pub fallbacks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+impl UnresolvedState {
+    pub fn new(rules: usize) -> Self {
+        Self {
+            rules,
+            fallbacks: Default::default(),
+        }
+    }
+    /// New rule count sharing the cumulative fallback counter of a previous
+    /// rule set in the same proxy generation.
+    pub fn carrying(rules: usize, old: &Self) -> Self {
+        Self {
+            rules,
+            fallbacks: old.fallbacks.clone(),
+        }
+    }
+    pub fn note(&self) {
+        self.fallbacks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn fallbacks(&self) -> usize {
+        self.fallbacks.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 // Bound both recursion and compilation work, including regexes in providers.
@@ -412,7 +454,6 @@ impl RemoteRules {
         }
         let mut compiled = Self::default();
         let mut work = MatchBudget::default();
-        let mut unknown_process = false;
         for (index, item) in rules.iter().enumerate() {
             let error = |reason: &str| format!("subscription rule {}: {reason}", index + 1);
             let text = item.as_str().ok_or_else(|| error("expected rule string"))?;
@@ -452,28 +493,19 @@ impl RemoteRules {
                     .map_err(error)?,
             };
             work.charge(&condition).map_err(error)?;
-            if condition.unresolved() && !matches!(condition, Condition::Process) {
+            if condition.unresolved() {
                 compiled.unresolved += 1;
             }
             let action = targets
                 .get(target)
                 .ok_or_else(|| error("unknown subscription target"))?;
             compiled.needs_domain |= condition.needs_domain();
-            // Never fall through to a less restrictive rule on missing data.
-            if matches!(condition, Condition::MissingData) {
-                compiled.entries.push((condition, Action::Reject));
-            } else if matches!(condition, Condition::Process) {
-                // LAN packets carry no reliable client process identity.
-                unknown_process = true;
-                compiled.direct_cutoff.get_or_insert(compiled.entries.len());
-            } else if unknown_process && matches!(action, Action::Direct) {
-                compiled.entries.push((condition, Action::Reject));
-            } else {
-                compiled.entries.push((condition, action.clone()));
-            }
-        }
-        if unknown_process {
-            compiled.entries.push((Condition::Always, Action::Reject));
+            // Unevaluable conditions (missing geo data, process names, unknown
+            // expressions) keep their original action but never match. Routing
+            // skips them, reports `unresolved`, disables DIRECT fallthrough for
+            // the rest of the list, and falls back to the local default when no
+            // later rule decides.
+            compiled.entries.push((condition, action.clone()));
         }
         Ok(compiled)
     }
@@ -491,36 +523,51 @@ impl RemoteRules {
         destination: SocketAddr,
         domain: Option<&str>,
     ) -> Option<&Action> {
-        self.route_with_direct(network, source, destination, domain)
-            .map(|(action, _)| action)
+        match self.route_with_direct(network, source, destination, domain) {
+            // A DIRECT rule reached after an unevaluable condition is not a
+            // trustworthy direct decision. The effective remote action stays
+            // closed; callers fall back to their explicit local default.
+            RouteDecision::Matched(Action::Direct, false) => Some(&Action::Reject),
+            RouteDecision::Matched(action, _) => Some(action),
+            RouteDecision::Unmatched | RouteDecision::Unresolved => None,
+        }
     }
-    /// The flag also gates DIRECT members when expanding the selected group.
+    /// `Matched` returns the action and whether DIRECT may still be honoured.
+    /// That flag also gates DIRECT members when expanding the selected group.
     pub fn route_with_direct(
         &self,
         network: Network,
         source: SocketAddr,
         destination: SocketAddr,
         domain: Option<&str>,
-    ) -> Option<(&Action, bool)> {
+    ) -> RouteDecision<'_> {
         let domain = domain.and_then(normalize);
-        self.entries.iter().enumerate().find_map(|(i, (c, a))| {
+        let mut unknown = false;
+        for (c, a) in &self.entries {
             let decision = if matches!(
                 c,
                 Condition::Logic { .. }
                     | Condition::Not(_)
                     | Condition::Provider(_)
                     | Condition::Regex(_)
+                    | Condition::MissingData
+                    | Condition::Process
             ) {
                 c.evaluate(network, source, destination, domain.as_deref())
             } else {
                 Some(c.matches(network, source, destination, domain.as_deref()))
             };
             match decision {
-                Some(true) => Some((a, self.direct_cutoff.is_none_or(|limit| i < limit))),
-                Some(false) => None,
-                None => Some((&Action::Reject, false)),
+                Some(true) => return RouteDecision::Matched(a, !unknown),
+                Some(false) => {}
+                None => unknown = true,
             }
-        })
+        }
+        if unknown {
+            RouteDecision::Unresolved
+        } else {
+            RouteDecision::Unmatched
+        }
     }
 }
 
@@ -551,7 +598,7 @@ mod tests {
         assert!(rules.needs_domain());
         assert_eq!(
             rules.route_with_direct(Network::Tcp, a, a, None),
-            Some((&Action::Reject, false))
+            RouteDecision::Matched(&Action::Direct, false)
         );
         assert_eq!(rules.route(Network::Udp, a, a, None), Some(&Action::Direct));
         assert_eq!(
@@ -572,7 +619,7 @@ mod tests {
         let a = "192.0.2.1:80".parse().unwrap();
         assert_eq!(
             rules.route_with_direct(Network::Tcp, a, a, None),
-            Some((&Action::Reject, false))
+            RouteDecision::Matched(&Action::Direct, false)
         );
     }
     #[test]
@@ -601,7 +648,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             rules.route_with_direct(Network::Tcp, addr, addr, None),
-            Some((&Action::Reject, false))
+            RouteDecision::Matched(&Action::Reject, false)
         );
     }
     #[test]
@@ -657,7 +704,7 @@ mod tests {
     #[test]
     fn missing_data_blocks_fallthrough() {
         let rules=compile("rules:\n - PROCESS-NAME,foo,REJECT\n - DOMAIN,ok.test,node\n - RULE-SET,unavailable,group\n - GEOIP,CN,DIRECT,no-resolve\n - MATCH,DIRECT").unwrap();
-        assert_eq!(rules.unresolved(), 2);
+        assert_eq!(rules.unresolved(), 3);
         let addr = "192.0.2.1:80".parse().unwrap();
         assert_eq!(
             rules.route(Network::Tcp, addr, addr, Some("ok.test")),
@@ -677,17 +724,20 @@ mod tests {
         let rules = compile(input).unwrap();
         let addr = "192.0.2.1:443".parse().unwrap();
         let decide = |d| rules.route_with_direct(Network::Tcp, addr, addr, Some(d));
-        assert_eq!(decide("early.test"), Some((&Action::Direct, true)));
+        assert_eq!(
+            decide("early.test"),
+            RouteDecision::Matched(&Action::Direct, true)
+        );
         assert_eq!(
             decide("group.test"),
-            Some((&Action::Group("group".into()), false))
+            RouteDecision::Matched(&Action::Group("group".into()), false)
         );
-        assert_eq!(decide("other.test"), Some((&Action::Reject, false)));
-        let rules = compile("rules: ['PROCESS-NAME,secret,DIRECT']").unwrap();
         assert_eq!(
-            rules.route(Network::Udp, addr, addr, None),
-            Some(&Action::Reject)
+            decide("other.test"),
+            RouteDecision::Matched(&Action::Direct, false)
         );
+        let rules = compile("rules: ['PROCESS-NAME,secret,DIRECT']").unwrap();
+        assert_eq!(rules.route(Network::Udp, addr, addr, None), None);
     }
     #[test]
     fn ordered_domains() {

@@ -298,13 +298,42 @@ impl LanPlan {
             .parse()
             .map_err(|_| lan_error("lan.address prefix length is invalid"))?;
         let (network, broadcast) = subnet(gateway, prefixlen);
-        let pool = AddressPool::new(
-            parse_required(lan.pool_start.as_deref(), "lan.pool-start")?,
-            parse_required(lan.pool_end.as_deref(), "lan.pool-end")?,
-            network,
-            broadcast,
-            prefixlen,
-        )?;
+        // An explicit pool wins. When both ends are omitted the pool is derived
+        // from `lan.address`: the larger contiguous host range that excludes the
+        // network, broadcast and gateway addresses. It never leaves the subnet,
+        // and a prefix with no address left after the exclusions is refused by
+        // name instead of starting a DHCP server that can hand out nothing.
+        let pool = match (lan.pool_start.as_deref(), lan.pool_end.as_deref()) {
+            (Some(start), Some(end)) => {
+                let pool = AddressPool::new(
+                    parse_required(Some(start), "lan.pool-start")?,
+                    parse_required(Some(end), "lan.pool-end")?,
+                    network,
+                    broadcast,
+                    prefixlen,
+                )?;
+                if gateway >= pool.start() && gateway <= pool.end() {
+                    return Err(lan_error(
+                        "lan.pool-start/lan.pool-end must not include the gateway address",
+                    ));
+                }
+                pool
+            }
+            (None, None) => {
+                let (start, end) = derived_pool_bounds(gateway, prefixlen)?;
+                AddressPool::new(start, end, network, broadcast, prefixlen)?
+            }
+            (Some(_), None) => {
+                return Err(lan_error(
+                    "lan.pool-end is required when lan.pool-start is set",
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(lan_error(
+                    "lan.pool-start is required when lan.pool-end is set",
+                ));
+            }
+        };
         let dns_listen = lan
             .dns_listen
             .unwrap_or_else(|| SocketAddr::from((gateway, DNS_PORT)));
@@ -550,6 +579,54 @@ fn parse_required(value: Option<&str>, field: &str) -> Result<Ipv4Addr, Error> {
         .map_err(|_| lan_error(format!("{field} is not a valid IPv4 address")))
 }
 
+/// The pool a bare `lan.address` implies.
+///
+/// The derived range is as large as the subnet allows without ever handing out
+/// the network address, the broadcast address or the gateway itself: the range
+/// `network+1 ..= broadcast-1` minus the gateway. When the gateway sits inside
+/// the usable host range, the **larger** of the two remaining sides is chosen so
+/// a standard `/24` with gateway `.1` yields `.2 .. .254`; the other side is
+/// reported by count, not silently split.
+///
+/// `network+1 ..= broadcast-1` is empty for `/31` and `/32`, so those prefixes
+/// have no address to lease besides the gateway and are refused by name rather
+/// than started with an empty pool. A `/30` leaves the one usable host beside the
+/// gateway and therefore derives a single-address pool; any other prefix yields
+/// at least one address on one side of the gateway.
+pub fn derived_pool_bounds(
+    gateway: Ipv4Addr,
+    prefixlen: u8,
+) -> Result<(Ipv4Addr, Ipv4Addr), Error> {
+    let (network, broadcast) = subnet(gateway, prefixlen);
+    // `network + 1` and `broadcast - 1` do not exist at the top of the IPv4
+    // space, so the bounds are checked: a subnet with no usable host range
+    // yields the same named refusal as an empty one instead of wrapping into a
+    // pool that spans the address space.
+    let first = u32::from(network).checked_add(1);
+    let last = u32::from(broadcast).checked_sub(1);
+    let gateway = u32::from(gateway);
+    let usable = |start: Option<u32>, end: Option<u32>| -> Option<(u32, u32)> {
+        let (start, end, first, last) = (start?, end?, first?, last?);
+        (start >= first && end <= last && start <= end).then_some((start, end))
+    };
+    let candidates = [
+        usable(first, gateway.checked_sub(1)),
+        usable(gateway.checked_add(1), last),
+    ];
+    let (start, end) = candidates
+        .into_iter()
+        .flatten()
+        .max_by_key(|(start, end)| end - start)
+        .ok_or_else(|| {
+            lan_error(format!(
+                "lan.address subnet {network}/{prefixlen} has no address for a DHCP pool after \
+                 excluding the network, broadcast and gateway addresses; use a /30 or larger \
+                 prefix or set lan.pool-start and lan.pool-end explicitly"
+            ))
+        })?;
+    Ok((Ipv4Addr::from(start), Ipv4Addr::from(end)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,6 +823,20 @@ lan {
         assert_eq!(plan.dns_listen(), SocketAddr::from((plan.gateway(), 53)));
         assert_eq!(plan.dns_upstreams(), &["192.0.2.53:53".parse().unwrap()]);
         assert_eq!(plan.lan_cidr(), "10.14.0.0/24");
+    }
+
+    /// The derivation never wraps at the edges of the IPv4 space and still
+    /// excludes the network, broadcast and gateway addresses it promises to.
+    #[test]
+    fn derived_pool_stays_inside_the_subnet_at_the_address_space_edges() {
+        let (start, end) = derived_pool_bounds("255.255.255.1".parse().unwrap(), 24).unwrap();
+        assert_eq!(start.to_string(), "255.255.255.2");
+        assert_eq!(end.to_string(), "255.255.255.254");
+        let (start, end) = derived_pool_bounds("0.0.0.1".parse().unwrap(), 24).unwrap();
+        assert_eq!(start.to_string(), "0.0.0.2");
+        assert_eq!(end.to_string(), "0.0.0.254");
+        assert!(derived_pool_bounds("255.255.255.255".parse().unwrap(), 31).is_err());
+        assert!(derived_pool_bounds("255.255.255.254".parse().unwrap(), 31).is_err());
     }
 
     #[test]

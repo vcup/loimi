@@ -333,14 +333,6 @@ pub fn interfaces_view(_route: Route) -> impl IntoView {
                     });
                     return;
                 }
-                if write_policy::plan_expired(&plan, api::now_ms()) == Some(true) {
-                    write.update(|state| {
-                        if let Some(state) = state {
-                            state.message = Some("计划已过期：重新生成计划。".into());
-                        }
-                    });
-                    return;
-                }
                 let interface_id = state.interface.clone();
                 let acknowledged = state.acknowledged;
                 let needs_confirm = write_policy::needs_confirmation(&plan, state.action);
@@ -361,10 +353,17 @@ pub fn interfaces_view(_route: Route) -> impl IntoView {
                     None => new_key(),
                 };
                 let _ = store_unresolved(&key);
+                // A plan past its suggested window is still applicable: the
+                // gateway re-observes before writing. Tell the operator that the
+                // apply will refresh instead of silently submitting a stale plan.
+                let stale_notice = write_policy::stale_plan_notice(&plan, api::now_ms());
                 write.update(|state| {
                     if let Some(state) = state {
                         state.busy = true;
-                        state.message = Some("正在应用…".into());
+                        state.message = Some(match stale_notice {
+                            Some(notice) => format!("正在应用（{notice}）…"),
+                            None => "正在应用…".into(),
+                        });
                     }
                 });
                 spawn_local(async move {
@@ -957,16 +956,15 @@ fn write_plan_panel(
             .as_ref()
             .map(|plan| write_policy::plan_blockers(plan, action))
             .unwrap_or_default();
-        let expired = plan
+        let stale_notice = plan
             .as_ref()
-            .and_then(|plan| write_policy::plan_expired(plan, api::now_ms()));
+            .and_then(|plan| write_policy::stale_plan_notice(plan, api::now_ms()));
         let needs_confirm = plan
             .as_ref()
             .is_some_and(|plan| write_policy::needs_confirmation(plan, action))
             || needs_modal;
         let can_apply = plan.is_some()
             && blockers.is_empty()
-            && expired != Some(true)
             && (!needs_confirm || state.acknowledged)
             && !state.busy;
         let action_label = action.label();
@@ -1058,7 +1056,11 @@ fn write_plan_panel(
                                         {blockers.iter().map(|blocker| view! { <li class="meta">{*blocker}</li> }).collect_view()}
                                     </ul>
                                 })}
-                                {(expired == Some(true)).then(|| view! { <Chip tone=Tone::Warn>"计划已过期"</Chip> })}
+                                {stale_notice.map(|notice| view! {
+                                    <div class="callout" data-tone="warn" data-plan-stale>
+                                        <span class="break">{notice}</span>
+                                    </div>
+                                })}
                                 {plan.warnings.as_ref().map(|warnings| warnings.iter().map(|warning| view! {
                                     <span class="meta">{warning.clone()}</span>
                                 }).collect_view())}

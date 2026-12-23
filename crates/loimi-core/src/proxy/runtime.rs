@@ -75,46 +75,60 @@ impl Imported {
         source: SocketAddr,
         destination: SocketAddr,
         domain: Option<&str>,
-    ) -> Vec<Action> {
+    ) -> RemoteChoice {
         let latency = |name: &str| {
             self.names
                 .get(name)
                 .and_then(|key| policy.latency(key, network, destination))
         };
-        let (selected, direct) = if let Some(group) = &self.group {
-            (
+        use super::remote_rules::RouteDecision;
+        let (selected, direct) = match &self.group {
+            Some(group) => (
                 self.groups
                     .resolve_for(group, network, (source, destination), latency),
                 true,
-            )
-        } else {
-            match self
+            ),
+            None => match self
                 .rules
                 .route_with_direct(network, source, destination, domain)
             {
-                Some((Action::Group(g), ok)) => (
+                RouteDecision::Matched(Action::Group(g), ok) => (
                     self.groups
                         .resolve_for(g, network, (source, destination), latency),
                     ok,
                 ),
-                Some((a, ok)) => (vec![a.clone()], ok),
-                None => (vec![Action::Reject], false),
-            }
+                RouteDecision::Matched(a, ok) => (vec![a.clone()], ok),
+                RouteDecision::Unmatched => return RemoteChoice::Fallback { unresolved: false },
+                RouteDecision::Unresolved => {
+                    return RemoteChoice::Fallback { unresolved: true };
+                }
+            },
         };
-        selected
-            .into_iter()
-            .map(|a| match a {
-                Action::Node(n) => self
-                    .names
-                    .get(&n)
-                    .cloned()
-                    .map(Action::Node)
-                    .unwrap_or(Action::Reject),
-                Action::Direct if self.allow_direct && direct => Action::Direct,
-                _ => Action::Reject,
-            })
-            .collect()
+        RemoteChoice::Actions(
+            selected
+                .into_iter()
+                .map(|a| match a {
+                    Action::Node(n) => self
+                        .names
+                        .get(&n)
+                        .cloned()
+                        .map(Action::Node)
+                        .unwrap_or(Action::Reject),
+                    Action::Direct if self.allow_direct && direct => Action::Direct,
+                    _ => Action::Reject,
+                })
+                .collect(),
+        )
     }
+}
+/// Result of matching an imported subscription's rules.
+enum RemoteChoice {
+    Actions(Vec<Action>),
+    /// No rule decided, or an unevaluable rule made a later DIRECT untrustworthy.
+    /// The caller falls back to the local `default`.
+    Fallback {
+        unresolved: bool,
+    },
 }
 type ChainFailure = Arc<Mutex<Option<(usize, &'static str)>>>;
 type Decisions = Arc<Mutex<std::collections::VecDeque<Decision>>>;
@@ -153,6 +167,7 @@ struct Routes {
     imported: HashMap<String, Imported>,
     policy: Policy,
     nodes: HashMap<String, Node>,
+    unresolved: std::sync::Arc<super::remote_rules::UnresolvedState>,
 }
 impl Routes {
     fn compile(
@@ -162,6 +177,7 @@ impl Routes {
         geo: &super::geo::Geo,
     ) -> Result<Self, String> {
         let mut imported = HashMap::new();
+        let mut unresolved = 0;
         let mut groups = cfg.groups.clone();
         let mut nodes = HashMap::new();
         for node in &cfg.nodes {
@@ -184,10 +200,9 @@ impl Routes {
                 members.push(key);
             }
             if feed.policy.is_some() && !entries.is_empty() {
-                imported.insert(
-                    feed.name.clone(),
-                    Imported::compile(feed, &profiles[index], entries, &members, geo)?,
-                );
+                let compiled = Imported::compile(feed, &profiles[index], entries, &members, geo)?;
+                unresolved += compiled.rules.unresolved();
+                imported.insert(feed.name.clone(), compiled);
             }
             groups.push(Group {
                 name: feed.name.clone(),
@@ -247,6 +262,7 @@ impl Routes {
             policy,
             nodes,
             imported,
+            unresolved: std::sync::Arc::new(super::remote_rules::UnresolvedState::new(unresolved)),
         })
     }
 
@@ -258,20 +274,33 @@ impl Routes {
         domain: Option<&str>,
         dscp: Option<u8>,
     ) -> (Vec<Action>, bool) {
-        let action = self
+        let mut action = self
             .policy
-            .selected_with_dscp(net, client, target, domain, dscp);
-        if let Action::Group(g) = action
+            .selected_with_dscp(net, client, target, domain, dscp)
+            .clone();
+        if let Action::Group(g) = &action
             && let Some(remote) = self.imported.get(g)
         {
-            return self.policy.rank_imported(
-                remote.route(&self.policy, net, client, target, domain),
-                net,
-                target,
-            );
+            match remote.route(&self.policy, net, client, target, domain) {
+                RemoteChoice::Actions(actions) => {
+                    return self.policy.rank_imported(actions, net, target);
+                }
+                RemoteChoice::Fallback { unresolved } => {
+                    if unresolved {
+                        self.unresolved.note();
+                    }
+                    let fallback = self.policy.default_action().clone();
+                    // An imported group cannot be its own fallback; never loop
+                    // through the same unevaluable feed twice.
+                    if matches!(&fallback, Action::Group(g) if self.imported.contains_key(g)) {
+                        return (vec![Action::Reject], false);
+                    }
+                    action = fallback;
+                }
+            }
         }
-        let (actions, borrowed) = self.policy.expand(action, net, target);
-        let (Some(ttl), Action::Group(group)) = (self.strict, action) else {
+        let (actions, borrowed) = self.policy.expand(&action, net, target);
+        let (Some(ttl), Action::Group(group)) = (self.strict, &action) else {
             return (actions, borrowed);
         };
         use super::affinity::{Choice, Request, Ttl};
@@ -317,6 +346,9 @@ impl Routes {
             .targets
             .iter()
             .any(|p| p.contains(target.ip()) || p.contains(target.ip().to_canonical()))
+    }
+    fn cooling(&self, name: &str, net: Network, target: SocketAddr) -> bool {
+        self.policy.cooling(name, net, target)
     }
     async fn dial<T>(
         &self,
@@ -445,6 +477,14 @@ impl Routes {
 
         let (actions, borrowed) = self.route(net, client, target, domain, dscp);
         decision.borrowed_dns_health = borrowed;
+        // Every candidate was still cooling: this packet is a bounded recovery
+        // attempt rather than an immediate rejection. It counts as no-alive
+        // only when no candidate could be reached.
+        let cooling = !actions.is_empty()
+            && actions.iter().all(|a| match a {
+                Action::Node(name) => self.cooling(name, net, target),
+                _ => false,
+            });
         for action in actions {
             let name = match action {
                 Action::Direct => {
@@ -480,7 +520,7 @@ impl Routes {
             let health = self.policy.health(&name, net, target);
             decision.attempts += 1;
             let work = dial(Some(node));
-            let result = if let Some(account) = &node.account {
+            let outcome = if let Some(account) = &node.account {
                 let Some(result) = account.while_valid(work).await else {
                     reason = "account_blocked";
                     continue;
@@ -488,7 +528,11 @@ impl Routes {
                 result
             } else {
                 work.await
-            }?;
+            };
+            // A transport failure is not fatal to the pool: try the next
+            // cooled candidate, then report no-alive if every attempt failed.
+            // `dial`'s own errors (invalid mapping, retired route) propagate.
+            let result = outcome?;
             if let Err(error) = &result
                 && let Some(failure) = transport::chain_failure(error)
             {
@@ -515,6 +559,9 @@ impl Routes {
             }
             reason = "transport_failed";
             health.report(false);
+        }
+        if cooling && !borrowed {
+            self.policy.no_alive.fetch_add(1, Ordering::Relaxed);
         }
         Err(reason)
     }
@@ -861,6 +908,7 @@ async fn refresh(
     delay: u64,
     wake: Arc<tokio::sync::Notify>,
     previous: Option<(Candidate, bool)>,
+    status: Option<Arc<Status>>,
 ) -> (
     usize,
     Result<Candidate, String>,
@@ -891,6 +939,9 @@ async fn refresh(
         tokio::select! {
             _=sleep(Duration::from_secs(due.unwrap_or(remaining)))=>{
                 if due.is_some(){
+                    if let Some(status) = &status {
+                        status.feeds.lock().unwrap()[index].refreshing = true;
+                    }
                     let now=super::subscription::now();
                     let mut report=Default::default();
                     let candidate=async {
@@ -908,12 +959,16 @@ async fn refresh(
     } else {
         tokio::select! { _=sleep(Duration::from_secs(delay))=>{}, _=wake.notified()=>{} }
     }
+    if let Some(status) = &status {
+        status.feeds.lock().unwrap()[index].refreshing = true;
+    }
     let (candidate, report) = feed.download_report().await;
     (index, candidate, None, report)
 }
 
 struct Catalog {
     geo: super::geo::Geo,
+    geo_error: Option<String>,
     profiles: Vec<Arc<Profile>>,
     feeds: Vec<Vec<Node>>,
     routes: Arc<Routes>,
@@ -923,7 +978,13 @@ impl Catalog {
         let feeds = vec![vec![]; cfg.subscriptions.len()];
         let empty = Arc::new(Profile::default());
         let profiles = vec![empty; feeds.len()];
-        let geo = super::geo::Geo::load(cfg.geoip.as_deref(), cfg.geosite.as_deref())?;
+        // Missing or unreadable geo data makes the rules that need it
+        // unresolved; it must not make every other proxy rule unusable.
+        let (geo, geo_error) =
+            match super::geo::Geo::load(cfg.geoip.as_deref(), cfg.geosite.as_deref()) {
+                Ok(geo) => (geo, None),
+                Err(error) => (super::geo::Geo::default(), Some(error)),
+            };
         let mut routes = Routes::compile(cfg, &feeds, &profiles, &geo)?;
         routes.pool = cfg
             .fake_ip_range
@@ -940,6 +1001,7 @@ impl Catalog {
         let routes = Arc::new(routes);
         Ok(Self {
             geo,
+            geo_error,
             feeds,
             routes,
             profiles,
@@ -986,6 +1048,12 @@ impl Catalog {
             comparable.account.clone_from(&old.account);
             &comparable == old
         });
+        // A rule reload must not erase the reported fallback count of earlier
+        // decisions in this generation; the rule count is replaced above.
+        next.unresolved = std::sync::Arc::new(super::remote_rules::UnresolvedState::carrying(
+            next.unresolved.rules,
+            &self.routes.unresolved,
+        ));
         let routes = Arc::new(next);
         self.feeds = feeds;
         self.routes.retired.send_replace(true);
@@ -1002,6 +1070,84 @@ use std::sync::{
 };
 pub(crate) static DNS_VIEW: std::sync::RwLock<u64> = std::sync::RwLock::new(0);
 static CURRENT: Mutex<Weak<Status>> = Mutex::new(Weak::new());
+
+/// How a runtime error should be handled by the supervisor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeErrorClass {
+    /// Per-packet, monitor or refresh work failed; the proxy can keep serving.
+    Retryable,
+    /// The capture/guard attachment can no longer be trusted; stop and report.
+    Fatal,
+}
+
+/// Classify an error leaving the proxy's packet/monitor loop. Errors about a
+/// single packet or a stale route snapshot are retryable; a lost TCX attachment
+/// or an unreadable guard snapshot means the proxy must be reported unavailable.
+pub fn runtime_error_class(error: &io::Error) -> RuntimeErrorClass {
+    // Guard/ownership failures are the only errors that prove the capture can
+    // no longer be trusted. Packet, monitor and refresh failures can be retried
+    // or dropped while the rest of the capture keeps serving.
+    const FATAL: &[&str] = &[
+        "unavailable: incomplete or unowned routes",
+        "overlaps an earlier routing rule",
+        "malformed ownership record",
+        "proxy route guard",
+        "proxy guard identity",
+        "proxy LAN TCX attachment lost",
+        "proxy LAN TCX query failed",
+        "unsafe proxy runtime directory",
+        "unsafe proxy route lock",
+    ];
+    let message = error.to_string();
+    if FATAL.iter().any(|text| message.contains(text)) {
+        RuntimeErrorClass::Fatal
+    } else {
+        RuntimeErrorClass::Retryable
+    }
+}
+/// Backoff for consecutive retryable packet-level errors. The first error waits
+/// 50 ms and each further consecutive error doubles the delay, capped at 2 s.
+/// A successful accept or receive resets the streak.
+fn packet_backoff(consecutive: u32) -> Duration {
+    const BASE: Duration = Duration::from_millis(50);
+    const MAX: Duration = Duration::from_secs(2);
+    let shift = consecutive.saturating_sub(1).min(6);
+    (BASE * (1u32 << shift)).min(MAX)
+}
+/// Bounds the rate of packet-level retries after consecutive failures. A
+/// fatal capture/ownership error is never gated: it stops the runtime.
+#[derive(Default)]
+struct RetryGate {
+    failures: u32,
+    due: Option<tokio::time::Instant>,
+}
+impl RetryGate {
+    fn ready(&self) -> bool {
+        self.due
+            .is_none_or(|due| tokio::time::Instant::now() >= due)
+    }
+    fn next_due(&self) -> Option<tokio::time::Instant> {
+        self.due.filter(|_| !self.ready())
+    }
+    fn succeeded(&mut self) {
+        self.failures = 0;
+        self.due = None;
+    }
+    fn failed(&mut self, error: &io::Error) -> RuntimeErrorClass {
+        let class = runtime_error_class(error);
+        if class == RuntimeErrorClass::Retryable {
+            self.failures = self.failures.saturating_add(1);
+            self.due = Some(tokio::time::Instant::now() + packet_backoff(self.failures));
+        }
+        class
+    }
+}
+fn note_retryable(status: &Status, site: &str, error: &io::Error) {
+    status
+        .runtime_retryable_errors
+        .fetch_add(1, Ordering::Relaxed);
+    *status.last_runtime_error.lock().unwrap() = Some(format!("{site}: {error}"));
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnavailableReason {
@@ -1081,6 +1227,9 @@ struct FeedStatus {
     name: String,
     count: usize,
     state: &'static str,
+    /// A refresh is in flight; the published snapshot (state/count) still
+    /// describes the last accepted content until the new one is applied.
+    refreshing: bool,
     cached: bool,
     fetched_at: Option<u64>,
     metadata: super::metadata::Metadata,
@@ -1110,6 +1259,7 @@ impl FeedStatus {
             picks: HashMap::new(),
             dns: None,
             state: "pending",
+            refreshing: false,
             cached: false,
             fetched_at: None,
             metadata: Default::default(),
@@ -1124,7 +1274,7 @@ impl FeedStatus {
             self.interval
         };
         let now = now();
-        json!({"name":self.name,"refresh_attempts":self.refresh_attempts,"last_refresh":self.last_refresh,"content_revision":self.content_revision,"persisted_revision":self.persisted_revision,"interval_secs":interval,"account_blocked":self.enforce_account&&self.metadata.blocked(now),"last_error":self.last_error,"last_http_status":self.last_http_status,"nodes":self.count,"state":self.state,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now),"profile":self.profile,"dns_authorized":self.dns_authorized,"node_dns_authorized":self.node_dns_authorized,"dns_declared":self.dns_declared})
+        json!({"name":self.name,"refresh_attempts":self.refresh_attempts,"last_refresh":self.last_refresh,"content_revision":self.content_revision,"persisted_revision":self.persisted_revision,"interval_secs":interval,"account_blocked":self.enforce_account&&self.metadata.blocked(now),"last_error":self.last_error,"last_http_status":self.last_http_status,"nodes":self.count,"state":self.state,"refreshing":self.refreshing,"cached":self.cached,"fetched_at":self.fetched_at,"account":self.metadata.status(now),"profile":self.profile,"dns_authorized":self.dns_authorized,"node_dns_authorized":self.node_dns_authorized,"dns_declared":self.dns_declared})
     }
     fn record_failure(&mut self, error: Option<&str>) {
         self.last_error = Some(
@@ -1158,6 +1308,7 @@ impl FeedStatus {
         self.last_error = None;
         self.last_http_status = None;
         self.state = state;
+        self.refreshing = false;
         self.cached = cached;
         if cached {
             self.persisted_revision = Some(self.content_revision);
@@ -1245,6 +1396,8 @@ struct Status {
     checks: Option<Checks>,
     tcx_order: crate::config::TcxOrder,
     geo: super::geo::Geo,
+    geo_error: Option<String>,
+    route_guard: Value,
     last_chain_failure: ChainFailure,
     decisions: Mutex<Decisions>,
     revision: AtomicUsize,
@@ -1264,6 +1417,10 @@ struct Status {
     gateway_ready: Arc<tokio::sync::Notify>,
     probe_success: AtomicUsize,
     probe_failure: AtomicUsize,
+    runtime_retryable_errors: AtomicUsize,
+    last_runtime_error: Mutex<Option<String>>,
+    unresolved: Arc<super::remote_rules::UnresolvedState>,
+    runtime_issues: Vec<String>,
 }
 fn pick_key(feed: &Subscription) -> Vec<u8> {
     let mut key = b"select:".to_vec();
@@ -1476,11 +1633,12 @@ pub fn gateway_ready() {
 
 pub fn request_refresh(name: &str) -> Result<(), String> {
     let status = CURRENT.lock().unwrap().upgrade().ok_or("proxy offline")?;
-    let feeds = status.feeds.lock().unwrap();
+    let mut feeds = status.feeds.lock().unwrap();
     let feed = feeds
-        .iter()
+        .iter_mut()
         .find(|f| f.name == name)
         .ok_or("unknown subscription")?;
+    feed.refreshing = true;
     feed.wake.notify_one();
     Ok(())
 }
@@ -1512,6 +1670,14 @@ pub fn snapshot() -> Value {
         .unwrap()
         .map(|(hop, stage)| json!({"hop":hop,"stage":stage}));
     let mut view = json!({"last_dial_failure":status.meter.last_dial_failure(),"last_tcp_end":status.meter.last_tcp(),"udp_message_too_large":status.meter.udp_message_too_large.load(Ordering::Relaxed),"udp_empty_unsupported":status.meter.udp_empty_unsupported.load(Ordering::Relaxed),"udp_direct_refused":status.meter.udp_direct_refused.load(Ordering::Relaxed),"udp_relay_refused":status.meter.udp_relay_refused.load(Ordering::Relaxed),"dns_health_timeouts":status.meter.dns_health_timeouts.load(Ordering::Relaxed),"last_chain_failure":failure,"running":running,"traffic":status.meter.snapshot(),"paused":status.paused.load(Ordering::Relaxed),"generation":status.generation,"borrowed_dns_routes":status.borrowed_dns_routes.load(Ordering::Relaxed),"no_alive":status.no_alive.load(Ordering::Relaxed),"probe_success":status.probe_success.load(Ordering::Relaxed),"probe_failure":status.probe_failure.load(Ordering::Relaxed),"tcp_sessions":status.tcp.load(Ordering::Relaxed),"udp_sessions":status.udp.load(Ordering::Relaxed),"nodes":nodes,"subscriptions":*feeds});
+    view["unresolved_rules"] = json!(status.unresolved.rules);
+    view["unresolved_fallbacks"] = json!(status.unresolved.fallbacks());
+    view["geo"] = json!({"error": status.geo_error, "available": status.geo_error.is_none()});
+    view["route_guard"] = status.route_guard.clone();
+    view["runtime_retryable_errors"] =
+        json!(status.runtime_retryable_errors.load(Ordering::Relaxed));
+    view["last_runtime_error"] = json!(*status.last_runtime_error.lock().unwrap());
+    view["runtime_issues"] = json!(status.runtime_issues);
     let decisions = status.decisions.lock().unwrap().clone();
     decision_snapshot(&decisions, &mut view);
     if running {
@@ -1768,8 +1934,13 @@ impl Runtime {
     }
     fn start_owned(lan: &str, cfg: &ProxyConfig, state: &std::path::Path) -> io::Result<Self> {
         let (tx, commands) = mpsc::channel(8);
-        let (catalog, status) = Self::prepare(cfg, state, tx, 1, false, None)?;
+        let (catalog, mut status) = Self::prepare(cfg, state, tx, 1, false, None)?;
         let capture = Capture::start(lan, cfg.tcx_order)?;
+        // Record the guard identity now allocated (or recovered) on the capture.
+        // Nothing else can observe this generation before CURRENT is set below.
+        if let Some(status) = Arc::get_mut(&mut status) {
+            status.route_guard = capture.route_guard();
+        }
         clear_unavailable();
         let mut view = DNS_VIEW.write().unwrap();
         *CURRENT.lock().unwrap() = Arc::downgrade(&status);
@@ -1814,6 +1985,8 @@ impl Runtime {
             checks: Some(Checks::new(cfg, &catalog.routes, paused)),
             tcx_order: cfg.tcx_order,
             geo: catalog.geo.clone(),
+            geo_error: catalog.geo_error.clone(),
+            route_guard: Value::Null,
             revision: AtomicUsize::new(seed as usize),
             control: Some(control),
             generation,
@@ -1822,6 +1995,8 @@ impl Runtime {
             last_chain_failure: catalog.routes.last_chain_failure.clone(),
             no_alive: catalog.routes.policy.no_alive.clone(),
             borrowed_dns_routes: catalog.routes.policy.borrowed_dns_routes.clone(),
+            unresolved: catalog.routes.unresolved.clone(),
+            runtime_issues: cfg.runtime_issues(),
             pool: catalog.routes.pool.clone(),
             fixed: cfg.nodes.len(),
             directory: directory.clone(),
@@ -1890,6 +2065,10 @@ impl Runtime {
             // routes/rules while removing Loimi-owned ones.
             super::transport::clear_sessions();
             *CURRENT.lock().unwrap() = Weak::new();
+            // Stopping the proxy ends DNS policy use for this generation.
+            // In-flight local cache entries and projected hints are dropped
+            // with it; bumping DNS_VIEW here is only for observers that keep
+            // a DNS service running across a proxy failure.
             *DNS_VIEW.write().unwrap() += 1;
             super::projection::invalidate();
             // Publish the failure only after owned resources are released, so
@@ -1908,6 +2087,7 @@ impl Runtime {
                 0,
                 self.status.feeds.lock().unwrap()[index].wake.clone(),
                 None,
+                Some(self.status.clone()),
             ));
         }
         let mut streams = FuturesUnordered::new();
@@ -1927,11 +2107,28 @@ impl Runtime {
         let mut refresh_addresses = tokio::time::interval(Duration::from_millis(250));
         let route_monitor = self.capture.monitor_routes();
         tokio::pin!(route_monitor);
+        let mut monitor_backoff = Duration::from_millis(250);
+        let mut monitor_due = tokio::time::Instant::now();
+        let mut accept_gate = RetryGate::default();
+        let mut recv_gate = RetryGate::default();
         loop {
             self.status.tcp.store(streams.len(), Ordering::Relaxed);
             self.status.udp.store(sessions.len(), Ordering::Relaxed);
             tokio::select! {
-                _=self.status.gateway_ready.notified(), if !ready => {self.capture.refresh()?;ready=true;tick.reset_immediately();}
+                // Backoffs disable the accept/receive branches; sleep until the
+                // earliest gate opens instead of spinning the loop.
+                _=tokio::time::sleep_until(
+                    [accept_gate.next_due(), recv_gate.next_due()].into_iter().flatten().min().unwrap_or_else(tokio::time::Instant::now)
+                ), if !accept_gate.ready() || !recv_gate.ready() => {}
+                _=self.status.gateway_ready.notified(), if !ready => {
+                    if let Err(error) = self.capture.refresh()
+                        && self.retryable("capture refresh", &error) == RuntimeErrorClass::Fatal
+                    {
+                        return Err(error);
+                    }
+                    ready=true;
+                    tick.reset_immediately();
+                }
                 _=tick.tick(), if ready && probes.is_empty() && (!self.cfg.probe_http.is_empty()||!self.cfg.probe_dns.is_empty())=>probes.push(probe_round(&probe_cursor,self.catalog.routes.clone(),self.cfg.probe_http.clone(),self.cfg.probe_dns.clone(),self.status.clone())),
                 Some(())=probes.next()=>{}
                 Some(())=selections.next()=>{}
@@ -1986,7 +2183,7 @@ impl Runtime {
                         self.status = status;
                         failures = vec![0; self.cfg.subscriptions.len()];
                         for (i, feed) in self.cfg.subscriptions.iter().enumerate() {
-                            feeds.push(refresh(i, feed.clone(), 0, self.status.feeds.lock().unwrap()[i].wake.clone(),None));
+                            feeds.push(refresh(i, feed.clone(), 0, self.status.feeds.lock().unwrap()[i].wake.clone(),None,Some(self.status.clone())));
                         }
                         let mut view=DNS_VIEW.write().unwrap();*view+=1;
                         let mut current=CURRENT.lock().unwrap();
@@ -1995,16 +2192,60 @@ impl Runtime {
                     });
                     let _ = answer.send(outcome);
                 }
-                result = &mut route_monitor => result?,
-                _ = refresh_addresses.tick() => self.capture.refresh()?,
-                incoming = self.capture.accept(), if streams.len() < TCP_LIMIT => {
-                    let (socket, client, target) = incoming?;
+                result = &mut route_monitor, if tokio::time::Instant::now() >= monitor_due => {
+                    match result {
+                        Ok(()) => return Ok(()),
+                        Err(error) => {
+                            let retry = self.retryable("route monitor", &error);
+                            if retry == RuntimeErrorClass::Retryable {
+                                monitor_backoff = (monitor_backoff * 2).min(Duration::from_secs(10));
+                                monitor_due = tokio::time::Instant::now() + monitor_backoff;
+                                route_monitor.set(self.capture.monitor_routes());
+                            } else {
+                                return Err(error);
+                            }
+                        }
+                    }
+                },
+                _ = refresh_addresses.tick() => {
+                    if let Err(error) = self.capture.refresh()
+                        && self.retryable("capture refresh", &error) == RuntimeErrorClass::Fatal
+                    {
+                        return Err(error);
+                    }
+                },
+                incoming = self.capture.accept(), if streams.len() < TCP_LIMIT && accept_gate.ready() => {
+                    let (socket, client, target) = match incoming {
+                        Ok(value) => {
+                            accept_gate.succeeded();
+                            value
+                        }
+                        Err(error) if accept_gate.failed(&error) == RuntimeErrorClass::Retryable => {
+                            // Drop this accept failure, count it, and retry after
+                            // a bounded backoff instead of exiting.
+                            note_retryable(&self.status, "accept", &error);
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
                     if self.status.paused.load(Ordering::Relaxed){continue;}
                     streams.push(tcp(self.catalog.routes.retired.subscribe(),self.status.meter.clone(),self.catalog.routes.clone(), socket, (client, target)));
                 }
                 Some(()) = streams.next() => {}
-                packet = self.capture.recv(&mut buf) => {
-                    let (n, client, target, dscp) = packet?;
+                packet = self.capture.recv(&mut buf), if recv_gate.ready() => {
+                    let (n, client, target, dscp) = match packet {
+                        Ok(value) => {
+                            recv_gate.succeeded();
+                            value
+                        }
+                        Err(error) if recv_gate.failed(&error) == RuntimeErrorClass::Retryable => {
+                            // One malformed/truncated datagram must not tear down
+                            // the capture; retry after a bounded backoff.
+                            note_retryable(&self.status, "receive", &error);
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
                     let Some(flow) = udp_key((client, target), self.catalog.routes.policy.needs_dscp(), dscp) else { continue };
                     if let Some(rx) = self.status.enqueue_udp(&mut queues, flow, &buf[..n]) {
                         sessions.push(udp(self.catalog.routes.retired.subscribe(),self.status.meter.clone(),&self.capture, self.catalog.routes.clone(), flow, rx));
@@ -2018,6 +2259,7 @@ impl Runtime {
                     if let Some(refresh)=&mut entry.last_refresh {refresh.persisted=Some(cached); }
                     if cached { entry.persisted_revision=Some(entry.content_revision); }
                     entry.state="ready";
+                    entry.refreshing=false;
                     if !cached {tracing::warn!(index,"subscription cache write failed");}
                 }
                 Some((index, result, previous, report)) = feeds.next(), if ready && reloads.is_empty() && writes.is_empty() && selections.is_empty() => {
@@ -2039,8 +2281,14 @@ impl Runtime {
                         }
                         {
                             let mut entries=self.status.feeds.lock().unwrap();
-                            if entries[index].dns!=candidate.dns || !Arc::ptr_eq(&previous_routes,&self.catalog.routes){
+                            let dns_changed = entries[index].dns != candidate.dns;
+                            // In-flight DNS queries may only fail when DNS data
+                            // changed. Unrelated route/feed failures never
+                            // invalidate them.
+                            if dns_changed {
                                 *view+=1;
+                            }
+                            if dns_changed || !Arc::ptr_eq(&previous_routes,&self.catalog.routes){
                                 super::projection::invalidate();
                             }
                             entries[index].apply(candidate,false,"persisting");
@@ -2066,12 +2314,26 @@ impl Runtime {
                             candidate_nodes,published:false,persisted:None});
                         entries[index].record_failure(error.as_deref());
                         entries[index].state=if entries[index].count==0{"failed"}else{"stale"};
+                        entries[index].refreshing=false;
                         tracing::warn!(index,"proxy subscription refresh failed; retaining previous routes");
                     }
-                    feeds.push(refresh(index, feed.clone(), delay,self.status.feeds.lock().unwrap()[index].wake.clone(),accepted.filter(|_|!feed.provider_urls.is_empty()||!feed.node_provider_urls.is_empty()).map(|next|(next,false)).or_else(||previous.map(|old|(old,true)))));
+                    {
+                        let entries = self.status.feeds.lock().unwrap();
+                        feeds.push(refresh(index, feed.clone(), delay, entries[index].wake.clone(), accepted.filter(|_| !feed.provider_urls.is_empty() || !feed.node_provider_urls.is_empty()).map(|next| (next, false)).or_else(|| previous.map(|old| (old, true))), Some(self.status.clone())));
+                    }
                 }
             }
         }
+    }
+    fn retryable(&self, site: &str, error: &io::Error) -> RuntimeErrorClass {
+        let class = runtime_error_class(error);
+        if class == RuntimeErrorClass::Retryable {
+            self.status
+                .runtime_retryable_errors
+                .fetch_add(1, Ordering::Relaxed);
+            *self.status.last_runtime_error.lock().unwrap() = Some(format!("{site}: {error}"));
+        }
+        class
     }
 }
 
@@ -2129,7 +2391,7 @@ mod tests {
                 tokio::time::timeout(Duration::from_secs(5), async {
                     tokio::join!(
                         serve_feed(&listener, "403 Forbidden", "private-error"),
-                        refresh(0, feed, 3600, status.wake.clone(), Some((old, false)))
+                        refresh(0, feed, 3600, status.wake.clone(), Some((old, false)), None)
                     )
                 })
                 .await
@@ -2164,7 +2426,7 @@ mod tests {
             let (_, (_, result, _, _)) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
                     serve,
-                    refresh(0, feed.clone(), 0, status.wake.clone(), None)
+                    refresh(0, feed.clone(), 0, status.wake.clone(), None, None)
                 )
             })
             .await
@@ -2273,6 +2535,115 @@ mod tests {
         clear_unavailable();
         *CURRENT.lock().unwrap() = Weak::new();
         assert_eq!(snapshot()["unavailable"], Value::Null);
+    }
+    #[test]
+    fn runtime_errors_are_classified_and_packet_failures_back_off() {
+        use io::ErrorKind;
+        for kind in [
+            ErrorKind::WouldBlock,
+            ErrorKind::Other,
+            ErrorKind::Interrupted,
+        ] {
+            assert_eq!(
+                runtime_error_class(&io::Error::new(kind, "proxy route inspection failed: busy")),
+                RuntimeErrorClass::Retryable
+            );
+        }
+        for message in [
+            "proxy route guard unavailable: incomplete or unowned routes (table 19635, priority 99)",
+            "proxy route guard: -4 mark 0x4c50 overlaps an earlier routing rule at priority 70",
+            "proxy route guard unavailable: malformed ownership record",
+            "proxy guard identity unavailable: no free rule priority",
+            "proxy LAN TCX attachment lost",
+            "proxy LAN TCX query failed: EPERM",
+            "unsafe proxy runtime directory",
+            "unsafe proxy route lock",
+        ] {
+            assert_eq!(
+                runtime_error_class(&io::Error::other(message)),
+                RuntimeErrorClass::Fatal,
+                "{message}"
+            );
+        }
+        // Consecutive packet-level failures wait longer, then stay bounded.
+        let delays: Vec<_> = (1..=9).map(|n| packet_backoff(n).as_millis()).collect();
+        assert_eq!(delays, [50, 100, 200, 400, 800, 1600, 2000, 2000, 2000]);
+        let mut gate = RetryGate::default();
+        assert!(gate.ready());
+        let error = io::Error::other("invalid peer");
+        assert_eq!(gate.failed(&error), RuntimeErrorClass::Retryable);
+        assert!(!gate.ready());
+        gate.succeeded();
+        assert!(gate.ready());
+        let fatal = io::Error::other("proxy LAN TCX attachment lost");
+        assert_eq!(gate.failed(&fatal), RuntimeErrorClass::Fatal);
+        assert!(
+            gate.ready(),
+            "fatal errors are never hidden by a backoff gate"
+        );
+    }
+    #[test]
+    fn snapshot_exposes_unresolved_geo_guard_and_runtime_diagnostics() {
+        clear_unavailable();
+        let mut status = Status {
+            unresolved: Arc::new(super::super::remote_rules::UnresolvedState::new(3)),
+            ..Default::default()
+        };
+        status.unresolved.note();
+        status.geo_error = Some("cannot open geo data".into());
+        status.route_guard = json!({"table":19635,"priority":99,"mark":"0x4c50","protocol":196,"assigned":true,"recovered":false});
+        status.runtime_retryable_errors.store(2, Ordering::Relaxed);
+        *status.last_runtime_error.lock().unwrap() =
+            Some("receive: truncated proxy datagram".into());
+        status.runtime_issues =
+            vec!["chain \"x\": requires 2 to 8 distinct local nodes (1 hop)".into()];
+        let status = Arc::new(status);
+        *CURRENT.lock().unwrap() = Arc::downgrade(&status);
+        let view = snapshot();
+        assert_eq!(view["unresolved_rules"], 3);
+        assert_eq!(view["unresolved_fallbacks"], 1);
+        assert_eq!(
+            view["geo"],
+            json!({"error":"cannot open geo data","available":false})
+        );
+        assert_eq!(view["route_guard"]["table"], 19635);
+        assert_eq!(view["route_guard"]["priority"], 99);
+        assert_eq!(view["route_guard"]["assigned"], true);
+        assert_eq!(view["runtime_retryable_errors"], 2);
+        assert_eq!(
+            view["last_runtime_error"],
+            "receive: truncated proxy datagram"
+        );
+        assert_eq!(
+            view["runtime_issues"][0],
+            "chain \"x\": requires 2 to 8 distinct local nodes (1 hop)"
+        );
+        *CURRENT.lock().unwrap() = Weak::new();
+        // With no status the fields are still present and neutral.
+        let idle = snapshot();
+        assert_eq!(idle["unresolved_rules"], 0);
+        assert_eq!(idle["unresolved_fallbacks"], 0);
+        assert_eq!(idle["geo"], json!({"error":null,"available":true}));
+        assert_eq!(idle["route_guard"], Value::Null);
+        assert_eq!(idle["runtime_retryable_errors"], 0);
+        assert_eq!(idle["last_runtime_error"], Value::Null);
+        assert_eq!(idle["runtime_issues"], json!([]));
+    }
+    #[test]
+    fn feed_refreshing_flag_is_exposed_and_cleared_by_publication() {
+        let feed: Subscription = serde_json::from_value(json!({
+            "name":"sample","interval_secs":3600,"url":"https://feed.invalid/"
+        }))
+        .unwrap();
+        let mut status = FeedStatus::pending(&feed);
+        assert_eq!(status.view()["state"], "pending");
+        assert_eq!(status.view()["refreshing"], false);
+        status.refreshing = true;
+        assert_eq!(status.view()["refreshing"], true);
+        status.record_failure(Some("subscription DNS failed"));
+        status.refreshing = false;
+        assert_eq!(status.view()["state"], "pending");
+        assert_eq!(status.view()["refreshing"], false);
     }
     #[test]
     fn declared_dns_does_not_grant_policy() {
@@ -3029,6 +3400,66 @@ mod tests {
         apply(&mut catalog, "DIRECT").unwrap();
         assert_eq!(route(&catalog), vec![Action::Reject]);
     }
+    #[test]
+    fn unresolved_remote_rules_fall_back_to_the_local_default() {
+        let mut cfg = config(Action::Node("local".into()));
+        cfg.nodes.push(
+            serde_json::from_value(
+                json!({"name":"local","host":"127.0.0.1","port":1080,"protocol":"socks5"}),
+            )
+            .unwrap(),
+        );
+        cfg.subscriptions.push(
+            serde_json::from_value(json!({
+                "name":"feed","url":"https://example.org/","interval_secs":60,"policy":"rules"
+            }))
+            .unwrap(),
+        );
+        cfg.rules.push(policy::Rule {
+            action: Action::Group("feed".into()),
+            ..Default::default()
+        });
+        let node: Node = serde_json::from_value(
+            json!({"name":"a","host":"127.0.0.1","port":1081,"protocol":"socks5"}),
+        )
+        .unwrap();
+        let mut catalog = Catalog::new(&cfg).unwrap();
+        let addr = "127.0.0.1:443".parse().unwrap();
+        let route = |c: &Catalog| c.routes.route(Network::Tcp, addr, addr, None, None).0;
+        // A process rule cannot be evaluated for LAN clients. With no later
+        // match it must not turn into an implicit REJECT; the caller falls back
+        // to its local default and counts the unresolved fallback.
+        let profile = Profile::parse(
+            b"proxy-groups: [{name: edge, type: select, proxies: [a]}]\nrules: ['PROCESS-NAME,secret,REJECT']",
+        )
+        .unwrap();
+        catalog
+            .update(&cfg, 0, Ok(vec![node.clone()]), &profile)
+            .unwrap();
+        assert_eq!(catalog.routes.unresolved.rules, 1);
+        assert_eq!(catalog.routes.unresolved.fallbacks(), 0);
+        assert_eq!(route(&catalog), vec![Action::Node("local".into())]);
+        assert_eq!(catalog.routes.unresolved.fallbacks(), 1);
+        // An explicitly matched REJECT stays a rejection.
+        let profile = Profile::parse(
+            b"proxy-groups: [{name: edge, type: select, proxies: [a]}]\nrules: ['DOMAIN,blocked.test,REJECT']",
+        )
+        .unwrap();
+        catalog.update(&cfg, 0, Ok(vec![node]), &profile).unwrap();
+        assert_eq!(catalog.routes.unresolved.rules, 0);
+        let blocked = addr;
+        assert_eq!(
+            catalog
+                .routes
+                .route(Network::Tcp, addr, blocked, Some("blocked.test"), None)
+                .0,
+            vec![Action::Reject]
+        );
+        assert_eq!(
+            catalog.routes.route(Network::Tcp, addr, addr, None, None).0,
+            vec![Action::Node("local".into())]
+        );
+    }
     #[tokio::test]
     async fn selected_member_cannot_bypass_endpoint_denial() {
         let allowed = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3128,7 +3559,16 @@ mod tests {
             assert_eq!(status.probe_failure.load(Ordering::Relaxed), 2);
             let choices = routes.policy.route(Network::Udp, dns, dns, None);
             if alias {
-                assert_eq!(choices, [Action::Reject]);
+                // Fully cooled pool: bounded recovery attempt instead of Reject.
+                let mut names: Vec<_> = choices
+                    .iter()
+                    .map(|a| match a {
+                        Action::Node(n) => n.as_str(),
+                        _ => panic!("unexpected action"),
+                    })
+                    .collect();
+                names.sort();
+                assert_eq!(names, ["a", "b"]);
             } else {
                 assert_eq!(
                     choices,
@@ -3273,9 +3713,16 @@ mod tests {
                 .policy
                 .health(name, Network::Udp, addr)
                 .report(false);
-            assert_eq!(route(&catalog), (vec![Action::Reject], false));
+            // Both candidates are cooling; no borrowed DNS sample remains, so
+            // the pool makes its bounded recovery attempt instead of Reject.
+            let (actions, borrowed) = route(&catalog);
+            assert!(!borrowed);
+            assert_eq!(actions.len(), 2);
+            assert!(actions.iter().all(|a| matches!(a, Action::Node(_))));
             pending.record(true, Some(Duration::from_millis(1)));
-            assert_eq!(route(&catalog), (vec![Action::Reject], false));
+            let (actions, borrowed) = route(&catalog);
+            assert!(!borrowed);
+            assert_eq!(actions.len(), 2);
             assert_eq!(
                 catalog
                     .routes

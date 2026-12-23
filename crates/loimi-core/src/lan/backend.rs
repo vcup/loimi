@@ -4,7 +4,10 @@
 //!
 //! 1. **Report an unreadable resource as absent.** A failed read is `需恢复`,
 //!    never `已停用`; [`NatStatus::owned`] is only `true` when the backend can
-//!    prove the resource is its own.
+//!    prove the resource is its own. A record this build cannot prove it may act
+//!    on is different from an unreadable *resource*: it is reported as
+//!    `restore_pending` with its path (P0-5), never adopted, restored or deleted,
+//!    and it does not by itself turn the observation into `需恢复`.
 //! 2. **Claim a resource it did not create.** Ownership is proved by identity
 //!    of the owning slice and namespace.
 //! 3. **Mutate from `status`.** `status` observes and `availability` probes
@@ -83,6 +86,26 @@ pub struct NatStatus {
     pub source_validation_interfaces: Vec<String>,
     pub source_validation_strict: bool,
     pub source_validation_reason: String,
+    /// True when the forwarding record is one this build **cannot prove it may
+    /// act on** — another namespace incarnation, an earlier build's name, the
+    /// pre-global file, or one that cannot be read.
+    ///
+    /// The record is left exactly as found: not adopted, not rewritten, not
+    /// deleted, not restored. This slice owns no baseline for it (a live foreign
+    /// owner is a refusal, reported by `state = 需恢复` and `forwarding_foreign`,
+    /// and an owned baseline is normal running state). The path is reported beside
+    /// it so an operator can find the evidence.
+    #[serde(default)]
+    pub restore_pending: bool,
+    #[serde(default)]
+    pub restore_pending_path: Option<String>,
+    /// The reverse-path half of the same question, kept separate for the same
+    /// reason the two `restore_pending` trait methods are separate: they name
+    /// different sysctls.
+    #[serde(default)]
+    pub source_validation_restore_pending: bool,
+    #[serde(default)]
+    pub source_validation_restore_pending_path: Option<String>,
 }
 
 impl NatStatus {
@@ -102,6 +125,10 @@ impl NatStatus {
             source_validation_interfaces: Vec::new(),
             source_validation_strict: false,
             source_validation_reason: String::new(),
+            restore_pending: false,
+            restore_pending_path: None,
+            source_validation_restore_pending: false,
+            source_validation_restore_pending_path: None,
         }
     }
 }
@@ -130,10 +157,13 @@ pub trait NatController: Send + Sync {
     /// forwarding baseline.
     fn remove(&self) -> Result<NatStatus, Error>;
 
-    /// True when a durable `ip_forward` baseline is still owed a restore.
+    /// True when a durable `ip_forward` baseline is still pending a restore, or a
+    /// record exists that this build cannot prove it may act on (P0-5).
     ///
     /// Independent of [`NatStatus::owned`]: the datapath may be gone while the
-    /// sysctl this gateway enabled is still on.
+    /// sysctl this gateway enabled is still on. For cleanup debt and `需恢复`
+    /// decisions use [`NatController::forwarding_owns_restore_debt`] instead: an
+    /// unprovable record is reported, not owed.
     fn forwarding_restore_pending(&self) -> bool;
 
     /// A **capability** refusal this backend would meet on this host, read-only, or
@@ -155,16 +185,35 @@ pub trait NatController: Send + Sync {
         None
     }
 
-    /// True when this namespace's reverse-path (`rp_filter`) record still owes a
-    /// restore.
+    /// True when this namespace's reverse-path (`rp_filter`) record is pending a
+    /// restore, or exists without being provable (P0-5).
     ///
     /// A **separate** question from [`NatController::forwarding_restore_pending`],
     /// not a second spelling of it: the two halves can be owed apart (a gateway
     /// that put `ip_forward` back but died before restoring `rp_filter`, or the
     /// other way round), and reporting one as the other names the wrong sysctl to
     /// the operator. A backend that never writes `rp_filter` answers `false`.
+    /// Cleanup debt and `需恢复` decisions use
+    /// [`NatController::source_validation_owns_restore_debt`].
     fn source_validation_restore_pending(&self) -> bool {
         false
+    }
+
+    /// True only when **this slice itself** owns a baseline it still owes a
+    /// restore for.
+    ///
+    /// The lifecycle's `需恢复` decisions and cleanup debt stay on this narrower
+    /// question: a record this build cannot prove it may act on is reported as
+    /// `restore_pending` but is not a debt this slice can discharge, and a stop
+    /// over it is a no-op. Backends that only have the combined pending question
+    /// fall back to it.
+    fn forwarding_owns_restore_debt(&self) -> bool {
+        self.forwarding_restore_pending()
+    }
+
+    /// The reverse-path half of [`NatController::forwarding_owns_restore_debt`].
+    fn source_validation_owns_restore_debt(&self) -> bool {
+        self.source_validation_restore_pending()
     }
 }
 
@@ -304,11 +353,26 @@ impl Forwarding {
     /// therefore still carries the reverse-path verdict, named as its own word.
     fn with_source_observation(&self, status: NatStatus) -> NatStatus {
         let source = self.source_validation.status();
+        // Unprovable-record reports for both halves: a record left as found because
+        // this build cannot prove it may act on it. The path names the evidence so
+        // the operator can read it without guessing. A record this slice owns is
+        // normal ownership (or a `需恢复` debt named by the service), and a live
+        // foreign owner is a refusal, not a pending report.
+        let forwarding_pending = self.forwarding.unprovable_pending();
+        let source_pending = self.source_validation.unprovable_pending();
         NatStatus {
             source_validation: source.policy,
             source_validation_interfaces: source.interfaces,
             source_validation_strict: source.strict,
             source_validation_reason: source.reason,
+            restore_pending: forwarding_pending.is_some(),
+            restore_pending_path: forwarding_pending
+                .as_ref()
+                .map(|(path, _)| path.display().to_string()),
+            source_validation_restore_pending: source_pending.is_some(),
+            source_validation_restore_pending_path: source_pending
+                .as_ref()
+                .map(|(path, _)| path.display().to_string()),
             ..status
         }
     }
@@ -419,61 +483,63 @@ impl NatController for Forwarding {
                     state.baseline
                 ),
             ),
-            ForwardingObservation::Legacy(path) => (
-                "需恢复",
-                format!(
-                    "forwarding_legacy_baseline: {} is a pre-global per-slice record this build refuses to adopt",
-                    path.display()
-                ),
-            ),
-            // An earlier build's default record (B7's `forwarding-<inode>.toml`, or the
-            // pre-B7 shared file) is the observation this backend used to miss
-            // entirely: the derived name carries the cookie, so the old file was never
-            // opened and the sysctl read as somebody else's. It is a debt now, named
-            // with its own kind and with the value it carries, because that value is
-            // the only evidence of the pre-state the older build observed.
-            ForwardingObservation::Superseded(record) => (
-                "需恢复",
-                format!(
-                    "{}: {} is an earlier build's default record ({}); it carries {:?} and \
-                     names no namespace incarnation this build can place, so it is refused \
-                     rather than adopted — read it, put net.ipv4.ip_forward back to the value \
-                     it names if that is what this namespace should hold, delete it, and start \
-                     again (this build writes {})",
-                    crate::lan::forwarding::MISSING_NAMESPACE,
-                    record.path.display(),
-                    record.form.as_str(),
-                    record.carried,
-                    self.forwarding.state_path().display()
-                ),
-            ),
-            ForwardingObservation::Unreadable(error) => (
-                "需恢复",
-                format!(
-                    "forwarding_state_unreadable: {}: {}",
-                    error.kind().unwrap_or("forwarding_state"),
-                    error.message()
-                ),
-            ),
-            // The record is a real, readable record -- of another network
-            // namespace. It cannot describe this namespace's `ip_forward`, so this
-            // slice owns no forwarding here and owes no restore; but the *reason*
-            // must say that, because the operator's next step is to fix
-            // `lan.forwarding-state-path` (or delete a stale file), and the four
-            // words below would report a clean stopped slice over a record that
-            // points somewhere else entirely.
-            ForwardingObservation::ForeignNamespace(state) => (
-                "需恢复",
-                format!(
-                    "{}: {} was written in network namespace {} by lease {} (baseline {}), \
-                     so it cannot describe this namespace's forwarding",
-                    crate::lan::forwarding::FOREIGN_NAMESPACE,
-                    self.forwarding.state_path().display(),
-                    state.netns,
-                    state.owner,
-                    state.baseline
-                ),
-            ),
+            // Unprovable records (P0-5): another namespace incarnation, an earlier
+            // build's default name, the pre-global file, or one that cannot be read.
+            // They are never adopted, rewritten, deleted or restored, so they are not
+            // a failure of this slice either: the status stays `已停用` and reports
+            // the record as `restore_pending` (with its path, via the fields filled by
+            // `with_source_observation`) plus the record's own kind word and
+            // instruction sheet. The four words below stay for the sysctl values.
+            ForwardingObservation::Legacy(_)
+            | ForwardingObservation::Superseded(_)
+            | ForwardingObservation::Unreadable(_)
+            | ForwardingObservation::ForeignNamespace(_) => {
+                let (kind, message) = match &record {
+                    ForwardingObservation::Legacy(path) => (
+                        crate::lan::forwarding::LEGACY_BASELINE,
+                        format!(
+                            "{} is a pre-global per-slice record this build refuses to adopt",
+                            path.display()
+                        ),
+                    ),
+                    ForwardingObservation::Superseded(record) => (
+                        crate::lan::forwarding::MISSING_NAMESPACE,
+                        format!(
+                            "{} is an earlier build's default record ({}) this build cannot place \
+                             in a namespace incarnation; it carries {:?} and is left as found \
+                             (this build writes {})",
+                            record.path.display(),
+                            record.form.as_str(),
+                            record.carried,
+                            self.forwarding.state_path().display()
+                        ),
+                    ),
+                    ForwardingObservation::Unreadable(error) => (
+                        error.kind().unwrap_or("forwarding_state"),
+                        format!(
+                            "{}: {}",
+                            self.forwarding.state_path().display(),
+                            error.message()
+                        ),
+                    ),
+                    ForwardingObservation::ForeignNamespace(state) => (
+                        crate::lan::forwarding::FOREIGN_NAMESPACE,
+                        format!(
+                            "{} was written in network namespace incarnation {} by lease {} \
+                             (baseline {}), so it cannot describe this namespace's forwarding",
+                            self.forwarding.state_path().display(),
+                            state.netns,
+                            state.owner,
+                            state.baseline
+                        ),
+                    ),
+                    _ => unreachable!("only unprovable records reach this arm"),
+                };
+                (
+                    "已停用",
+                    format!("nat_forwarding_pending: {kind}: {message}"),
+                )
+            }
             _ => {
                 let (state, reason) = match (applied, enabled) {
                     (true, true) => ("运行中", "nat_forwarding_owned"),
@@ -510,8 +576,8 @@ impl NatController for Forwarding {
         }
         let observed = self.forwarding.read()?;
         // The claim is made only once the sysctl is confirmed at `1`.
-        match self.forwarding.enable(&observed) {
-            Ok(_grant) => {}
+        let grant = match self.forwarding.enable(&observed) {
+            Ok(grant) => grant,
             Err(error) => {
                 // A failed enable owns nothing. If the sysctl still holds the
                 // pre-state, a baseline this call created is stale evidence of a
@@ -520,7 +586,7 @@ impl NatController for Forwarding {
                 self.discard_baseline_if_unchanged(&observed);
                 return Err(error);
             }
-        }
+        };
         // Forwarding is now owned, so this slice has the right to tighten the
         // namespace's reverse-path filtering. It is applied **after** that grant
         // on purpose: `rp_filter` is another namespace-global resource, and a
@@ -549,8 +615,13 @@ impl NatController for Forwarding {
             };
             return Err(reason);
         }
+        // A record this build cannot prove it may act on is never adopted: no
+        // baseline exists that could be restored on `stop`, so this attempt must
+        // not claim ownership, and `ip_forward` is never written to `1` without
+        // one. Forwarding is used only if the sysctl already reads `1`; the status
+        // reports the record as `restore_pending` with its path.
         self.applied
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+            .store(!grant.unprovable, std::sync::atomic::Ordering::SeqCst);
         Ok(self.status())
     }
 
@@ -581,5 +652,13 @@ impl NatController for Forwarding {
 
     fn source_validation_restore_pending(&self) -> bool {
         self.source_validation.restore_pending()
+    }
+
+    fn forwarding_owns_restore_debt(&self) -> bool {
+        self.forwarding.owns_restore_debt()
+    }
+
+    fn source_validation_owns_restore_debt(&self) -> bool {
+        self.source_validation.owns_restore_debt()
     }
 }

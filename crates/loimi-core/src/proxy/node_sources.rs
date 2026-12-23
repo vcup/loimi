@@ -371,9 +371,15 @@ mod tests {
         assert!(old.refresh_due(&sub, &profile, 15).await.is_err());
     }
     #[tokio::test]
-    async fn rejects_redirect_and_oversize() {
+    async fn rejects_unsafe_redirect_and_oversize() {
         for response in [
-            "302 Found\r\nLocation: http://localhost/secret",
+            "302 Found",
+            "302 Found\r\nLocation: http://localhost:0/secret",
+            "302 Found\r\nLocation: file:///secret",
+            "302 Found\r\nLocation: http://user:pass@localhost/secret",
+            "302 Found\r\nLocation: http://localhost/secret#fragment",
+            "302 Found\r\nLocation: /one\r\nLocation: /two",
+            "302 Found\r\nLocation: ftp://localhost/secret",
             "200 OK\r\nContent-Length: 1048577",
         ] {
             assert_eq!(
@@ -381,8 +387,65 @@ mod tests {
                     .await
                     .err()
                     .as_deref(),
-                Some(INVALID)
+                Some(INVALID),
+                "{response}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn follows_bounded_redirects() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/secret");
+        let (sub, profile) = setup(&url);
+        let serving = crate::proxy::subscription::test_support::serve_http(
+            &listener,
+            vec![
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: /pool\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+                format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nproxies:\n  - {{type: ss, name: a, server: localhost, port: 123, cipher: aes-128-gcm, password: example}}\nproxy-providers:\n  nested: {{type: http, url: http://localhost/}}"
+                ),
+            ],
+        );
+        let (requests, result) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(serving, NodeSources::fetch(&sub, &profile))
+        })
+        .await
+        .unwrap();
+        assert!(!result.unwrap().0["pool"].body.is_empty());
+        assert_eq!(
+            requests
+                .iter()
+                .map(|request| request.lines().next().unwrap())
+                .collect::<Vec<_>>(),
+            ["GET /secret HTTP/1.1", "GET /pool HTTP/1.1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn stops_after_three_redirect_hops() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/secret");
+        let (sub, profile) = setup(&url);
+        let serving = crate::proxy::subscription::test_support::serve_http(
+            &listener,
+            (1..=4)
+                .map(|next| {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: /hop{next}\r\nConnection: close\r\n\r\n"
+                    )
+                })
+                .collect(),
+        );
+        let (requests, result) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(serving, NodeSources::fetch(&sub, &profile))
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.err().as_deref(), Some(INVALID));
+        assert_eq!(requests.len(), 4);
     }
 }

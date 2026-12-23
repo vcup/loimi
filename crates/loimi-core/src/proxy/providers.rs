@@ -522,11 +522,8 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn local_download_and_redirect_rejection() {
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
+    async fn local_download_and_redirect_policy() {
+        use tokio::net::TcpListener;
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/private", server.local_addr().unwrap());
         let p = profile(&url, "domain");
@@ -535,19 +532,81 @@ mod tests {
                 .unwrap();
         let denied = fetch(&sub, &p, &[format!("{url}-other")]).await.unwrap();
         assert!(denied.0.is_empty());
-        for response in [
-            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npayload: [example.com]",
-            "HTTP/1.1 302 Found\r\nLocation: /private\r\nConnection: close\r\n\r\n",
-            "HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n",
+
+        let run = |responses: Vec<String>| async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/private", listener.local_addr().unwrap());
+            let p = profile(&url, "domain");
+            let sub: Subscription = serde_json::from_value(
+                serde_json::json!({"name":"test","url":url,"interval_secs":60}),
+            )
+            .unwrap();
+            let serving =
+                crate::proxy::subscription::test_support::serve_http(&listener, responses);
+            let (requests, result) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    tokio::join!(serving, fetch(&sub, &p, std::slice::from_ref(&url)))
+                })
+                .await
+                .unwrap();
+            (requests, result)
+        };
+
+        let payload = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npayload: [example.com]";
+        let (requests, result) = run(vec![payload.into()]).await;
+        assert_eq!(result.unwrap().0["test"].body, "payload: [example.com]");
+        assert_eq!(requests[0].lines().next(), Some("GET /private HTTP/1.1"));
+
+        let (requests, result) = run(vec![
+            "HTTP/1.1 302 Found\r\nLocation: /moved\r\nConnection: close\r\n\r\n".into(),
+            payload.into(),
+        ])
+        .await;
+        assert_eq!(result.unwrap().0["test"].body, "payload: [example.com]");
+        assert_eq!(
+            requests
+                .iter()
+                .map(|request| request.lines().next().unwrap())
+                .collect::<Vec<_>>(),
+            ["GET /private HTTP/1.1", "GET /moved HTTP/1.1"]
+        );
+
+        for location in [
+            "file:///secret",
+            "http://user:pass@127.0.0.1/secret",
+            "http://127.0.0.1/secret#fragment",
+            "//user:pass@127.0.0.1/secret",
         ] {
-            let serve = async {
-                let (mut stream, _) = server.accept().await.unwrap();
-                let mut buf = [0; 2048];
-                assert!(stream.read(&mut buf).await.unwrap() > 0);
-                stream.write_all(response.as_bytes()).await.unwrap();
-            };
-            let (_, result) = tokio::join!(serve, fetch(&sub, &p, std::slice::from_ref(&url)));
-            assert_eq!(result.is_ok(), response.contains("payload"));
+            let (requests, result) = run(vec![format!(
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nConnection: close\r\n\r\n"
+            )])
+            .await;
+            assert_eq!(result.err().as_deref(), Some(INVALID), "{location}");
+            assert_eq!(requests.len(), 1, "{location}");
         }
+
+        let (requests, result) = run(vec![
+            "HTTP/1.1 302 Found\r\nLocation: /one\r\nLocation: /two\r\nConnection: close\r\n\r\n"
+                .into(),
+        ])
+        .await;
+        assert_eq!(result.err().as_deref(), Some(INVALID));
+        assert_eq!(requests.len(), 1);
+
+        let redirects: Vec<String> = (1..=4)
+            .map(|next| {
+                format!("HTTP/1.1 302 Found\r\nLocation: /hop{next}\r\nConnection: close\r\n\r\n")
+            })
+            .collect();
+        let (requests, result) = run(redirects).await;
+        assert_eq!(result.err().as_deref(), Some(INVALID));
+        assert_eq!(requests.len(), 4);
+
+        let (requests, result) = run(vec![
+            "HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n".into(),
+        ])
+        .await;
+        assert_eq!(result.err().as_deref(), Some(INVALID));
+        assert_eq!(requests.len(), 1);
     }
 }

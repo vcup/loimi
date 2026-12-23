@@ -124,6 +124,10 @@ pub struct SelfLock {
 pub struct PlanValidity {
     #[serde(default)]
     pub expires_at: Option<String>,
+    /// Whether the expiry timestamp is advisory. Apply always re-observes and
+    /// recomputes its steps, so passing the suggested window never blocks it.
+    #[serde(default)]
+    pub advisory: bool,
     #[serde(default)]
     pub preconditions: Option<Vec<String>>,
 }
@@ -224,12 +228,25 @@ pub fn plan_blockers(plan: &Plan, action: Action) -> Vec<&'static str> {
     blockers
 }
 
-/// Whether a plan's validity window has already expired at `now_ms`.
+/// Whether a plan's suggested freshness window has passed at `now_ms`.
+///
+/// This is an advisory, not a blocker: apply re-observes the interface and
+/// recomputes the real steps, and the gateway reports the re-observation. The
+/// UI keeps the apply control enabled and shows the notice instead.
 pub fn plan_expired(plan: &Plan, now_ms: i64) -> Option<bool> {
     let expires = plan.validity.as_ref()?.expires_at.as_deref()?;
     let at = crate::fmt::parse_rfc3339_ms(expires)?;
     Some(now_ms >= at)
 }
+
+/// The named notice shown when the suggested window has passed. Empty when the
+/// plan is fresh or the wire timestamp is unreadable (unobserved, not fresh).
+pub fn stale_plan_notice(plan: &Plan, now_ms: i64) -> Option<&'static str> {
+    (plan_expired(plan, now_ms) == Some(true)).then_some(STALE_PLAN_NOTICE)
+}
+
+pub const STALE_PLAN_NOTICE: &str =
+    "计划超过建议有效期：仍可应用，应用时会重新观察接口并按最新状态重算步骤";
 
 /// Whether the write entry is offered at this viewport width (<1024 is a
 /// degraded read-only zone; write entries are disabled and named).
@@ -345,6 +362,20 @@ mod tests {
         let after = crate::fmt::parse_rfc3339_ms("2026-12-18T10:05:00Z").unwrap();
         assert_eq!(plan_expired(&plan, before), Some(false));
         assert_eq!(plan_expired(&plan, after), Some(true));
+        assert_eq!(stale_plan_notice(&plan, before), None);
+        let notice = stale_plan_notice(&plan, after).unwrap();
+        assert!(notice.contains("建议有效期") && notice.contains("重新观察"));
+        // The suggested window is advisory: a stale plan is still executable and
+        // never becomes a blocker or suppresses the apply control.
+        assert!(plan_blockers(&plan, Action::AdminDown).is_empty());
+    }
+
+    #[test]
+    fn an_advisory_validity_window_parses_from_the_wire() {
+        let mut value: serde_json::Value = serde_json::from_str(plan_json()).unwrap();
+        value["validity"]["advisory"] = serde_json::json!(true);
+        let plan: Plan = serde_json::from_value(value).unwrap();
+        assert!(plan.validity.unwrap().advisory);
     }
 
     #[test]

@@ -297,23 +297,102 @@ fn exchange(stream: &mut (impl Read + Write), request: &[u8], body: &[u8]) -> Re
     let payload: Value = serde_json::from_str(&text)
         .map_err(|error| Error::new("client_json", error.to_string()))?;
     if status != "200" {
-        let stage = client_stage(payload.get("stage").and_then(Value::as_str));
-        let mut error = Error::new(
-            stage,
-            format!(
-                "HTTP {status}: {}",
-                payload
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("request failed")
-            ),
-        );
-        if let Some(kind) = payload.get("kind").and_then(Value::as_str) {
-            error = error.with_kind(client_kind(kind));
-        }
-        return Err(error);
+        return Err(response_error(status, &payload));
     }
     Ok(payload)
+}
+
+/// Turn a non-200 management envelope into a CLI error, keeping the facts the
+/// gateway sent instead of flattening them into prose.
+///
+/// `kind` is preferred; a seam that had no explicit kind still sets `outcome`, and
+/// the API falls back to the stage as the kind, so all three are tried through the
+/// same table. Structured `details` (the `operator_action` a script needs, a
+/// `status_path`, a revision) are appended in a bounded `key=value` list, with
+/// credential-shaped keys and URL values omitted: the CLI error type carries only
+/// stage/kind/message, and dropping the details entirely is what made a named
+/// refusal arrive with no next step. Secrets are never echoed even when a server
+/// puts one in `details`.
+fn response_error(status: &str, payload: &Value) -> Error {
+    let stage = client_stage(payload.get("stage").and_then(Value::as_str));
+    let kind = payload
+        .get("kind")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            payload
+                .get("outcome")
+                .and_then(Value::as_str)
+                .filter(|outcome| !matches!(*outcome, "noerror" | "unknown"))
+        })
+        .map(client_kind);
+    let message = payload
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or("request failed");
+    let details = detail_summary(payload.get("details"));
+    let mut error = Error::new(
+        stage,
+        match details {
+            Some(details) => format!("HTTP {status}: {message} (details: {details})"),
+            None => format!("HTTP {status}: {message}"),
+        },
+    );
+    if let Some(kind) = kind {
+        error = error.with_kind(kind);
+    }
+    error
+}
+
+/// Scalar `details` as one bounded `key=value` list. Nested values are omitted:
+/// a secret inside an innocuously named nested object would bypass the key-name
+/// check, and the fact an operator needs (`status_path`, `retry`, a revision)
+/// is top-level. Credential-shaped keys and URL-bearing values are omitted,
+/// matching the terminal projection's redaction rule.
+fn detail_summary(details: Option<&Value>) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut length = 0_usize;
+    const LIMIT: usize = 400;
+    for (key, value) in details?.as_object()? {
+        let lower = key.to_ascii_lowercase();
+        if [
+            "token",
+            "password",
+            "secret",
+            "credential",
+            "authorization",
+            "cookie",
+            "url",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+        {
+            continue;
+        }
+        let text = match value {
+            Value::String(text) => text.clone(),
+            Value::Bool(true) => "yes".into(),
+            Value::Bool(false) => "no".into(),
+            Value::Number(number) => number.to_string(),
+            Value::Null => continue,
+            // Nested objects/arrays are omitted rather than rendered: a secret
+            // inside an innocuously named nested value would bypass the
+            // key-name check, and the structured fact an operator needs is the
+            // top-level `status_path`/`retry`/`revision`, not a whole object.
+            _ => continue,
+        };
+        if text.contains("://") || text.to_ascii_lowercase().contains("bearer ") {
+            continue;
+        }
+        let text: String = text.chars().take(120).collect();
+        let piece = format!("{key}={text}");
+        if length + piece.len() > LIMIT {
+            parts.push("…".into());
+            break;
+        }
+        length += piece.len() + 2;
+        parts.push(piece);
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 /// Read one complete HTTP/1.1 response. Framing is taken from
@@ -450,164 +529,289 @@ fn framing_from(headers: &str) -> Result<Framing, Error> {
     }
 }
 
+/// Server stages the CLI keeps as their own word.
+///
+/// A stage not listed here falls back to `client_status`, which is the client's
+/// own failure word: a local transport or JSON error must not look like a server
+/// refusal. The list is data, not a match arm, so a stage added to the API is
+/// visible in one place instead of being silently flattened into `client_status`.
+const STAGES: &[&str] = &[
+    "api_router",
+    "auth_admin",
+    "auth_bootstrap",
+    "auth_csrf",
+    "auth_login",
+    "auth_password",
+    "auth_sessions",
+    "auth_storage",
+    "auth_totp",
+    "authentication",
+    "bootstrap",
+    "completion",
+    "config_dns_anchor",
+    "config_dns_domain",
+    "config_dns_response",
+    "config_dns_tls",
+    "config_encode",
+    "config_init",
+    "config_lan",
+    "config_listen",
+    "config_parse",
+    "config_proxy",
+    "config_read",
+    "config_tls",
+    "config_token",
+    "config_validation",
+    "config_wan",
+    "dhcp_client",
+    "dns",
+    "dns_query",
+    "dns_timeout",
+    "dns_upstream",
+    "dns_worker",
+    "dns_zone",
+    "governance_state",
+    "http_method",
+    "http_route",
+    "ipv6",
+    "lan_apply",
+    "lan_bind",
+    "lan_dhcp",
+    "lan_dns",
+    "lan_forwarding",
+    "lan_forwarding_state",
+    "lan_lease",
+    "lan_lease_encode",
+    "lan_lease_load",
+    "lan_lease_write",
+    "lan_lock",
+    "lan_nat",
+    "lan_netns",
+    "lan_outcome_unknown",
+    "lan_plan",
+    "lan_source_validation",
+    "lan_start",
+    "lan_stop",
+    "lan_worker",
+    "listen",
+    "maintenance",
+    "nat_apply",
+    "netlink_timeout",
+    "network_address",
+    "network_addresses",
+    "network_apply",
+    "network_cas",
+    "network_config",
+    "network_link",
+    "network_links",
+    "network_observe",
+    "network_plan",
+    "network_plan_lock",
+    "network_precondition",
+    "network_readback",
+    "network_reconcile",
+    "network_routes",
+    "network_state_dir",
+    "network_state_sync",
+    "operation_lookup",
+    "password_input",
+    "plan_json",
+    "pppoe",
+    "proxy_check",
+    "proxy_control",
+    "proxy_refresh",
+    "proxy_select",
+    "quota",
+    "request_json",
+    "request_query",
+    "serve",
+    "signal",
+    "status_lock",
+    "status_time",
+    "subscription_config",
+    "tcx_order",
+    "wan",
+    "wan_cleanup",
+    "wan_config",
+    "wan_dhcp",
+    "wan_override",
+    "wan_policy",
+    "wan_probe",
+    "wan_status",
+    "wan_waiting",
+    "wan_worker",
+    "weighted_worker",
+];
+
 fn client_stage(value: Option<&str>) -> &'static str {
-    match value {
-        Some("proxy_check") => "proxy_check",
-        Some("dns_query") => "dns_query",
-        Some("dns_timeout") => "dns_timeout",
-        Some("dns_upstream") => "dns_upstream",
-        Some("dns_worker") => "dns_worker",
-        Some("wan_waiting") => "wan_waiting",
-        Some("wan_config") => "wan_config",
-        Some("wan_status") => "wan_status",
-        Some("proxy_refresh") => "proxy_refresh",
-        Some("proxy_select") => "proxy_select",
-        Some("proxy_control") => "proxy_control",
-        Some("network_cas") => "network_cas",
-        Some("network_apply") => "network_apply",
-        Some("network_reconcile") => "network_reconcile",
-        Some("network_plan") => "network_plan",
-        Some("network_precondition") => "network_precondition",
-        Some("network_observe") => "network_observe",
-        Some("operation_lookup") => "operation_lookup",
-        Some("network_config") => "network_config",
-        Some("network_link") => "network_link",
-        Some("network_address") => "network_address",
-        Some("request_json") => "request_json",
-        Some("request_query") => "request_query",
-        Some("lan_start") => "lan_start",
-        Some("lan_stop") => "lan_stop",
-        Some("lan_bind") => "lan_bind",
-        Some("lan_nat") => "lan_nat",
-        Some("lan_outcome_unknown") => "lan_outcome_unknown",
-        Some("config_lan") => "config_lan",
-        Some("authentication") => "authentication",
-        Some("auth_login") => "auth_login",
-        Some("auth_bootstrap") => "auth_bootstrap",
-        Some("auth_password") => "auth_password",
-        Some("auth_totp") => "auth_totp",
-        Some("auth_sessions") => "auth_sessions",
-        Some("auth_admin") => "auth_admin",
-        Some("auth_storage") => "auth_storage",
-        Some("auth_csrf") => "auth_csrf",
-        _ => "client_status",
-    }
+    let Some(value) = value else {
+        return "client_status";
+    };
+    STAGES
+        .iter()
+        .copied()
+        .find(|stage| *stage == value)
+        .unwrap_or("client_status")
 }
 
+/// Every `kind` the CLI keeps as its own word instead of `request_failed`.
+///
+/// A `kind` is the operator's next step: flattening `nat_unavailable` or
+/// `source_validation_unconfigured` into `request_failed` turns a named state with
+/// a specific repair into "the gateway refused". One table, so a new kind is one
+/// line here; the record refusals are added below from core's own table so that
+/// list cannot drift either.
+const KINDS: &[&str] = &[
+    "ack_unknown",
+    "activate_failed",
+    "address_not_found",
+    "address_unavailable",
+    "already_configured",
+    "already_exists",
+    "already_started",
+    "already_starting",
+    "already_stopping",
+    "apply_failed",
+    "bearer_required",
+    "bind_failed",
+    "bootstrap_invalid",
+    "bootstrap_unavailable",
+    "check_busy",
+    "check_failed",
+    "check_unavailable",
+    "client_quarantined",
+    "csrf_failed",
+    "dns_applied_cleanup",
+    "dns_query",
+    "dns_tls",
+    "dnssec",
+    "forwarding_foreign",
+    "forwarding_readback",
+    "forwarding_state",
+    "forwarding_unavailable",
+    "forwarding_write",
+    "idempotency_conflict",
+    "interface_not_found",
+    "invalid_credentials",
+    "invalid_destination",
+    "invalid_input",
+    "invalid_lan_config",
+    "invalid_query",
+    "invalid_request",
+    "invalid_totp_code",
+    "irreversible_unconfirmed",
+    "lan_already_running",
+    "lan_disabled",
+    "lan_dns_restart_required",
+    "lan_lock",
+    "lan_not_running",
+    "lan_outcome_unknown",
+    "lease_corrupt",
+    "lease_invalid",
+    "lease_lock",
+    "lease_persist",
+    "lifecycle_busy",
+    "locked",
+    "method_not_allowed",
+    "nat_ebpf",
+    "nat_foreign_table",
+    "nat_readback",
+    "nat_unavailable",
+    "netlink_timeout",
+    "not_configured",
+    "nxdomain",
+    "observe_unknown",
+    "operation_needs_recovery",
+    "operation_not_found",
+    "origin_invalid",
+    "outcome_unknown",
+    "password_blocklisted",
+    "password_input",
+    "password_too_long",
+    "password_too_short",
+    "payload_too_large",
+    "permission_denied",
+    "plan_expired",
+    "plan_mismatch",
+    "plan_not_found",
+    "pool_exhausted",
+    "pppoe_auth_failed",
+    "pppoe_check_failed",
+    "pppoe_credentials_invalid",
+    "pppoe_device_conflict",
+    "pppoe_device_missing",
+    "pppoe_device_type",
+    "pppoe_device_unavailable",
+    "pppoe_exited",
+    "pppoe_fatal",
+    "pppoe_interface_exists",
+    "pppoe_interface_invalid",
+    "pppoe_kernel_unavailable",
+    "pppoe_negotiation_failed",
+    "pppoe_observe_failed",
+    "pppoe_options_rejected",
+    "pppoe_privilege_required",
+    "pppoe_signaled",
+    "pppoe_spawn_failed",
+    "pppoe_state_failed",
+    "pppoe_terminated",
+    "precondition_failed",
+    "preference_conflict",
+    "protocol_error",
+    "proxy_busy",
+    "proxy_offline",
+    "proxy_rejected",
+    "proxy_storage",
+    "rate_limited",
+    "readback_mismatch",
+    "refused",
+    "revision_conflict",
+    "route_unavailable",
+    "self_lock",
+    "servfail",
+    "session_not_found",
+    "source_validation_foreign",
+    "source_validation_foreign_namespace",
+    "source_validation_override",
+    "source_validation_readback",
+    "source_validation_state",
+    "source_validation_state_no_namespace",
+    "source_validation_unconfigured",
+    "source_validation_unknown_interface",
+    "source_validation_unreadable",
+    "source_validation_write",
+    "stop_failed",
+    "stop_incomplete",
+    "timeout",
+    "tls_required",
+    "totp_already_enabled",
+    "totp_not_enabled",
+    "totp_not_pending",
+    "totp_required",
+    "transport_error",
+    "truncated",
+    "unauthorized",
+    "unavailable",
+    "unknown_field",
+    "unsupported",
+    "upstream_unreachable",
+    "username_invalid",
+    "username_mismatch",
+    "worker_error",
+];
+
 fn client_kind(value: &str) -> &'static str {
-    match value {
-        "check_busy" => "check_busy",
-        "check_failed" => "check_failed",
-        "check_unavailable" => "check_unavailable",
-        "upstream_unreachable" => "upstream_unreachable",
-        "timeout" => "timeout",
-        "transport_error" => "transport_error",
-        "servfail" => "servfail",
-        "nxdomain" => "nxdomain",
-        "refused" => "refused",
-        "truncated" => "truncated",
-        "proxy_busy" => "proxy_busy",
-        "proxy_offline" => "proxy_offline",
-        "proxy_storage" => "proxy_storage",
-        "proxy_rejected" => "proxy_rejected",
-        "revision_conflict" => "revision_conflict",
-        "idempotency_conflict" => "idempotency_conflict",
-        "plan_expired" => "plan_expired",
-        "precondition_failed" => "precondition_failed",
-        "operation_not_found" => "operation_not_found",
-        "invalid_input" => "invalid_input",
-        "permission_denied" => "permission_denied",
-        "interface_not_found" => "interface_not_found",
-        "already_exists" => "already_exists",
-        "unsupported" => "unsupported",
-        "address_not_found" => "address_not_found",
-        "readback_mismatch" => "readback_mismatch",
-        "irreversible_unconfirmed" => "irreversible_unconfirmed",
-        "observe_unknown" => "observe_unknown",
-        "self_lock" => "self_lock",
-        "plan_not_found" => "plan_not_found",
-        "ack_unknown" => "ack_unknown",
-        "invalid_request" => "invalid_request",
-        "worker_error" => "worker_error",
-        "protocol_error" => "protocol_error",
-        "invalid_query" => "invalid_query",
-        "lan_disabled" => "lan_disabled",
-        "already_started" => "already_started",
-        // The other two phase refusals of a lifecycle verb. They are the same
-        // known answer as `already_started` — the slice is `Starting` or
-        // `Stopping` in this process, so the call was refused and owns nothing —
-        // and the management surface answers all three with `409`. Flattening
-        // them into `request_failed` would say "the gateway refused" without
-        // saying *why*, and lose the difference from a bind or NAT failure that
-        // may have left state behind.
-        "already_starting" => "already_starting",
-        "already_stopping" => "already_stopping",
-        // A second gateway over the same lease file. Named like its in-process
-        // sibling `already_started` so a script can tell "another gateway is
-        // serving this slice" from a generic request failure, and so it is not
-        // mistaken for `lan_lock` (which means the lock *file* is unusable).
-        "lan_already_running" => "lan_already_running",
-        // The lock file itself cannot be created or opened: a defect of *this*
-        // machine's configuration, distinct from a peer holding the lock. Its
-        // operator action is different (fix the path or its permissions, not
-        // stop another gateway), so the name must survive the catch-all too.
-        "lease_lock" => "lease_lock",
-        "stop_incomplete" => "stop_incomplete",
-        "lan_lock" => "lan_lock",
-        "bind_failed" => "bind_failed",
-        "nat_foreign_table" => "nat_foreign_table",
-        "nat_readback" => "nat_readback",
-        "lease_corrupt" => "lease_corrupt",
-        "lease_persist" => "lease_persist",
-        "pool_exhausted" => "pool_exhausted",
-        "invalid_lan_config" => "invalid_lan_config",
-        // `outcome_unknown` and `lifecycle_busy` are not failures of the call: a
-        // `lan start`/`stop` that timed out may still take effect. They are
-        // preserved verbatim so the CLI can report them as unresolved instead of
-        // flattening them into `request_failed` and inviting a retry.
-        "outcome_unknown" => "outcome_unknown",
-        "lifecycle_busy" => "lifecycle_busy",
-        // Authentication and administrator-account refusals. The remote
-        // `loimi admin` commands and WebUI copy depend on the exact word:
-        // flattening `locked` or `totp_required` into `request_failed` hides
-        // the one action the operator has.
-        "invalid_credentials" => "invalid_credentials",
-        "totp_required" => "totp_required",
-        "rate_limited" => "rate_limited",
-        "locked" => "locked",
-        "bootstrap_invalid" => "bootstrap_invalid",
-        "bootstrap_unavailable" => "bootstrap_unavailable",
-        "username_invalid" => "username_invalid",
-        "password_too_short" => "password_too_short",
-        "password_too_long" => "password_too_long",
-        "password_blocklisted" => "password_blocklisted",
-        "totp_already_enabled" => "totp_already_enabled",
-        "totp_not_pending" => "totp_not_pending",
-        "totp_not_enabled" => "totp_not_enabled",
-        "invalid_totp_code" => "invalid_totp_code",
-        "session_not_found" => "session_not_found",
-        "csrf_failed" => "csrf_failed",
-        "origin_invalid" => "origin_invalid",
-        "bearer_required" => "bearer_required",
-        "tls_required" => "tls_required",
-        "not_configured" => "not_configured",
-        "already_configured" => "already_configured",
-        "username_mismatch" => "username_mismatch",
-        "unauthorized" => "unauthorized",
-        // The five record refusals (B8/B9). Without these rows a `409` the gateway
-        // classified -- a readable record another namespace incarnation wrote, an
-        // earlier build's default record this build never opens, a pre-global baseline
-        // file -- arrived at the CLI as `request_failed`, which is the same flattening
-        // the envelope was fixed to stop doing: the operator was told "the request
-        // failed" about a state with a named repair. The words are read from core's
-        // table, so this whitelist cannot drift from `RECORD_REFUSALS`.
-        _ if loimi_core::lan::refusal_facts(value).is_some() => {
-            loimi_core::lan::refusal_facts(value)
-                .expect("checked immediately above")
-                .kind
-        }
-        _ => "request_failed",
+    if let Some(kind) = KINDS.iter().copied().find(|kind| *kind == value) {
+        return kind;
     }
+    // The record refusals are read from core's table, so this whitelist cannot
+    // drift from `RECORD_REFUSALS`: a readable record another namespace
+    // incarnation wrote, an earlier build's default record this build never
+    // opens, or a pre-global baseline file keep their own names and action.
+    if let Some(facts) = loimi_core::lan::refusal_facts(value) {
+        return facts.kind;
+    }
+    "request_failed"
 }
 
 /// Decode a complete response body from its headers. Kept as the pure
@@ -677,6 +881,156 @@ mod tests {
         ] {
             assert_eq!(client_kind(kind), kind);
         }
+    }
+    /// P2-11: every named kind the gateway can send keeps its own word instead
+    /// of falling through to `request_failed`.
+    ///
+    /// These are the words the old hand-written match forgot: each one names a
+    /// different operator action (a missing NAT capability, an unconfigured
+    /// source-validation ingress, a weighted preference conflict), and
+    /// `request_failed` told the operator to retry a state only a fix can clear.
+    #[test]
+    fn every_named_kind_survives_the_catch_all() {
+        for kind in [
+            "nat_ebpf",
+            "nat_unavailable",
+            "nat_foreign_table",
+            "nat_readback",
+            "source_validation_unconfigured",
+            "source_validation_unknown_interface",
+            "source_validation_override",
+            "source_validation_foreign",
+            "source_validation_foreign_namespace",
+            "source_validation_state_no_namespace",
+            "source_validation_readback",
+            "source_validation_unreadable",
+            "source_validation_write",
+            "preference_conflict",
+            "unavailable",
+            "forwarding_foreign",
+            "forwarding_foreign_namespace",
+            "forwarding_legacy_baseline",
+            "forwarding_state_no_namespace",
+            "forwarding_readback",
+            "forwarding_state",
+            "forwarding_write",
+            "forwarding_unavailable",
+            "forwarding_foreign",
+            "route_unavailable",
+            "address_unavailable",
+            "lan_not_running",
+            "lan_dns_restart_required",
+            "apply_failed",
+            "client_quarantined",
+            "dns_applied_cleanup",
+            "dns_tls",
+            "dnssec",
+            "invalid_destination",
+            "lease_invalid",
+            "netlink_timeout",
+            "password_input",
+            "plan_mismatch",
+            "stop_failed",
+            "bind_failed",
+            "pool_exhausted",
+            "transport_error",
+        ] {
+            assert_eq!(client_kind(kind), kind, "{kind}");
+            assert_ne!(client_kind(kind), "request_failed", "{kind}");
+        }
+        // The catch-all still exists for genuinely unnamed failures.
+        assert_eq!(client_kind("something_new"), "request_failed");
+    }
+
+    /// A stage the client has no word for is a *client* status failure, never a
+    /// fabricated server stage.
+    #[test]
+    fn unknown_stage_falls_back_to_client_status() {
+        assert_eq!(client_stage(Some("not_a_stage")), "client_status");
+        assert_eq!(client_stage(None), "client_status");
+        for stage in [
+            "lan_outcome_unknown",
+            "lan_start",
+            "config_lan",
+            "auth_login",
+        ] {
+            assert_eq!(client_stage(Some(stage)), stage);
+        }
+    }
+
+    /// Both tables are sorted and duplicate-free so a new word is visible in one
+    /// place and cannot silently shadow another.
+    #[test]
+    fn classification_tables_are_sorted_and_unique() {
+        for (name, table) in [("STAGES", STAGES), ("KINDS", KINDS)] {
+            let mut sorted = table.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(sorted.len(), table.len(), "{name} has a duplicate");
+            assert_eq!(sorted, table, "{name} is not sorted");
+        }
+    }
+
+    /// A refusal envelope's `details` reach the CLI error message without
+    /// credentials or URLs, and `outcome` is tried when `kind` is absent.
+    #[test]
+    fn refusal_details_and_outcome_reach_the_cli_error() {
+        let payload = serde_json::json!({
+            "stage": "lan_start",
+            "kind": "lan_already_running",
+            "error": "one gateway serves one lease file",
+            "details": {
+                "status_path": "/api/v1/lan/status",
+                "operator_action": "fix_lock",
+                "retry": "query_status_first",
+                "token": "SECRET-TOKEN",
+                "url": "https://example.invalid/private",
+                "note": "contains bearer abc"
+            }
+        });
+        let error = response_error("409 Conflict", &payload);
+        assert_eq!(error.stage(), "lan_start");
+        assert_eq!(error.kind(), Some("lan_already_running"));
+        let message = error.message();
+        for expected in ["status_path=/api/v1/lan/status", "operator_action=fix_lock"] {
+            assert!(message.contains(expected), "{message}");
+        }
+        for secret in ["SECRET-TOKEN", "example.invalid", "bearer"] {
+            assert!(!message.contains(secret), "{secret} leaked: {message}");
+        }
+        assert_eq!(error.kind(), Some("lan_already_running"));
+
+        // An envelope with no `kind` but a named `outcome` keeps that word.
+        let outcome_only = serde_json::json!({
+            "stage": "lan_start",
+            "outcome": "invalid_query",
+            "error": "named failure"
+        });
+        assert_eq!(
+            response_error("400 Bad Request", &outcome_only).kind(),
+            Some("invalid_query")
+        );
+        // `noerror` / `unknown` are not failure kinds.
+        for outcome in ["noerror", "unknown"] {
+            let payload = serde_json::json!({
+                "stage": "dns_query",
+                "outcome": outcome,
+                "error": "named failure"
+            });
+            assert_eq!(response_error("502 Bad Gateway", &payload).kind(), None);
+        }
+
+        // A nested value is omitted, not flattened: an object named `extra`
+        // could carry a credential past the key-name check.
+        let nested = serde_json::json!({
+            "stage": "lan_start",
+            "kind": "lan_already_running",
+            "error": "named failure",
+            "details": {"current": {"path": "/run/loimi/leases.toml"}, "retry": "no"}
+        });
+        let message = response_error("409 Conflict", &nested).message().to_owned();
+        assert!(message.contains("retry=no"), "{message}");
+        assert!(!message.contains("leases.toml"), "{message}");
     }
     #[test]
     fn preserves_named_network_error_kinds_from_http() {
@@ -841,9 +1195,10 @@ mod tests {
                 facts.kind
             );
         }
-        // ... and the boundary is unchanged: the record failures beside the classified
-        // five keep their existing shape, so this is a classification and not a
-        // relaxation.
+        // P2-11: the record failures beside the classified five now keep their
+        // own names too. They are distinct from the refusal actions above (a state
+        // write/read failure has no "delete the record" action) but they are still
+        // named states an operator fixes, not a generic request failure.
         for kind in [
             "forwarding_state",
             "forwarding_write",
@@ -853,7 +1208,8 @@ mod tests {
             "source_validation_foreign",
             "source_validation_override",
         ] {
-            assert_eq!(client_kind(kind), "request_failed", "{kind}");
+            assert_eq!(client_kind(kind), kind, "{kind}");
+            assert_ne!(client_kind(kind), "request_failed");
         }
     }
 
@@ -877,7 +1233,6 @@ mod tests {
 management {{
     listen "0.0.0.0:8787"
     token "0123456789abcdef0123456789abcdef"
-    allow-remote #true
     state-dir "/tmp/loimi-client-test"
     tls {{ {tls} }}
 }}

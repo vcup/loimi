@@ -75,11 +75,11 @@ async fn operations(
     query: Result<Query<OperationsQuery>, QueryRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Query(query) = query.map_err(crate::api::query_rejection)?;
+    let network = state.network_owner()?;
     if let Some(key) = query.idempotency_key {
         // The keyed lookup is the only way out of an unknown submit outcome;
         // it is a read and never re-applies.
-        let operation = state
-            .network
+        let operation = network
             .operation_by_key(&key)
             .map_err(ApiError::from_error)?;
         return Ok(Json(serde_json::to_value(operation).map_err(|error| {
@@ -90,8 +90,7 @@ async fn operations(
             )
         })?));
     }
-    let list = state
-        .network
+    let list = network
         .list_operations(query.limit)
         .map_err(ApiError::from_error)?;
     Ok(Json(json!({

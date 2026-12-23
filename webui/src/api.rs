@@ -87,7 +87,7 @@ impl ApiFailure {
             Some(401) => "会话已失效，请重新登录。".into(),
             Some(403) => "当前会话无权执行此操作；管理接口只接受 Bearer 凭据时需使用 CLI。".into(),
             Some(409) => "状态已变化：先读取最新状态与 revision，再重新发起。".into(),
-            Some(423) => "账号已被锁定，请稍后再试或使用远程恢复。".into(),
+            Some(423) => "账号已锁定，登录已锁定 15 分钟后自动解除（或由管理员用 loimi admin reset-password 重置，或 POST /api/v1/admin/unlock 仅解除锁定）。".into(),
             Some(429) => match self.retry_after {
                 Some(seconds) => format!("请求过快，{seconds} 秒后重试。"),
                 None => "请求过快，请稍后重试。".into(),

@@ -64,12 +64,6 @@ fn lease_targets<'a>(
 }
 
 pub(crate) fn validate(config: &Config) -> Result<(), Error> {
-    if config.lan.masquerade == Some(false) {
-        return Err(Error::new(
-            "config_wan",
-            "weighted uplinks require eBPF NAT",
-        ));
-    }
     let mut plans: Vec<WanPlan> = Vec::new();
     if config.uplinks.is_empty() {
         return Err(Error::new(
@@ -82,12 +76,6 @@ pub(crate) fn validate(config: &Config) -> Result<(), Error> {
             return Err(Error::new(
                 "config_wan",
                 "weighted uplinks require weight 1..256 and static, DHCP or managed PPPoE IPv4",
-            ));
-        }
-        if u.wan.ipv6 && !config.lan.enabled {
-            return Err(Error::new(
-                "config_wan",
-                "weighted IPv6 requires an enabled LAN for prefix delegation",
             ));
         }
         // Lease projection reruns validation with the assigned subnet.
@@ -154,6 +142,43 @@ pub(crate) fn validate(config: &Config) -> Result<(), Error> {
     Ok(())
 }
 
+/// Deployment shapes this weighted configuration cannot provide, reported as
+/// facts instead of refusing the whole gateway.
+///
+/// Neither is a routing invariant: the IPv4 weighted default and its ECMP
+/// weights do not depend on ownct masquerading, and IPv6 prefix delegation is
+/// the only thing an absent LAN makes impossible. Refusing the configuration
+/// for either made the working part (IPv4 weighted routing, forwarding-only
+/// LAN, or weighted IPv4 with IPv6 disabled) unavailable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Degraded {
+    /// `lan.masquerade #false`: the LAN is forwarding-only, so features that
+    /// need NAT are unavailable. The weighted IPv4 default still installs.
+    pub nat_unavailable: bool,
+    /// At least one weighted uplink asks for IPv6 while the LAN is disabled,
+    /// so prefix delegation cannot run. IPv4 weighted routing continues.
+    pub ipv6_unavailable: bool,
+}
+
+impl Degraded {
+    pub fn any(self) -> bool {
+        self.nat_unavailable || self.ipv6_unavailable
+    }
+}
+
+/// The deployment-shape facts behind [`Degraded`]. Pure: it reads the
+/// configuration, never the host, and never installs anything.
+pub fn degraded(config: &Config) -> Degraded {
+    Degraded {
+        nat_unavailable: config.lan.masquerade == Some(false),
+        ipv6_unavailable: config
+            .uplinks
+            .iter()
+            .any(|u| u.weight.is_some() && u.wan.ipv6)
+            && !config.lan.enabled,
+    }
+}
+
 const HASH: &str = "/proc/sys/net/ipv4/fib_multipath_hash_policy";
 fn policy() -> Result<String, Error> {
     fs::read_to_string(HASH)
@@ -213,10 +238,138 @@ pub struct Active {
     links: Vec<(WanSession, u16)>,
     owned: Vec<usize>,
     restore: Option<String>,
+    hash_policy: HashPolicyState,
+    degraded: Degraded,
     // Per-link reason when the weighted default cannot be installed without
     // replacing or shadowing an external route. Other links keep their health
     // and selection semantics.
     blocked: Vec<Option<&'static str>>,
+}
+
+/// Per-generation state of `fib_multipath_hash_policy`.
+///
+/// The sysctl is machine-global and shared with every other tool in the
+/// namespace. Its value never decides whether the weighted default is correct,
+/// so no value of this enum may fail a generation: each one is reported and
+/// routed past. `Conflict` and the failure words are the states where the
+/// gateway could not install the L4 policy it wanted; `External` is the
+/// policy already being in place without this gateway having written it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HashPolicyState {
+    /// No weighted default is installed, so the sysctl was not inspected.
+    NotApplied,
+    /// This gateway wrote `1` and recorded the previous value to restore.
+    Applied,
+    /// The sysctl already reads `1` from someone else; nothing was written
+    /// and nothing is recorded to restore.
+    External,
+    /// This gateway had written `1` and recorded a restore value, and an
+    /// external writer replaced it afterwards. The recorded pre-state no
+    /// longer describes the sysctl, so restore is dropped instead of
+    /// overwriting the external value.
+    Conflict,
+    /// The write was issued but reading back did not confirm `1`; nothing
+    /// is claimed and nothing is restored.
+    ReadbackMismatch,
+    /// Writing `1` failed; the external value is left untouched.
+    WriteFailed,
+    /// The sysctl could not be read; the external value is left untouched.
+    Unavailable,
+}
+
+impl HashPolicyState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NotApplied => "not_applied",
+            Self::Applied => "applied",
+            Self::External => "external",
+            Self::Conflict => "conflict",
+            Self::ReadbackMismatch => "readback_mismatch",
+            Self::WriteFailed => "write_failed",
+            Self::Unavailable => "unavailable",
+        }
+    }
+
+    /// True when the L4 hash policy this gateway wanted is not in place and not
+    /// owned by another tool either. `External` reads `1`, so it is reported
+    /// but is not a degradation of packet distribution.
+    fn degraded(self) -> bool {
+        matches!(
+            self,
+            Self::Conflict | Self::ReadbackMismatch | Self::WriteFailed | Self::Unavailable
+        )
+    }
+}
+
+/// Reconcile the multipath hash policy once, without ever failing the caller.
+///
+/// The read/write pair is a seam so the decisions are testable without the
+/// host's `/proc` entry. The rules:
+///
+/// * value already `1`: nothing is written; claim it only if a restore value
+///   from an earlier write is still held, otherwise report `external`;
+/// * value not `1` while a restore is held: an external writer replaced what
+///   this gateway wrote. Drop the restore claim (so shutdown cannot write the
+///   old value over the external one) and report `conflict`;
+/// * value is neither `1` nor `0` (the kernel default) and no restore is held:
+///   another tool chose a policy. Leave it untouched and report `external`;
+/// * value is `0` and no restore is held: write `1`, read back, and claim
+///   `applied` only on a confirmed `1`. A failed write, an unreadable sysctl
+///   and a mismatched readback are reported as their own words and never
+///   claimed as applied.
+fn reconcile_hash_policy(
+    restore: &mut Option<String>,
+    state: &mut HashPolicyState,
+    mut read: impl FnMut() -> Result<String, Error>,
+    mut write: impl FnMut(&str) -> Result<(), Error>,
+) {
+    let current = match read() {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(%error, "multipath hash policy unreadable; continuing without it");
+            *state = HashPolicyState::Unavailable;
+            return;
+        }
+    };
+    if current == "1" {
+        *state = if restore.is_some() {
+            HashPolicyState::Applied
+        } else {
+            HashPolicyState::External
+        };
+        return;
+    }
+    if restore.is_some() {
+        *restore = None;
+        *state = HashPolicyState::Conflict;
+        return;
+    }
+    // `0` is the kernel default: applying L4 hashing and restoring `0` on
+    // shutdown is the feature's documented pre-state. Any other value was
+    // deliberately set by another tool in this namespace and is preserved.
+    if current != "0" {
+        *state = HashPolicyState::External;
+        return;
+    }
+    if let Err(error) = write("1") {
+        tracing::warn!(%error, "multipath hash policy write failed; continuing without it");
+        *state = HashPolicyState::WriteFailed;
+        return;
+    }
+    // The write was issued, so the pre-state is recorded before the readback:
+    // a sysctl that did change must still be restorable even when the readback
+    // cannot confirm it. Restore only writes while the value still reads `1`.
+    *restore = Some(current);
+    match read() {
+        Ok(value) if value == "1" => {
+            *state = HashPolicyState::Applied;
+        }
+        Ok(_) => *state = HashPolicyState::ReadbackMismatch,
+        Err(error) => {
+            tracing::warn!(%error, "multipath hash policy readback unreadable");
+            *state = HashPolicyState::Unavailable;
+        }
+    }
 }
 
 // The main-table metric reserved by weighted IPv4 defaults. An external route
@@ -248,6 +401,17 @@ impl Active {
     ) -> Result<Self, Error> {
         config.validate()?;
         validate(config)?;
+        let degradation = degraded(config);
+        // Prefix delegation needs a downstream LAN. A weighted IPv6 uplink
+        // without one must not stop IPv4 weighted routing, and `MultiWan` would
+        // try to start an IPv6 service bound to an empty LAN interface, so the
+        // IPv6 half is disabled in this generation and reported instead.
+        let mut v6_config = config.clone();
+        if degradation.ipv6_unavailable {
+            for u in &mut v6_config.uplinks {
+                u.wan.ipv6 = false;
+            }
+        }
         let mut links = Vec::new();
         for u in &config.uplinks {
             let plan = weighted_plan(&u.wan)?;
@@ -255,7 +419,7 @@ impl Active {
             links.push((WanSession::unmanaged(plan, index), u.weight.unwrap()));
         }
         let mut a = Self {
-            v6: crate::ipv6::MultiWan::new(config),
+            v6: crate::ipv6::MultiWan::new(&v6_config),
             preferences: preference::Preferences::new(config, slots)?,
             probe_routes: Vec::new(),
             leased_interfaces: leased_interfaces.to_vec(),
@@ -263,6 +427,8 @@ impl Active {
             links,
             owned: Vec::new(),
             restore: None,
+            hash_policy: HashPolicyState::NotApplied,
+            degraded: degradation,
         };
         if let Err(e) = a.install_probe_routes(config) {
             if let Err(rollback) = a.cleanup() {
@@ -561,6 +727,26 @@ impl Active {
         self.preferences.unavailable(index)
     }
 
+    /// Deployment-shape gaps reported instead of refusing the configuration:
+    /// forwarding-only LAN (no NAT) and weighted IPv6 without a LAN.
+    pub fn degraded(&self) -> Degraded {
+        self.degraded
+    }
+
+    /// Current `fib_multipath_hash_policy` state word for this generation:
+    /// `not_applied`, `applied`, `external`, `conflict`,
+    /// `readback_mismatch`, `write_failed` or `unavailable`. Callers must
+    /// not read `external` as this gateway having applied the policy.
+    pub fn multipath_hash_policy(&self) -> &'static str {
+        self.hash_policy.as_str()
+    }
+
+    /// True when the L4 policy was wanted and is neither in place nor held by
+    /// another tool (`conflict`, readback/write failure, unreadable).
+    pub fn multipath_hash_policy_degraded(&self) -> bool {
+        self.hash_policy.degraded()
+    }
+
     fn routes(&self) -> Result<Vec<Route>, Error> {
         self.links[0].0.plan.routes(&mut Linux)
     }
@@ -684,17 +870,10 @@ impl Active {
             self.owned.clear();
             return Ok(());
         }
-        let old = policy()?;
-        if old != "1" {
-            if self.restore.is_some() {
-                return Err(error("multipath hash policy changed externally"));
-            }
-            set_policy("1")?;
-            self.restore = Some(old);
-            if policy()? != "1" {
-                return Err(error("multipath hash readback mismatch"));
-            }
-        }
+        // The hash policy affects ECMP distribution, not route-table
+        // correctness. An external value, a failed write or a mismatched
+        // readback is reported on the generation and never fails it.
+        reconcile_hash_policy(&mut self.restore, &mut self.hash_policy, policy, set_policy);
         if self.owned != selected {
             self.change(
                 if self.owned.is_empty() {
@@ -724,13 +903,17 @@ impl Active {
             }
             self.owned.clear();
         }
-        if let Some(old) = &self.restore {
-            if policy()? == "1" {
-                set_policy(old)?;
-            }
-            self.restore = None;
-        }
+        self.restore_hash_policy()?;
         preference_cleanup
+    }
+
+    /// Undo this gateway's hash-policy write. Restore is attempted only when
+    /// the value still reads `1`; an external writer replaced it otherwise, and
+    /// writing the recorded pre-state over that value would be the silent
+    /// overwrite this feature exists to avoid. A read or write failure on the
+    /// way out stays an error: the sysctl may still hold what this gateway set.
+    fn restore_hash_policy(&mut self) -> Result<(), Error> {
+        restore_hash_policy(&mut self.restore, &mut self.hash_policy, policy, set_policy)
     }
 
     pub fn cleanup(&mut self) -> Result<(), Error> {
@@ -746,6 +929,34 @@ impl Active {
         }
         result
     }
+}
+
+/// Undo this gateway's hash-policy write, without ever overwriting a value
+/// another tool put there afterwards.
+///
+/// Restore runs only when a write of this gateway is still claimed (`restore`
+/// is held) and the sysctl still reads `1`. A different value means someone
+/// else replaced it, so the recorded pre-state no longer describes this
+/// namespace: the claim is dropped and the conflict reported. A read or write
+/// failure propagates: the sysctl may still hold what this gateway set, and
+/// saying nothing would leave that write behind. With no claim nothing is read
+/// or written at all.
+fn restore_hash_policy(
+    restore: &mut Option<String>,
+    state: &mut HashPolicyState,
+    mut read: impl FnMut() -> Result<String, Error>,
+    mut write: impl FnMut(&str) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let Some(old) = restore.take() else {
+        return Ok(());
+    };
+    if read()? != "1" {
+        *state = HashPolicyState::Conflict;
+        return Ok(());
+    }
+    write(&old)?;
+    *state = HashPolicyState::NotApplied;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1016,9 +1227,7 @@ uplink "b" {
         for listen in ["192.0.2.1:8080", "[::ffff:192.0.2.1]:8080"] {
             let text = config.replace(
                 "listen \"127.0.0.1:8080\"",
-                &format!(
-                    "listen \"{listen}\"\nallow-remote #true\ntls {{ server-name \"gw.example\" }}"
-                ),
+                &format!("listen \"{listen}\"\ntls {{ server-name \"gw.example\" }}"),
             );
             assert_eq!(
                 Config::parse(&text).unwrap_err().message(),
@@ -1085,7 +1294,6 @@ uplink "b" {
             ("weight 256", ""),
             ("weight 256", "weight 257"),
             ("weight 1", "weight 0"),
-            ("interface ", "ipv6 #true; interface "),
             (
                 "weight 256",
                 "weight 1
@@ -1094,6 +1302,234 @@ probe { tcp \"192.0.2.1:80\"; failures 1; }",
         ] {
             assert!(Config::parse(&CONFIG.replace(from, to)).is_err(), "{to}");
         }
+    }
+
+    #[test]
+    fn weighted_deployment_gaps_are_reported_not_refused() {
+        // Forwarding-only LAN: no NAT is installed, but the weighted IPv4
+        // routes still install, so the configuration is accepted.
+        let lan = r#"lan { enabled #true; interface "lan0"; address "192.168.1.1/25";
+            pool-start "192.168.1.10"; pool-end "192.168.1.20"; lease-path "/tmp/leases";
+            masquerade #false; }"#;
+        let config = Config::parse(&format!("{CONFIG}{lan}")).unwrap();
+        validate(&config).unwrap();
+        assert_eq!(
+            degraded(&config),
+            Degraded {
+                nat_unavailable: true,
+                ipv6_unavailable: false,
+            }
+        );
+        // IPv6 on a weighted uplink needs an enabled LAN for prefix
+        // delegation; without one only the IPv6 half is unavailable.
+        let config =
+            Config::parse(&CONFIG.replace("interface ", "ipv6 #true; interface ")).unwrap();
+        validate(&config).unwrap();
+        assert_eq!(
+            degraded(&config),
+            Degraded {
+                nat_unavailable: false,
+                ipv6_unavailable: true,
+            }
+        );
+        // Both gaps together are still accepted and both are reported.
+        let lan = r#"lan { enabled #true; interface "lan0"; address "192.168.1.1/25";
+            pool-start "192.168.1.10"; pool-end "192.168.1.20"; lease-path "/tmp/leases";
+            masquerade #false; }"#;
+        let both = CONFIG.replace("interface ", "ipv6 #true; interface ");
+        let config = Config::parse(&format!("{both}{lan}")).unwrap();
+        assert!(degraded(&config).any());
+        // Real routing invariants remain refusals.
+        let shared = CONFIG
+            .replace("198.51.100.2", "192.0.2.3")
+            .replace("198.51.100.1", "192.0.2.1");
+        assert!(Config::parse(&shared.replace(".3/24", ".3/25")).is_err());
+    }
+
+    #[test]
+    fn hash_policy_degrades_without_failing_the_generation() {
+        let read = |value: &str| value.to_owned();
+        // Kernel default: write `1`, record `0`, restore on exit.
+        let mut restore = None;
+        let mut state = HashPolicyState::NotApplied;
+        let value = std::cell::RefCell::new(read("0"));
+        reconcile_hash_policy(
+            &mut restore,
+            &mut state,
+            || Ok(value.borrow().clone()),
+            |next| {
+                *value.borrow_mut() = next.to_owned();
+                Ok(())
+            },
+        );
+        assert_eq!(state, HashPolicyState::Applied);
+        assert_eq!(restore.as_deref(), Some("0"));
+        assert_eq!(*value.borrow(), "1");
+        restore_hash_policy(
+            &mut restore,
+            &mut state,
+            || Ok(value.borrow().clone()),
+            |next| {
+                *value.borrow_mut() = next.to_owned();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(*value.borrow(), "0");
+        assert_eq!(restore, None);
+        assert_eq!(state, HashPolicyState::NotApplied);
+
+        // A policy another tool chose is preserved, never overwritten.
+        let mut restore = None;
+        let mut state = HashPolicyState::NotApplied;
+        let mut writes = Vec::new();
+        reconcile_hash_policy(
+            &mut restore,
+            &mut state,
+            || Ok("2".into()),
+            |next| {
+                writes.push(next.to_owned());
+                Ok(())
+            },
+        );
+        assert_eq!(state, HashPolicyState::External);
+        assert!(restore.is_none());
+        assert!(writes.is_empty());
+        assert!(!state.degraded(), "an external L4 policy is not a failure");
+
+        // Already `1` from another tool: nothing is written or claimed.
+        let mut restore = None;
+        let mut state = HashPolicyState::NotApplied;
+        reconcile_hash_policy(
+            &mut restore,
+            &mut state,
+            || Ok("1".into()),
+            |_| panic!("an external 1 must not be written"),
+        );
+        assert_eq!(state, HashPolicyState::External);
+        assert!(restore.is_none());
+
+        // This gateway wrote `1` after `0`; another tool then set `2`. The
+        // conflict is reported, the restore claim is dropped, and shutdown
+        // does not write `0` over the external value.
+        let mut restore = Some("0".into());
+        let mut state = HashPolicyState::Applied;
+        reconcile_hash_policy(
+            &mut restore,
+            &mut state,
+            || Ok("2".into()),
+            |_| panic!("a conflict must not be rewritten"),
+        );
+        assert_eq!(state, HashPolicyState::Conflict);
+        assert!(state.degraded());
+        assert!(restore.is_none());
+        let mut writes = Vec::new();
+        restore_hash_policy(
+            &mut restore,
+            &mut state,
+            || Ok("2".into()),
+            |next| {
+                writes.push(next.to_owned());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(writes.is_empty());
+        assert_eq!(state, HashPolicyState::Conflict);
+
+        // Write issued but readback did not confirm `1`: not claimed as
+        // applied, and the recorded pre-state is not written over a changed
+        // value at shutdown.
+        let mut restore = None;
+        let mut state = HashPolicyState::NotApplied;
+        let reads = std::cell::Cell::new(0);
+        reconcile_hash_policy(
+            &mut restore,
+            &mut state,
+            || {
+                let n = reads.get();
+                reads.set(n + 1);
+                Ok(if n == 0 { "0".into() } else { "2".into() })
+            },
+            |_| Ok(()),
+        );
+        assert_eq!(state, HashPolicyState::ReadbackMismatch);
+        assert_eq!(restore.as_deref(), Some("0"));
+        let mut writes = Vec::new();
+        restore_hash_policy(
+            &mut restore,
+            &mut state,
+            || Ok("2".into()),
+            |next| {
+                writes.push(next.to_owned());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(writes.is_empty());
+        assert!(restore.is_none());
+
+        // A failed write leaves the external value untouched and claims nothing.
+        let mut restore = None;
+        let mut state = HashPolicyState::NotApplied;
+        reconcile_hash_policy(
+            &mut restore,
+            &mut state,
+            || Ok("0".into()),
+            |_| Err(error("denied")),
+        );
+        assert_eq!(state, HashPolicyState::WriteFailed);
+        assert!(restore.is_none());
+        assert!(state.degraded());
+
+        // An unreadable sysctl is reported, not fatal, and writes nothing.
+        let mut restore = None;
+        let mut state = HashPolicyState::NotApplied;
+        reconcile_hash_policy(
+            &mut restore,
+            &mut state,
+            || Err(error("unreadable")),
+            |_| panic!("an unreadable policy must not be written"),
+        );
+        assert_eq!(state, HashPolicyState::Unavailable);
+        assert!(state.degraded());
+    }
+
+    #[test]
+    fn hash_policy_restore_failure_is_not_swallowed() {
+        let mut restore = Some("0".into());
+        let mut state = HashPolicyState::Applied;
+        // A read failure on the way out means the sysctl may still hold `1`.
+        assert!(
+            restore_hash_policy(
+                &mut restore,
+                &mut state,
+                || Err(error("unreadable")),
+                |_| panic!("must not write when the value is unknown"),
+            )
+            .is_err()
+        );
+        assert_eq!(restore, None);
+        // A write failure is surfaced rather than reported as restored.
+        assert!(
+            restore_hash_policy(
+                &mut Some("0".into()),
+                &mut HashPolicyState::Applied,
+                || Ok("1".into()),
+                |_| Err(error("denied")),
+            )
+            .is_err()
+        );
+        // With no claim the sysctl is not read at all.
+        let mut restore = None;
+        let mut state = HashPolicyState::Conflict;
+        restore_hash_policy(
+            &mut restore,
+            &mut state,
+            || panic!("no claim means no read"),
+            |_| panic!("no claim means no write"),
+        )
+        .unwrap();
     }
     #[test]
     fn route_identity_includes_weights_and_metric() {
@@ -1117,6 +1553,11 @@ probe { tcp \"192.0.2.1:80\"; failures 1; }",
             links,
             owned: vec![0, 1],
             restore: None,
+            hash_policy: HashPolicyState::NotApplied,
+            degraded: Degraded {
+                nat_unavailable: false,
+                ipv6_unavailable: false,
+            },
         };
         let mut r:Route=serde_json::from_value(serde_json::json!({"dst":"default","protocol":"static","metric":4242,"nexthops":[{"gateway":"192.0.2.1","dev":"wan0","weight":1},{"gateway":"198.51.100.1","dev":"wan1","weight":256}]})).unwrap();
         assert!(a.matches(&r));
@@ -1172,6 +1613,11 @@ probe { tcp \"192.0.2.1:80\"; failures 1; }",
             links,
             owned: vec![0, 1],
             restore: None,
+            hash_policy: HashPolicyState::NotApplied,
+            degraded: Degraded {
+                nat_unavailable: false,
+                ipv6_unavailable: false,
+            },
         };
         let foreign = |metric: u32| -> Route {
             serde_json::from_value(serde_json::json!({

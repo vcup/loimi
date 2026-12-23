@@ -67,8 +67,9 @@ with tempfile.TemporaryDirectory() as directory:
     config.chmod(0o600)
     config.write_text(original + "[invalid")
     refused()
-    config.write_text(original.replace("127.0.0.1:8787", "0.0.0.0:8787")
-                      .replace("management {", "management {\n    allow-remote #true"))
+    # quickstart only serves its untouched loopback file: pointing the listen
+    # address at a non-loopback interface (here without TLS) is refused.
+    config.write_text(original.replace("127.0.0.1:8787", "0.0.0.0:8787"))
     refused()
     config.write_text(original)
     saved = config.with_suffix(".saved")

@@ -92,7 +92,7 @@
 ### Added
 
 - 交付网络写入生产切片：接口配置四面、desired CAS 持久化、纯计划 `plan`、绑定计划与幂等 key 的 `apply`、独立 operation 账本、readback 生效确认、失败补偿与 `needs_recovery`/`unknown` 分报，以及显式 `reconcile`。
-- 新增 Leptos CSR 接口配置抽屉与 operation 详情：admin up/down、IPv4 add/replace、计划评审、自锁 fail-closed、409 冲突双方 revision、提交结果未知按幂等 key 重查、受限轮询、恢复行动与本地替代路径。
+- 新增 Leptos CSR 接口配置抽屉与 operation 详情：admin up/down、IPv4 add/replace、计划评审、自锁 fail-closed、409 冲突双方 revision、提交结果未知按幂等 key 重查、受限轮询、恢复行动与本地替代路径。（历史记录：v0.2.0 的整批 409 与计划过期硬拒绝已在后续 P1-8(d) 改为按接口确认与建议有效期。）
 - 新增双 NIC 多 VM 写配置场景，在真实 KVM 中验证无地址 LAN 接口配置、LAN 连通、陈旧 revision 拒绝、operation 终态、进程重启后的持久化恢复与资源清理；当前证据为 `v020-release9`（277 Chrome checks、20/20 KVM 标记通过、三份 manifest `sources` 76 项零漂移），边界见[实测报告](../research/v0.2.0-multi-vm.md)。新增 `make product-vm-sources` 构建期门禁：递归收集 `crates/**/*.rs` 并断言编译源集合包含于 manifest `sources`（task-118，修 M-A）。
 
 ### Changed

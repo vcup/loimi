@@ -532,6 +532,25 @@ class Gate:
                    self.driver.find_element(By.CSS_SELECTOR, "[data-apply]").get_attribute("disabled") is None)
         self.driver.find_element(By.CSS_SELECTOR, '[data-plan-panel] button[class*="ghost"]').click()
         time.sleep(0.4)
+        # A plan past its advisory window is still applicable: the notice is
+        # named and apply stays enabled, because the gateway re-observes first.
+        self.set_mode("stale_plan")
+        self.driver.find_element(By.CSS_SELECTOR, '[data-write-action="admin_up"]').click()
+        self.wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "[data-plan-panel] [data-plan-stale]")))
+        stale = self.driver.find_element(By.CSS_SELECTOR, "[data-plan-panel] [data-plan-stale]")
+        self.check("stale plan is named as advisory", "建议有效期" in stale.text and "重新观察" in stale.text, stale.text)
+        self.check("stale plan keeps apply enabled",
+                   self.driver.find_element(By.CSS_SELECTOR, "[data-apply]").get_attribute("disabled") is None)
+        before = len(gateway_fixture.Api.apply_bodies)
+        self.driver.find_element(By.CSS_SELECTOR, "[data-apply]").click()
+        self.wait.until(lambda d: len(gateway_fixture.Api.apply_bodies) > before)
+        self.check("stale plan apply still posts to the gateway",
+                   gateway_fixture.Api.apply_bodies[-1].get("plan_id"))
+        self.no_errors("/network/interfaces stale plan")
+        self.set_mode(None)
+        self.go("/network/interfaces")
+        self.wait_view("V-07", ("ready",))
+        self.install_error_hook()
         # Conflict mode shows both revisions and no apply.
         self.set_mode("conflict")
         self.driver.find_element(By.CSS_SELECTOR, '[data-write-action="admin_up"]').click()

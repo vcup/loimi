@@ -84,6 +84,14 @@ if enabled:
     packet, source = relay.recvfrom(512)
     assert packet == bytes.fromhex("000000010a0d00c82328") + b"retry", packet
     relay.sendto(packet, source)
+else:
+    # Without a borrowable sample, the bounded cooling retry dials both cooled
+    # members once and fails both handshakes (no relay packet is sent). This
+    # happens both for an open relay and for a closed one: the handshake fails
+    # before any relay packet.
+    for listener in (a, b):
+        with associate(listener, False):
+            pass
 deadline = time.monotonic() + 5
 while not done.exists():
     assert time.monotonic() < deadline

@@ -14,7 +14,6 @@ schema 1
 management {
     listen "0.0.0.0:8787"
     token "EXAMPLE_ONLY_REPLACE_BEFORE_USE_0000"
-    allow-remote #true
     state-dir "/var/lib/loomi/management"
     public-url "https://gw.example:8787"
     tls {
@@ -49,7 +48,7 @@ loimi --config /etc/loimi/loimi.kdl serve
 
 预检成功再启动。启动后从服务日志或 `loimi admin reset-bootstrap --remote` 取得一次性 bootstrap 链接，在浏览器中打开并创建管理员账号；**首次建号不会自动登录**，完成后跳到登录页。之后从任意能访问管理地址的机器执行 `loimi --server https://gw.example:8787 --ca <证书文件> status`，或直接在浏览器使用 WebUI。
 
-管理地址默认只允许回环。非回环监听必须同时设置 `allow-remote #true` 与 `management.tls`；远程管理始终使用 HTTPS，不提供跳过证书校验的选项。回环监听仍可明文运行，供 quickstart 与本地开发使用。预检不验证端口可绑定、DNS 可达或网关转发正常。
+管理地址默认只允许回环。非回环监听必须设置 `management.tls`；`listen` 本身就是暴露面声明，不再另设 `allow-remote` 开关（旧配置里的该节点会作为未知节点被拒绝）。远程管理始终使用 HTTPS，不提供跳过证书校验的选项。回环监听仍可明文运行，供 quickstart 与本地开发使用。预检不验证端口可绑定、DNS 可达或网关转发正常。
 
 ## 看懂配置
 
@@ -64,7 +63,7 @@ loimi --config /etc/loimi/loimi.kdl serve
 | 想做什么 | 修改位置 | 注意事项 |
 | --- | --- | --- |
 | 换管理端口 | `management` → `listen` | 远程客户端要同步更新 `--server`；端口不能为 0 |
-| 允许远程管理 | `management` → `allow-remote` 与 `tls` | 非回环监听缺任一项会被拒绝；不要为了排查连接问题直接对外开放明文 |
+| 允许远程管理 | `management` → `listen` 与 `tls` | 非回环监听必须有 `tls`；不要为了排查连接问题直接对外开放明文 |
 | 指定管理状态目录 | `management` → `state-dir` | 必须是绝对路径；目录 0700、文件 0600；systemd 部署放在 `/var/lib/loomi` 下 |
 | 指定外部证书 | `management` → `tls { cert-file; key-file; }` | 两者必须成对；只读文件即可 |
 | 设置自签证书名与客户端校验名 | `management` → `tls { server-name; }` | 同时作为自签 SAN 与客户端 SNI/校验名 |
@@ -80,7 +79,6 @@ loimi --config /etc/loimi/loimi.kdl serve
 
 | 设置 | 省略时 | 限制 |
 | --- | --- | --- |
-| `management/allow-remote` | `#false` | 非回环监听必须显式开启，且必须有 `management/tls` |
 | `management/tls` | 未启用 | 块存在即启用 TLS；回环监听也可启用 |
 | `management/state-dir` | 优先 `network.state-path` 绝对父目录下 `management`；否则配置父目录下 `.loomi-state`（相对 `network.state-path` 按配置目录解析） | 若设置必须为绝对路径 |
 | `management/public-url` | 由请求 scheme 与 Host 推导 | 仅 `http(s)`，不得含用户凭据、query 或 fragment；用于打印 bootstrap URL |
@@ -90,7 +88,9 @@ loimi --config /etc/loimi/loimi.kdl serve
 | `dns/cache-entries` | 1024 | 最大 65536 |
 | `zone/ttl` | 300 秒 | 以秒为单位 |
 | `zone/serial` | 1 | 修改区域后按部署策略递增 |
-| `lan/enabled` | `#false` | 启用后需提供地址池、接口和租约路径 |
+| `lan/enabled` | `#false` | 启用后需提供 `interface`、`address` 与绝对 `lease-path`；`pool-start`/`pool-end` 省略时由 `address` 推导 |
+| `lan/pool-start`、`lan/pool-end` | 省略时由 `lan.address` 推导 | 只能同时省略或同时给出；显式值必须成对、在子网内且不含网关 |
+| `lan/source-validation` | `auto` | `auto`、`rp_filter` 或 `off`；`off` 可与 `wan-interface` 同时出现，状态报告 `resolved=off`、`strict=false` |
 | `lan/tcx-order` | `last` | `first` 或 `last` |
 | `wan/device` | 未设置 | 仅 `mode "pppoe"` 必填，且非 PPPoE 模式不得出现；不等于 `wan/interface`；须为已存在的以太网接口（拨号时生效） |
 | `wan/username` | 未设置 | 仅 `mode "pppoe"` 必填；ASCII 字母、数字及 `@._+-`，最长 253 字节 |
@@ -111,7 +111,26 @@ loimi --config /etc/loimi/loimi.kdl serve
 - 本机 CLI 在 `--server` 缺省时从配置的 `listen` 与 `tls` 推导 scheme 与地址；同一主机可自动信任 state dir 中的自签证书（`tls-self-signed.cert.der`）。跨主机使用自签证书时必须显式提供 `--ca` 或配置 `tls.ca-file`；显式 `--ca` 会替换内置公共根集合。
 - 外部证书与 `ca-file` 由部署方负责签发、续期与权限；Loimi 只读取并在启动时校验可用性。
 - Loimi 不读取 `X-Forwarded-Proto`；放在反向代理后时请设置 `management.public-url` 为外部 `https://` 地址，或让后端也启用 `management.tls`，否则浏览器 `Origin` 与后端推导的 scheme 不一致会被拒绝（`origin_invalid`）。
-- `config check` 不泄露令牌、私钥或订阅凭据；它校验配置结构（含 `tls` 字段成对、非空、非目录等），并在 `tls` 使用外部证书/私钥时调用 `tls::validate` 解析文件内容；缺失或损坏的外部材料以 `stage=config_tls` 失败（退出 1），不写 state dir。自签证书仍只在 `serve` 首次启动时生成/轮换，`config check` 只解析 state dir 路径。
+- `config check` 不泄露令牌、私钥或订阅凭据；它校验配置结构（含 `tls` 字段成对、非空、非目录等），并在 `tls` 使用外部证书/私钥时解析文件内容：文件存在但格式损坏或证书/私钥不配对，以 `stage=config_tls` 失败（退出 1）；证书/私钥/CA 文件**尚未部署或不可读**时只报 `warnings`，不阻断预检。自签证书仍只在 `serve` 首次启动时生成/轮换，`config check` 只解析 state dir 路径。
+
+## 预检警告
+
+`config check` 的 JSON 结果保留 `schema_version`、`status`、`listen`、`lan_enabled`，并总是包含 `warnings` 数组（没有警告时为 `[]`）；`-o text` 在摘要后逐条列出。警告不是失败：配置可以加载，服务可以启动，对应功能在状态面报告自己的降级。当前警告包括：
+
+- `config_permissions` / `config_owner`：主配置（含管理令牌与可能的 PPPoE 凭据）的属主不是 root/当前用户，或组/其他可写、可读。安装器生成的配置为 `0600`；预检不因此拒绝启动。
+- `lan_fields_ignored`：`lan.enabled #false` 时仍写了 `lan.*` 字段；该块不生效、`LanPlan` 为空。
+- `proxy_without_lan`：配置了 `proxy` 但未启用 LAN；透明代理无法服务并会报告不可用，其余功能继续。
+- `proxy_runtime_issue`：代理规则/节点形状使某项代理功能在启动时不可用（例如 `fake-ip-filter` 无 `fake-ip-range`、探测目标集不合法、链只引用不支持的协议），文件仍可加载并在 `/api/v1/proxy/status` 的 `runtime_issues` 中列出；硬结构错误（未知节点、空链、坏凭据）仍拒绝加载。
+- `weighted_nat_unavailable`：加权上联与 `lan.masquerade #false` 同时出现；LAN 没有 NAT 返回路径，加权 IPv4 路由仍会安装，状态面报告 NAT 不可用。
+- `weighted_ipv6_unavailable`：加权上联启用了 `ipv6` 但 `lan.enabled #false`；没有下联 LAN 可供前缀委派，IPv6 半边不可用，加权 IPv4 路由继续。
+- `tls_material_unreadable`：`management.tls` 的外部证书、私钥或 CA 文件此时不可读。
+
+真实不变量仍是错误并以具名 `stage` 退出 1：未知节点/字段、`schema` 版本、令牌格式、非回环监听缺 TLS、WAN 与 LAN 同接口、`wan.device` 与 `lan.interface` 同接口、相对 `lease-path`、不存在的 PPPoE 模式字段、非法 DNS 值与无法解析的 DNSSEC 信任锚。`dns.upstream` 重复仍按 `config_dns_upstream` 拒绝：去重会让两份写错的地址静默变成一份，而配置里重复写同一个解析器没有合法用途。
+
+## 地址池推导与源校验
+
+- `lan.pool-start` 与 `lan.pool-end` 同时省略时，Loimi 从 `lan.address` 推导：可取地址为子网内 `network+1 ..= broadcast-1` 去掉网关自身；网关两侧都有地址时取地址较多的一侧（例如 `10.14.0.1/24` 得到 `10.14.0.2`–`10.14.0.254`，`10.14.0.100/24` 得到 `10.14.0.101`–`10.14.0.254`）。`/31`、`/32` 在排除网络、广播与网关后没有可租地址，预检以 `config_lan` 拒绝；`/30` 得到仅含一个地址的池。显式值优先，仍须排除网络、广播与网关。
+- `lan.source-validation "off"` 与 `lan.wan-interface` 同时出现不再是矛盾：接口列表按配置保留并显示在状态中，策略解析为 `off`、`strict=false`。未知策略词、显式空列表、把 LAN 接口或 `lo` 写进 `wan-interface` 仍被拒绝。
 
 ## 订阅存储
 
@@ -131,7 +150,7 @@ loimi --config /etc/loimi/loimi.kdl serve
 | `bootstrap.json` | 首次引导 token 的 sha256 哈希与创建时间；不存明文 |
 | `account.json` | 单管理员账号：PBKDF2-HMAC-SHA256（210000 次迭代、版本化记录）密码哈希、TOTP 密钥、待确认 TOTP、恢复码哈希 |
 | `sessions.json` | 会话 ID 哈希、公开会话 ID、CSRF 令牌与创建/最近活动/到期时间 |
-| `login-state.json` | 连续失败次数、锁定标志、退避截止与最近失败时间 |
+| `login-state.json` | 连续失败次数、锁定标志、锁定到期时刻（`locked_until`，schema v2）、退避截止与最近失败时间 |
 | `auth.lock` | 账号/会话/引导状态写入的串行锁 |
 | `tls-self-signed.cert.der`、`tls-self-signed.key.der`、`tls-self-signed.json` | 未提供外部证书时自动生成的自签证书、私钥与元数据（到期时间/名称）；文件 0600，到期前 30 天轮换 |
 
@@ -151,7 +170,7 @@ loimi --config /etc/loimi/loimi.kdl serve
 | 文件无法读取 | 命令和服务是否指向同一绝对路径；服务身份是否可进入目录并读取文件 |
 | 解析失败 | 首节点、引号、括号、连字符和布尔值；节点名与参数用空格分隔 |
 | `config_token` | 令牌长度、空白与非 ASCII 字符；不要在日志中打印令牌 |
-| 非回环监听被拒绝 | 是否同时设置 `allow-remote #true` 与 `management.tls` |
+| 非回环监听被拒绝 | 是否设置 `management.tls`；旧配置中的 `allow-remote` 节点已删除，写了会按未知节点报错 |
 | 远程 CLI 证书错误 | `--server` 主机名是否与 `tls.server-name`/证书 SAN 匹配；`--ca` 是否指向正确信任锚；系统时间是否准确 |
 | 远程 CLI 拒绝明文 | 非回环地址必须使用 `https://`；没有跳过证书校验的开关 |
 | `config_dns_upstream` | 检查已配置的 `dns.upstream` 不为零端口、不重复；未配置上游本身合法，查询时才返回 `dns_upstream` |

@@ -1,7 +1,7 @@
 use super::{
-    policy::{Action, Group, Policy, Rule, Strategy},
+    policy::{Action, Group, Network, Policy, Rule, Strategy},
     subscription::Subscription,
-    transport::Node,
+    transport::{Node, Protocol},
 };
 use crate::Error;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
@@ -90,90 +90,80 @@ impl ProxyConfig {
                 "strict-affinity-secs requires 1..86400",
             ));
         }
-        for cidr in self.deny_target.iter().chain(&self.deny_endpoint) {
-            super::policy::Prefix::parse(cidr).map_err(|e| Error::new("config_proxy", e))?;
+        for cidr in &self.deny_target {
+            super::policy::Prefix::parse(cidr)
+                .map_err(|e| Error::new("config_proxy", format!("proxy.deny-target: {e}")))?;
+        }
+        for cidr in &self.deny_endpoint {
+            super::policy::Prefix::parse(cidr)
+                .map_err(|e| Error::new("config_proxy", format!("proxy.deny-endpoint: {e}")))?;
         }
         if let Some(range) = &self.fake_ip_range {
+            // `Catalog::new` still builds the pool with `?`, so an invalid
+            // range or filter pattern would fail proxy startup. Keep these
+            // hard until the runtime tolerates a missing pool; only the
+            // filter-without-range dependency has moved to `runtime_issues`.
             super::fake_ip::Pool::with_mode(
                 range,
                 &self.fake_ip_filter,
                 self.fake_ip_filter_mode.unwrap_or_default(),
             )
             .map_err(|e| Error::new("config_proxy", e))?;
-        } else if !self.fake_ip_filter.is_empty() || self.fake_ip_filter_mode.is_some() {
-            return Err(Error::new(
-                "config_proxy",
-                "fake-ip-filter requires fake-ip-range",
-            ));
-        }
-        for targets in [&self.probe_http, &self.probe_dns] {
-            if targets.len() > 2
-                || targets
-                    .iter()
-                    .any(|a| a.port() == 0 || a.ip().is_multicast() || a.ip().is_unspecified())
-                || (targets.len() == 2 && targets[0].is_ipv4() == targets[1].is_ipv4())
-            {
-                return Err(Error::new(
-                    "config_proxy",
-                    "one unicast probe per address family required",
-                ));
-            }
         }
         let mut names = Vec::new();
         for node in &self.nodes {
-            node.validate()
-                .map_err(|_| Error::new("config_proxy", "invalid proxy node or credentials"))?;
+            node.validate().map_err(|_| {
+                Error::new(
+                    "config_proxy",
+                    format!(
+                        "proxy.nodes: node {:?}: invalid proxy node or credentials",
+                        node.name
+                    ),
+                )
+            })?;
             names.push(node.name.clone());
         }
         for chain in &self.chains {
-            let mut seen = std::collections::HashSet::new();
-            if self.nodes.iter().any(|n| {
-                matches!(
-                    n.protocol,
-                    super::transport::Protocol::Tuic | super::transport::Protocol::Hysteria2
-                ) && chain.hops.contains(&n.name)
-            }) {
+            // The runtime cannot build a chain from an empty hop list or a
+            // name that is not a local node. Those stay hard; the remaining
+            // chain-shape, QUIC and UDP findings are reported by
+            // `runtime_issues` instead of refusing the whole configuration.
+            if chain.hops.is_empty() {
                 return Err(Error::new(
                     "config_proxy",
-                    "QUIC proxies require a direct UDP transport",
+                    format!(
+                        "proxy.chains: chain {:?}: requires at least one hop",
+                        chain.name
+                    ),
                 ));
             }
-            if !(2..=8).contains(&chain.hops.len())
-                || chain
-                    .hops
-                    .iter()
-                    .any(|h| !seen.insert(h) || !self.nodes.iter().any(|n| &n.name == h))
+            if let Some(hop) = chain
+                .hops
+                .iter()
+                .find(|hop| !self.nodes.iter().any(|node| &node.name == *hop))
             {
                 return Err(Error::new(
                     "config_proxy",
-                    "chain requires 2 to 8 distinct local nodes",
+                    format!(
+                        "proxy.chains: chain {:?}: unknown local node {hop:?}",
+                        chain.name
+                    ),
                 ));
-            }
-            if self.rules.iter().any(|rule| {
-                rule.network == Some(super::policy::Network::Udp)
-                    && rule.action == Action::Node(chain.name.clone())
-            }) {
-                let reason = chain
-                    .hops
-                    .iter()
-                    .position(|hop| {
-                        self.nodes
-                            .iter()
-                            .any(|n| n.name == *hop && !n.supports_udp())
-                    })
-                    .map_or_else(
-                        || "UDP chain composition unavailable".to_owned(),
-                        |i| format!("UDP unsupported at chain hop {}", i + 1),
-                    );
-                return Err(Error::new("config_proxy", reason));
             }
             names.push(chain.name.clone());
         }
         // Before the first successful refresh each subscription is a closed group.
         let mut groups = self.groups.clone();
         for sub in &self.subscriptions {
-            sub.validate()
-                .map_err(|_| Error::new("config_proxy", "invalid proxy subscription"))?;
+            sub.validate().map_err(|_| {
+                Error::new(
+                    "config_proxy",
+                    format!(
+                        "proxy.subscriptions: subscription {:?}: invalid proxy subscription",
+                        sub.name
+                    ),
+                )
+            })?;
             groups.push(Group {
                 name: sub.name.clone(),
                 members: vec![],
@@ -183,6 +173,139 @@ impl ProxyConfig {
         Policy::compile(&self.rules, &self.default, &groups, &names)
             .map_err(|e| Error::new("config_proxy", e))?;
         Ok(())
+    }
+
+    /// Non-fatal deployment-shape observations that do not stop the proxy from
+    /// starting. They are surfaced verbatim in `/api/v1/proxy/status` as
+    /// `runtime_issues`, so each entry names the affected field or chain and
+    /// says what will not work. Credential values and subscription URLs are
+    /// never included. Hard configuration errors remain in [`Self::validate`].
+    pub fn runtime_issues(&self) -> Vec<String> {
+        let mut issues = Vec::new();
+        if self.fake_ip_range.is_none()
+            && (!self.fake_ip_filter.is_empty() || self.fake_ip_filter_mode.is_some())
+        {
+            issues.push(
+                "proxy.fake-ip-filter requires fake-ip-range; set proxy.fake-ip-range, or remove \
+                 proxy.fake-ip-filter and proxy.fake-ip-filter-mode (fake IP stays off until a \
+                 range is set)"
+                    .into(),
+            );
+        }
+        if let Some(issue) = probe_issue("probe-http", &self.probe_http) {
+            issues.push(issue);
+        }
+        if let Some(issue) = probe_issue("probe-dns", &self.probe_dns) {
+            issues.push(issue);
+        }
+        for chain in &self.chains {
+            // Empty hops and unknown local nodes are hard errors: the runtime
+            // cannot build the chain at all. Do not repeat them here.
+            if chain.hops.is_empty()
+                || chain
+                    .hops
+                    .iter()
+                    .any(|hop| !self.nodes.iter().any(|node| &node.name == hop))
+            {
+                continue;
+            }
+            let mut shape = Vec::new();
+            if !(2..=8).contains(&chain.hops.len()) {
+                let count = chain.hops.len();
+                shape.push(format!(
+                    "{count} {}",
+                    if count == 1 { "hop" } else { "hops" }
+                ));
+            }
+            if let Some(hop) = chain
+                .hops
+                .iter()
+                .enumerate()
+                .find_map(|(i, hop)| chain.hops[..i].contains(hop).then_some(hop))
+            {
+                shape.push(format!("duplicate hop {hop:?}"));
+            }
+            if !shape.is_empty() {
+                issues.push(format!(
+                    "chain {:?}: requires 2 to 8 distinct local nodes ({})",
+                    chain.name,
+                    shape.join(", ")
+                ));
+            }
+            let mut quic = Vec::new();
+            for hop in &chain.hops {
+                if let Some(node) = self.nodes.iter().find(|node| &node.name == hop)
+                    && matches!(node.protocol, Protocol::Tuic | Protocol::Hysteria2)
+                    && !quic.contains(&node.name)
+                {
+                    quic.push(node.name.clone());
+                }
+            }
+            for node in quic {
+                issues.push(format!(
+                    "chain {:?}: QUIC proxy {node:?} requires a direct UDP transport",
+                    chain.name
+                ));
+            }
+            // A UDP rule or UDP default naming the chain directly always
+            // reaches a chain that cannot carry UDP. A group that merely
+            // contains the chain can still fall back to another member, so it
+            // is not reported here.
+            let udp_targeted = self
+                .rules
+                .iter()
+                .filter(|rule| rule.network == Some(Network::Udp))
+                .map(|rule| &rule.action)
+                .chain(std::iter::once(&self.default))
+                .any(|action| matches!(action, Action::Node(name) if name == &chain.name));
+            if udp_targeted {
+                let reason = chain
+                    .hops
+                    .iter()
+                    .position(|hop| {
+                        self.nodes
+                            .iter()
+                            .any(|node| node.name == *hop && !node.supports_udp())
+                    })
+                    .map_or_else(
+                        || "UDP chain composition unavailable".to_owned(),
+                        |i| format!("UDP unsupported at chain hop {}", i + 1),
+                    );
+                issues.push(format!("chain {:?}: {reason}", chain.name));
+            }
+        }
+        issues
+    }
+}
+
+fn probe_issue(field: &str, targets: &[std::net::SocketAddr]) -> Option<String> {
+    let mut reasons = Vec::new();
+    if targets.len() > 2 {
+        reasons.push(format!(
+            "at most two targets are supported: got {}",
+            targets.len()
+        ));
+    }
+    if let Some(target) = targets.iter().find(|target| {
+        target.port() == 0 || target.ip().is_multicast() || target.ip().is_unspecified()
+    }) {
+        reasons.push(format!(
+            "{target} is not a unicast target with a nonzero port"
+        ));
+    }
+    if targets.len() == 2 && targets[0].is_ipv4() == targets[1].is_ipv4() {
+        reasons.push(format!(
+            "both targets are {}",
+            if targets[0].is_ipv4() { "IPv4" } else { "IPv6" }
+        ));
+    }
+    if reasons.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "proxy.{field}: one unicast probe per address family required ({})",
+            reasons.join("; ")
+        ))
     }
 }
 
@@ -295,7 +418,7 @@ proxy {
     }
 
     #[test]
-    fn chain_requires_distinct_local_nodes_within_hop_limits() {
+    fn chain_shape_is_reported_without_refusing_other_proxy_configuration() {
         let mut proxy = Config::parse(INPUT).unwrap().proxy.unwrap();
         let node = proxy.nodes[0].clone();
         for i in 1..9 {
@@ -303,20 +426,53 @@ proxy {
             next.name = format!("n{i}");
             proxy.nodes.push(next);
         }
-        for count in [1, 2, 8, 9] {
-            proxy.chains = vec![super::Chain {
-                name: "path".into(),
-                hops: proxy.nodes[..count]
+        let chain = |hops: Vec<String>| super::Chain {
+            name: "path".into(),
+            hops,
+        };
+        for (count, reported) in [(1, true), (2, false), (8, false), (9, true)] {
+            proxy.chains = vec![chain(
+                proxy.nodes[..count]
                     .iter()
                     .map(|n| n.name.clone())
                     .collect(),
-            }];
-            assert_eq!(proxy.validate().is_ok(), matches!(count, 2 | 8), "{count}");
+            )];
+            assert!(proxy.validate().is_ok(), "{count}");
+            let issues = proxy.runtime_issues();
+            assert_eq!(
+                issues.iter().any(|issue| {
+                    issue.contains("chain \"path\"")
+                        && issue.contains("2 to 8 distinct local nodes")
+                }),
+                reported,
+                "{count}: {issues:?}"
+            );
         }
-        for invalid in ["n", "missing", "static"] {
-            proxy.chains[0].hops = vec!["n".into(), invalid.into()];
-            assert!(proxy.validate().is_err(), "{invalid}");
-        }
+        proxy.chains = vec![chain(vec!["n".into(), "n".into()])];
+        assert!(proxy.validate().is_ok());
+        let issues = proxy.runtime_issues();
+        assert!(
+            issues.iter().any(|issue| {
+                issue.contains("chain \"path\"") && issue.contains("duplicate hop \"n\"")
+            }),
+            "{issues:?}"
+        );
+        // Unknown and empty chains still fail `validate`: the runtime cannot
+        // construct either node. They are not repeated as runtime issues.
+        proxy.chains = vec![chain(vec!["n".into(), "missing".into()])];
+        assert!(proxy.runtime_issues().is_empty());
+        let error = proxy.validate().unwrap_err();
+        assert_eq!(error.stage(), "config_proxy");
+        assert!(
+            error.message().contains("chain \"path\"")
+                && error.message().contains("unknown local node \"missing\""),
+            "{error}"
+        );
+        proxy.chains = vec![chain(vec![])];
+        assert!(proxy.runtime_issues().is_empty());
+        let error = proxy.validate().unwrap_err();
+        assert_eq!(error.stage(), "config_proxy");
+        assert!(error.message().contains("at least one hop"), "{error}");
     }
 
     #[test]
@@ -440,17 +596,194 @@ proxy {
  chain "path" { hop "n"; hop "last"; }"#,
             )
             .replace("node:n", "node:path");
+        // The chain is built and only its UDP rule is unavailable; the rest of
+        // the proxy configuration stays valid and the issue is reported.
+        let config = Config::parse(&input).unwrap();
+        let proxy = config.proxy.as_ref().unwrap();
+        let issues = proxy.runtime_issues();
         assert!(
-            Config::parse(&input)
-                .unwrap_err()
-                .message()
-                .contains("hop 2")
+            issues
+                .iter()
+                .any(|issue| { issue.contains("chain \"path\"") && issue.contains("hop 2") }),
+            "{issues:?}"
+        );
+        let config = Config::parse(&input.replace("http\"; host", "socks5\"; host")).unwrap();
+        let issues = config.proxy.as_ref().unwrap().runtime_issues();
+        assert!(
+            issues
+                .iter()
+                .any(|issue| { issue.contains("chain \"path\"") && issue.contains("composition") }),
+            "{issues:?}"
+        );
+        // A UDP default that names the chain directly is the same finding; a
+        // UDP rule that does not name the chain is not.
+        let default = input.replace("default \"group:feed\"", "default \"node:path\"");
+        let issues = Config::parse(&default)
+            .unwrap()
+            .proxy
+            .unwrap()
+            .runtime_issues();
+        assert!(
+            issues.iter().any(|issue| issue.contains("hop 2")),
+            "{issues:?}"
+        );
+        let tcp = input.replace("network \"udp\"", "network \"tcp\"");
+        let issues = Config::parse(&tcp).unwrap().proxy.unwrap().runtime_issues();
+        assert!(
+            !issues.iter().any(|issue| issue.contains("UDP")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn quic_chain_hop_is_reported_without_refusing_the_chain() {
+        let input = INPUT
+            .replace(
+                "proxy {",
+                r#"proxy {
+ node "q" { protocol "hysteria2"; host "192.0.2.2"; port 8443; password "secret-q"; }
+ chain "path" { hop "n"; hop "q"; }"#,
+            )
+            .replace("node:n", "node:path");
+        let config = Config::parse(&input).unwrap();
+        let proxy = config.proxy.as_ref().unwrap();
+        let issues = proxy.runtime_issues();
+        assert!(
+            issues.iter().any(|issue| {
+                issue.contains("chain \"path\"")
+                    && issue.contains("QUIC proxy \"q\"")
+                    && issue.contains("direct UDP transport")
+            }),
+            "{issues:?}"
+        );
+        // The issue names the chain and node, never the credential.
+        assert!(issues.iter().all(|issue| !issue.contains("secret-")));
+    }
+
+    #[test]
+    fn fake_ip_filter_without_range_is_a_runtime_issue_not_a_refusal() {
+        let input = INPUT.replace(
+            "proxy {",
+            r#"proxy {
+ fake-ip-filter "bypass.test";
+ fake-ip-filter-mode "whitelist";"#,
+        );
+        let config = Config::parse(&input).unwrap();
+        let proxy = config.proxy.as_ref().unwrap();
+        assert_eq!(proxy.fake_ip_range, None);
+        let issues = proxy.runtime_issues();
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert!(
+            issues[0].contains("proxy.fake-ip-filter requires fake-ip-range"),
+            "{issues:?}"
+        );
+        // A malformed range or filter pattern is still refused: the runtime
+        // pool constructor fails proxy startup until it tolerates the error.
+        let bad_range = INPUT.replace("proxy {", "proxy { fake-ip-range \"10.0.0.0/8\";");
+        assert_eq!(
+            Config::parse(&bad_range).unwrap_err().stage(),
+            "config_proxy"
+        );
+        let bad_filter = INPUT.replace(
+            "proxy {",
+            "proxy { fake-ip-range \"198.18.0.0/24\"; fake-ip-filter \"bad..test\";",
+        );
+        assert_eq!(
+            Config::parse(&bad_filter).unwrap_err().stage(),
+            "config_proxy"
+        );
+        // A range with valid filters produces no issue.
+        let valid = INPUT.replace(
+            "proxy {",
+            "proxy { fake-ip-range \"198.18.0.0/24\"; fake-ip-filter \"bypass.test\";",
         );
         assert!(
-            Config::parse(&input.replace("http\"; host", "socks5\"; host"))
-                .unwrap_err()
-                .message()
-                .contains("composition")
+            Config::parse(&valid)
+                .unwrap()
+                .proxy
+                .unwrap()
+                .runtime_issues()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn probe_shape_is_reported_without_refusing_the_proxy() {
+        for (field, targets) in [
+            ("probe-http", "192.0.2.1:80 192.0.2.2:80"),
+            ("probe-http", "192.0.2.1:80 192.0.2.2:80 192.0.2.3:80"),
+            ("probe-http", "192.0.2.1:0"),
+            ("probe-http", "239.1.1.1:80"),
+            ("probe-http", "0.0.0.0:80"),
+            ("probe-dns", "192.0.2.1:53 192.0.2.2:53"),
+            ("probe-dns", "[2001:db8::1]:53 [2001:db8::2]:53"),
+        ] {
+            let kdl = targets
+                .split(' ')
+                .map(|target| format!("{field} \"{target}\";"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let input = INPUT.replace("proxy {", &format!("proxy {{ {kdl}"));
+            let config = Config::parse(&input).unwrap_or_else(|e| panic!("{kdl}: {e}"));
+            let issues = config.proxy.as_ref().unwrap().runtime_issues();
+            assert!(
+                issues.iter().any(|issue| {
+                    issue.contains(&format!("proxy.{field}"))
+                        && issue.contains("one unicast probe per address family required")
+                }),
+                "{kdl}: {issues:?}"
+            );
+        }
+        for (field, targets) in [
+            ("probe-http", "192.0.2.1:80"),
+            ("probe-http", "192.0.2.1:80 [2001:db8::1]:80"),
+            ("probe-dns", "[2001:db8::1]:53"),
+            ("probe-dns", "192.0.2.1:53 [2001:db8::1]:53"),
+        ] {
+            let kdl = targets
+                .split(' ')
+                .map(|target| format!("{field} \"{target}\";"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let input = INPUT.replace("proxy {", &format!("proxy {{ {kdl}"));
+            let config = Config::parse(&input).unwrap_or_else(|e| panic!("{kdl}: {e}"));
+            let issues = config.proxy.as_ref().unwrap().runtime_issues();
+            assert!(issues.is_empty(), "{kdl}: {issues:?}");
+        }
+    }
+
+    #[test]
+    fn hard_proxy_errors_name_the_field_or_node_without_secrets() {
+        let cases = [
+            (
+                r#"node "n" { protocol "socks5"; host "::1"; port 1080; interface "wan0"; username "test"; password "secret-pw"; }"#,
+                r#"node "n" { protocol "socks5"; host "::1"; port 0; interface "wan0"; username "test"; password "secret-pw"; }"#,
+                "proxy.nodes: node \"n\": invalid proxy node or credentials",
+            ),
+            (
+                r#"subscription "feed" { url "https://example.com/list?key=secret-url"; interval-secs 600; interface "wan1"; resolver "192.0.2.53:53"; }"#,
+                r#"subscription "feed" { url "file:///tmp/list"; interval-secs 600; interface "wan1"; resolver "192.0.2.53:53"; }"#,
+                "proxy.subscriptions: subscription \"feed\": invalid proxy subscription",
+            ),
+        ];
+        for (old, new, expected) in cases {
+            let input = INPUT.replace(old, new);
+            let error = Config::parse(&input).unwrap_err();
+            assert_eq!(error.stage(), "config_proxy");
+            assert_eq!(error.message(), expected);
+            assert!(!error.message().contains("secret-"));
+        }
+        let error =
+            Config::parse(&INPUT.replace("proxy {", "proxy { deny-target \"bad\";")).unwrap_err();
+        assert_eq!(error.stage(), "config_proxy");
+        assert_eq!(error.message(), "proxy.deny-target: invalid address bad");
+        let error =
+            Config::parse(&INPUT.replace("proxy {", "proxy { deny-endpoint \"192.0.2.1/33\";"))
+                .unwrap_err();
+        assert_eq!(error.stage(), "config_proxy");
+        assert_eq!(
+            error.message(),
+            "proxy.deny-endpoint: invalid prefix 192.0.2.1/33"
         );
     }
     #[test]

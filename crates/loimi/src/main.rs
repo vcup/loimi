@@ -326,6 +326,12 @@ async fn run(cli: &Cli, text: bool) -> Result<Outcome, Error> {
         Command::Quickstart => return bootstrap::serve(path).await.map(|()| Outcome::Success),
         Command::Serve { start_lan } => {
             let config = Config::load(path)?;
+            for warning in Config::file_warnings(path)
+                .into_iter()
+                .chain(config.warnings())
+            {
+                tracing::warn!(code = warning.code, "{}", warning.message);
+            }
             loimi_core::proxy::runtime::set_config_path(path.clone());
             // The sampler is in-process and bounded; a failure to start it is
             // reported as unobserved by the observability endpoints instead of
@@ -358,18 +364,7 @@ async fn run(cli: &Cli, text: bool) -> Result<Outcome, Error> {
             return Ok(Outcome::Success);
         }
         Command::Config(ConfigAction::Init) => bootstrap::init(path)?,
-        Command::Config(ConfigAction::Check) => {
-            let mut config = Config::load(path)?;
-            loimi::wan_api::load_override(&mut config)?;
-            loimi_core::DnsResolver::new(&config)?;
-            // External certificate material is checked here so a missing or
-            // mismatched cert/key fails before the service is started. A
-            // self-signed certificate is generated on first serve, so only the
-            // state directory needs to be resolvable at check time.
-            let state_dir = loimi::tls::state_dir(&config, Some(path))?;
-            loimi::tls::validate(&config, &state_dir)?;
-            json!({"schema_version":1,"status":"valid","listen":config.management.listen,"lan_enabled":config.lan.enabled})
-        }
+        Command::Config(ConfigAction::Check) => config_check_report(path)?,
         Command::Wan(WanAction::Inspect) => {
             let mut config = Config::load(path)?;
             loimi::wan_api::load_override(&mut config)?;
@@ -438,6 +433,80 @@ async fn run(cli: &Cli, text: bool) -> Result<Outcome, Error> {
 
 fn subscription_error(reason: &'static str) -> Error {
     Error::new("subscription_config", reason)
+}
+
+/// The offline `config check` report: validation, external material, warnings.
+///
+/// Split out so the command and its tests read the same path: a warning the
+/// command emits cannot drift from the one the test asserts.
+fn config_check_report(path: &Path) -> Result<Value, Error> {
+    let mut config = Config::load(path)?;
+    loimi::wan_api::load_override(&mut config)?;
+    // DNS initialization reads external material (the DNSSEC trust anchor and
+    // any DoT CA). Those files are requested protections: a file that is
+    // missing, unreadable or malformed is an error here, not a warning, because
+    // starting without it would silently drop the verification the operator
+    // asked for.
+    loimi_core::DnsResolver::new(&config)?;
+    // External certificate material is requested protection too, but a
+    // certificate that is simply not deployed yet is a deployment state, not a
+    // configuration error: report it as a warning and let the service start
+    // (serving will fail closed if the material is still absent then). A file
+    // that exists and is malformed, or a cert/key pair that does not match, is
+    // still a `config_tls` error. TLS is never weakened: a non-loopback listener
+    // without TLS is refused by `Config::validate` before this point.
+    let state_dir = loimi::tls::state_dir(&config, Some(path))?;
+    let mut warnings = Config::file_warnings(path);
+    warnings.extend(config.warnings());
+    let pending = unreadable_tls_material(&config);
+    if pending.is_empty() {
+        loimi::tls::validate(&config, &state_dir)?;
+    } else {
+        warnings.extend(pending);
+    }
+    let warnings: Vec<Value> = warnings
+        .iter()
+        .map(|warning| json!({"code": warning.code, "message": &warning.message}))
+        .collect();
+    Ok(json!({
+        "schema_version": 1,
+        "status": "valid",
+        "listen": config.management.listen,
+        "lan_enabled": config.lan.enabled,
+        "warnings": warnings,
+    }))
+}
+
+/// External management TLS files that are not deployed or readable yet.
+///
+/// `config check` reports these as warnings instead of failing: the file can be
+/// valid while a certificate is still to be issued and installed. Material that
+/// *is* readable goes on to `tls::validate`, which still refuses malformed,
+/// mismatched or unparsable key material as `config_tls`.
+fn unreadable_tls_material(config: &Config) -> Vec<loimi_core::config::ConfigWarning> {
+    let Some(tls) = &config.management.tls else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    for (label, path) in [
+        ("management.tls.cert-file", tls.cert_file.as_deref()),
+        ("management.tls.key-file", tls.key_file.as_deref()),
+        ("management.tls.ca-file", tls.ca_file.as_deref()),
+    ] {
+        if let Some(path) = path
+            && let Err(error) = std::fs::File::open(path)
+        {
+            warnings.push(loimi_core::config::ConfigWarning::new(
+                "tls_material_unreadable",
+                format!(
+                    "{label} {} is not readable yet ({error}); management TLS stays unavailable \
+                     until the file is deployed",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    warnings
 }
 
 fn percent_encode_path_component(value: &str) -> String {
@@ -561,7 +630,7 @@ fn execute_command(
             InterfaceAction::Operation { .. } => unreachable!("operation requires a lookup key"),
             InterfaceAction::Reconcile(args) => post(
                 "/api/v1/network/reconcile",
-                json!({"confirm_irreversible":args.confirm_irreversible}),
+                json!({"confirm_irreversible":args.confirm_irreversible,"confirm_interfaces":args.confirm_interfaces}),
             ),
         },
         Command::Admin(_)
@@ -611,6 +680,81 @@ mod tests {
     }
     use super::*;
     use std::io::{Read, Write};
+
+    /// `config check` never refuses over a warning, and an external certificate
+    /// that is not deployed yet is a warning while one that is present but
+    /// malformed is still a `config_tls` error.
+    #[test]
+    fn config_check_warns_about_missing_material_and_refuses_broken_material() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loimi.kdl");
+        let state = dir.path().join("state");
+        let token = "0123456789abcdef0123456789abcdef";
+        let build = |cert: &std::path::Path, key: &std::path::Path| {
+            format!(
+                "schema 1\nmanagement {{\n    listen \"0.0.0.0:8787\"\n    token \"{token}\"\n    state-dir {:?}\n    tls {{\n        server-name \"gw.example\"\n        cert-file {:?}\n        key-file {:?}\n    }}\n}}\ndns {{ upstream \"127.0.0.1:9\"; }}\n",
+                state, cert, key
+            )
+        };
+        let cert = dir.path().join("cert.der");
+        let key = dir.path().join("key.der");
+        std::fs::write(&path, build(&cert, &key)).unwrap();
+
+        // Neither file is deployed yet: the file is valid and the report names
+        // both missing paths as warnings, without leaking the token.
+        let report = config_check_report(&path).unwrap();
+        assert_eq!(report["status"], "valid");
+        let warnings = report["warnings"].as_array().unwrap();
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|w| w["code"] == "tls_material_unreadable")
+                .count(),
+            2,
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .all(|w| !w["message"].as_str().unwrap().contains(token))
+        );
+
+        // Present but malformed: still an error, never downgraded by the
+        // unreadable check (the files open, so `tls::validate` runs).
+        std::fs::write(&cert, b"not a certificate").unwrap();
+        std::fs::write(&key, b"not a key").unwrap();
+        let mut config = Config::load(&path).unwrap();
+        loimi::wan_api::load_override(&mut config).unwrap();
+        let state_dir = loimi::tls::state_dir(&config, Some(&path)).unwrap();
+        assert!(unreadable_tls_material(&config).is_empty());
+        let error = loimi::tls::validate(&config, &state_dir).unwrap_err();
+        assert_eq!(error.stage(), "config_tls");
+    }
+
+    /// A loose file mode is reported by `config check` but never keeps a valid
+    /// configuration from starting.
+    #[test]
+    fn config_check_reports_loose_permissions_as_a_warning() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loimi.kdl");
+        std::fs::write(
+            &path,
+            "schema 1\nmanagement { listen \"127.0.0.1:8787\"; token \"0123456789abcdef0123456789abcdef\"; }\ndns { upstream \"127.0.0.1:9\"; }\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let report = config_check_report(&path).unwrap();
+        assert_eq!(report["status"], "valid");
+        assert!(
+            report["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["code"] == "config_permissions"),
+            "{report}"
+        );
+    }
 
     /// A plaintext loopback target for the request-shape tests below. The
     /// production path resolves this from `--server` or the configuration.

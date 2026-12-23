@@ -110,7 +110,22 @@ pub fn text(command: &Command, v: &Value) -> String {
         }
         Command::Config(ConfigAction::Check) => {
             let [state, listen, lan] = fields(v, ["status", "listen", "lan_enabled"]);
-            format!("Config {state}\nManagement address  {listen}\nLAN enabled         {lan}")
+            let mut lines = vec![format!(
+                "Config {state}\nManagement address  {listen}\nLAN enabled         {lan}"
+            )];
+            if let Some(warnings) = v["warnings"].as_array()
+                && !warnings.is_empty()
+            {
+                lines.push(format!("Warnings: {}", warnings.len()));
+                for warning in warnings {
+                    lines.push(format!(
+                        "  [{}] {}",
+                        scalar(&warning["code"]),
+                        scalar(&warning["message"])
+                    ));
+                }
+            }
+            lines.join("\n")
         }
         Command::Dns(_) => {
             let [name, kind, outcome, source, ms] = fields(
@@ -910,6 +925,40 @@ mod tests {
         assert!(proxy.contains("running: no") && !proxy.contains("Nodes"));
         let missing = error(&json!({"stage":"subscription_config","error":"missing proxy block"}));
         assert!(missing.contains("--config") && !missing.contains("loimi proxy subscription list"));
+    }
+
+    #[test]
+    fn config_check_text_lists_warnings_but_stays_quiet_when_there_are_none() {
+        let clean = render(
+            "config check",
+            json!({"status":"valid","listen":"127.0.0.1:8787","lan_enabled":false,"warnings":[]}),
+        );
+        assert!(clean.starts_with("Config valid"), "{clean}");
+        assert!(!clean.contains("Warnings"), "{clean}");
+        let warned = render(
+            "config check",
+            json!({
+                "status":"valid","listen":"0.0.0.0:8787","lan_enabled":false,
+                "warnings":[
+                    {"code":"config_permissions","message":"loimi.kdl has mode 0644: use 0600"},
+                    {"code":"tls_material_unreadable","message":"cert-file is not readable yet"}
+                ]
+            }),
+        );
+        assert!(warned.contains("Warnings: 2"), "{warned}");
+        assert!(
+            warned.contains("[config_permissions] loimi.kdl has mode 0644"),
+            "{warned}"
+        );
+        assert!(warned.contains("[tls_material_unreadable]"), "{warned}");
+        // A warning message that looks like a URL or credential is redacted by
+        // the same terminal projection as every other user-visible string.
+        let secret = render(
+            "config check",
+            json!({"status":"valid","listen":"127.0.0.1:1","lan_enabled":false,
+                "warnings":[{"code":"x","message":"token: PRIVATE"}]}),
+        );
+        assert!(!secret.contains("PRIVATE"), "{secret}");
     }
 
     #[test]

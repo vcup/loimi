@@ -187,6 +187,7 @@ fn weighted_identity_and_cleanup() {
         ipv6: false,
         hook: Some(State(path.clone())),
         child: Some(child),
+        stderr: None,
         interface: "ppp0".into(),
         credentials: PppoeCredentials {
             device: "eth0".into(),

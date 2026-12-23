@@ -1,7 +1,9 @@
 mod fragment;
 use crate::{Config, Error};
 use Kind::*;
-pub(crate) use fragment::{load_local, load_local_unvalidated, load_path_unvalidated};
+pub(crate) use fragment::{
+    load_local, load_local_unvalidated, load_path_unvalidated, permission_warnings,
+};
 use kdl::{KdlDocument, KdlValue};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -277,14 +279,6 @@ const FIELDS: &[Field] = &[
     Field::new("proxy", "default", "default", Text, false, true),
     Field::new("management", "listen", "listen", Socket, false, true),
     Field::new("management", "token", "token", Secret, false, true),
-    Field::new(
-        "management",
-        "allow-remote",
-        "allow_remote",
-        Bool,
-        false,
-        false,
-    ),
     Field::new("management", "state-dir", "state_dir", Text, false, false),
     Field::new("management", "public-url", "public_url", Text, false, false),
     Field::new("management", "tls", "tls", Block, false, false),

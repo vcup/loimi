@@ -88,8 +88,9 @@ with open("/proc/self/ns/net") as gateway, open("/var/run/netns/client") as lan:
     failed = log.read_text().splitlines()
     assert sorted(failed) == ["1 1080", "1 1081", "3 1080", "3 1081"], failed
     assert count() == 0
-    up = time.monotonic()
-    Path("/tmp/up").touch()
+    # Both members are cooling. The bounded recovery attempt still dials up to
+    # two candidates (earliest cooldown expiry first) for every request; both
+    # fail and the request is counted as no_alive. Retries extend the cooldown.
     for delay in (0, 26):
         time.sleep(max(0, start + delay - time.monotonic()))
         for cmd in (1, 3):
@@ -97,13 +98,17 @@ with open("/proc/self/ns/net") as gateway, open("/var/run/netns/client") as lan:
             attempt(cmd)
             after = count()
             assert after == before + 1, (cmd, before, after)
-            assert log.read_text().splitlines() == failed
+            failed += [f"{cmd} 1080", f"{cmd} 1081"]
+            assert log.read_text().splitlines() == failed, (log.read_text(), failed)
             print("POOL_REJECT", cmd, after, round(time.monotonic()-start, 2), flush=True)
     assert time.monotonic() < start + 30
-    time.sleep(max(0, up + 30.25 - time.monotonic()))
+    cooled = time.monotonic()
+    # Only the peer's recovery lets the next cooled attempt succeed; the
+    # cooldown was extended by the last failed bounded attempt.
+    Path("/tmp/up").touch()
     for cmd in (1, 3):
         attempt(cmd, True)
-    recovered = log.read_text().splitlines()[4:]
+    recovered = log.read_text().splitlines()[len(failed):]
     assert [row.split()[0] for row in recovered] == ["1", "3"], recovered
     assert count() == 4
     print("POOL_RECOVERED", recovered, count(), round(time.monotonic()-start, 2), flush=True)

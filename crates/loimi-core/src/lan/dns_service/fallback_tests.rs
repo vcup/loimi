@@ -24,7 +24,7 @@ lan {
 fn socket() -> UdpSocket {
     UdpSocket::bind("127.0.0.1:0").unwrap()
 }
-fn query(yaml: &str, upstreams: Vec<SocketAddr>, attempts: u64) -> DnsOutcome {
+fn query(yaml: &str, upstreams: Vec<SocketAddr>, attempts: u64) -> (DnsOutcome, DnsCounters) {
     let config = fixture();
     let plan = LanPlan::from_config(&config).unwrap().unwrap();
     let mut service = DnsService::new(&config, &plan).unwrap();
@@ -39,8 +39,9 @@ fn query(yaml: &str, upstreams: Vec<SocketAddr>, attempts: u64) -> DnsOutcome {
             (vec![Arc::new(profile)], Default::default())
         })
         .unwrap();
-    assert_eq!(service.counters().upstream_attempts, attempts);
-    result
+    let counters = service.counters();
+    assert_eq!(counters.upstream_attempts, attempts);
+    (result, counters)
 }
 fn silent(s: &UdpSocket) {
     s.set_nonblocking(true).unwrap();
@@ -51,7 +52,6 @@ fn silent(s: &UdpSocket) {
 }
 #[test]
 fn unauthorized_default_and_fallback() {
-    let local = socket();
     let primary = socket();
     let fallback = socket();
     let yaml = format!(
@@ -59,21 +59,52 @@ fn unauthorized_default_and_fallback() {
         primary.local_addr().unwrap(),
         fallback.local_addr().unwrap()
     );
-    let result = query(&yaml, vec![local.local_addr().unwrap()], 0);
+    // The policy nameservers are unauthorized locally. The query must fall back
+    // to the local upstreams: a silent local upstream still produces SERVFAIL,
+    // and an authorized local upstream answers — but the unauthorized policy
+    // servers are never contacted.
+    let silent_local = socket();
+    let (result, counters) = query(&yaml, vec![silent_local.local_addr().unwrap()], 1);
     assert_eq!(result.reply[3] & 15, 2);
-    for s in [&primary, &fallback, &local] {
+    assert_eq!(counters.remote_policy_unauthorized, 1);
+    assert_eq!(counters.remote_policy_unresolved, 0);
+    silent_local.set_nonblocking(true).unwrap();
+    let mut buf = [0; 512];
+    let (n, _) = silent_local.recv_from(&mut buf).unwrap();
+    let expected =
+        b"\x00\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03api\x04test\x00\x00\x01\x00\x01";
+    assert_eq!(&buf[..n], &expected[..]);
+    for s in [&primary, &fallback] {
+        silent(s);
+    }
+
+    let local = socket();
+    let (result, counters) = std::thread::scope(|scope| {
+        scope.spawn(|| respond(&local, 0));
+        query(&yaml, vec![local.local_addr().unwrap()], 1)
+    });
+    assert_eq!(result.reply[3] & 15, 0);
+    assert_eq!(result.upstream, Some(local.local_addr().unwrap()));
+    assert_eq!(counters.remote_policy_unauthorized, 1);
+    for s in [&primary, &fallback] {
         silent(s);
     }
 }
 #[test]
-fn missing_rule_set_stops_default() {
+fn missing_rule_set_falls_back_to_local_upstream() {
     let s = socket();
     let addr = s.local_addr().unwrap();
     let yaml = format!(
         "dns: {{nameserver: ['{addr}'], nameserver-policy: {{'rule-set:missing': ['{addr}']}}}}"
     );
-    assert_eq!(query(&yaml, vec![addr], 0).reply[3] & 15, 2);
-    silent(&s);
+    let (result, counters) = std::thread::scope(|scope| {
+        scope.spawn(|| respond(&s, 0));
+        query(&yaml, vec![addr], 1)
+    });
+    assert_eq!(result.reply[3] & 15, 0);
+    assert_eq!(result.upstream, Some(addr));
+    assert_eq!(counters.remote_policy_unresolved, 1);
+    assert_eq!(counters.remote_policy_unauthorized, 0);
 }
 fn respond(s: &UdpSocket, rcode: u8) {
     s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -97,7 +128,7 @@ fn check_retry(rcode: u8, retry: bool) {
             }
         });
         // Local ordering is reversed to distinguish policy order from default routing.
-        let result = query(&yaml, vec![b, a], if retry { 2 } else { 1 });
+        let (result, _) = query(&yaml, vec![b, a], if retry { 2 } else { 1 });
         assert_eq!(result.reply[3] & 15, if retry { 0 } else { rcode });
         assert_eq!(result.upstream, Some(if retry { b } else { a }));
     });

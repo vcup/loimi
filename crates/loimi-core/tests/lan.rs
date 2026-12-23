@@ -173,12 +173,27 @@ fn enabled_lan_requires_interface_address_pool_and_lease_path() {
 }
 
 #[test]
-fn a_disabled_section_may_not_carry_lan_fields() {
+fn a_disabled_section_reports_its_lan_fields_as_ignored() {
+    // P1-7: a disabled section is inert, not a configuration error. Its leftover
+    // fields are reported (so config check shows them and the operator can clean
+    // the section) instead of refusing a gateway whose LAN is off.
     let text = section().replace("enabled #true", "enabled #false");
-    assert_eq!(
-        Config::parse(&base_config(&text)).unwrap_err().stage(),
-        "config_lan"
-    );
+    let config = Config::parse(&base_config(&text)).unwrap();
+    assert!(LanPlan::from_config(&config).unwrap().is_none());
+    let warnings = config.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].code, "lan_fields_ignored");
+    for field in [
+        "lan.interface",
+        "lan.lease-path",
+        "lan.forwarding-state-path",
+    ] {
+        assert!(
+            warnings[0].message.contains(field),
+            "{}",
+            warnings[0].message
+        );
+    }
 }
 
 /// B6: an enabled slice must name its lease file with an absolute path.
@@ -628,7 +643,9 @@ fn restore_reports_counts_and_drops_expired_or_out_of_pool_records() {
         RestoreReport {
             restored: 1,
             dropped_expired: 1,
-            dropped_out_of_pool: 1
+            dropped_out_of_pool: 1,
+            dropped_invalid: 0,
+            dropped_duplicate: 0,
         }
     );
     assert_eq!(report.leased(), 1);
@@ -637,62 +654,146 @@ fn restore_reports_counts_and_drops_expired_or_out_of_pool_records() {
     assert!(book.binding("hw:moved", NOW).is_none());
 }
 
+/// A book version this build cannot interpret is still fatal: the records below it
+/// are not knowable, so there is nothing safe to restore.
 #[test]
-fn corrupt_lease_state_fails_closed_with_a_named_kind() {
-    for (label, state) in [
+fn corrupt_lease_version_fails_closed_with_a_named_kind() {
+    let state = LeaseState {
+        version: 9,
+        leases: vec![record("hw:a", "10.14.0.101", "bound", NOW + 600)],
+    };
+    let error = LeaseBook::open_at(plan().pool().clone(), Arc::new(StaticStore { state }), NOW)
+        .expect_err("bad version");
+    assert_eq!(error.kind(), Some("lease_corrupt"));
+}
+
+/// One damaged **record** is isolated and counted, never fatal, and the valid
+/// records around it are restored. The client that would have been handed a
+/// colliding address is not silently chosen over the other side: every participant
+/// in a duplicate is isolated.
+#[test]
+fn invalid_or_duplicate_lease_records_are_isolated_and_valid_ones_restored() {
+    // (label, records, restored, dropped_invalid, dropped_duplicate, kept clients)
+    type Case<'a> = (
+        &'a str,
+        Vec<LeaseRecord>,
+        usize,
+        usize,
+        usize,
+        &'a [&'a str],
+    );
+    let cases: [Case; 6] = [
         (
             "duplicate address",
-            LeaseState {
-                version: 1,
-                leases: vec![
-                    record("hw:a", "10.14.0.101", "bound", NOW + 600),
-                    record("hw:b", "10.14.0.101", "bound", NOW + 600),
-                ],
-            },
+            vec![
+                record("hw:a", "10.14.0.101", "bound", NOW + 600),
+                record("hw:b", "10.14.0.101", "bound", NOW + 600),
+                record("hw:c", "10.14.0.102", "bound", NOW + 600),
+            ],
+            1,
+            0,
+            2,
+            &["hw:c"],
         ),
         (
             "duplicate client",
-            LeaseState {
-                version: 1,
-                leases: vec![
-                    record("hw:a", "10.14.0.101", "bound", NOW + 600),
-                    record("hw:a", "10.14.0.102", "bound", NOW + 600),
-                ],
-            },
-        ),
-        (
-            "bad version",
-            LeaseState {
-                version: 9,
-                leases: vec![],
-            },
+            vec![
+                record("hw:a", "10.14.0.101", "bound", NOW + 600),
+                record("hw:a", "10.14.0.102", "bound", NOW + 600),
+                record("hw:c", "10.14.0.103", "bound", NOW + 600),
+            ],
+            1,
+            0,
+            2,
+            &["hw:c"],
         ),
         (
             "bad state",
-            LeaseState {
-                version: 1,
-                leases: vec![record("hw:a", "10.14.0.101", "mystery", NOW + 600)],
-            },
+            vec![
+                record("hw:a", "10.14.0.101", "mystery", NOW + 600),
+                record("hw:c", "10.14.0.102", "bound", NOW + 600),
+            ],
+            1,
+            1,
+            0,
+            &["hw:c"],
         ),
         (
             "bad address",
-            LeaseState {
-                version: 1,
-                leases: vec![record("hw:a", "10.14.0.999", "bound", NOW + 600)],
-            },
+            vec![
+                record("hw:a", "10.14.0.999", "bound", NOW + 600),
+                record("hw:c", "10.14.0.102", "bound", NOW + 600),
+            ],
+            1,
+            1,
+            0,
+            &["hw:c"],
         ),
         (
             "empty client",
-            LeaseState {
-                version: 1,
-                leases: vec![record("", "10.14.0.101", "bound", NOW + 600)],
-            },
+            vec![
+                record("", "10.14.0.101", "bound", NOW + 600),
+                record("hw:c", "10.14.0.102", "bound", NOW + 600),
+            ],
+            1,
+            1,
+            0,
+            &["hw:c"],
         ),
-    ] {
-        let error = LeaseBook::open_at(plan().pool().clone(), Arc::new(StaticStore { state }), NOW)
-            .expect_err(label);
-        assert_eq!(error.kind(), Some("lease_corrupt"), "{label}");
+        (
+            "oversized client",
+            vec![
+                record(&"x".repeat(600), "10.14.0.101", "bound", NOW + 600),
+                record("hw:c", "10.14.0.102", "bound", NOW + 600),
+            ],
+            1,
+            1,
+            0,
+            &["hw:c"],
+        ),
+    ];
+    for (label, leases, restored, invalid, duplicate, kept) in cases {
+        let (book, report) = LeaseBook::open_at(
+            plan().pool().clone(),
+            Arc::new(StaticStore {
+                state: LeaseState { version: 1, leases },
+            }),
+            NOW,
+        )
+        .unwrap_or_else(|error| panic!("{label}: one bad record must not fail the book: {error}"));
+        assert_eq!(report.restored, restored, "{label}");
+        assert_eq!(report.dropped_invalid, invalid, "{label}");
+        assert_eq!(report.dropped_duplicate, duplicate, "{label}");
+        for client in kept {
+            assert!(book.binding(client, NOW).is_some(), "{label}: {client}");
+        }
+        // The isolated records are absent, not quietly reseated on another address.
+        assert_eq!(book.summary(NOW).bound, restored, "{label}");
     }
+}
+
+/// A duplicate is not resolved by taking the first or the last: when only one side
+/// is live, the collision is over and the live record is restored.
+#[test]
+fn a_duplicate_against_an_expired_record_does_not_taint_the_live_one() {
+    let (book, report) = LeaseBook::open_at(
+        plan().pool().clone(),
+        Arc::new(StaticStore {
+            state: LeaseState {
+                version: 1,
+                leases: vec![
+                    record("hw:old", "10.14.0.101", "bound", NOW - 1),
+                    record("hw:live", "10.14.0.101", "bound", NOW + 600),
+                ],
+            },
+        }),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(report.restored, 1);
+    assert_eq!(report.dropped_expired, 1);
+    assert_eq!(report.dropped_duplicate, 0);
+    assert!(book.binding("hw:live", NOW).is_some());
 }
 
 #[test]
@@ -2045,22 +2146,30 @@ fn the_longest_legal_client_identifier_round_trips_through_the_lease_file() {
     );
 }
 
-/// A persisted identity beyond any value the wire can produce is still refused.
+/// A persisted identity beyond any value the wire can produce is isolated as an
+/// invalid record: it is never restored, and a valid lease beside it still is.
+/// The book itself stays open (P0-4d: one bad record is a report, not a dead slice).
 #[test]
-fn an_identity_longer_than_the_wire_can_produce_still_fails_closed() {
+fn an_identity_longer_than_the_wire_can_produce_is_isolated_not_loaded() {
     let oversized = format!("cid:{}", "00".repeat(256));
-    let error = LeaseBook::open_at(
+    let (book, report) = LeaseBook::open_at(
         plan().pool().clone(),
         Arc::new(StaticStore {
             state: LeaseState {
                 version: 1,
-                leases: vec![record(&oversized, "10.14.0.101", "bound", NOW + 600)],
+                leases: vec![
+                    record(&oversized, "10.14.0.101", "bound", NOW + 600),
+                    record("hw:valid", "10.14.0.102", "bound", NOW + 600),
+                ],
             },
         }),
         NOW,
     )
-    .expect_err("beyond 255 octets is not a representable client identifier");
-    assert_eq!(error.kind(), Some("lease_corrupt"));
+    .expect("an oversized identity is a bad record, not a bad book");
+    assert_eq!(report.restored, 1);
+    assert_eq!(report.dropped_invalid, 1);
+    assert!(book.binding(&oversized, NOW).is_none());
+    assert!(book.binding("hw:valid", NOW).is_some());
 }
 
 /// RFC 2131 Table 4: RENEWING/REBINDING MUST NOT carry option 50, and
@@ -3681,11 +3790,16 @@ mod lifecycle {
     #[test]
     fn failed_cleanup_keeps_the_lock_and_baseline_until_retry() {
         use loimi_core::lan::LeaseLock;
-        for fail_bind in [false, true] {
+        // The failure arrives at `activate` — after bind and after NAT apply — so
+        // the attempt has kernel state to unwind and its cleanup is the thing under
+        // test. A *bind* failure takes the other path: nothing is owned, the slice
+        // is `已停用` with no recovery debt and the lock is released (covered by
+        // `a_bind_failure_is_retryable_without_recovery_state`).
+        for fail_activate in [false, true] {
             let (_dir, plan) = forwarding_fixture(false);
             let proc = proc_dir("0");
             let forward = proc.path().join("net/ipv4/ip_forward");
-            let (runtime, entered, release) = BlockingRuntime::new(fail_bind);
+            let (runtime, entered, release) = BlockingRuntime::new(fail_activate);
             let service = service(
                 &lan_section(plan.lease_path()),
                 runtime.clone(),
@@ -3701,8 +3815,14 @@ mod lifecycle {
                 std::fs::rename(forward.parent().unwrap(), proc.path().join("saved")).unwrap();
                 release.send(()).unwrap();
                 let result = start.join().unwrap();
-                if fail_bind {
-                    assert_eq!(result.unwrap_err().kind(), Some("bind_failed"));
+                if fail_activate {
+                    let failure = result.unwrap_err();
+                    assert_eq!(failure.kind(), Some("activate_failed"));
+                    assert!(
+                        failure.message().contains("injected activation failure"),
+                        "{}",
+                        failure.message()
+                    );
                 } else {
                     result.unwrap();
                     assert_eq!(service.stop().unwrap_err().kind(), Some("stop_incomplete"));
@@ -3710,10 +3830,10 @@ mod lifecycle {
             });
             let status = service.status().unwrap();
             assert_eq!(status.state, "需恢复");
-            if fail_bind {
+            if fail_activate {
                 assert!(
-                    status.reason.contains("bind_failed_and_nat_cleanup_failed"),
-                    "{}",
+                    status.reason.contains("cleanup unconfirmed"),
+                    "the failure names the unconfirmed cleanup: {}",
                     status.reason
                 );
             }
@@ -3722,10 +3842,12 @@ mod lifecycle {
             assert_eq!(error.kind(), Some("lan_already_running"));
 
             std::fs::rename(proc.path().join("saved"), forward.parent().unwrap()).unwrap();
-            if fail_bind {
-                release.send(()).unwrap();
-                assert_eq!(service.start().unwrap_err().kind(), Some("bind_failed"));
+            if fail_activate {
+                // The retry reuses the parked guard and the recorded baseline, and
+                // the runtime's second activation succeeds.
+                assert_eq!(service.start().unwrap().state, "运行中");
                 assert_eq!(runtime.starts.load(Ordering::SeqCst), 2);
+                assert_eq!(service.stop().unwrap().state, "已停用");
             } else {
                 assert_eq!(service.stop().unwrap().state, "已停用");
             }
@@ -3763,20 +3885,206 @@ mod lifecycle {
     }
 
     #[test]
-    fn corrupt_forwarding_state_blocks_apply_and_cleanup_without_mutation() {
+    fn corrupt_forwarding_state_is_reported_not_adopted_or_deleted() {
+        // P0-5: an unreadable record is unprovable, not a start refusal. The apply
+        // claims nothing and writes no sysctl; the remove is a no-op; the corrupt
+        // file is left byte-for-byte as the only evidence, and the status says
+        // `已停用` with `restore_pending` and the path.
         let (_dir, proc, plan, backend) = forwarding_controller(false);
         let path = record_path(&plan);
         std::fs::write(&path, "invalid [").unwrap();
-        assert_eq!(
-            backend.apply().unwrap_err().kind(),
-            Some("forwarding_state")
+        let applied = backend.apply().unwrap();
+        assert_eq!(applied.state, "已停用", "{}", applied.reason);
+        assert!(
+            applied
+                .reason
+                .starts_with("nat_forwarding_pending: forwarding_state:"),
+            "{}",
+            applied.reason
         );
-        assert!(backend.remove().is_err());
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "invalid [");
+        assert!(applied.restore_pending, "{}", applied.reason);
+        assert_eq!(
+            applied.restore_pending_path.as_deref(),
+            Some(path.to_str().unwrap())
+        );
+        assert!(!applied.owned, "an unreadable record is not owned");
+        let removed = backend.remove().unwrap();
+        assert_eq!(removed.state, "已停用", "{}", removed.reason);
+        assert!(removed.restore_pending);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "invalid [");
         assert_eq!(
             std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward")).unwrap(),
-            "0\n"
+            "0\n",
+            "and no sysctl was written"
         );
+    }
+
+    #[test]
+    fn an_unprovable_record_lets_the_service_start_and_leaves_the_sysctl_alone() {
+        // P0-5 end to end: `ip_forward` already reads 1, the namespace holds a
+        // record naming a dead incarnation. The service starts (DHCP/DNS are
+        // serving), claims no forwarding ownership, writes no sysctl, does not touch
+        // the record, and reports it as pending with its path. The stop leaves the
+        // sysctl and the record exactly as they were.
+        let (_dir, plan) = forwarding_fixture(false);
+        let proc = proc_dir("1");
+        let record = record_path(&plan);
+        std::fs::write(
+            &record,
+            "schema_version = 2\nnetns_id = \"4026530999\"\nboot_id = \"11111111-2222-3333-4444-555555555555\"\nowner = \"deadbeefcafef00d\"\nbaseline = \"0\"\napplied = true\n",
+        )
+        .unwrap();
+        let body = std::fs::read_to_string(&record).unwrap();
+        let runtime = FakeRuntime::new(false, false);
+        let service = service(
+            &lan_section(plan.lease_path()),
+            runtime.clone(),
+            &proc,
+            Arc::new(MemoryStore::default()),
+        );
+        let started = service.start().unwrap();
+        assert_eq!(started.state, "运行中", "{}", started.reason);
+        let nat = started.nat.as_ref().expect("nat observation");
+        assert!(nat.restore_pending, "{}", nat.reason);
+        assert_eq!(
+            nat.restore_pending_path.as_deref(),
+            Some(record.to_str().unwrap())
+        );
+        assert!(
+            nat.reason
+                .starts_with("nat_forwarding_pending: forwarding_state_no_namespace:"),
+            "{}",
+            nat.reason
+        );
+        assert!(!nat.owned);
+        assert!(!nat.source_validation_restore_pending);
+        assert_eq!(
+            std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
+                .unwrap()
+                .trim(),
+            "1",
+            "the sysctl was neither written to 1 nor restored to the dead baseline 0"
+        );
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), body);
+        assert_eq!(
+            runtime.starts.load(Ordering::SeqCst),
+            1,
+            "the sockets are bound and serving"
+        );
+        let stopped = service.stop().unwrap();
+        assert_eq!(stopped.state, "已停用", "{}", stopped.reason);
+        assert_eq!(
+            std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
+                .unwrap()
+                .trim(),
+            "1",
+            "an unprovable record is never restored on the way out"
+        );
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), body);
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn an_unprovable_record_with_forwarding_off_starts_without_writing_one() {
+        // The other half of the same rule: the unprovable record is not adopted, so
+        // this slice has no baseline it could put back. It therefore does **not**
+        // write `ip_forward = 1`: the sysctl stays at 0, the slice still serves
+        // DHCP/DNS and reports `运行中` with the NAT observation naming the pending
+        // record. A stop leaves both the sysctl and the record exactly as found.
+        let (_dir, plan) = forwarding_fixture(false);
+        let proc = proc_dir("0");
+        let record = record_path(&plan);
+        std::fs::write(&record, "invalid [").unwrap();
+        let service = service(
+            &lan_section(plan.lease_path()),
+            FakeRuntime::new(false, false),
+            &proc,
+            Arc::new(MemoryStore::default()),
+        );
+        let started = service.start().unwrap();
+        assert_eq!(started.state, "运行中", "{}", started.reason);
+        let nat = started.nat.as_ref().expect("nat observation");
+        assert!(nat.restore_pending, "{}", nat.reason);
+        assert_eq!(nat.state, "已停用", "{}", nat.reason);
+        assert!(
+            nat.reason
+                .starts_with("nat_forwarding_pending: forwarding_state:"),
+            "{}",
+            nat.reason
+        );
+        assert!(!nat.owned);
+        assert_eq!(
+            std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
+                .unwrap()
+                .trim(),
+            "0",
+            "no baseline, so no write: forwarding stays off rather than adopted"
+        );
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), "invalid [");
+        let status = service.status().unwrap();
+        assert_eq!(status.state, "运行中", "{}", status.reason);
+        assert!(status.nat.as_ref().is_some_and(|nat| nat.restore_pending));
+        let stopped = service.stop().unwrap();
+        assert_eq!(stopped.state, "已停用", "{}", stopped.reason);
+        assert_eq!(
+            std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
+                .unwrap()
+                .trim(),
+            "0"
+        );
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), "invalid [");
+    }
+
+    #[test]
+    fn a_live_foreign_owner_still_refuses_the_start_with_zero_writes() {
+        // P0-5 keeps this one refusal: another slice in this namespace owns the
+        // record and is alive. `start` refuses, nothing is bound or written, and the
+        // slice stays `已停用` with the foreign owner named — no recovery debt, no
+        // lock kept, because this attempt took nothing.
+        let (dir, proc, plan, owner) = forwarding_controller(false);
+        owner.apply().unwrap();
+        let other = dir.path().join("other.toml");
+        let section = lan_section(&other).replace(
+            state_path(&other).to_str().unwrap(),
+            record_path(&plan).to_str().unwrap(),
+        );
+        let runtime = FakeRuntime::new(false, false);
+        let service = service(
+            &section,
+            runtime.clone(),
+            &proc,
+            Arc::new(MemoryStore::default()),
+        );
+        let error = service.start().unwrap_err();
+        assert_eq!(error.kind(), Some("forwarding_foreign"), "{error}");
+        // P0-4 ordering: the sockets are reserved first, so the refusal unwinds them
+        // (one bind, one unbind) and writes no sysctl, record or book.
+        assert_eq!(runtime.starts.load(Ordering::SeqCst), 1);
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
+                .unwrap()
+                .trim(),
+            "1",
+            "the owner's enabled sysctl is untouched"
+        );
+        assert_eq!(record_baseline(&plan).as_deref(), Some("0"));
+        let status = service.status().unwrap();
+        // A stopped slice over a live foreign owner is recovery, not 已停用: the
+        // table/sysctl it cannot answer for is present. That is the one record
+        // collision P0-5 keeps refusing.
+        assert_eq!(status.state, "需恢复", "{}", status.reason);
+        assert!(
+            status
+                .reason
+                .starts_with("nat_residual: forwarding_foreign:"),
+            "{}",
+            status.reason
+        );
+        assert!(status.nat.as_ref().is_some_and(|nat| !nat.owned));
+        // A stop on that refused slice is a no-op: another slice's record is not a
+        // debt this slice may discharge.
+        assert_eq!(service.stop().unwrap().state, "需恢复");
     }
 
     #[test]
@@ -3886,17 +4194,48 @@ mod lifecycle {
     }
 
     #[test]
-    fn a_bind_failure_rolls_back_nat_and_leaves_recovery_state() {
+    fn a_bind_failure_is_retryable_without_recovery_state() {
+        // P0-4: the sockets are reserved before any NAT/sysctl write. A port that
+        // is already taken owns nothing at all — `ip_forward` was never written,
+        // no record exists, no lease book was published — so the failure is a
+        // retryable `已停用` with the guard released, not a recovery debt.
         let proc = proc_dir("0");
         let runtime = FakeRuntime::new(true, false);
-        let service = service(&section(), runtime, &proc, Arc::new(MemoryStore::default()));
+        let service = service(
+            &section(),
+            runtime.clone(),
+            &proc,
+            Arc::new(MemoryStore::default()),
+        );
         let error = service.start().unwrap_err();
         assert_eq!(error.stage(), "lan_start");
         assert_eq!(error.kind(), Some("bind_failed"));
-        assert_eq!(forwarding(&proc), "0", "NAT was rolled back");
+        assert_eq!(
+            forwarding(&proc),
+            "0",
+            "the sysctl was never written -- not rolled back"
+        );
         let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复");
-        assert!(status.reason.contains("bind_failed"), "{}", status.reason);
+        assert_eq!(status.state, "已停用", "{}", status.reason);
+        assert!(
+            status.reason.starts_with("bind_failed:"),
+            "the reason names the bind failure: {}",
+            status.reason
+        );
+        assert!(!status.book_opened, "a failed start opened no book");
+        assert!(
+            !status.nat.as_ref().is_some_and(|nat| nat.owned),
+            "nothing is owned"
+        );
+        // The guard was released: another gateway (or this one, retried) can take
+        // the slice without repairing anything.
+        let retry = service.start();
+        assert_eq!(retry.unwrap_err().kind(), Some("bind_failed"));
+        assert_eq!(
+            runtime.starts.load(Ordering::SeqCst),
+            2,
+            "the retry reached the bind step again"
+        );
     }
 
     #[test]
@@ -4103,21 +4442,42 @@ mod lifecycle {
 
     #[test]
     fn a_corrupt_lease_file_blocks_start_and_names_the_cause() {
+        // P0-4: an unreadable lease file is a fact about the input, not kernel
+        // state. The start fails with the named kind, the slice stays `已停用`
+        // (nothing was bound, applied or recorded), and the guard is released so
+        // fixing the file and retrying is the whole repair.
         let proc = proc_dir("0");
         let directory = tempfile::tempdir().unwrap();
         let lease_path = directory.path().join("leases.toml");
         std::fs::write(&lease_path, "not = [valid").unwrap();
+        let runtime = FakeRuntime::new(false, false);
         let service = service(
             &lan_section(&lease_path),
-            FakeRuntime::new(false, false),
+            runtime.clone(),
             &proc,
             Arc::new(TomlLeaseStore::new(&lease_path)),
         );
         let error = service.start().unwrap_err();
-        let _ = error;
+        assert_eq!(error.kind(), Some("lease_corrupt"), "{error}");
         let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复");
+        assert_eq!(status.state, "已停用", "{}", status.reason);
         assert!(status.reason.contains("lease_corrupt"), "{}", status.reason);
+        assert_eq!(
+            runtime.starts.load(Ordering::SeqCst),
+            0,
+            "the bind step was never reached"
+        );
+        assert_eq!(
+            std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
+                .unwrap()
+                .trim(),
+            "0",
+            "and no sysctl was written"
+        );
+        // The lock was released: fixing the file is all a retry needs.
+        std::fs::write(&lease_path, "version = 1\n").unwrap();
+        assert_eq!(service.start().unwrap().state, "运行中");
+        service.stop().unwrap();
     }
 
     #[test]
@@ -4318,18 +4678,23 @@ mod lifecycle {
 
     // ------------------------------------------- lifecycle concurrency (B1) & book
 
-    /// A runtime whose `start` blocks until released, so a second lifecycle call
-    /// arrives while the first transaction is provably mid-flight.
+    /// A runtime whose `activate` blocks until released, so a second lifecycle
+    /// call arrives while the first transaction is provably mid-flight *after* the
+    /// sockets are bound and NAT is applied. `fail_activate` fails the first
+    /// activation, which is how a failure that has to unwind an applied NAT is
+    /// reached.
     struct BlockingRuntime {
         entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
         release: Mutex<std::sync::mpsc::Receiver<()>>,
-        fail_start: bool,
+        fail_activate: bool,
+        failed: std::sync::atomic::AtomicBool,
         starts: AtomicU64,
+        stops: AtomicU64,
     }
 
     impl BlockingRuntime {
         fn new(
-            fail_start: bool,
+            fail_activate: bool,
         ) -> (
             Arc<Self>,
             std::sync::mpsc::Receiver<()>,
@@ -4340,8 +4705,10 @@ mod lifecycle {
             let runtime = Arc::new(Self {
                 entered: Mutex::new(Some(entered_tx)),
                 release: Mutex::new(release_rx),
-                fail_start,
+                fail_activate,
+                failed: std::sync::atomic::AtomicBool::new(false),
                 starts: AtomicU64::new(0),
+                stops: AtomicU64::new(0),
             });
             (runtime, entered_rx, release_tx)
         }
@@ -4349,23 +4716,35 @@ mod lifecycle {
 
     impl LanRuntime for BlockingRuntime {
         fn start(&self, handlers: loimi_core::lan::LanHandlers) -> Result<BindSummary, Error> {
+            let summary = self.bind(handlers)?;
+            self.activate()?;
+            Ok(summary)
+        }
+
+        fn bind(&self, handlers: loimi_core::lan::LanHandlers) -> Result<BindSummary, Error> {
             self.starts.fetch_add(1, Ordering::SeqCst);
-            if let Some(sender) = self.entered.lock().unwrap().take() {
-                let _ = sender.send(());
-            }
-            let _ = self.release.lock().unwrap().recv();
-            if self.fail_start {
-                return Err(
-                    Error::new("lan_bind", "injected bind failure").with_kind("bind_failed")
-                );
-            }
             Ok(BindSummary {
                 dhcp: handlers.dhcp_bind,
                 dns: handlers.dns_bind,
             })
         }
 
+        fn activate(&self) -> Result<(), Error> {
+            // Block only the first activation: a retry must proceed without the
+            // test thread waiting on it again.
+            if let Some(sender) = self.entered.lock().unwrap().take() {
+                let _ = sender.send(());
+                let _ = self.release.lock().unwrap().recv();
+            }
+            if self.fail_activate && !self.failed.swap(true, Ordering::SeqCst) {
+                return Err(Error::new("lan_activate", "injected activation failure")
+                    .with_kind("activate_failed"));
+            }
+            Ok(())
+        }
+
         fn stop(&self) -> Result<(), Error> {
+            self.stops.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
     }
@@ -4422,9 +4801,10 @@ mod lifecycle {
     }
 
     #[test]
-    fn a_start_that_meets_a_failed_transaction_reports_recovery_and_can_retry() {
-        // The phase after a failed start is `需恢复`, not `已停用`: a retry is allowed
-        // (nothing is owned), but the reason still names the failure.
+    fn a_start_that_meets_a_failed_bind_reports_stopped_and_can_retry() {
+        // P0-4: a bind failure before any NAT write is `已停用` with the cause
+        // named — nothing was owned, so there is no recovery debt — and the slice
+        // can be retried as soon as the port is free.
         let proc = proc_dir("0");
         let service = service(
             &section(),
@@ -4434,7 +4814,12 @@ mod lifecycle {
         );
         assert_eq!(service.start().unwrap_err().kind(), Some("bind_failed"));
         let status = service.status().unwrap();
-        assert_eq!(status.state, "需恢复");
+        assert_eq!(status.state, "已停用", "{}", status.reason);
+        assert!(
+            status.reason.starts_with("bind_failed:"),
+            "{}",
+            status.reason
+        );
         assert!(!status.book_opened, "a failed start opened no book");
         assert_eq!(
             status.leases.capacity, 11,
@@ -4472,10 +4857,11 @@ mod lifecycle {
     }
 
     #[test]
-    fn a_disabled_lan_section_rejects_every_non_empty_field() {
-        // m1 regression: only the four required fields were rejected. A stray
-        // `dns_listen`, `masquerade` or timing next to `enabled = false` is
-        // configuration the operator expects to be honoured, so it must be refused.
+    fn a_disabled_lan_section_reports_every_field_as_ignored() {
+        // P1-7: leftover fields next to `enabled #false` are reported, not
+        // refused. The operator sees exactly which fields have no effect (one
+        // warning naming them) and a gateway whose LAN is off is not made
+        // unstartable by a stale key.
         for field in [
             "interface \"eth1\"",
             "address \"10.14.0.1/24\"",
@@ -4492,17 +4878,25 @@ mod lifecycle {
             "masquerade #true",
         ] {
             let text = format!("enabled #false\n{field}\n");
-            let error = Config::parse(&base_config(&text))
-                .expect_err(&format!("{field} must be refused while disabled"));
-            assert_eq!(error.stage(), "config_lan", "{field}");
+            let config = Config::parse(&base_config(&text))
+                .unwrap_or_else(|error| panic!("{field} is inert, not invalid: {error}"));
+            assert!(LanPlan::from_config(&config).unwrap().is_none(), "{field}");
+            let warnings = config.warnings();
+            assert_eq!(warnings.len(), 1, "{field}: {warnings:?}");
+            assert_eq!(warnings[0].code, "lan_fields_ignored", "{field}");
             assert!(
-                error.message().contains("enabled #false"),
+                warnings[0].message.contains("lan.enabled is #false"),
                 "{field}: {}",
-                error.message()
+                warnings[0].message
             );
         }
-        // An empty section stays valid.
-        Config::parse(&base_config("enabled #false\n")).unwrap();
+        // An empty section has nothing to report.
+        assert!(
+            Config::parse(&base_config("enabled #false\n"))
+                .unwrap()
+                .warnings()
+                .is_empty()
+        );
     }
 }
 #[test]
@@ -5049,20 +5443,34 @@ fn the_lan_ingress_and_loopback_are_never_made_strict() {
 }
 
 #[test]
-fn an_off_policy_may_not_also_name_an_ingress_and_an_enabled_policy_must_be_known() {
-    // Two configuration refusals with different remedies: an `off` policy next to a
-    // named ingress is a contradiction about whether protection is done, and an
-    // unknown policy word is a typo the gateway will not guess at.
+fn an_off_policy_next_to_a_named_ingress_reports_the_gap_and_an_unknown_policy_is_refused() {
+    // `off` is a real decision (an operator whose topology has asymmetric paths),
+    // so naming the ingress and switching the check off is **not** a contradiction:
+    // the plan resolves to `off`, reports `strict=false` with the named gap, and
+    // writes nothing. An unknown policy word is still a typo the gateway will not
+    // guess at (P1-7).
     let dir = tempfile::tempdir().unwrap();
     let lease = dir.path().join("leases.toml");
-    let error =
-        Config::parse(&base_config(&validation_section(&lease, "off", &["eth0"]))).unwrap_err();
-    assert_eq!(error.stage(), "config_lan", "{error}");
-    assert!(
-        error.message().contains("lan.source-validation") && error.message().contains("off"),
-        "the refusal names both halves: {}",
-        error.message()
+    let plan = LanPlan::from_config(&config(&validation_section(&lease, "off", &["eth0"])))
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.source_validation().as_str(), "off");
+    assert_eq!(plan.configured_source_validation().as_str(), "off");
+    assert_eq!(plan.wan_interfaces(), ["eth0"]);
+    let proc = rp_root("0", &[("eth0", "2"), ("eth1", "2")]);
+    let validation = loimi_core::lan::SourceValidation::with_sysctl(
+        &plan,
+        Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
     );
+    let status = validation.status();
+    assert!(!status.strict, "{}", status.reason);
+    assert!(
+        status.reason.starts_with("source_validation_off"),
+        "{}",
+        status.reason
+    );
+    validation.apply().unwrap();
+    assert_eq!(rp_value_of(&proc, "eth0"), "2", "off writes nothing");
     let error = Config::parse(&base_config(&validation_section(
         &lease,
         "rpfilter",
@@ -5074,7 +5482,7 @@ fn an_off_policy_may_not_also_name_an_ingress_and_an_enabled_policy_must_be_know
         "an unknown word is refused, never dropped: {}",
         error.message()
     );
-    // A disabled section ignores neither field either.
+    // A disabled section reports its stray policy as ignored, not as an error.
     let text = r#"
 schema 1
 management {
@@ -5089,10 +5497,11 @@ enabled #false
 source-validation "rp_filter"
 }
 "#;
-    assert!(
-        Config::parse(text).is_err(),
-        "a stray policy on a disabled slice is refused"
-    );
+    let config = Config::parse(text).unwrap();
+    let warnings = config.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].code, "lan_fields_ignored");
+    assert!(warnings[0].message.contains("lan.source-validation"));
 }
 
 #[test]
@@ -6167,16 +6576,40 @@ wan-interface
 }
 
 #[test]
-fn an_explicit_off_next_to_a_named_ingress_is_still_a_contradiction() {
+fn an_explicit_off_next_to_a_named_ingress_reports_the_gap_without_writing() {
     // `off` remains available for an operator who knows their topology has
-    // asymmetric paths — but naming an ingress *and* switching the check off is
-    // still two statements that cannot both be meant.
+    // asymmetric paths. Naming the ingress and switching the check off is a
+    // statement that the reverse-path gap is accepted, so the plan resolves to
+    // `off` with `strict=false` and writes nothing — the same as `off` alone.
     let dir = tempfile::tempdir().unwrap();
     let lease = dir.path().join("leases.toml");
-    let error =
-        Config::parse(&base_config(&validation_section(&lease, "off", &["eth0"]))).unwrap_err();
-    assert_eq!(error.stage(), "config_lan", "{error}");
-    assert!(error.message().contains("off"), "{}", error.message());
+    let cfg = config(&validation_section(&lease, "off", &["eth0"]));
+    let plan = LanPlan::from_config(&cfg).unwrap().unwrap();
+    assert_eq!(plan.source_validation().as_str(), "off");
+    assert_eq!(plan.configured_source_validation().as_str(), "off");
+    assert_eq!(
+        plan.wan_interfaces(),
+        ["eth0"],
+        "the ingress is still reported"
+    );
+    let proc = rp_root("0", &[("eth0", "2"), ("eth1", "2")]);
+    let validation = loimi_core::lan::SourceValidation::with_sysctl(
+        &plan,
+        Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
+    );
+    let status = validation.status();
+    assert!(!status.strict, "{}", status.reason);
+    assert!(
+        status.reason.starts_with("source_validation_off"),
+        "{}",
+        status.reason
+    );
+    validation.apply().unwrap();
+    assert_eq!(
+        rp_value_of(&proc, "eth0"),
+        "2",
+        "an off policy writes no sysctl"
+    );
     // The complement: `off` alone is accepted, and writes nothing.
     let plain = format!(
         r#"
@@ -6260,35 +6693,48 @@ fn an_auto_resolved_to_strict_tolerates_the_override_like_an_explicit_one() {
 }
 
 #[test]
-fn a_record_that_names_auto_is_refused_because_auto_is_never_applied() {
+fn a_record_that_names_auto_is_reported_not_adopted() {
     // A record describes what ran, and `auto` is a configuration word: this build
-    // cannot tell which policy wrote baselines a record labels `auto`, so reusing
-    // them would guess at what to restore.
+    // cannot tell which policy wrote baselines a record labels `auto`, so it is an
+    // unprovable record, not a usable one. P0-5: it is not adopted, not rewritten,
+    // not deleted and no sysctl is written — but the start is not refused either:
+    // the observation reports it as `restore_pending` naming the word it found.
     let dir = tempfile::tempdir().unwrap();
     let plan = validation_plan(dir.path(), "rp_filter", &["eth0"]);
-    std::fs::write(
-        plan.source_validation_state_path(),
-        format!(
-            "schema_version = 3\nnetns_id = {:?}\nboot_id = {:?}\nnetns_cookie = {:?}\nowner = {:?}\npolicy = \"auto\"\napplied = true\n\n[[interfaces]]\ninterface = \"eth0\"\nbaseline = \"2\"\n",
-            plan.netns().netns_id(),
-            plan.netns().boot_id(),
-            plan.netns().cookie(),
-            loimi_core::lan::lease_digest(plan.lease_path())
-        ),
-    )
-    .unwrap();
+    let path = plan.source_validation_state_path();
+    let body = format!(
+        "schema_version = 3\nnetns_id = {:?}\nboot_id = {:?}\nnetns_cookie = {:?}\nowner = {:?}\npolicy = \"auto\"\napplied = true\n\n[[interfaces]]\ninterface = \"eth0\"\nbaseline = \"2\"\n",
+        plan.netns().netns_id(),
+        plan.netns().boot_id(),
+        plan.netns().cookie(),
+        loimi_core::lan::lease_digest(plan.lease_path())
+    );
+    std::fs::write(&path, &body).unwrap();
     let proc = rp_root("0", &[("eth0", "2"), ("eth1", "2")]);
     let validation = loimi_core::lan::SourceValidation::with_sysctl(
         &plan,
         Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
     );
-    let error = validation.apply().unwrap_err();
+    let status = validation.apply().unwrap();
     assert!(
-        error.message().contains("auto"),
-        "the refusal names the word it found: {}",
-        error.message()
+        status.reason.contains("auto"),
+        "the report names the word it found: {}",
+        status.reason
     );
+    assert!(
+        status
+            .reason
+            .starts_with("source_validation_unreadable: restore_pending;")
+    );
+    assert!(!status.strict);
     assert_eq!(rp_value_of(&proc, "eth0"), "2", "and writes nothing");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        body,
+        "not rewritten"
+    );
+    assert!(validation.restore_pending());
+    assert!(!validation.owns_restore_debt());
 }
 
 #[test]
@@ -6644,7 +7090,21 @@ fn a_baseline_recorded_in_one_namespace_is_never_adopted_by_another() {
         sibling_namespace_of(second.netns()),
         sysctl.clone(),
     );
-    let error = intruder.enable("1").unwrap_err();
+    // P0-5: the record is unprovable in the second namespace, not a live foreign
+    // owner. It is never adopted: the grant carries the second namespace's own
+    // observed pre-state (1), no sysctl is written, the owning record is untouched,
+    // and the record is reported as pending.
+    let grant = intruder.enable("1").unwrap();
+    assert_eq!(
+        grant.before, "1",
+        "its own pre-state, not the first namespace's 0"
+    );
+    assert!(grant.unprovable);
+    assert!(!grant.record_created);
+    let (path, error) = intruder
+        .unprovable_pending()
+        .expect("the record is reported");
+    assert_eq!(path, record);
     assert_eq!(
         error.kind(),
         Some(loimi_core::lan::forwarding::FOREIGN_NAMESPACE),
@@ -6652,7 +7112,7 @@ fn a_baseline_recorded_in_one_namespace_is_never_adopted_by_another() {
     );
     assert!(
         error.message().contains("network namespace"),
-        "the refusal names the dimension that differs: {}",
+        "the report names the dimension that differs: {}",
         error.message()
     );
     // Zero writes: neither the sysctl nor the record moved.
@@ -6661,19 +7121,20 @@ fn a_baseline_recorded_in_one_namespace_is_never_adopted_by_another() {
             .unwrap()
             .trim(),
         "1",
-        "a cross-namespace refusal writes no sysctl"
+        "an unprovable record writes no sysctl"
     );
     assert_eq!(
         record_baseline_in(&owner),
         Some(String::from("0")),
         "and does not overwrite the owning namespace's record"
     );
-    // The intruder owes nothing, so a stop is not a debt and must not restore.
-    assert!(!intruder.restore_pending());
-    assert_eq!(
-        intruder.release().unwrap_err().kind(),
-        Some(loimi_core::lan::forwarding::FOREIGN_NAMESPACE)
+    // The intruder owes nothing, so its stop restores nothing either.
+    assert!(intruder.restore_pending(), "the record is reported");
+    assert!(
+        !intruder.owns_restore_debt(),
+        "not a baseline it can restore"
     );
+    intruder.release().unwrap();
     assert_eq!(
         std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
             .unwrap()
@@ -6681,6 +7142,7 @@ fn a_baseline_recorded_in_one_namespace_is_never_adopted_by_another() {
         "1",
         "and a stop over it restores nothing"
     );
+    assert_eq!(record_baseline_in(&owner), Some(String::from("0")));
 }
 
 /// The baseline this ownership's record names, or `None`.
@@ -6730,13 +7192,38 @@ fn two_slices_in_two_namespaces_no_longer_refuse_each_other_as_foreign() {
     );
     first.enable("0").unwrap();
     // The explicit path is genuinely shared, so the second namespace *does* meet the
-    // record -- and refuses by the namespace, zero writes. That is the supported
-    // shape: an explicitly shared path is refused, never silently adopted.
-    let error = second.enable("0").unwrap_err();
+    // record -- and refuses to adopt it, zero writes. P0-5: the record is
+    // unprovable, not a live foreign owner, so the start is not refused: the grant
+    // carries this namespace's own pre-state and the record is reported as pending.
+    let grant = second.enable("1").unwrap();
+    assert_eq!(
+        grant.before, "1",
+        "the value the live namespace observed itself"
+    );
+    assert!(grant.unprovable);
+    assert!(!grant.record_created);
+    let (_, error) = second.unprovable_pending().expect("the record is reported");
     assert_eq!(
         error.kind(),
         Some(loimi_core::lan::forwarding::FOREIGN_NAMESPACE),
         "{error}"
+    );
+    assert!(
+        error.message().contains("network namespace"),
+        "the report names the dimension that differs: {}",
+        error.message()
+    );
+    assert_eq!(
+        record_baseline_in(&first),
+        Some(String::from("0")),
+        "and the owning namespace's record is untouched"
+    );
+    assert_eq!(
+        std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
+            .unwrap()
+            .trim(),
+        "1",
+        "the live namespace's own sysctl stays as it found it"
     );
     // The same two slices with the **default** paths are independent gateways, which
     // is what the default exists for. Asserted structurally rather than by writing:
@@ -6838,7 +7325,7 @@ fn a_record_written_before_this_build_named_namespaces_is_refused_not_placed() {
 }
 
 #[test]
-fn a_record_from_another_boot_is_refused_because_inode_numbers_recur() {
+fn a_record_from_another_boot_is_unprovable_because_inode_numbers_recur() {
     // The reason the record carries a boot id at all. nsfs inode numbers are
     // per-boot counters, so boot B's namespace very likely has boot A's number; a
     // record on a durable filesystem outlives the reboot, and matching on the inode
@@ -6871,7 +7358,15 @@ fn a_record_from_another_boot_is_refused_because_inode_numbers_recur() {
         rebooted,
         sysctl.clone(),
     );
-    let error = after_reboot.enable("0").unwrap_err();
+    // The earlier boot's record is unprovable here: not adopted, not rewritten,
+    // and not a start refusal. The grant is this boot's own observed value and the
+    // record is reported as pending.
+    let grant = after_reboot.enable("0").unwrap();
+    assert!(grant.unprovable);
+    assert!(!grant.record_created);
+    let (_, error) = after_reboot
+        .unprovable_pending()
+        .expect("the record is reported");
     assert_eq!(
         error.kind(),
         Some(loimi_core::lan::forwarding::FOREIGN_NAMESPACE),
@@ -6879,9 +7374,12 @@ fn a_record_from_another_boot_is_refused_because_inode_numbers_recur() {
     );
     assert!(
         error.message().contains("boot"),
-        "the refusal names the boot when that is the part that differs: {}",
+        "the report names the boot when that is the part that differs: {}",
         error.message()
     );
+    assert!(after_reboot.restore_pending());
+    assert!(!after_reboot.owns_restore_debt());
+    assert_eq!(record_baseline_in(&first), Some(String::from("0")));
 }
 
 #[test]
@@ -6940,29 +7438,34 @@ wan-interface "eth0"
         &b,
         Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
     );
-    let error = second.apply().unwrap_err();
-    assert_eq!(
-        error.kind(),
-        Some(loimi_core::lan::source_validation::FOREIGN_NAMESPACE),
-        "{error}"
+    // P0-5: the other namespace's record is unprovable here — not adopted, not
+    // rewritten, not deleted, and not a start refusal. The apply writes nothing and
+    // reports the record as pending; the stop is a no-op.
+    let applied = second.apply().unwrap();
+    assert!(!applied.strict);
+    assert!(
+        applied.reason.contains("restore_pending") && applied.reason.contains("eth0"),
+        "{}",
+        applied.reason
     );
     assert_eq!(
         rp_value_of(&proc, "eth0"),
         "1",
-        "a cross-namespace refusal writes no rp_filter"
+        "an unprovable record writes no rp_filter"
     );
     assert!(
         plan_record_exists(&a),
         "and does not clear the owning namespace's record"
     );
     assert!(
-        !second.restore_pending(),
+        second.restore_pending(),
+        "the record is reported, not silently dropped"
+    );
+    assert!(
+        !second.owns_restore_debt(),
         "the other namespace's baselines are not this slice's debt"
     );
-    assert_eq!(
-        second.release().unwrap_err().kind(),
-        Some(loimi_core::lan::source_validation::FOREIGN_NAMESPACE)
-    );
+    second.release().unwrap();
     assert_eq!(
         rp_value_of(&proc, "eth0"),
         "1",
@@ -7295,6 +7798,86 @@ fn an_overridden_source_validation_starts_and_reports_strict_false() {
 }
 
 #[test]
+fn an_override_with_an_unprovable_record_writes_nothing_and_reports_both() {
+    // P0-5 ordering: a namespace-wide `conf.all.rp_filter = 2` folds away any
+    // per-interface strict value, so the override branch runs **before** any record
+    // is acted on. An unprovable reverse-path record therefore cannot turn a
+    // tolerated host into a write path: zero `rp_filter` writes, no source record,
+    // forwarding enabled, and the status reports both `override` and the pending
+    // record (with its path).
+    let dir = tempfile::tempdir().unwrap();
+    let lease = dir.path().join("leases.toml");
+    let section = validation_section(&lease, "rp_filter", &["eth0"]);
+    let proc = rp_root("2", &[("eth0", "2"), ("eth1", "2")]);
+    let plan = LanPlan::from_config(&config(&section)).unwrap().unwrap();
+    let record = plan.source_validation_state_path();
+    let body = "schema_version = 2\nnetns_id = \"4026530999\"\nboot_id = \"11111111-2222-3333-4444-555555555555\"\nowner = \"deadbeefcafef00d\"\npolicy = \"rp_filter\"\napplied = true\n\n[[interfaces]]\ninterface = \"eth0\"\nbaseline = \"2\"\n";
+    std::fs::write(&record, body).unwrap();
+    let rp = CountingRp::new(ProcRpFilter::new(proc.path().join("net/ipv4")));
+    let validation = loimi_core::lan::SourceValidation::with_sysctl(&plan, rp.clone());
+    let applied = validation.apply().unwrap();
+    assert!(!applied.strict);
+    assert!(
+        applied
+            .reason
+            .starts_with("source_validation_unreadable: restore_pending;"),
+        "{}",
+        applied.reason
+    );
+    assert!(
+        applied.reason.contains("conf.all.rp_filter is 2"),
+        "the report names the override as well as the pending record: {}",
+        applied.reason
+    );
+    assert!(
+        rp.writes().is_empty(),
+        "an override with an unprovable record writes no rp_filter: {:?}",
+        rp.writes()
+    );
+    assert!(
+        !plan.forwarding_state_path().exists(),
+        "the apply is not a forwarding enable"
+    );
+    // The service path: forwarding is enabled and the slice runs, with the
+    // reverse-path record reported as pending beside the override.
+    let (_keep, _proc, service) = forwarding_service_with_source(&section, proc.path());
+    let started = service.start().unwrap();
+    assert_eq!(started.state, "运行中", "{}", started.reason);
+    let nat = started.nat.expect("nat");
+    assert!(
+        nat.source_validation_restore_pending,
+        "{}",
+        nat.source_validation_reason
+    );
+    assert_eq!(
+        nat.source_validation_restore_pending_path.as_deref(),
+        Some(record.to_str().unwrap())
+    );
+    assert!(!nat.source_validation_strict);
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        body,
+        "the unprovable record is left as found"
+    );
+    assert_eq!(rp_value_of(&proc, "eth0"), "2");
+    assert_eq!(rp_value_of(&proc, "all"), "2");
+    let stopped = service.stop().unwrap();
+    assert_eq!(stopped.state, "已停用", "{}", stopped.reason);
+    assert_eq!(
+        rp_value_of(&proc, "eth0"),
+        "2",
+        "a stop restores nothing it never wrote"
+    );
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), body);
+    assert_eq!(
+        std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
+            .unwrap()
+            .trim(),
+        "0"
+    );
+}
+
+#[test]
 fn an_unknown_ingress_refusal_stays_已停用_in_the_service() {
     // The second capability word, through the same lifecycle path: a different
     // refusal and a different remedy, the same "nothing was owned" outcome.
@@ -7320,6 +7903,107 @@ fn an_unknown_ingress_refusal_stays_已停用_in_the_service() {
     );
     assert_eq!(
         std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
+            .unwrap()
+            .trim(),
+        "0"
+    );
+}
+
+#[test]
+fn a_partially_missing_ingress_degrades_and_a_fully_missing_one_refuses() {
+    // P0-5: with an explicit policy, one configured ingress that is not plugged in
+    // (absent from this namespace) no longer refuses the whole LAN. The readable
+    // interfaces are made strict and recorded, the absent one is reported, and
+    // `strict` is false. Only a *fully* missing target set is fail-closed.
+    let dir = tempfile::tempdir().unwrap();
+    let lease = dir.path().join("leases.toml");
+    let section = validation_section(&lease, "rp_filter", &["eth0", "eth9"]);
+    let proc = rp_root("0", &[("eth0", "2"), ("eth1", "2")]);
+    let plan = LanPlan::from_config(&config(&section)).unwrap().unwrap();
+    let rp = CountingRp::new(ProcRpFilter::new(proc.path().join("net/ipv4")));
+    let validation = loimi_core::lan::SourceValidation::with_sysctl(&plan, rp.clone());
+    assert!(
+        validation.preflight().is_none(),
+        "one readable target is enough to make the policy meaningful"
+    );
+    let applied = validation.apply().unwrap();
+    assert!(!applied.strict);
+    assert!(
+        applied
+            .reason
+            .starts_with("source_validation_unreadable: missing conf.eth9.rp_filter"),
+        "{}",
+        applied.reason
+    );
+    assert_eq!(
+        rp_value_of(&proc, "eth0"),
+        "1",
+        "the readable target is made strict"
+    );
+    assert_eq!(
+        rp_value_of(&proc, "eth1"),
+        "2",
+        "the other interface is never touched"
+    );
+    let record = std::fs::read_to_string(plan.source_validation_state_path()).unwrap();
+    assert!(record.contains("eth0"), "{record}");
+    assert!(
+        !record.contains("eth9"),
+        "the missing target is not recorded: {record}"
+    );
+    validation.release().unwrap();
+    assert_eq!(
+        rp_value_of(&proc, "eth0"),
+        "2",
+        "the baseline 2 is restored"
+    );
+    assert!(!plan.forwarding_state_path().exists());
+
+    // Service path: it starts, reports the missing ingress in the NAT block, and
+    // stops cleanly.
+    let (_keep, _proc, service) = forwarding_service_with_source(&section, proc.path());
+    let started = service.start().unwrap();
+    assert_eq!(started.state, "运行中", "{}", started.reason);
+    let nat = started.nat.expect("nat");
+    assert!(!nat.source_validation_strict);
+    assert!(
+        nat.source_validation_reason
+            .starts_with("source_validation_unreadable: missing conf.eth9.rp_filter"),
+        "{}",
+        nat.source_validation_reason
+    );
+    assert_eq!(rp_value_of(&proc, "eth0"), "1");
+    let stopped = service.stop().unwrap();
+    assert_eq!(stopped.state, "已停用", "{}", stopped.reason);
+    assert_eq!(rp_value_of(&proc, "eth0"), "2");
+
+    // The fully missing case stays fail-closed: nothing written, `已停用`, named.
+    let all_missing = validation_section(&lease, "rp_filter", &["eth8", "eth9"]);
+    let all_plan = LanPlan::from_config(&config(&all_missing))
+        .unwrap()
+        .unwrap();
+    let all_proc = rp_root("0", &[("eth0", "2"), ("eth1", "2")]);
+    let all_rp = CountingRp::new(ProcRpFilter::new(all_proc.path().join("net/ipv4")));
+    let validation = loimi_core::lan::SourceValidation::with_sysctl(&all_plan, all_rp.clone());
+    let error = validation.apply().unwrap_err();
+    assert_eq!(
+        error.kind(),
+        Some(loimi_core::lan::SOURCE_VALIDATION_UNKNOWN_INTERFACE),
+        "{error}"
+    );
+    assert!(all_rp.writes().is_empty(), "{:?}", all_rp.writes());
+    assert!(!all_plan.source_validation_state_path().exists());
+    let (_keep_all, _proc_all, service) =
+        forwarding_service_with_source(&all_missing, all_proc.path());
+    let error = service.start().unwrap_err();
+    assert_eq!(
+        error.kind(),
+        Some(loimi_core::lan::SOURCE_VALIDATION_UNKNOWN_INTERFACE),
+        "{error}"
+    );
+    assert_eq!(service.status().unwrap().state, "已停用");
+    assert_eq!(
+        std::fs::read_to_string(all_proc.path().join("net/ipv4/ip_forward"))
             .unwrap()
             .trim(),
         "0"
@@ -7519,7 +8203,7 @@ fn two_incarnations_of_one_inode_are_two_identities_and_two_default_records() {
 }
 
 #[test]
-fn a_stale_record_at_the_shared_path_is_refused_rather_than_adopted() {
+fn a_stale_record_at_the_shared_path_is_reported_rather_than_adopted() {
     // The explicit-path shape of the same defect, and the one an operator reaches by
     // pinning `lan.forwarding-state-path` to a durable file. Two incarnations of one
     // inode point at **one** record; the dead one recorded `0`, the live one's
@@ -7566,15 +8250,22 @@ fn a_stale_record_at_the_shared_path_is_refused_rather_than_adopted() {
         second.netns().clone(),
         sysctl.clone(),
     );
-    let error = live.enable("1").unwrap_err();
+    // P0-5: the dead incarnation's record is unprovable, not a live foreign owner.
+    // This slice writes nothing, adopts nothing, deletes nothing and restores
+    // nothing — but the start is not refused: it proceeds with its own pre-state
+    // and reports the record as pending.
+    let grant = live.enable("1").unwrap();
     assert_eq!(
-        error.kind(),
-        Some(loimi_core::lan::forwarding::FOREIGN_NAMESPACE),
-        "{error}"
+        grant.before, "1",
+        "its own observed pre-state, not the dead one's 0"
     );
+    assert!(grant.unprovable);
+    assert!(!grant.record_created);
+    let (path, error) = live.unprovable_pending().expect("the record is reported");
+    assert_eq!(path, record);
     assert!(
         error.message().contains("incarnation"),
-        "the refusal names the dimension that differs: {}",
+        "the report names the dimension that differs: {}",
         error.message()
     );
     // Zero writes: the live namespace's pre-state was `1` and it is still `1`.
@@ -7583,7 +8274,7 @@ fn a_stale_record_at_the_shared_path_is_refused_rather_than_adopted() {
             .unwrap()
             .trim(),
         "1",
-        "a stale-incarnation refusal writes no sysctl"
+        "an unprovable record writes no sysctl"
     );
     assert_eq!(
         record_baseline_in(&dead),
@@ -7591,17 +8282,19 @@ fn a_stale_record_at_the_shared_path_is_refused_rather_than_adopted() {
         "and leaves the dead incarnation's record exactly as it found it"
     );
     // It never owes the dead one's debt, and a stop over it restores nothing either.
-    assert!(!live.restore_pending());
-    assert_eq!(
-        live.release().unwrap_err().kind(),
-        Some(loimi_core::lan::forwarding::FOREIGN_NAMESPACE)
+    assert!(live.restore_pending(), "the record is still reported");
+    assert!(
+        !live.owns_restore_debt(),
+        "not a baseline this slice can restore"
     );
+    live.release().unwrap();
     assert_eq!(
         std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
             .unwrap()
             .trim(),
         "1"
     );
+    assert_eq!(record_baseline_in(&dead), Some(String::from("0")));
 }
 
 #[test]
@@ -7654,21 +8347,38 @@ wan-interface "eth0"
         &b,
         Arc::new(ProcRpFilter::new(proc.path().join("net/ipv4"))),
     );
-    let error = live.apply().unwrap_err();
+    // P0-5: the dead incarnation's record is unprovable here — not adopted, not
+    // rewritten, not deleted, and not a start refusal. The apply writes nothing and
+    // reports the record as pending; the stop is a no-op.
+    let applied = live.apply().unwrap();
+    assert!(!applied.strict);
+    assert!(
+        applied
+            .reason
+            .starts_with("source_validation_unreadable: restore_pending;")
+            && applied.reason.contains("eth0"),
+        "{}",
+        applied.reason
+    );
+    let (path, error) = live.unprovable_pending().expect("the record is reported");
     assert_eq!(
         error.kind(),
         Some(loimi_core::lan::source_validation::FOREIGN_NAMESPACE),
         "{error}"
     );
+    assert!(
+        applied.reason.contains(&path.display().to_string()),
+        "{}",
+        applied.reason
+    );
     assert_eq!(
         rp_value_of(&proc, "eth0"),
         "1",
-        "a stale-incarnation refusal writes no sysctl"
+        "an unprovable record writes no sysctl"
     );
-    assert_eq!(
-        live.release().unwrap_err().kind(),
-        Some(loimi_core::lan::source_validation::FOREIGN_NAMESPACE)
-    );
+    assert!(live.restore_pending());
+    assert!(!live.owns_restore_debt());
+    live.release().unwrap();
     assert_eq!(
         rp_value_of(&proc, "eth0"),
         "1",
@@ -7677,7 +8387,7 @@ wan-interface "eth0"
 }
 
 #[test]
-fn a_record_that_names_a_namespace_but_not_an_incarnation_is_refused_by_name() {
+fn a_record_that_names_a_namespace_but_not_an_incarnation_is_reported_by_name() {
     // The upgrade path, and the reason it is a refusal rather than an adoption: a v2
     // record names an inode and a boot, which is precisely the identity B8 proved is
     // *not* unique inside one boot. The only namespace that could claim it is the one
@@ -7708,9 +8418,16 @@ fn a_record_that_names_a_namespace_but_not_an_incarnation_is_refused_by_name() {
         plan.netns().clone(),
         sysctl.clone(),
     );
-    // Version 2 is not this build's version, so the refusal is the codec's — and it
-    // names the upgrade steps instead of leaving the operator to guess.
-    let error = ownership.enable("0").unwrap_err();
+    // Version 2 is not this build's version, so the codec refuses to place it — and
+    // its message names the upgrade steps instead of leaving the operator to guess.
+    // P0-5: the record is *unprovable*, not a live foreign owner, so the start is
+    // not refused: no adopter, no write, no delete, and the record is reported.
+    let grant = ownership.enable("0").unwrap();
+    assert!(grant.unprovable);
+    assert!(!grant.record_created);
+    let (_, error) = ownership
+        .unprovable_pending()
+        .expect("the record is reported");
     // The *named* kind, not the layer's generic `forwarding_state`: this is the M-a
     // half of the review finding. A v2 record is a readable pre-B8 record, so the
     // envelope must answer the classified `409` with its action instead of `500`.
@@ -7731,7 +8448,7 @@ fn a_record_that_names_a_namespace_but_not_an_incarnation_is_refused_by_name() {
     );
     assert!(
         std::fs::read_to_string(&record).unwrap() == body,
-        "a refused record is evidence, not something this build rewrites"
+        "an unprovable record is evidence, not something this build rewrites"
     );
     assert_eq!(
         std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
@@ -7740,9 +8457,11 @@ fn a_record_that_names_a_namespace_but_not_an_incarnation_is_refused_by_name() {
         "0",
         "and nothing was written to the sysctl"
     );
+    assert!(ownership.restore_pending());
+    assert!(!ownership.owns_restore_debt());
 
-    // A v3 record that carries the namespace but no cookie is refused by the
-    // namespace word itself: it is evidence this build cannot place.
+    // A v3 record that carries the namespace but no cookie is unprovable by the
+    // namespace word itself: it names no incarnation this build can place.
     std::fs::write(
         &record,
         format!(
@@ -7753,7 +8472,11 @@ fn a_record_that_names_a_namespace_but_not_an_incarnation_is_refused_by_name() {
         ),
     )
     .unwrap();
-    let error = ownership.enable("0").unwrap_err();
+    let grant = ownership.enable("0").unwrap();
+    assert!(grant.unprovable);
+    let (_, error) = ownership
+        .unprovable_pending()
+        .expect("the record is reported");
     assert_eq!(
         error.kind(),
         Some(loimi_core::lan::forwarding::MISSING_NAMESPACE),
@@ -7774,7 +8497,7 @@ fn a_record_that_names_a_namespace_but_not_an_incarnation_is_refused_by_name() {
 }
 
 #[test]
-fn a_b7_default_record_is_refused_by_name_and_its_baseline_is_printed() {
+fn a_b7_default_record_is_reported_by_name_and_its_baseline_is_printed() {
     // M-b, the first half. B7's default name was `forwarding-<inode>.toml`; this build
     // derives `forwarding-<inode>-<cookie>.toml`. The old file is therefore not merely
     // unreadable -- it is *invisible*: the derived name is absent, so a pre-fix build
@@ -7846,9 +8569,16 @@ fn a_b7_default_record_is_refused_by_name_and_its_baseline_is_printed() {
          is what left forwarding on"
     );
 
-    // And refused with the named kind, so the envelope answers the classified `409`
-    // with its operator action instead of the generic `500`.
-    let error = ownership.enable("0").unwrap_err();
+    // P0-5: the earlier build's record is unprovable here — not adopted, not
+    // rewritten, not deleted — and no longer a start refusal. Its report still
+    // carries the named kind so the envelope answers the classified `409` with its
+    // operator action instead of the generic `500`.
+    let grant = ownership.enable("0").unwrap();
+    assert!(grant.unprovable);
+    assert!(!grant.record_created);
+    let (_, error) = ownership
+        .unprovable_pending()
+        .expect("the record is reported");
     assert_eq!(
         error.kind(),
         Some(loimi_core::lan::forwarding::MISSING_NAMESPACE),
@@ -7875,7 +8605,7 @@ fn a_b7_default_record_is_refused_by_name_and_its_baseline_is_printed() {
     // Zero writes: not the sysctl, not the old file, not the derived name.
     assert!(
         std::fs::read_to_string(&b7).unwrap() == body,
-        "a refused record is evidence, not something this build rewrites"
+        "an unprovable record is evidence, not something this build rewrites"
     );
     assert!(
         !derived.exists(),
@@ -7887,12 +8617,29 @@ fn a_b7_default_record_is_refused_by_name_and_its_baseline_is_printed() {
             .trim(),
         "1",
         "the observed sysctl is untouched -- including the `1` the previous build \
-         enabled, which this refusal is what stops from staying on silently"
+         enabled, which is now reported as pending rather than refused"
     );
+    assert!(ownership.restore_pending());
+    assert!(!ownership.owns_restore_debt());
+    let observed = loimi_core::lan::Forwarding::with_sysctl(&configured, sysctl.clone()).status();
+    assert_eq!(observed.state, "已停用", "{}", observed.reason);
+    assert!(
+        observed
+            .reason
+            .starts_with("nat_forwarding_pending: forwarding_state_no_namespace:"),
+        "{}",
+        observed.reason
+    );
+    assert!(observed.restore_pending);
+    assert_eq!(
+        observed.restore_pending_path.as_deref(),
+        Some(b7.to_str().unwrap())
+    );
+    assert!(!observed.owned, "an unprovable record claims no ownership");
 }
 
 #[test]
-fn a_pre_b7_shared_record_is_refused_before_this_build_claims_the_namespace() {
+fn a_pre_b7_shared_record_is_reported_before_this_build_claims_the_namespace() {
     // The other earlier form: the pre-B7 `forwarding.toml`, which every network
     // namespace on the host shared. Same rule, and the same reason it may not be
     // adopted -- the file names no namespace at all.
@@ -7928,7 +8675,15 @@ fn a_pre_b7_shared_record_is_refused_before_this_build_claims_the_namespace() {
         .expect("the pre-B7 shared file must be seen");
     assert_eq!(record.form, loimi_core::lan::netns::SupersededForm::Shared);
     assert_eq!(record.path, shared);
-    let error = ownership.enable("0").unwrap_err();
+    // P0-5: unprovable, not refused: the start proceeds with its own observed
+    // pre-state, and the report still names the shared file and the namespace kind.
+    let grant = ownership.enable("0").unwrap();
+    assert!(grant.unprovable);
+    assert!(!grant.record_created);
+    let (path, error) = ownership
+        .unprovable_pending()
+        .expect("the shared record is reported");
+    assert_eq!(path, shared);
     assert_eq!(
         error.kind(),
         Some(loimi_core::lan::forwarding::MISSING_NAMESPACE),
@@ -7936,8 +8691,14 @@ fn a_pre_b7_shared_record_is_refused_before_this_build_claims_the_namespace() {
     );
     assert!(
         error.message().contains(&shared.display().to_string()),
-        "the refusal names the shared file: {}",
+        "the report names the shared file: {}",
         error.message()
+    );
+    assert!(
+        std::fs::read_to_string(&shared)
+            .unwrap()
+            .contains("schema_version = 1"),
+        "the shared file is evidence, not something this build rewrites"
     );
 }
 
@@ -7977,7 +8738,7 @@ fn a_superseded_neighbour_is_only_looked_for_beside_a_derived_name() {
 }
 
 #[test]
-fn a_legacy_baseline_refusal_names_the_old_file_its_value_and_the_recovery_steps() {
+fn a_legacy_baseline_report_names_the_old_file_its_value_and_the_recovery_steps() {
     // `forwarding_legacy_baseline` is the pre-global `<lease_path>.forwarding` file.
     // Its content is the only evidence of the pre-state an older build observed, so
     // the refusal has to be an instruction sheet: the old path, the value found,
@@ -8000,7 +8761,17 @@ fn a_legacy_baseline_refusal_names_the_old_file_its_value_and_the_recovery_steps
     let legacy = ownership.legacy_path();
     std::fs::write(&legacy, "0\n").unwrap();
 
-    let error = ownership.enable("1").unwrap_err();
+    // P0-5: the pre-global file is unprovable, not refused. The start proceeds
+    // with its own observed pre-state and the report still carries the whole
+    // instruction sheet under the legacy kind.
+    let grant = ownership.enable("1").unwrap();
+    assert!(grant.unprovable);
+    assert!(!grant.record_created);
+    assert_eq!(grant.before, "1");
+    let (legacy_path, error) = ownership
+        .unprovable_pending()
+        .expect("the pre-global file is reported");
+    assert_eq!(legacy_path, legacy);
     assert_eq!(error.kind(), Some("forwarding_legacy_baseline"), "{error}");
     let message = error.message();
     // The old path, twice (it is what to inspect and what to delete).
@@ -8051,18 +8822,32 @@ fn a_legacy_baseline_refusal_names_the_old_file_its_value_and_the_recovery_steps
     );
     // And the whole instruction is reachable through the status reason too, so an
     // operator who only reads `status` gets the same sheet — through the backend a
-    // default build actually runs.
+    // default build actually runs. The word is `已停用` with a pending report, not
+    // `需恢复`: this slice owns nothing here and wrote nothing.
     let observed = loimi_core::lan::Forwarding::with_sysctl(&plan, sysctl.clone()).status();
-    assert_eq!(observed.state, "需恢复", "{}", observed.reason);
+    assert_eq!(observed.state, "已停用", "{}", observed.reason);
+    assert!(
+        observed
+            .reason
+            .starts_with("nat_forwarding_pending: forwarding_legacy_baseline:"),
+        "{}",
+        observed.reason
+    );
     assert!(
         observed.reason.contains(&legacy.display().to_string()),
         "the status reason names the old file: {}",
         observed.reason
     );
+    assert!(observed.restore_pending);
+    assert_eq!(
+        observed.restore_pending_path.as_deref(),
+        Some(legacy.to_str().unwrap())
+    );
+    assert!(!observed.owned);
 }
 
 #[test]
-fn a_record_refusal_met_by_stop_keeps_its_kind_and_still_needs_recovery() {
+fn a_record_refusal_met_by_stop_is_reported_and_leaves_the_sysctl_alone() {
     // M-a, the reachability half: the same refusal `start` answers as a classified
     // `409` must not arrive as `stop_incomplete` (`500`) just because `stop` met it.
     // The fixture is a stopped slice whose namespace holds an earlier build's
@@ -8106,26 +8891,34 @@ fn a_record_refusal_met_by_stop_keeps_its_kind_and_still_needs_recovery() {
         )
         .unwrap()
     };
+    // P0-5: the earlier build's record no longer refuses either verb. `start` and
+    // `stop` both leave the record byte-for-byte as they found it, the start
+    // reports the record as pending with the message that names the upgrade steps,
+    // and the stop is the no-op a stopped slice owes.
     let service = make_service();
-    // `start` refuses with the named kind...
-    let from_start = service.start().unwrap_err();
+    let started = service.start().unwrap();
+    assert_eq!(started.state, "运行中");
+    let nat = started.nat.as_ref().expect("nat observation");
+    assert!(nat.restore_pending, "the superseded record is reported");
     assert_eq!(
-        from_start.kind(),
-        Some(loimi_core::lan::forwarding::MISSING_NAMESPACE),
-        "{from_start}"
+        nat.restore_pending_path.as_deref(),
+        Some(b7.to_str().unwrap()),
+        "and its path is reported"
     );
-    // ... and `stop` must answer the *same* kind, not fold it into
-    // `stop_incomplete`. The phase is `需恢复`, because the earlier build's record
-    // is a debt this stop cannot discharge: its value belongs to an incarnation
-    // nobody can name.
-    let from_stop = service.stop().unwrap_err();
-    assert_eq!(
-        from_stop.kind(),
-        Some(loimi_core::lan::forwarding::MISSING_NAMESPACE),
-        "one refusal, two statuses decided by the verb, is the defect: {from_stop}"
+    assert!(
+        nat.reason
+            .starts_with("nat_forwarding_pending: forwarding_state_no_namespace:"),
+        "{}",
+        nat.reason
     );
-    assert_eq!(from_stop.stage(), "lan_stop");
-    assert_eq!(service.status().unwrap().state, "需恢复");
+    assert!(
+        nat.reason.contains(&b7.display().to_string())
+            && nat.reason.contains(&derived.display().to_string())
+            && nat.reason.contains("baseline = "),
+        "the report names the evidence file, the record this build writes and the baseline it carries: {}",
+        nat.reason
+    );
+    assert!(!nat.owned, "an unprovable record claims no ownership");
     // Zero writes: not the sysctl, not the earlier build's file.
     assert_eq!(
         std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
@@ -8133,17 +8926,31 @@ fn a_record_refusal_met_by_stop_keeps_its_kind_and_still_needs_recovery() {
             .trim(),
         "1"
     );
-    assert!(b7.exists(), "the evidence is not deleted by a refused stop");
+    assert!(b7.exists(), "the evidence is not deleted by the stop");
+    let stopped = service.stop().unwrap();
+    assert_eq!(stopped.state, "已停用", "{}", stopped.reason);
+    assert!(b7.exists(), "and the evidence is still not deleted");
+    assert_eq!(
+        std::fs::read_to_string(proc.path().join("net/ipv4/ip_forward"))
+            .unwrap()
+            .trim(),
+        "1"
+    );
 
-    // Repeat from Running: cleanup follows a different branch after unbind.
+    // Repeat from Running: cleanup follows a different branch after unbind, and a
+    // superseded record that appears mid-run is likewise reported, never adopted or
+    // deleted.
     let old = std::fs::read(&b7).unwrap();
     std::fs::remove_file(&b7).unwrap();
     drop(service);
     let service = make_service();
     service.start().unwrap();
     std::fs::write(&b7, &old).unwrap();
-    let failure = service.stop().unwrap_err();
-    assert_eq!(failure.kind(), from_stop.kind());
-    assert_eq!(failure.stage(), "lan_stop");
+    let status = service.status().unwrap();
+    let nat = status.nat.as_ref().expect("nat observation");
+    assert!(nat.restore_pending);
+    assert!(!nat.owned);
+    let stopped = service.stop().unwrap();
+    assert_eq!(stopped.state, "已停用", "{}", stopped.reason);
     assert_eq!(std::fs::read(&b7).unwrap(), old);
 }

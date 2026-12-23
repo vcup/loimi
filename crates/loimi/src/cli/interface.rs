@@ -73,9 +73,12 @@ This can change multiple interfaces. Keep an independent management connection."
 
 #[derive(Debug, Args)]
 pub struct ReconcileArgs {
-    /// Allow irreversible changes during reconciliation.
+    /// Allow irreversible changes on every reconciled interface.
     #[arg(long)]
     pub confirm_irreversible: bool,
+    /// Confirm irreversible changes for one interface ID; repeat for more.
+    #[arg(long = "confirm-interface", value_name = "ID", value_parser = non_blank)]
+    pub confirm_interfaces: Vec<String>,
 }
 
 #[derive(Debug, Args)]

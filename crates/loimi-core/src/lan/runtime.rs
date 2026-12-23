@@ -40,9 +40,39 @@ pub struct BindSummary {
 }
 
 /// Owns the LAN sockets for one start/stop cycle.
+///
+/// The lifecycle splits a start into two phases so that no kernel resource is
+/// taken before the sockets exist: [`LanRuntime::bind`] reserves the DHCP and DNS
+/// sockets, `LanService` then establishes NAT/forwarding ownership, and only then
+/// [`LanRuntime::activate`] starts serving traffic on the reserved sockets. A
+/// missing port therefore fails while this slice owns nothing — no `ip_forward`
+/// write, no record, no lease book.
+///
+/// Both phases have defaults so a single-phase runtime (a test seam, a
+/// forwarding-only fake) keeps working: `bind` defaults to [`LanRuntime::start`]
+/// and `activate` to a no-op. [`SocketLanRuntime`] overrides both.
 pub trait LanRuntime: Send + Sync {
     fn start(&self, handlers: LanHandlers) -> Result<BindSummary, Error>;
     fn stop(&self) -> Result<(), Error>;
+
+    /// Reserves the sockets without serving on them yet.
+    ///
+    /// The default is [`LanRuntime::start`]: a runtime that cannot bind ahead of
+    /// activation keeps its one-phase behaviour, so the lifecycle's later
+    /// `activate` is a no-op for it.
+    fn bind(&self, handlers: LanHandlers) -> Result<BindSummary, Error> {
+        self.start(handlers)
+    }
+
+    /// Starts serving on sockets reserved by [`LanRuntime::bind`].
+    ///
+    /// The default is a no-op because `bind` already started the runtime. The
+    /// error, when one is returned, means the runtime may still hold the sockets;
+    /// the lifecycle unbinds and releases NAT before deciding whether that cleanup
+    /// was complete.
+    fn activate(&self) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 /// Wall clock seam. Production uses [`SystemClock`]; tests freeze time.
@@ -192,9 +222,25 @@ fn bind_dns_pair_with<B: DnsPairBinder>(
     ))
 }
 
+/// Sockets reserved by `bind`, with the handlers their threads will serve.
+struct Bound {
+    dhcp: UdpSocket,
+    dns_tcp: TcpListener,
+    dns_udp: UdpSocket,
+    handlers: LanHandlers,
+}
+
 struct Running {
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct RuntimeState {
+    /// Reserved sockets, not yet serving.
+    bound: Option<Bound>,
+    /// Serving sockets owned by the worker threads.
+    running: Option<Running>,
 }
 
 fn bind_dhcp(address: SocketAddr, interface: Option<&str>) -> std::io::Result<UdpSocket> {
@@ -213,9 +259,16 @@ fn bind_dhcp(address: SocketAddr, interface: Option<&str>) -> std::io::Result<Ud
 }
 
 /// Production runtime: one blocking thread per socket, all stopped together.
+///
+/// `bind` reserves the DHCP and DNS sockets and records the addresses the OS
+/// assigned; `activate` spawns the three serving threads on exactly those
+/// sockets. Keeping the sockets in the struct between the two calls is what makes
+/// the reservation real: the port is held from before the NAT writes until
+/// `stop`, and a second `bind` while one is held is refused rather than
+/// shadowing the first.
 #[derive(Default)]
 pub struct SocketLanRuntime {
-    running: Mutex<Option<Running>>,
+    state: Mutex<RuntimeState>,
 }
 
 impl SocketLanRuntime {
@@ -225,11 +278,11 @@ impl SocketLanRuntime {
 }
 
 impl LanRuntime for SocketLanRuntime {
-    fn start(&self, handlers: LanHandlers) -> Result<BindSummary, Error> {
-        let mut state = self.running.lock().map_err(|_| {
+    fn bind(&self, handlers: LanHandlers) -> Result<BindSummary, Error> {
+        let mut state = self.state.lock().map_err(|_| {
             Error::new("lan_bind", "runtime lock poisoned").with_kind("bind_failed")
         })?;
-        if state.is_some() {
+        if state.bound.is_some() || state.running.is_some() {
             return Err(Error::new("lan_bind", "LAN runtime is already started")
                 .with_kind("already_started"));
         }
@@ -265,6 +318,36 @@ impl LanRuntime for SocketLanRuntime {
             // actually assigned, so a reader dials UDP and TCP at the same port.
             dns: dns_bind,
         };
+        state.bound = Some(Bound {
+            dhcp,
+            dns_tcp,
+            dns_udp,
+            handlers,
+        });
+        Ok(summary)
+    }
+
+    fn activate(&self) -> Result<(), Error> {
+        let mut state = self.state.lock().map_err(|_| {
+            Error::new("lan_bind", "runtime lock poisoned").with_kind("activate_failed")
+        })?;
+        if state.running.is_some() {
+            return Err(Error::new("lan_bind", "LAN runtime is already started")
+                .with_kind("already_started"));
+        }
+        let Some(bound) = state.bound.take() else {
+            return Err(Error::new(
+                "lan_bind",
+                "LAN runtime has no reserved sockets to activate",
+            )
+            .with_kind("activate_failed"));
+        };
+        let Bound {
+            dhcp,
+            dns_tcp,
+            dns_udp,
+            handlers,
+        } = bound;
         let stop = Arc::new(AtomicBool::new(false));
         let mut threads = Vec::with_capacity(3);
         threads.push(spawn("dhcp", {
@@ -282,23 +365,35 @@ impl LanRuntime for SocketLanRuntime {
             let handler = handlers.dns.clone();
             move || serve_dns_tcp(dns_tcp, handler, stop)
         }));
-        *state = Some(Running { stop, threads });
+        state.running = Some(Running { stop, threads });
+        Ok(())
+    }
+
+    /// One-phase form kept for callers that bind and serve at once (the
+    /// lifecycle itself uses `bind` then `activate`).
+    fn start(&self, handlers: LanHandlers) -> Result<BindSummary, Error> {
+        let summary = self.bind(handlers)?;
+        if let Err(error) = self.activate() {
+            let _ = self.stop();
+            return Err(error);
+        }
         Ok(summary)
     }
 
     fn stop(&self) -> Result<(), Error> {
-        let mut state = self.running.lock().map_err(|_| {
+        let mut state = self.state.lock().map_err(|_| {
             Error::new("lan_bind", "runtime lock poisoned").with_kind("stop_failed")
         })?;
-        let Some(running) = state.take() else {
-            return Ok(());
-        };
-        running.stop.store(true, Ordering::Relaxed);
-        for thread in running.threads {
-            if thread.join().is_err() {
-                return Err(
-                    Error::new("lan_bind", "LAN worker thread panicked").with_kind("stop_failed")
-                );
+        // Drop a reservation that was never activated: there is no thread to stop
+        // and closing the sockets is the whole unbind.
+        state.bound = None;
+        if let Some(running) = state.running.take() {
+            running.stop.store(true, Ordering::Relaxed);
+            for thread in running.threads {
+                if thread.join().is_err() {
+                    return Err(Error::new("lan_bind", "LAN worker thread panicked")
+                        .with_kind("stop_failed"));
+                }
             }
         }
         Ok(())

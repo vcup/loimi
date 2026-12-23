@@ -16,8 +16,15 @@ import http.client, json, subprocess, time
 def rules(version):
     return subprocess.check_output(["ip", version, "rule", "show"], text=True).splitlines()
 
-def active(version):
-    return any(row.startswith("100:") and "fwmark 0x4c50" in row for row in rules(version))
+def table_routes(version, table):
+    probe = subprocess.run(["ip", version, "-N", "-o", "route", "show", "table", str(table)],
+                           capture_output=True, text=True)
+    return probe.stdout.strip() if probe.returncode == 0 else ""
+
+def guard(version):
+    rows = [row for row in rules(version)
+            if all(token in row for token in ("fwmark 0x4c50", "iif lan0", "lookup", "proto 196"))]
+    return rows[0] if rows else None
 
 def insert(priority, mark):
     subprocess.run(["ip", family, "rule", "add", "priority", priority,
@@ -46,22 +53,29 @@ with subprocess.Popen(["loimi", "serve", "--config", "/wan.kdl", "--start-lan"],
                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
     try:
         deadline = time.monotonic() + 10
-        while not all(active(version) for version in before):
+        while not all(guard(version) for version in before):
             assert proc.poll() is None and time.monotonic() < deadline, "startup failed"
             time.sleep(.05)
         subprocess.run(["python3", "/tcx.py", "lan0", "ingress", "1"], check=True)
         safe = insert("80", "0x4d00/0xff00")
+        conflict = None
+        # The guard may have moved earlier than priority 100 to stay ahead of
+        # an existing shadow; a new intercepting rule must precede its rule.
+        shadow = int(guard(family).split(":")[0]) - 1
+        assert shadow >= 1, guard(family)
         if mode == "route":
-            subprocess.run(["ip", family, "rule", "add", "priority", "70", "iif", "lan0", "lookup", "123"], check=True)
-            conflict, = [row for row in rules(family) if row.startswith("70:")]
+            subprocess.run(["ip", family, "rule", "add", "priority", str(shadow), "iif", "lan0", "lookup", "123"], check=True)
+            conflict, = [row for row in rules(family) if row.startswith(f"{shadow}:")]
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
             assert proc.poll() is None, "gateway exited"
             view = status()
             if view is not None:
                 assert view["running"] and view["unavailable"] is None, view
-            assert all(active(version) for version in before)
+            assert all(guard(version) for version in before)
             assert safe in rules(family)
+            if conflict is not None:
+                assert conflict in rules(family)
             time.sleep(.1)
         subprocess.run(["python3", "/tcx.py", "lan0", "ingress", "1"], check=True)
         print("DISJOINT_OK", flush=True)
@@ -69,11 +83,13 @@ with subprocess.Popen(["loimi", "serve", "--config", "/wan.kdl", "--start-lan"],
             subprocess.run(["ip", family, "route", "add", "default", "dev", "lo", "table", "123"], check=True)
             message = "overlaps an earlier routing rule"
         elif mode == "replace":
-            subprocess.run(["ip", family, "rule", "del", "priority", "100"], check=True)
-            conflict = insert("100", "0x4d00/0xff00")
-            message = "table 19536 or priority 100 unavailable"
+            row = guard(family)
+            priority = row.split(":")[0]
+            subprocess.run(["ip", family, "rule", "del", "priority", priority], check=True)
+            conflict = insert(priority, "0x4d00/0xff00")
+            message = "incomplete or unowned routes"
         else:
-            conflict = insert("70", "0x4c00/0xff00")
+            conflict = insert(str(shadow), "0x4c00/0xff00")
             message = "overlaps an earlier routing rule"
         deadline = time.monotonic() + 6
         while True:
@@ -96,6 +112,7 @@ with subprocess.Popen(["loimi", "serve", "--config", "/wan.kdl", "--start-lan"],
 for version, original in before.items():
     expected = original + ([safe, conflict] if version == family else [])
     assert sorted(rules(version)) == sorted(expected), (version, rules(version), expected)
+    assert table_routes(version, 19536) == "", (version, table_routes(version, 19536))
 if mode == "route":
     assert "default dev lo" in subprocess.check_output(["ip", family, "route", "show", "table", "123"], text=True)
 print("DYNAMIC_PRESERVED", family, flush=True)

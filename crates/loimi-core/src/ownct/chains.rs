@@ -1,4 +1,6 @@
 use super::*;
+use aya::programs::TcAttachType::{Egress, Ingress};
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 #[derive(serde::Serialize)]
 pub struct TcxChain {
@@ -19,7 +21,7 @@ pub(super) struct Attachment {
     link: Option<(OwnedFd, u32)>,
 }
 impl Attachment {
-    fn id(&self) -> Option<u32> {
+    pub(super) fn id(&self) -> Option<u32> {
         self.link.as_ref().map(|v| v.1)
     }
     pub(super) fn new(
@@ -142,6 +144,77 @@ fn query_ids(index: u32, d: usize, ids: &mut [u32], links: &mut [u32]) -> io::Re
     bpf(16, &mut q)?;
     Ok((q.revision, q.count as usize))
 }
+
+/// One direction's TCX hook as `BPF_PROG_QUERY` reports it: the revision and the
+/// `(program ID, link ID)` pairs in chain order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ChainQuery {
+    pub(super) revision: u64,
+    pub(super) entries: Vec<(u32, u32)>,
+}
+
+/// The kernel readback seam.
+///
+/// Ownership is decided from [`Readback::query`] alone. [`Readback::names`] is
+/// best-effort display metadata: its failure or absence never changes an entry's
+/// `owned` flag, which is why a host without `CAP_SYS_ADMIN` can still prove
+/// ownership (program names are read through `bpf_prog_get_fd_by_id`, which
+/// needs that capability).
+pub(super) trait Readback {
+    /// `BPF_PROG_QUERY` for one direction of one interface.
+    fn query(&self, index: u32, d: usize) -> io::Result<ChainQuery>;
+
+    /// Optional program names keyed by program ID. The default has none.
+    fn names(&self, _index: u32, _d: usize) -> io::Result<BTreeMap<u32, String>> {
+        Ok(BTreeMap::new())
+    }
+}
+
+/// Production readback: `BPF_PROG_QUERY` only (needs `CAP_NET_ADMIN`, not
+/// `CAP_SYS_ADMIN`).
+pub(super) struct SystemReadback;
+
+impl Readback for SystemReadback {
+    fn query(&self, index: u32, d: usize) -> io::Result<ChainQuery> {
+        // Linux TCX supports at most 63 programs per hook, so 64 slots are enough.
+        let mut ids = [0; 64];
+        let mut links = [0; 64];
+        match query_ids(index, d, &mut ids, &mut links) {
+            Ok((revision, count)) => Ok(ChainQuery {
+                revision,
+                entries: ids.into_iter().zip(links).take(count).collect(),
+            }),
+            // An empty hook is a successful readback with no entries. v6.6 reports
+            // that as count=0; a kernel that answers ENOENT for a missing entry
+            // says the same thing, and neither is a capability gap.
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(ChainQuery {
+                // The kernel's revision for an empty hook is 1; a missing entry
+                // and a hook created but never populated are the same observation.
+                revision: 1,
+                entries: Vec::new(),
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn names(&self, index: u32, d: usize) -> io::Result<BTreeMap<u32, String>> {
+        // aya's query_tcx resolves each program through bpf_prog_get_fd_by_id,
+        // which requires CAP_SYS_ADMIN. Any refusal here means names are simply
+        // unknown; it must not fail the readback.
+        let Ok((_, programs)) = SchedClassifier::query_tcx(index, [Ingress, Egress][d]) else {
+            return Ok(BTreeMap::new());
+        };
+        Ok(programs
+            .into_iter()
+            .map(|program| {
+                (
+                    program.id(),
+                    program.name_as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect())
+    }
+}
 pub(crate) fn ingress_attached(lan: &str, program: u32, link: u32) -> io::Result<bool> {
     // Linux TCX supports at most 63 programs per hook. Never open foreign FDs.
     let mut ids = [0; 64];
@@ -159,31 +232,48 @@ fn snapshot(
     wan: &str,
     index: u32,
     d: usize,
+    rb: &dyn Readback,
 ) -> io::Result<(TcxChain, u64)> {
-    // Aya exposes program IDs but omits link IDs. Match both reads by revision.
-    let (rev, programs) =
-        SchedClassifier::query_tcx(index, [Ingress, Egress][d]).map_err(io::Error::other)?;
-    let mut ids = vec![0u32; programs.len()];
-    let mut links = ids.clone();
-    if !ids.is_empty() {
-        let (revision, count) = query_ids(index, d, &mut ids, &mut links)?;
-        if revision != rev || count != ids.len() {
-            return Err(conflict());
-        }
+    snapshot_with(
+        rb,
+        ns,
+        wan,
+        index,
+        d,
+        reg.iter()
+            .map(|((scope, i, _), pair)| (scope.clone(), *i, pair.links[d].id(), pair.ids[d])),
+    )
+}
+
+/// [`snapshot`] with the registry flattened to the four facts ownership uses.
+fn snapshot_with(
+    rb: &dyn Readback,
+    ns: &str,
+    wan: &str,
+    index: u32,
+    d: usize,
+    owners: impl IntoIterator<Item = (String, u32, Option<u32>, u32)>,
+) -> io::Result<(TcxChain, u64)> {
+    let owners: Vec<_> = owners.into_iter().collect();
+    // Two `BPF_PROG_QUERY` reads must agree: a chain that changed while we looked
+    // is a conflict even when the first read alone was self-consistent.
+    let first = rb.query(index, d)?;
+    let second = rb.query(index, d)?;
+    if first != second {
+        return Err(conflict());
     }
-    let entries = programs
+    check_chain_ids(&first.entries)?;
+    let rev = first.revision;
+    let names = rb.names(index, d).unwrap_or_default();
+    let entries = first
+        .entries
         .into_iter()
-        .zip(links)
-        .map(|(p, link_id)| Entry {
-            program_id: p.id(),
+        .map(|(program_id, link_id)| Entry {
+            program_id,
             link_id,
-            name: p.name_as_str().unwrap_or_default().into(),
-            owned: reg.iter().any(|((scope, i, _), pair)| {
-                scope == ns
-                    && *i == index
-                    && pair.links[d].id() == Some(link_id)
-                    && pair.ids[d] == p.id()
-            }),
+            // Display only. Ownership below never consults the name.
+            name: names.get(&program_id).cloned().unwrap_or_default(),
+            owned: owned_by(&owners, ns, index, program_id, link_id),
         })
         .collect();
     Ok((
@@ -196,6 +286,37 @@ fn snapshot(
         rev,
     ))
 }
+
+/// A single TCX hook cannot hold one link twice, and a program cannot be listed
+/// twice on the same link. The same *program* on distinct links is legal and is
+/// left alone.
+fn check_chain_ids(entries: &[(u32, u32)]) -> io::Result<()> {
+    let mut links = BTreeSet::new();
+    let mut pairs = BTreeSet::new();
+    for &(program, link) in entries {
+        if (link != 0 && !links.insert(link)) || !pairs.insert((program, link)) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "duplicate TCX link id in readback",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Ownership from the attachment registry: this namespace, this interface, and
+/// exactly this pair of program and link IDs. A program name is never evidence.
+fn owned_by(
+    owners: &[(String, u32, Option<u32>, u32)],
+    ns: &str,
+    index: u32,
+    program_id: u32,
+    link_id: u32,
+) -> bool {
+    owners.iter().any(|(scope, i, link, program)| {
+        scope == ns && *i == index && *link == Some(link_id) && *program == program_id
+    })
+}
 pub fn tcx_chains() -> io::Result<Vec<TcxChain>> {
     let reg = owners()?;
     let ns = scope()?;
@@ -207,7 +328,7 @@ pub fn tcx_chains() -> io::Result<Vec<TcxChain>> {
             .map_err(|_| io::Error::other("invalid interface"))?;
         let index = interface(&wan)?;
         for d in 0..2 {
-            let (chain, _) = snapshot(&reg, &ns, &wan, index, d)?;
+            let (chain, _) = snapshot(&reg, &ns, &wan, index, d, &SystemReadback)?;
             if !chain.entries.is_empty() {
                 result.push(chain)
             }
@@ -226,7 +347,7 @@ pub fn move_tcx(wan: &str, direction: &str, revision: &str, position: usize) -> 
     let mut reg = owners()?;
     let ns = scope()?;
     let index = interface(wan)?;
-    let (chain, mut rev) = snapshot(&reg, &ns, wan, index, d)?;
+    let (chain, mut rev) = snapshot(&reg, &ns, wan, index, d, &SystemReadback)?;
     if chain.revision != revision {
         return Err(conflict());
     }
@@ -263,7 +384,7 @@ pub fn move_tcx(wan: &str, direction: &str, revision: &str, position: usize) -> 
             link.attach(index, d, foreign.get(position).copied(), false, rev)?;
             rev += 1;
         }
-        let (actual, after) = snapshot(&reg, &ns, wan, index, d)?;
+        let (actual, after) = snapshot(&reg, &ns, wan, index, d, &SystemReadback)?;
         if after != rev || !matches_order(&actual.entries, &foreign, position, group.len()) {
             return Err(conflict());
         }
@@ -322,4 +443,120 @@ fn same_program_distinct_links() {
         assert!(!matches_order(&entries, &[2, 1], gap, 2));
         assert!(!matches_order(&entries, &[1, 2], (gap + 1) % 3, 2));
     }
+}
+
+/// A fake readback that answers each `query` call from a script, so a test can
+/// change the answer between the two reads `snapshot` performs.
+#[cfg(test)]
+type ScriptedAnswers = Vec<(u64, Vec<(u32, u32)>)>;
+
+#[cfg(test)]
+struct Scripted {
+    queries: std::cell::RefCell<ScriptedAnswers>,
+    names: Option<BTreeMap<u32, String>>,
+}
+
+#[cfg(test)]
+impl Scripted {
+    fn new(queries: ScriptedAnswers) -> Self {
+        Self {
+            queries: std::cell::RefCell::new(queries),
+            names: None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Readback for Scripted {
+    fn query(&self, _index: u32, _d: usize) -> io::Result<ChainQuery> {
+        let (revision, entries) = self.queries.borrow_mut().remove(0);
+        Ok(ChainQuery { revision, entries })
+    }
+    /// `None` means the names are refused, as a host without `CAP_SYS_ADMIN`
+    /// answers; the trait default has no way to say that, so the fake overrides.
+    fn names(&self, _index: u32, _d: usize) -> io::Result<BTreeMap<u32, String>> {
+        match &self.names {
+            Some(names) => Ok(names.clone()),
+            None => Err(io::Error::from_raw_os_error(libc::EPERM)),
+        }
+    }
+}
+
+#[test]
+fn snapshot_survives_a_refused_name_query_and_keeps_ownership_id_only() {
+    let rb = Scripted::new(vec![
+        (4, vec![(42, 1), (42, 2), (77, 3)]),
+        (4, vec![(42, 1), (42, 2), (77, 3)]),
+    ]);
+    // The registry holds our pair on program 42 / link 2 only; links 1 and 3 are
+    // foreign attachments, even though link 1 belongs to the same program.
+    let owners = vec![("ns".to_owned(), 5, Some(2), 42)];
+    let (chain, rev) = snapshot_with(&rb, "ns", "wan0", 5, 0, owners).unwrap();
+    assert_eq!(rev, 4);
+    assert_eq!(chain.revision, "4");
+    assert_eq!(chain.interface, "wan0");
+    assert_eq!(chain.direction, "ingress");
+    assert_eq!(
+        chain
+            .entries
+            .iter()
+            .map(|e| (e.program_id, e.link_id, e.owned))
+            .collect::<Vec<_>>(),
+        vec![(42, 1, false), (42, 2, true), (77, 3, false)]
+    );
+    assert!(
+        chain.entries.iter().all(|e| e.name.is_empty()),
+        "a refused name query leaves names empty instead of failing the snapshot"
+    );
+}
+
+#[test]
+fn snapshot_uses_names_only_for_display() {
+    let mut names = BTreeMap::new();
+    names.insert(42, "ownct_forward".to_owned());
+    let mut rb = Scripted::new(vec![(1, vec![(42, 1), (7, 2)]), (1, vec![(42, 1), (7, 2)])]);
+    rb.names = Some(names);
+    let (chain, _) = snapshot_with(&rb, "ns", "wan0", 5, 0, Vec::new()).unwrap();
+    assert_eq!(chain.entries[0].name, "ownct_forward");
+    assert_eq!(chain.entries[1].name, "");
+    // An empty registry owns nothing, even beside a name that looks exactly like ours.
+    assert!(chain.entries.iter().all(|e| !e.owned));
+}
+
+#[test]
+fn snapshot_reports_a_chain_that_changed_between_reads_as_a_conflict() {
+    for second in [(5, vec![(42, 1)]), (4, vec![(42, 2)]), (4, vec![(99, 1)])] {
+        let rb = Scripted::new(vec![(4, vec![(42, 1)]), second]);
+        let error = snapshot_with(&rb, "ns", "wan0", 5, 0, Vec::new())
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
+    }
+}
+
+#[test]
+fn snapshot_accepts_an_empty_chain_and_refuses_a_duplicate_link() {
+    let empty = Scripted::new(vec![(1, vec![]), (1, vec![])]);
+    let (chain, rev) = snapshot_with(&empty, "ns", "wan0", 5, 1, Vec::new()).unwrap();
+    assert!(chain.entries.is_empty());
+    assert_eq!(rev, 1);
+    assert_eq!(chain.direction, "egress");
+
+    // One link ID reported twice is a corrupt readback, not an ordering.
+    let duplicated = Scripted::new(vec![
+        (2, vec![(42, 9), (43, 9)]),
+        (2, vec![(42, 9), (43, 9)]),
+    ]);
+    let error = snapshot_with(&duplicated, "ns", "wan0", 5, 0, Vec::new())
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+
+    // Same program on distinct links stays legal; the duplicate rule is per link.
+    let distinct = Scripted::new(vec![
+        (2, vec![(42, 9), (42, 10)]),
+        (2, vec![(42, 9), (42, 10)]),
+    ]);
+    let (chain, _) = snapshot_with(&distinct, "ns", "wan0", 5, 0, Vec::new()).unwrap();
+    assert_eq!(chain.entries.len(), 2);
 }

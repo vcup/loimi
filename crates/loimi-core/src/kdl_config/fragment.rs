@@ -1,4 +1,5 @@
 use super::{Config, Error, KdlDocument};
+use crate::config::ConfigWarning;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
@@ -46,6 +47,58 @@ fn read_file(directory: &File, name: &std::ffi::OsStr, limit: usize) -> Result<S
         return Err(invalid());
     }
     Ok(text)
+}
+
+/// Non-fatal observations about the main configuration file itself.
+///
+/// The main file carries the management token and may carry PPPoE credentials,
+/// so its ownership and mode are reported by `config check` and logged at load
+/// time. They never refuse the file: a deployment that is mid-migration or a
+/// container whose uid mapping differs must still start and report its state.
+/// Include fragments are *not* described here: [`read_file`] already refuses an
+/// include that is not owned by this user, linked, or group/other writable.
+pub(crate) fn permission_warnings(path: &Path) -> Vec<ConfigWarning> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Vec::new();
+    };
+    if !meta.is_file() {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    let euid = unsafe { libc::geteuid() };
+    if meta.uid() != euid && meta.uid() != 0 {
+        warnings.push(ConfigWarning::new(
+            "config_owner",
+            format!(
+                "{} is owned by uid {}, not by this user (uid {euid}) or root; confirm the \
+                 service reads the file you intend and that the owner may not change the \
+                 management token",
+                path.display(),
+                meta.uid()
+            ),
+        ));
+    }
+    let mode = meta.mode() & 0o777;
+    if mode & 0o022 != 0 {
+        warnings.push(ConfigWarning::new(
+            "config_permissions",
+            format!(
+                "{} has mode {mode:04o}: group or other can write it; the management token and \
+                 any PPPoE credentials must not be writable by another account. Use 0600",
+                path.display()
+            ),
+        ));
+    } else if mode & 0o044 != 0 {
+        warnings.push(ConfigWarning::new(
+            "config_permissions",
+            format!(
+                "{} has mode {mode:04o}: group or other can read the management token (and any \
+                 PPPoE credentials) in it; use 0600",
+                path.display()
+            ),
+        ));
+    }
+    warnings
 }
 
 /// Load the main configuration without semantic validation. The subscription

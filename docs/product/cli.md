@@ -27,7 +27,7 @@ loimi quickstart
 
 ```sh
 loimi config init -c gateway.kdl
-# 编辑 gateway.kdl：management.listen / allow-remote / tls / state-dir 等
+# 编辑 gateway.kdl：management.listen / tls / state-dir 等
 loimi config check -c gateway.kdl
 loimi serve -c gateway.kdl
 ```
@@ -38,7 +38,7 @@ loimi serve -c gateway.kdl
 
 启动日志中的链接形如 `https://<主机>:<端口>/bootstrap?t=<token>`（或配置的 `management.public-url`）。用浏览器打开并填写用户名与密码；成功后跳 `/login?reason=setup-complete`。有用户后 `/bootstrap` 与 bootstrap API 不可用。bootstrap token 只用于首次建号；管理令牌仍是 CLI/Bearer 与 break-glass 凭据。
 
-WebUI 登录使用服务端会话 cookie 与 CSRF 令牌，不把令牌存入浏览器存储。登录失败会限速（5 次后指数退避，20 次锁定），锁定或忘记密码时用下一节的恢复命令。
+WebUI 登录使用服务端会话 cookie 与 CSRF 令牌，不把令牌存入浏览器存储。登录失败会限速（5 次后指数退避；20 次后锁定 15 分钟，到期自动解除，`locked` 响应带 `retry_after_seconds`/`Retry-After`）。锁定或忘记密码时用下一节的恢复命令，或用 Bearer-only `POST /api/v1/admin/unlock` 只解除锁定（见[维护窗口](maintenance.md#管理员账号锁定与恢复)）。
 
 ## 远程恢复与本地逃生
 
@@ -124,7 +124,7 @@ loimi interface apply if-eth0 --plan-id "$plan_id" --idempotency-key change-42
 loimi interface operation --idempotency-key change-42
 ```
 
-也可用 `interface operation --id <ID>` 查询。结果不确定时先查，不要直接重复执行。`interface set` 只保存期望，`interface reconcile` 可能更改多个接口。不可逆步骤须显式 `--confirm-irreversible`。注意 `ipv4-replace` 不提供新地址时表示删除目标地址。操作列表见 WebUI `/operations` 或 `GET /api/v1/operations`。
+也可用 `interface operation --id <ID>` 查询。结果不确定时先查，不要直接重复执行。`interface set` 只保存期望，`interface reconcile` 可能更改多个接口。不可逆步骤须显式 `--confirm-irreversible`；`interface reconcile` 也可用可重复的 `--confirm-interface <ID>` 只确认某个接口的不可逆步骤，未确认的不可逆或不可观察接口会以具名 failed operation 出现在报告里且零写入，其余接口照常收敛。计划的 `expires_at` 是建议有效期而非硬拒绝：超过后 apply 仍会重新观察接口、校验 revision/身份/自锁并按最新状态重算步骤，并在计划/操作上带过期提示；`plan_id` 在内存保留窗口外或接口身份变化时需重新 plan。注意 `ipv4-replace` 不提供新地址时表示删除目标地址。操作列表见 WebUI `/operations` 或 `GET /api/v1/operations`。
 
 ## 代理
 
@@ -147,3 +147,15 @@ loimi proxy subscription refresh "test feed"
 查询和操作默认 `-o auto`：stdout 为终端时显示摘要，为管道或文件时输出 JSON。`-o text`、`-o json` 或长选项 `--output` 可固定格式。脚本用 `loimi status -o json`，检查退出码后再读取结果。帮助、版本、补全及常驻服务日志不套用结果格式。
 
 成功退出 `0`。参数错误退出 `2`，用法写入 stderr。执行错误退出 `1`，stderr 含具名阶段和错误；使用 JSON 时可读 `stage`、`kind` 等字段。部分接口操作即使失败也会在 stdout 输出报告。证书错误、明文拒绝与未认证均以具名错误和非零退出报告，不打印令牌。
+
+### 错误分类与结构化事实
+
+CLI 不把网关的具名 `kind` 压成泛泛的 `request_failed`：网关发送的 `kind`（或没有 `kind` 时的 `outcome`）经一张数据表映射，表外的词才回退为 `request_failed`；未知 `stage` 回退为 `client_status`。当前保留的类别包括：
+
+- 生命周期与租约：`lan_already_running`、`lan_lock`、`lease_lock`、`already_started`、`already_starting`、`already_stopping`、`stop_incomplete`、`lan_disabled`、`outcome_unknown`、`lifecycle_busy`；
+- NAT 与转发：`nat_ebpf`、`nat_unavailable`、`nat_foreign_table`、`nat_readback`、`forwarding_state`、`forwarding_write`、`forwarding_readback`、`forwarding_foreign`、`forwarding_unavailable`、`forwarding_foreign_namespace`、`forwarding_legacy_baseline`、`forwarding_state_no_namespace`；
+- 源校验：`source_validation_unconfigured`、`source_validation_unknown_interface`、`source_validation_override`、`source_validation_foreign`、`source_validation_foreign_namespace`、`source_validation_state_no_namespace`、`source_validation_readback`、`source_validation_unreadable`、`source_validation_write`、`source_validation_state`；
+- 加权与路由：`preference_conflict`、`unavailable`、`bind_failed`、`route_unavailable`、`address_unavailable`；以及网络变更的 `irreversible_unconfirmed`、`self_lock`、`plan_not_found`、`plan_mismatch`、`revision_conflict`、`idempotency_conflict`、`precondition_failed`、`observe_unknown`；
+- 认证与引导：`invalid_credentials`、`totp_required`、`rate_limited`、`locked`、`csrf_failed` 等；以及代理、DNS、PPP 和系统阶段的具名类别。
+
+`kind` 之外，网关错误信封中的 `details` 标量（如 `status_path`、`retry`、`operator_action`、冲突版本）会以有界（400 字符）的 `key=value` 摘要附在 CLI 错误消息末尾；凭证形键名（`token`、`password`、`secret`、`credential`、`authorization`、`cookie`）、URL 与 `bearer` 内容被省略，嵌套对象/数组不展开，以免凭据藏在无名嵌套值里绕过键名检查。`stage`、`kind`、`status`、`operator_action` 等顶层字段单独输出。`kind` 与 `outcome` 都不在表内时仍是 `request_failed`，表示未分类失败而非已确认拒绝。

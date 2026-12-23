@@ -396,6 +396,11 @@ fn patch_login_state(server: &Server, patch: impl FnOnce(&mut Value)) {
     std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
 }
 
+fn write_login_state(server: &Server, value: &Value) {
+    let path = server.state_dir.join("login-state.json");
+    std::fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+}
+
 fn totp_step() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1160,6 +1165,8 @@ fn failed_logins_back_off_lock_and_local_reset_unlocks() {
     let state = read_state(&server, "login-state.json");
     assert_eq!(state["failures"], 5);
     assert!(state["backoff_until"].as_i64().unwrap() > 0);
+    assert_eq!(state["locked"], false);
+    assert_eq!(state["locked_until"], 0);
     // During the window even the correct password is refused.
     let (status, _, value) = login(&server, "admin", PASSWORD);
     assert_eq!(status, 429);
@@ -1171,13 +1178,22 @@ fn failed_logins_back_off_lock_and_local_reset_unlocks() {
         state["backoff_until"] = json!(0);
         state["locked"] = json!(false);
     });
-    let (status, _, value) = login(&server, "admin", "wrong password for sure");
+    let (status, headers, value) = login(&server, "admin", "wrong password for sure");
     assert_eq!(status, 429, "{value}");
     assert_eq!(value["kind"], "locked");
     assert_eq!(value["details"]["operator_action"], "reset-password");
+    // The lockout is a 15-minute window, not a permanent flag: the remaining
+    // time is reported in the body and as Retry-After.
+    assert_eq!(value["retry_after_seconds"], 900);
+    assert_eq!(value["details"]["retry_after_seconds"], 900);
+    assert_eq!(header(&headers, "retry-after").as_deref(), Some("900"));
     let message = value["error"].as_str().unwrap();
+    assert!(message.contains("15 minutes"), "{message}");
     assert!(message.contains("loimi admin reset-password"), "{message}");
     assert!(message.contains("--remote"), "{message}");
+    let state = read_state(&server, "login-state.json");
+    assert_eq!(state["locked"], true);
+    assert!(state["locked_until"].as_i64().unwrap() > 0, "{state}");
     let (status, _, value) = login(&server, "admin", PASSWORD);
     assert_eq!(status, 429);
     assert_eq!(value["kind"], "locked");
@@ -1243,6 +1259,177 @@ fn failed_logins_back_off_lock_and_local_reset_unlocks() {
     let error: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["kind"], "password_input");
     assert!(!String::from_utf8_lossy(&output.stdout).contains(PASSWORD3));
+}
+
+#[test]
+fn expired_lockout_and_legacy_state_let_the_admin_back_in() {
+    let server = start_server();
+    let token = bootstrap_token(&server);
+    let (status, _, value) = bootstrap(&server, &token, "admin", PASSWORD);
+    assert_eq!(status, 200, "{value}");
+    // A record whose lockout window has already passed reads as unlocked: the
+    // missing/expired window must not keep the sole administrator out forever.
+    patch_login_state(&server, |state| {
+        state["schema_version"] = json!(1);
+        state["failures"] = json!(20);
+        state["locked"] = json!(true);
+        state["locked_until"] = json!(0);
+        state["backoff_until"] = json!(0);
+    });
+    let (status, _, value) = login(&server, "admin", PASSWORD);
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(value["status"], "authenticated");
+    // A successful sign-in clears the counter and normalises the record.
+    let state = read_state(&server, "login-state.json");
+    assert_eq!(state["schema_version"], 2);
+    assert_eq!(state["failures"], 0);
+    assert_eq!(state["locked"], false);
+    assert_eq!(state["locked_until"], 0);
+    // A state file written by the older permanent-lockout code has no
+    // `locked_until` field at all; it must still parse and read as expired.
+    let legacy = json!({
+        "schema_version": 1,
+        "failures": 20,
+        "locked": true,
+        "backoff_until": 0,
+        "last_failure_at": 0,
+    });
+    write_login_state(&server, &legacy);
+    let (status, _, value) = login(&server, "admin", PASSWORD);
+    assert_eq!(status, 200, "{value}");
+}
+
+#[test]
+fn corrupt_login_state_fails_closed_but_break_glass_reset_recovers() {
+    let server = start_server();
+    let token = bootstrap_token(&server);
+    let (status, _, value) = bootstrap(&server, &token, "admin", PASSWORD);
+    assert_eq!(status, 200, "{value}");
+    std::fs::write(server.state_dir.join("login-state.json"), b"{not json").unwrap();
+    // An unreadable counter must never silently reset: ordinary login fails
+    // closed with the storage stage instead of admitting a wrong password or
+    // granting a fresh budget of attempts.
+    for _ in 0..2 {
+        let (status, _, value) = login(&server, "admin", PASSWORD);
+        assert_eq!(status, 500, "{value}");
+        assert_eq!(value["stage"], "auth_storage");
+        assert!(
+            value["error"].as_str().unwrap().contains("unreadable"),
+            "{value}"
+        );
+    }
+    // The break-glass command replaces the record, so the operator can still
+    // recover without editing files by hand; the new password then signs in.
+    let output = server.cli(
+        &["admin", "reset-password", "--password-stdin"],
+        Some(&format!("{PASSWORD2}\n")),
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (status, _, value) = login(&server, "admin", PASSWORD2);
+    assert_eq!(status, 200, "{value}");
+    let state = read_state(&server, "login-state.json");
+    assert_eq!(state["schema_version"], 2);
+    assert_eq!(state["failures"], 0);
+    assert_eq!(state["locked"], false);
+}
+
+#[test]
+fn admin_unlock_clears_a_lockout_without_touching_password_or_sessions() {
+    let server = start_server();
+    let token = bootstrap_token(&server);
+    let (status, _, value) = bootstrap(&server, &token, "admin", PASSWORD);
+    assert_eq!(status, 200, "{value}");
+    let (_, headers, _) = login(&server, "admin", PASSWORD);
+    let session = session_from(&headers).unwrap();
+    let future = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 900;
+    patch_login_state(&server, |state| {
+        state["failures"] = json!(20);
+        state["locked"] = json!(true);
+        state["locked_until"] = json!(future);
+        state["backoff_until"] = json!(0);
+    });
+    let (status, _, value) = login(&server, "admin", PASSWORD);
+    assert_eq!(status, 429);
+    assert_eq!(value["kind"], "locked");
+    // The unlock endpoint is Bearer-only: a session cookie is refused and an
+    // unauthenticated request is a plain 401.
+    let (status, _, value) = http(
+        &server.address,
+        "POST",
+        "/api/v1/admin/unlock",
+        &csrf_headers(&server, &session),
+        Some("{}"),
+    );
+    assert_eq!(status, 403, "{value}");
+    assert_eq!(value["kind"], "bearer_required");
+    let (status, _, value) = http(
+        &server.address,
+        "POST",
+        "/api/v1/admin/unlock",
+        &[],
+        Some("{}"),
+    );
+    assert_eq!(status, 401, "{value}");
+    // A mismatched username changes nothing and is a named 404.
+    let bearer = vec![h("Authorization", format!("Bearer {TOKEN}"))];
+    let (status, _, value) = http(
+        &server.address,
+        "POST",
+        "/api/v1/admin/unlock",
+        &bearer,
+        Some("{\"username\":\"other\"}"),
+    );
+    assert_eq!(status, 404, "{value}");
+    assert_eq!(value["kind"], "username_mismatch");
+    let state = read_state(&server, "login-state.json");
+    assert_eq!(state["locked"], true);
+    // The unlock clears the counter and the window; password and live sessions
+    // are untouched.
+    let (status, _, value) = http(
+        &server.address,
+        "POST",
+        "/api/v1/admin/unlock",
+        &bearer,
+        Some("{}"),
+    );
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(value["schema_version"], 1);
+    assert_eq!(value["status"], "unlocked");
+    assert_eq!(value["username"], "admin");
+    assert_eq!(value["cleared"], true);
+    let state = read_state(&server, "login-state.json");
+    assert_eq!(state["failures"], 0);
+    assert_eq!(state["locked"], false);
+    assert_eq!(state["locked_until"], 0);
+    assert_eq!(state["backoff_until"], 0);
+    let (status, _, _) = http(
+        &server.address,
+        "GET",
+        "/api/v1/auth/session",
+        &[h("Cookie", cookie_header(&session))],
+        None,
+    );
+    assert_eq!(status, 200, "unlock must not revoke existing sessions");
+    let (status, _, value) = login(&server, "admin", PASSWORD);
+    assert_eq!(status, 200, "{value}");
+    // A second unlock on a clean record succeeds and reports nothing was cleared.
+    let (status, _, value) = http(
+        &server.address,
+        "POST",
+        "/api/v1/admin/unlock",
+        &bearer,
+        Some("{}"),
+    );
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(value["cleared"], false);
 }
 
 #[test]

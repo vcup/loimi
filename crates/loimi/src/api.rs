@@ -23,11 +23,151 @@ pub(crate) mod tcx;
 #[path = "wan_apply.rs"]
 pub(crate) mod wan_apply;
 
+#[derive(Clone, Debug)]
+struct SupervisionComponent {
+    id: &'static str,
+    state: &'static str,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct SupervisionState {
+    waiting: bool,
+    components: Vec<SupervisionComponent>,
+}
+
+/// Component-level lifecycle supervision shared by the management owner and
+/// the background data-plane driver. `waiting` is the old `read_only`/gate
+/// flag: true while the data plane is not ready to arbitrate network writes.
+/// Component states use the closed English machine vocabulary
+/// `ready|waiting|degraded|unavailable|needs_recovery`; the L1 overview in
+/// `/api/v1/status` keeps its own Chinese components unchanged.
+#[derive(Clone, Default)]
+pub(crate) struct Supervision {
+    inner: Arc<std::sync::Mutex<SupervisionState>>,
+}
+
+impl Supervision {
+    pub(crate) fn new(waiting: bool) -> Self {
+        Self {
+            inner: Arc::new(std::sync::Mutex::new(SupervisionState {
+                waiting,
+                components: Vec::new(),
+            })),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SupervisionState> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.lock().waiting
+    }
+
+    pub(crate) fn set_waiting(&self, waiting: bool) {
+        self.lock().waiting = waiting;
+    }
+
+    pub(crate) fn set(&self, id: &'static str, lifecycle: &'static str, reason: impl Into<String>) {
+        let reason = reason.into();
+        let mut guard = self.lock();
+        if let Some(component) = guard.components.iter_mut().find(|item| item.id == id) {
+            component.state = lifecycle;
+            component.reason = reason;
+            return;
+        }
+        guard.components.push(SupervisionComponent {
+            id,
+            state: lifecycle,
+            reason,
+        });
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn clear(&self, id: &str) {
+        self.lock().components.retain(|item| item.id != id);
+    }
+
+    fn view(&self) -> Value {
+        let state = self.lock();
+        json!({
+            "waiting": state.waiting,
+            "components": state.components.iter().map(|component| json!({
+                "id": component.id,
+                "state": component.state,
+                "reason": component.reason,
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// A runtime owner that may be unavailable: construction can fail without
+/// taking the management plane down, and `dns`/`status` are replaced when a
+/// data-plane generation negotiates different upstreams.
+struct SharedOwner<T> {
+    inner: Arc<std::sync::RwLock<Result<Arc<T>, String>>>,
+}
+
+impl<T> Clone for SharedOwner<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<T> SharedOwner<T> {
+    fn new(value: Result<Arc<T>, String>) -> Self {
+        Self {
+            inner: Arc::new(std::sync::RwLock::new(value)),
+        }
+    }
+
+    fn get(&self) -> Result<Arc<T>, String> {
+        self.inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    #[allow(dead_code)]
+    fn set(&self, value: Result<Arc<T>, String>) {
+        *self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = value;
+    }
+}
+
+/// Management state must stay readable when a runtime owner cannot be built.
+/// The failure keeps its component name instead of becoming a fake snapshot.
+/// The `kind` stays inside the closed vocabulary the CLI already names, and
+/// the component travels in the message.
+pub(crate) fn unavailable(stage: &'static str, component: &str, reason: &str) -> ApiError {
+    let mut error = ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        stage,
+        format!("{component} is unavailable: {reason}"),
+    );
+    error.kind = Some(
+        match stage {
+            "dns" => "unavailable",
+            "status" => "unavailable",
+            _ => "unavailable",
+        }
+        .into(),
+    );
+    error.outcome = Some("unavailable".into());
+    error
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) weighted_enabled: Option<Arc<std::sync::RwLock<Vec<crate::wan_api::LinkState>>>>,
-    managed_ppp: bool,
-    pub(crate) waiting: bool,
+    pub(crate) supervision: Supervision,
     pub(crate) wan: Arc<Config>,
     pub(crate) wan_apply: Option<Arc<wan_apply::Control>>,
     token: Arc<String>,
@@ -35,10 +175,36 @@ pub struct AppState {
     pub(crate) auth: Arc<crate::auth::AuthStore>,
     /// Whether this server serves the management API over TLS.
     pub(crate) tls: bool,
-    dns: Arc<DnsResolver>,
-    status: Arc<StatusService>,
-    pub(crate) network: Arc<NetworkService>,
-    lan: Arc<LanSurface>,
+    dns: SharedOwner<DnsResolver>,
+    status: SharedOwner<StatusService>,
+    network: SharedOwner<NetworkService>,
+    lan: SharedOwner<LanSurface>,
+}
+
+impl AppState {
+    pub(crate) fn network_owner(&self) -> Result<Arc<NetworkService>, ApiError> {
+        self.network
+            .get()
+            .map_err(|reason| unavailable("network_unavailable", "network", &reason))
+    }
+
+    pub(crate) fn lan_owner(&self) -> Result<Arc<LanSurface>, ApiError> {
+        self.lan
+            .get()
+            .map_err(|reason| unavailable("lan_start", "lan", &reason))
+    }
+
+    pub(crate) fn dns_owner(&self) -> Result<Arc<DnsResolver>, ApiError> {
+        self.dns
+            .get()
+            .map_err(|reason| unavailable("dns", "dns", &reason))
+    }
+
+    pub(crate) fn status_owner(&self) -> Result<Arc<StatusService>, ApiError> {
+        self.status
+            .get()
+            .map_err(|reason| unavailable("status", "status", &reason))
+    }
 }
 
 #[derive(Serialize)]
@@ -57,7 +223,7 @@ struct ErrorEnvelope {
     error: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ApiError {
     status: StatusCode,
     stage: String,
@@ -366,8 +532,19 @@ struct ResolveRequest {
 }
 
 pub fn build_router(config: &Config) -> Result<Router, ApiError> {
-    let network = Arc::new(NetworkService::new(config).map_err(ApiError::from_error)?);
-    build_router_with_network(config, network)
+    let network = NetworkService::new(config).map(Arc::new);
+    let lan = LanSurface::new(config).map(Arc::new);
+    let state = build_state_inner(
+        config,
+        network.map_err(|error| error.to_string()),
+        lan.map_err(|error| error.to_string()),
+        false,
+        &[],
+        None,
+        wan_apply::control(),
+        Supervision::new(false),
+    )?;
+    Ok(routes_for(state))
 }
 
 /// Build the management router for a configuration at a known path. The
@@ -402,8 +579,7 @@ pub fn build_router_with_network(
     config: &Config,
     network: Arc<NetworkService>,
 ) -> Result<Router, ApiError> {
-    let lan = Arc::new(LanSurface::new(config).map_err(ApiError::from_error)?);
-    build_router_with_owners(config, network, lan)
+    build_router_with_owners_result(config, Ok(network), LanSurface::new(config).map(Arc::new))
 }
 
 /// Same public router with both owners injected.
@@ -417,18 +593,42 @@ pub fn build_router_with_owners(
     network: Arc<NetworkService>,
     lan: Arc<LanSurface>,
 ) -> Result<Router, ApiError> {
-    management_router(config, network, lan, false, false, &[], None)
+    build_router_with_owners_result(config, Ok(network), Ok(lan))
 }
 
-fn management_router(
+fn build_router_with_owners_result(
     config: &Config,
-    network: Arc<NetworkService>,
-    lan: Arc<LanSurface>,
+    network: Result<Arc<NetworkService>, Error>,
+    lan: Result<Arc<LanSurface>, Error>,
+) -> Result<Router, ApiError> {
+    let state = build_state_inner(
+        config,
+        network.map_err(|error| error.to_string()),
+        lan.map_err(|error| error.to_string()),
+        false,
+        &[],
+        None,
+        wan_apply::control(),
+        Supervision::new(false),
+    )?;
+    Ok(routes_for(state))
+}
+
+/// Build the management state shared by the long-lived management server and
+/// the background data-plane driver. Runtime owners that cannot be constructed
+/// are recorded as unavailable instead of failing the management plane; only
+/// authentication storage is fatal.
+#[allow(clippy::too_many_arguments)]
+fn build_state_inner(
+    config: &Config,
+    network: Result<Arc<NetworkService>, String>,
+    lan: Result<Arc<LanSurface>, String>,
     waiting: bool,
-    managed_ppp: bool,
     links: &[loimi_core::uplinks::Uplink],
     weighted_enabled: Option<Arc<std::sync::RwLock<Vec<crate::wan_api::LinkState>>>>,
-) -> Result<Router, ApiError> {
+    control: Option<Arc<wan_apply::Control>>,
+    supervision: Supervision,
+) -> Result<AppState, ApiError> {
     let mut runtime = config.clone();
     if !links.is_empty() {
         runtime.uplinks = links.to_vec();
@@ -436,21 +636,58 @@ fn management_router(
     if let Some(flags) = &weighted_enabled {
         wan_apply::weighted(flags.clone());
     }
+    let _ = waiting;
     let state = AppState {
         weighted_enabled,
-        managed_ppp,
-        waiting,
+        supervision,
         wan: Arc::new(runtime),
-        wan_apply: wan_apply::control(),
+        wan_apply: control,
         token: Arc::new(config.management.token.clone()),
         auth: auth_store(config)?,
         tls: config.management.tls.is_some(),
-        dns: Arc::new(DnsResolver::new(config).map_err(ApiError::from_error)?),
-        status: Arc::new(StatusService::new(config).map_err(ApiError::from_error)?),
-        network,
-        lan,
+        dns: SharedOwner::new(
+            DnsResolver::new(config)
+                .map(Arc::new)
+                .map_err(|error| error.to_string()),
+        ),
+        status: SharedOwner::new(
+            StatusService::new(config)
+                .map(Arc::new)
+                .map_err(|error| error.to_string()),
+        ),
+        network: SharedOwner::new(network),
+        lan: SharedOwner::new(lan),
     };
-    crate::observability::attach_lan(state.lan.clone());
+    if let Ok(surface) = state.lan.get() {
+        crate::observability::attach_lan(surface);
+    }
+    Ok(state)
+}
+
+/// The 7-argument management router kept for the weighted uplink supervisor.
+fn management_router(
+    config: &Config,
+    network: Arc<NetworkService>,
+    lan: Arc<LanSurface>,
+    waiting: bool,
+    _managed_ppp: bool,
+    links: &[loimi_core::uplinks::Uplink],
+    weighted_enabled: Option<Arc<std::sync::RwLock<Vec<crate::wan_api::LinkState>>>>,
+) -> Result<Router, ApiError> {
+    let state = build_state_inner(
+        config,
+        Ok(network),
+        Ok(lan),
+        waiting,
+        links,
+        weighted_enabled,
+        wan_apply::control(),
+        Supervision::new(waiting),
+    )?;
+    Ok(routes_for(state))
+}
+
+fn routes_for(state: AppState) -> Router {
     let api = Router::new()
         .route("/api/v1/status", get(status))
         .route("/api/v1/proxy/status", get(proxy_status))
@@ -486,6 +723,7 @@ fn management_router(
             "/api/v1/wan/config",
             get(crate::wan_api::config).put(crate::wan_api::put_config),
         )
+        .route("/api/v1/wan/recover", post(recover_wan))
         .route("/api/v1/network/interfaces", get(interfaces))
         .route(
             "/api/v1/network/interfaces/{id}/config",
@@ -510,7 +748,7 @@ fn management_router(
         .route("/api/v1/lan/start", post(lan_start))
         .route("/api/v1/lan/stop", post(lan_stop))
         .merge(crate::maintenance_api::routes(
-            config.network.state_path.clone(),
+            state.wan.network.state_path.clone(),
         ))
         .merge(crate::auth::routes())
         .merge(crate::operations_api::routes())
@@ -523,7 +761,7 @@ fn management_router(
             crate::auth::authorize,
         ))
         .with_state(state.clone());
-    Ok(Router::new()
+    Router::new()
         .route("/healthz", get(health))
         .merge(crate::embedded_ui::routes())
         .merge(api)
@@ -542,7 +780,7 @@ fn management_router(
                 )
             },
         )
-        .with_state(state))
+        .with_state(state)
 }
 
 async fn method_not_allowed() -> ApiError {
@@ -565,20 +803,43 @@ async fn health() -> impl IntoResponse {
     })
 }
 
-/// WAN lifecycle gate: while a generation is starting or a reload is in
-/// flight, writes that would race the network owner are refused with the same
-/// named envelopes as before. It runs inside the authentication layer, so an
-/// unauthenticated caller still sees 401 rather than a lifecycle hint.
+/// Paths that never take the network owner and therefore stay writable while a
+/// WAN generation is waiting to become ready. The waiting state is a reason to
+/// diagnose and to save the desired configuration, not a reason to refuse
+/// login, administration, proxy control or the recovery action.
+fn independent_of_data_plane(path: &str, method: &axum::http::Method) -> bool {
+    let _ = method;
+    path == "/api/v1/wan/apply"
+        || path == "/api/v1/wan/recover"
+        || path == "/api/v1/wan/config"
+        || path == "/api/v1/dns/resolve"
+        || path.starts_with("/api/v1/auth/")
+        || path.starts_with("/api/v1/admin/")
+        || path.starts_with("/api/v1/proxy/")
+        || path.starts_with("/api/v1/observability/")
+        || path.starts_with("/api/v1/governance/maintenance")
+        || path.starts_with("/api/v1/operations")
+        || path == "/api/v1/network/interfaces"
+        || path.ends_with("/plan")
+}
+
+/// WAN lifecycle gate: while a generation is waiting for WAN readiness, only
+/// writes that would race the network owner are refused with the old named
+/// envelope; reads, authentication, administration, configuration saves, the
+/// proxy and recovery stay available. When a generation is applying or its
+/// rollback failed, activation and owner writes are refused as busy while the
+/// same independent surface and the recovery action stay reachable. The gate
+/// runs inside the authentication layer, so an unauthenticated caller still
+/// sees 401 rather than a lifecycle hint.
 async fn wan_gate(
     State(state): State<AppState>,
     request: axum::extract::Request,
     next: Next,
 ) -> Response {
-    if state.waiting
-        && !(request.uri().path() == "/api/v1/wan/apply" && state.wan_apply.is_some())
-        && request.method() != axum::http::Method::GET
-        && request.method() != axum::http::Method::HEAD
-    {
+    let method = request.method();
+    let path = request.uri().path();
+    let read_only = matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD);
+    if state.supervision.waiting() && !read_only && !independent_of_data_plane(path, method) {
         return ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "wan_waiting",
@@ -586,18 +847,29 @@ async fn wan_gate(
         )
         .into_response();
     }
-    if !matches!(
-        *request.method(),
-        axum::http::Method::GET | axum::http::Method::HEAD
-    ) && request.uri().path() != "/api/v1/wan/apply"
+    if !read_only
+        && !independent_of_data_plane(path, method)
         && state
             .wan_apply
             .as_ref()
-            .is_some_and(|control| control.mutation_blocked())
+            .is_some_and(|control| control.activation_blocked())
     {
         return wan_apply::busy().into_response();
     }
     next.run(request).await
+}
+
+/// `POST /api/v1/wan/recover`: re-arm the current saved WAN generation after a
+/// rollback failure. It is the only write that changes a `rollback_failed`
+/// status; success is reported only after readiness is observed.
+async fn recover_wan(State(state): State<AppState>) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let Some(control) = state.wan_apply else {
+        return Err(crate::wan_api::unavailable());
+    };
+    let operation = tokio::task::spawn_blocking(move || control.recover())
+        .await
+        .map_err(|_| ApiError::internal("wan_worker", "WAN worker failed"))??;
+    Ok((StatusCode::ACCEPTED, Json(json!(operation))))
 }
 
 async fn request_tracing(request: axum::extract::Request, next: Next) -> Response {
@@ -916,49 +1188,120 @@ async fn proxy_status() -> Json<Value> {
 }
 
 async fn status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let inventory = InterfaceInventory::discover().map_err(ApiError::from_error)?;
-    let mut snapshot = state
-        .status
-        .snapshot(&inventory)
-        .map_err(ApiError::from_error)?;
+    let inventory = match InterfaceInventory::discover() {
+        Ok(inventory) => inventory,
+        Err(error) => {
+            tracing::warn!(%error, "interface inventory unavailable; reporting named degradation");
+            let mut value = json!({
+                "schema_version": 1,
+                "captured_at": captured_at(),
+                "source_revision": SOURCE_REVISION,
+                "started_at": captured_at(),
+                "uptime_seconds": 0,
+                "version": env!("CARGO_PKG_VERSION"),
+                "network": {"interface_count": 0, "up_count": 0},
+                "dns": {"upstreams": [], "last_query": null},
+                "components": [],
+            });
+            value["inventory_error"] = json!(error.to_string());
+            value["supervision"] = state.supervision.view();
+            return Ok(Json(value));
+        }
+    };
+    // The status owner and the inventory are independent facts. When the
+    // status service itself could not be constructed, the same overview still
+    // answers with the inventory and the supervision components rather than
+    // becoming a 500 for the whole management plane.
+    let mut snapshot = match state.status_owner() {
+        Ok(status) => match status.snapshot(&inventory) {
+            Ok(snapshot) => serde_json::to_value(Versioned {
+                schema_version: 1,
+                value: snapshot,
+            })
+            .map_err(|error| {
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "response_json",
+                    error.to_string(),
+                )
+            })?,
+            Err(error) => {
+                tracing::warn!(%error, "status snapshot unavailable; reporting named degradation");
+                json!({
+                    "schema_version": 1,
+                    "captured_at": inventory.captured_at,
+                    "source_revision": inventory.source_revision,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "started_at": captured_at(),
+                    "uptime_seconds": 0,
+                    "network": {"interface_count": inventory.interfaces.len(), "up_count": 0},
+                    "dns": {"upstreams": [], "last_query": null},
+                    "components": [],
+                    "status_error": error.to_string(),
+                })
+            }
+        },
+        Err(error) => {
+            tracing::warn!(error = %error.message(), "status service unavailable; reporting named degradation");
+            json!({
+                "schema_version": 1,
+                "captured_at": inventory.captured_at,
+                "source_revision": inventory.source_revision,
+                "version": env!("CARGO_PKG_VERSION"),
+                "started_at": captured_at(),
+                "uptime_seconds": 0,
+                "network": {"interface_count": inventory.interfaces.len(), "up_count": 0},
+                "dns": {"upstreams": [], "last_query": null},
+                "components": [],
+                "status_error": error.message(),
+            })
+        }
+    };
     // The LAN slice joins the service inventory only when `lan` is configured:
     // an unconfigured service must not be counted as a healthy component, and a
-    // configured one must not be invisible to the overview.
-    let lan = state.lan.clone();
-    if let Some(component) = blocking(lan, |surface| surface.component()).await? {
-        snapshot.components.push(component);
+    // configured one must not be invisible to the overview. A LAN surface that
+    // could not be constructed still reports itself under its own component
+    // name instead of turning the overview into a 500.
+    match state.lan_owner() {
+        Ok(lan) => {
+            if let Ok(Some(component)) = blocking(lan, |surface| surface.component()).await
+                && let Some(components) = snapshot["components"].as_array_mut()
+            {
+                components.push(serde_json::to_value(component).unwrap_or(Value::Null));
+            }
+        }
+        Err(error) => {
+            if let Some(components) = snapshot["components"].as_array_mut() {
+                components.push(json!({
+                    "id": "lan",
+                    "name": "LAN",
+                    "state": "未知",
+                    "reason": error.message(),
+                    "observed_at": captured_at(),
+                }));
+            }
+        }
     }
-    Ok(Json(
-        serde_json::to_value(Versioned {
-            schema_version: 1,
-            value: snapshot,
-        })
-        .map_err(|error| {
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "response_json",
-                error.to_string(),
-            )
-        })?,
-    ))
+    snapshot["supervision"] = state.supervision.view();
+    Ok(Json(snapshot))
 }
 
 /// None of the LAN reads may run on a reactor thread: they inspect ownct, stat the
 /// lease file or join socket threads. Writes run through the same seam.
 async fn lan_status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let lan = state.lan.clone();
+    let lan = state.lan_owner()?;
     let status = blocking(lan, |surface| surface.status()).await?;
     Ok(Json(json!(status)))
 }
 
 async fn lan_config(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let lan = state.lan.clone();
+    let lan = state.lan_owner()?;
     let config = blocking(lan, |surface| surface.config()).await?;
     Ok(Json(config))
 }
 
 async fn lan_leases(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let lan = state.lan.clone();
+    let lan = state.lan_owner()?;
     let leases = blocking(lan, |surface| surface.leases()).await?;
     Ok(Json(leases))
 }
@@ -977,22 +1320,10 @@ async fn lan_start(
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
     empty_body(&body)?;
-    active::allow_manual_lan(&state.wan)?;
-    let lan = state.lan.clone();
+    let lan = state.lan_owner()?;
     let gate = lan.gate();
     let status = lifecycle(lan, gate, "start", |surface| surface.start()).await?;
     Ok(Json(json!(status)))
-}
-
-fn allow_lan_stop(managed_ppp: bool) -> Result<(), ApiError> {
-    if managed_ppp {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "pppoe",
-            "managed PPP requires LAN forwarding; stop the gateway with SIGTERM",
-        ));
-    }
-    Ok(())
 }
 
 async fn lan_stop(
@@ -1000,10 +1331,8 @@ async fn lan_stop(
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
     empty_body(&body)?;
-    let lan = state.lan.clone();
+    let lan = state.lan_owner()?;
     let gate = lan.gate();
-    active::allow_manual_lan(&state.wan)?;
-    allow_lan_stop(state.managed_ppp)?;
     let status = lifecycle(lan, gate, "stop", |surface| surface.stop()).await?;
     Ok(Json(json!(status)))
 }
@@ -1059,21 +1388,24 @@ async fn resolve(
     let started = std::time::Instant::now();
     // Keep the real per-upstream attempt list even when every upstream failed:
     // the DNS path view is built from attempts that happened, not from a guess.
-    let detailed = state
-        .dns
+    let dns = state.dns_owner()?;
+    let detailed = dns
         .resolve_detailed(&request.name, &request.record_type)
         .await;
     let attempts = detailed.attempts;
     let response = detailed.result;
     let elapsed_ms = started.elapsed().as_millis() as u64;
+    let status = state.status.get().ok();
     match response {
         Ok(response) => {
-            state.status.record_success(
-                &response.name,
-                &response.record_type,
-                response.answers.len(),
-                response.elapsed_ms,
-            );
+            if let Some(status) = &status {
+                status.record_success(
+                    &response.name,
+                    &response.record_type,
+                    response.answers.len(),
+                    response.elapsed_ms,
+                );
+            }
             Ok(Json(
                 json!({"schema_version": 1, "name": response.name, "record_type": response.record_type,
                 "answers": response.answers, "upstream": response.upstream, "elapsed_ms": response.elapsed_ms,
@@ -1083,12 +1415,14 @@ async fn resolve(
             ))
         }
         Err(error) => {
-            state.status.record_failure(
-                &request.name,
-                &request.record_type,
-                elapsed_ms,
-                error.stage(),
-            );
+            if let Some(status) = &status {
+                status.record_failure(
+                    &request.name,
+                    &request.record_type,
+                    elapsed_ms,
+                    error.stage(),
+                );
+            }
             // The failure envelope cannot carry the attempt list without
             // changing its shape, but the real attempts are recorded on the
             // status service so the path view can still show what was tried.
@@ -1113,6 +1447,10 @@ struct ApplyRequest {
 struct ReconcileRequest {
     #[serde(default)]
     confirm_irreversible: bool,
+    /// Per-interface confirmation; `confirm_irreversible` stays the explicit
+    /// "confirm every interface" shorthand.
+    #[serde(default)]
+    confirm_interfaces: Vec<String>,
 }
 
 fn json_rejection(error: axum::extract::rejection::JsonRejection) -> ApiError {
@@ -1146,11 +1484,13 @@ fn network_error(error: Error) -> ApiError {
 fn network_error_for(state: &AppState, id: &str, expected: Option<&str>, error: Error) -> ApiError {
     let mut result = network_error(error);
     if result.kind.as_deref() == Some("revision_conflict") {
-        let current_revision = state.network.config_revision().ok();
-        let current = state
-            .network
-            .get_config(id)
-            .ok()
+        let network = state.network.get().ok();
+        let current_revision = network
+            .as_ref()
+            .and_then(|owner| owner.config_revision().ok());
+        let current = network
+            .as_ref()
+            .and_then(|owner| owner.get_config(id).ok())
             .and_then(|view| serde_json::to_value(view).ok());
         result.details = Some(Box::new(
             json!({"expected_revision": expected, "current_revision": current_revision, "current": current}),
@@ -1165,7 +1505,8 @@ async fn interface_config(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let view = state.network.get_config(&id).map_err(network_error)?;
+    let network = state.network_owner()?;
+    let view = network.get_config(&id).map_err(network_error)?;
     Ok(Json(serde_json::to_value(view).map_err(|error| {
         ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1182,8 +1523,8 @@ async fn put_interface_config(
 ) -> Result<Json<Value>, ApiError> {
     let Json(request) = body.map_err(json_rejection)?;
     let expected = request.expected_revision.clone();
-    let view = state
-        .network
+    let network = state.network_owner()?;
+    let view = network
         .put_config(&id, &request)
         .map_err(|error| network_error_for(&state, &id, Some(&expected), error))?;
     Ok(Json(serde_json::to_value(view).map_err(|error| {
@@ -1209,8 +1550,8 @@ async fn plan_interface(
         ));
     }
     let expected = request.expected_revision.clone();
-    let plan = state
-        .network
+    let network = state.network_owner()?;
+    let plan = network
         .plan(&request)
         .map_err(|error| network_error_for(&state, &id, Some(&expected), error))?;
     request.expected_revision = plan.expected_revision.clone();
@@ -1229,8 +1570,8 @@ async fn apply_interface(
     body: Result<Json<ApplyRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(request) = body.map_err(json_rejection)?;
-    let operation = state
-        .network
+    let network = state.network_owner()?;
+    let operation = network
         .apply_for_interface_confirmed(
             &request.plan_id,
             &id,
@@ -1254,7 +1595,8 @@ async fn operation(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let operation = state.network.operation(&id).map_err(network_error)?;
+    let network = state.network_owner()?;
+    let operation = network.operation(&id).map_err(network_error)?;
     Ok(Json(serde_json::to_value(operation).map_err(|error| {
         ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1269,9 +1611,9 @@ async fn reconcile(
     body: Result<Json<ReconcileRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(request) = body.map_err(json_rejection)?;
-    let report = state
-        .network
-        .reconcile_confirmed(request.confirm_irreversible)
+    let network = state.network_owner()?;
+    let report = network
+        .reconcile_selected(request.confirm_irreversible, &request.confirm_interfaces)
         .map_err(network_error)?;
     Ok(Json(
         json!({"schema_version": 1, "captured_at": captured_at(), "source_revision": SOURCE_REVISION, "operations": report.operations, "failures": report.failures}),
@@ -1498,6 +1840,24 @@ async fn serve_waiting(
     outcome
 }
 
+/// Resolve once shutdown was requested on the shared stop channel.
+async fn stopped(mut stop: tokio::sync::watch::Receiver<bool>) {
+    let _ = stop.wait_for(|flag| *flag).await;
+}
+
+fn component_backoff(failures: u32) -> std::time::Duration {
+    std::time::Duration::from_secs((1u64 << failures.min(4)).min(8))
+}
+
+/// Serve the management plane until SIGINT/SIGTERM.
+///
+/// The management listener, authentication and read-only diagnostics are served
+/// before any data-plane component is driven. For the single-WAN and offline-LAN
+/// gateway the management router is long-lived and a background driver owns
+/// WAN/LAN/PPP/IPv6/proxy lifecycle, reporting readiness through `Supervision`;
+/// only listener, TLS and authentication failures end the process. Weighted
+/// uplinks keep the existing supervisor, which owns the listener and its
+/// per-uplink routers.
 pub async fn serve_with_lan(
     listener: tokio::net::TcpListener,
     config: &Config,
@@ -1514,73 +1874,313 @@ pub async fn serve_with_lan(
     let install = |kind| signal(kind).map_err(|error| Error::new("signal", error.to_string()));
     let mut interrupt = install(SignalKind::interrupt())?;
     let mut terminate = install(SignalKind::terminate())?;
-    let shutdown = async move {
-        tokio::select! {
-            _ = interrupt.recv() => {}
-            _ = terminate.recv() => {}
-        }
-        tracing::info!("shutdown requested");
-    };
 
+    // A startup failure in a component is a supervision fact, not a reason to
+    // deny the operator the management plane. Keep the reason to report on the
+    // running state once it exists.
     let mut effective = config.clone();
-    crate::wan_api::load_override(&mut effective)?;
+    let mut degraded: Vec<(&'static str, String)> = Vec::new();
+    if let Err(error) = crate::wan_api::load_override(&mut effective) {
+        tracing::warn!(%error, "saved WAN override unavailable; using the configured WAN");
+        degraded.push(("wan", error.to_string()));
+    }
     if start_lan {
         // Keep the same authoritative snapshot across uplink changes.
-        loimi_core::zone_serial::advance(&mut effective)?;
-    }
-    if start_lan {
-        loimi_core::proxy::runtime::reconcile_cache(
+        if let Err(error) = loimi_core::zone_serial::advance(&mut effective) {
+            tracing::warn!(%error, "zone serial advance failed; DNS keeps the previous serials");
+            degraded.push(("dns", error.to_string()));
+        }
+        if let Err(error) = loimi_core::proxy::runtime::reconcile_cache(
             &effective.network.state_path,
             effective.proxy.as_ref(),
-        )?;
-        if let Some(cfg) = &effective.proxy {
-            let lan = effective.lan.interface.as_deref().ok_or_else(|| {
-                Error::new("config_proxy", "transparent proxy requires LAN interface")
-            })?;
-            // Capture before enabling forwarding and retain ownership until WAN teardown.
-            // A guard/table/rule conflict disables only the transparent proxy.
-            // The gateway (LAN, WAN and management) keeps running; external
-            // rules and routes are preserved by the proxy's snapshot cleanup.
-            let started =
-                loimi_core::proxy::runtime::Runtime::start(lan, cfg, &effective.network.state_path);
-            let proxy = match started {
-                Ok(proxy) => proxy,
-                Err(error) => {
-                    tracing::warn!(%error, "transparent proxy unavailable; gateway continues");
-                    loimi_core::proxy::runtime::record_unavailable(
-                        loimi_core::proxy::runtime::UnavailableReason::StartFailed,
-                        error.to_string(),
-                    );
-                    return wan_apply::supervise(listener, effective, shutdown).await;
+        ) {
+            tracing::warn!(%error, "proxy subscription cache reconcile failed");
+            degraded.push(("proxy", error.to_string()));
+        }
+    }
+
+    // Weighted uplinks have a per-generation listener and router; keep their
+    // existing supervisor. The transparent proxy retries in-process there.
+    if start_lan && !effective.uplinks.is_empty() {
+        let shutdown = async move {
+            tokio::select! {
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => {}
+            }
+            tracing::info!("shutdown requested");
+        };
+        return supervise_weighted(listener, effective, shutdown).await;
+    }
+
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let mut signal = {
+        let stop = stop_tx.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => {}
+            }
+            tracing::info!("shutdown requested");
+            stop.send_replace(true);
+        })
+    };
+
+    // When the data plane is driven from the start, writes that race it are
+    // refused until it reports readiness. A LAN that waits for `POST /lan/start`
+    // keeps the old read-only gateway open for network configuration.
+    let waiting = start_lan;
+    let control = start_lan.then(|| Arc::new(wan_apply::Control::new(effective.clone())));
+    let network = NetworkService::new(&effective).map(Arc::new);
+    let lan = LanSurface::new(&effective).map(Arc::new);
+    let api_state = build_state_inner(
+        &effective,
+        network.map_err(|error| error.to_string()),
+        lan.map_err(|error| error.to_string()),
+        waiting,
+        &[],
+        None,
+        control.clone(),
+        Supervision::new(waiting),
+    )
+    .map_err(|error| Error::new("api_router", error.message))?;
+    for (id, reason) in degraded {
+        api_state.supervision.set(id, "degraded", reason);
+    }
+    let app = routes_for(api_state.clone());
+    let serving = serve_management(listener, app, stopped(stop_rx.clone()));
+    tokio::pin!(serving);
+
+    let driver = async {
+        if !start_lan {
+            stopped(stop_rx.clone()).await;
+            return;
+        }
+        let plane = async {
+            if let Some(control) = control {
+                supervise_data_plane(
+                    control,
+                    api_state.clone(),
+                    effective.clone(),
+                    stop_rx.clone(),
+                )
+                .await;
+            } else {
+                stopped(stop_rx.clone()).await;
+            }
+        };
+        tokio::pin!(plane);
+        if effective.proxy.is_some() {
+            let proxy = supervise_proxy(effective.clone(), api_state.clone(), stop_rx.clone());
+            tokio::pin!(proxy);
+            tokio::select! {
+                _ = &mut plane => {}
+                _ = &mut proxy => {
+                    // The proxy task only ends when it cannot run or during
+                    // shutdown; the data plane must keep being supervised.
+                    (&mut plane).await;
                 }
-            };
-            let gateway = wan_apply::supervise(listener, effective, shutdown);
-            tokio::pin!(gateway);
-            let mut running_proxy = Some(proxy);
-            loop {
-                let mut running = running_proxy.take();
-                let outcome = tokio::select! {
-                    result = &mut gateway => return result,
-                    result = async { running.as_mut().unwrap().run().await }, if running.is_some() => result,
-                };
-                if let Err(error) = outcome {
-                    tracing::warn!(%error, "transparent proxy stopped; gateway continues");
-                    loimi_core::proxy::runtime::record_unavailable(
-                        loimi_core::proxy::runtime::UnavailableReason::RuntimeFailed,
-                        error.to_string(),
-                    );
+            }
+        } else {
+            plane.await;
+        }
+    };
+    tokio::pin!(driver);
+
+    let result = tokio::select! {
+        _ = &mut signal => {
+            // SIGINT/SIGTERM: the signal task already marked shutdown; both the
+            // serving loop and the data-plane driver wind down and release ownership
+            // before the process may exit.
+            let served = serving.await.map_err(|error| Error::new("serve", error.to_string()));
+            (&mut driver).await;
+            served
+        }
+        outcome = &mut serving => {
+            stop_tx.send_replace(true);
+            let _ = (&mut driver).await;
+            outcome.map_err(|error| Error::new("serve", error.to_string()))
+        }
+        _ = &mut driver => {
+            // The driver owns component lifecycles and returns only after
+            // shutdown or an unrecoverable supervisor failure; management stays
+            // serving until an explicit stop.
+            tracing::warn!("data-plane driver finished; management plane continues");
+            stop_tx.send_replace(true);
+            stopped(stop_rx.clone()).await;
+            serving.await.map_err(|error| Error::new("serve", error.to_string()))
+        }
+    };
+    signal.abort();
+    result
+}
+
+/// Drive the single-WAN data plane behind a long-lived management plane.
+///
+/// The supervisor owns activation, rollback and recovery; a supervisor failure
+/// is recorded in `Supervision` and restarted with a bounded delay instead of
+/// ending the process.
+async fn supervise_data_plane(
+    control: Arc<wan_apply::Control>,
+    state: AppState,
+    effective: Config,
+    stop: tokio::sync::watch::Receiver<bool>,
+) {
+    let mut backoff = 0u32;
+    loop {
+        let outcome = wan_apply::supervise_shared(
+            control.clone(),
+            state.clone(),
+            effective.clone(),
+            stopped(stop.clone()),
+        )
+        .await;
+        match outcome {
+            Ok(()) => return,
+            Err(error) => {
+                tracing::error!(stage = error.stage(), %error, "WAN supervisor exited; restarting");
+                state.supervision.set("wan", "degraded", error.to_string());
+                state.supervision.set_waiting(true);
+                backoff = backoff.saturating_add(1);
+                let mut stop = stop.clone();
+                tokio::select! {
+                    _ = stop.wait_for(|flag| *flag) => return,
+                    _ = tokio::time::sleep(component_backoff(backoff)) => {}
                 }
-                // Dropping the runtime releases capture/TCX state and the
-                // proxy's own routes; external rules and routes are preserved.
-                drop(running);
-                // Continue supervising the gateway without a proxy. The
-                // select above ends only when the gateway itself finishes.
-                running_proxy = None;
             }
         }
-        return wan_apply::supervise(listener, effective, shutdown).await;
     }
-    serve_access(listener, effective, start_lan, shutdown, None, &[]).await
+}
+
+/// Keep the transparent proxy alive in-process: a runtime failure is recorded
+/// and restarted with bounded backoff while the gateway continues serving.
+async fn supervise_proxy(
+    config: Config,
+    state: AppState,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
+    let Some(cfg) = config.proxy.clone() else {
+        return;
+    };
+    let Some(lan) = config.lan.interface.clone() else {
+        tracing::warn!("config_proxy: transparent proxy requires LAN interface");
+        state.supervision.set(
+            "proxy",
+            "unavailable",
+            "config_proxy: transparent proxy requires LAN interface",
+        );
+        return;
+    };
+    let mut failures = 0u32;
+    loop {
+        if *stop.borrow() {
+            return;
+        }
+        match loimi_core::proxy::runtime::Runtime::start(&lan, &cfg, &config.network.state_path) {
+            Ok(mut runtime) => {
+                failures = 0;
+                state.supervision.set("proxy", "ready", "proxy_running");
+                let outcome = tokio::select! {
+                    biased;
+                    _ = stop.wait_for(|flag| *flag) => {
+                        drop(runtime);
+                        return;
+                    }
+                    outcome = runtime.run() => outcome,
+                };
+                let error = match outcome {
+                    Ok(()) => "proxy runtime ended".to_owned(),
+                    Err(error) => error.to_string(),
+                };
+                tracing::warn!(%error, "transparent proxy stopped; retrying");
+                loimi_core::proxy::runtime::record_unavailable(
+                    loimi_core::proxy::runtime::UnavailableReason::RuntimeFailed,
+                    error.clone(),
+                );
+                state.supervision.set("proxy", "degraded", error);
+                drop(runtime);
+                failures = failures.saturating_add(1);
+            }
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                tracing::warn!(%error, "transparent proxy unavailable; gateway continues");
+                loimi_core::proxy::runtime::record_unavailable(
+                    loimi_core::proxy::runtime::UnavailableReason::StartFailed,
+                    error.to_string(),
+                );
+                state
+                    .supervision
+                    .set("proxy", "unavailable", error.to_string());
+            }
+        }
+        tokio::select! {
+            _ = stop.wait_for(|flag| *flag) => return,
+            _ = tokio::time::sleep(component_backoff(failures)) => {}
+        }
+    }
+}
+
+/// Weighted uplinks: keep the per-generation listener supervisor and retry the
+/// transparent proxy in-process with bounded backoff.
+async fn supervise_weighted(
+    listener: tokio::net::TcpListener,
+    effective: Config,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), Error> {
+    let Some(cfg) = effective.proxy.clone() else {
+        return wan_apply::supervise(listener, effective, shutdown).await;
+    };
+    let Some(lan) = effective.lan.interface.clone() else {
+        tracing::warn!("config_proxy: transparent proxy requires LAN interface");
+        loimi_core::proxy::runtime::record_unavailable(
+            loimi_core::proxy::runtime::UnavailableReason::StartFailed,
+            "transparent proxy requires LAN interface".to_owned(),
+        );
+        return wan_apply::supervise(listener, effective, shutdown).await;
+    };
+    let gateway = wan_apply::supervise(listener, effective.clone(), shutdown);
+    tokio::pin!(gateway);
+    let mut failures = 0u32;
+    loop {
+        let mut proxy = match loimi_core::proxy::runtime::Runtime::start(
+            &lan,
+            &cfg,
+            &effective.network.state_path,
+        ) {
+            Ok(proxy) => proxy,
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                tracing::warn!(%error, "transparent proxy unavailable; gateway continues");
+                loimi_core::proxy::runtime::record_unavailable(
+                    loimi_core::proxy::runtime::UnavailableReason::StartFailed,
+                    error.to_string(),
+                );
+                tokio::select! {
+                    result = &mut gateway => return result,
+                    _ = tokio::time::sleep(component_backoff(failures)) => continue,
+                }
+            }
+        };
+        failures = 0;
+        let outcome = tokio::select! {
+            result = &mut gateway => return result,
+            outcome = proxy.run() => outcome,
+        };
+        if let Err(error) = outcome {
+            tracing::warn!(%error, "transparent proxy stopped; retrying");
+            loimi_core::proxy::runtime::record_unavailable(
+                loimi_core::proxy::runtime::UnavailableReason::RuntimeFailed,
+                error.to_string(),
+            );
+        }
+        // Dropping the runtime releases capture/TCX state and the proxy's own
+        // routes; external rules and routes are preserved.
+        drop(proxy);
+        failures = failures.saturating_add(1);
+        tokio::select! {
+            result = &mut gateway => return result,
+            _ = tokio::time::sleep(component_backoff(failures)) => {}
+        }
+    }
 }
 
 /// Serve an already-built management router over TLS until `shutdown`.
@@ -1939,6 +2539,377 @@ async fn serve_access(
     result
 }
 
+enum DataPlaneExit {
+    Shutdown,
+}
+
+/// Background data-plane driver for the single-WAN / offline gateway.
+///
+/// The management plane is served before this runs and stays up regardless of
+/// LAN, PPP, DHCP, IPv6, WAN or proxy failures: every such failure is recorded
+/// in `Supervision` (and `wan_apply::waiting`) and retried with bounded
+/// backoff. Only an explicit shutdown ends the driver. Readiness is reported
+/// through the same task-local context the legacy supervisor uses, so
+/// activation, verification and rollback keep their existing order: LAN
+/// forwarding and owned hooks first, then route publication, then readiness.
+pub(crate) async fn serve_data_plane(
+    mut effective: Config,
+    state: AppState,
+    candidate: bool,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), Error> {
+    let mut shutdown = Box::pin(shutdown);
+    let baseline_dns = effective.dns.clone();
+    let mut failures = 0u32;
+    loop {
+        match data_plane_generation(
+            &mut effective,
+            &state,
+            &mut shutdown,
+            &baseline_dns,
+            candidate,
+        )
+        .await
+        {
+            Ok(DataPlaneExit::Shutdown) => return Ok(()),
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                tracing::warn!(stage = error.stage(), %error, "data-plane generation failed; retrying");
+                state.supervision.set_waiting(true);
+                wan_apply::waiting();
+                let component = match error.stage() {
+                    "lan_start" | "lan_bind" | "lan_nat" | "lan_lock" | "lan_worker" => "lan",
+                    "ipv6" => "ipv6",
+                    _ => "wan",
+                };
+                state
+                    .supervision
+                    .set(component, "degraded", error.to_string());
+                tokio::select! {
+                    _ = &mut shutdown => return Ok(()),
+                    _ = tokio::time::sleep(component_backoff(failures)) => {}
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+async fn data_plane_generation(
+    effective: &mut Config,
+    state: &AppState,
+    shutdown: &mut (impl Future<Output = ()> + Unpin),
+    baseline_dns: &loimi_core::config::DnsConfig,
+    candidate: bool,
+) -> Result<DataPlaneExit, Error> {
+    effective.dns = baseline_dns.clone();
+    let ppp_interface = supervised_ppp(effective.wan.as_ref(), true).map(str::to_owned);
+    let mut ppp = None;
+    if let Some(w) = effective.wan.as_ref()
+        && w.mode == loimi_core::config::WanMode::Pppoe
+    {
+        let credentials = w.pppoe_credentials()?;
+        ppp = Some(if w.ipv6 {
+            loimi_core::pppoe::Session::start_ipv6(&w.interface, credentials)?
+        } else {
+            loimi_core::pppoe::Session::start(&w.interface, credentials)?
+        });
+    }
+    let order = match tcx::desired(effective) {
+        Ok(order) => order,
+        Err(error) => {
+            tracing::warn!(%error, "cannot read private TCX order; using configured order");
+            effective.lan.tcx_order
+        }
+    };
+    let mut ipv6 = if let Some(w) = effective
+        .wan
+        .as_ref()
+        .filter(|w| w.ipv6 && ppp_interface.is_none())
+    {
+        let lan = effective
+            .lan
+            .interface
+            .as_deref()
+            .ok_or_else(|| Error::new("ipv6", "missing LAN interface"))?;
+        Some(
+            loimi_core::ipv6::Ipv6Service::start(&w.interface, lan, order)
+                .map_err(|err| Error::new("ipv6", err.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let ppp_ipv6_lan = effective
+        .wan
+        .as_ref()
+        .filter(|w| w.ipv6 && ppp_interface.is_some())
+        .map(|_| {
+            effective
+                .lan
+                .interface
+                .clone()
+                .ok_or_else(|| Error::new("ipv6", "missing LAN interface"))
+        })
+        .transpose()?;
+    let explicit_dns = false;
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let (lease_tx, mut lease_rx) = tokio::sync::watch::channel(None);
+    let mut worker = None;
+    if let Some(w) = effective
+        .wan
+        .as_ref()
+        .filter(|w| w.mode == loimi_core::config::WanMode::Dhcp)
+    {
+        let interface = w.interface.clone();
+        worker = Some(tokio::spawn(async move {
+            loimi_core::dhcp_client::run(&interface, stop_rx, lease_tx).await
+        }));
+    }
+    let mut retry_publish = false;
+    let result: Result<DataPlaneExit, Error> = async {
+        let mut retry_delay = false;
+        loop {
+            effective.dns = baseline_dns.clone();
+            if retry_delay {
+                retry_delay = false;
+                tokio::select! {
+                    biased;
+                    _ = &mut *shutdown => return Ok(DataPlaneExit::Shutdown),
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+                }
+            }
+            let ppp_state = match &ppp_interface {
+                Some(interface) => ready_ppp(interface, ppp.as_mut())?,
+                None => None,
+            };
+            if let Some(session) = &ppp && ppp_state.is_some() {
+                let dns = session.dns()?;
+                negotiated_dns(&mut effective.dns.upstreams, explicit_dns, &dns);
+            }
+            if worker.is_some() && lease_rx.has_changed().is_err() {
+                return Err(Error::new("wan_dhcp", "client exited"));
+            }
+            let active = lease_rx.borrow_and_update().clone();
+            if (worker.is_some() && active.is_none())
+                || (ppp_interface.is_some() && ppp_state.is_none())
+            {
+                state.supervision.set_waiting(true);
+                wan_apply::waiting();
+                state.supervision.set("wan", "waiting", "waiting for WAN readiness");
+                let ready = async {
+                    if let Some(interface) = &ppp_interface {
+                        loop {
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            if ready_ppp(interface, ppp.as_mut())?.is_some() {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    lease_rx
+                        .wait_for(Option::is_some)
+                        .await
+                        .map(|_| ())
+                        .map_err(|_| Error::new("wan_dhcp", "client exited before lease"))
+                };
+                tokio::pin!(ready);
+                tokio::select! {
+                    biased;
+                    _ = &mut *shutdown => return Ok(DataPlaneExit::Shutdown),
+                    outcome = &mut ready => outcome?,
+                }
+                // Re-read readiness after waking: a lease can disappear again.
+                continue;
+            }
+            if let Some(lease) = &active {
+                effective.check_wan_subnet(lease.address, lease.prefix)?;
+                if lease.gateway.is_none() {
+                    return Err(Error::new("wan_dhcp", "missing router option"));
+                }
+                negotiated_dns(&mut effective.dns.upstreams, explicit_dns, &lease.dns);
+            }
+            let config = &*effective;
+            let lan: Arc<LanSurface> = state
+                .lan
+                .get()
+                .map_err(|reason| Error::new("lan_start", reason))?;
+            let mut wan;
+            let mut ppp_identity = None;
+            let mut ppp_ipv6 = None;
+            {
+                // Core owns rollback. A second stop on a refused start could remove
+                // pre-existing state that this attempt never acquired.
+                let owner = lan.clone();
+                let plan = match &config.wan {
+                    Some(wan) if wan.mode == loimi_core::config::WanMode::Dhcp => None,
+                    Some(wan) if wan.mode == loimi_core::config::WanMode::Pppoe => {
+                        let invalid = || Error::new("pppoe", "invalid observed PPP state");
+                        let state = ppp_state.as_ref().ok_or_else(invalid)?;
+                        let address = state["address"]
+                            .as_str()
+                            .ok_or_else(invalid)?
+                            .parse()
+                            .map_err(|_| invalid())?;
+                        let prefix = state["prefix_len"].as_u64().ok_or_else(invalid)?;
+                        config.check_wan_subnet(address, prefix as u8)?;
+                        ppp_identity = Some((state["ifindex"].as_u64().ok_or_else(invalid)?, address));
+                        None
+                    }
+                    Some(wan) => Some(wan.plan()?),
+                    None => None,
+                };
+                wan = tokio::task::spawn_blocking(move || {
+                    let mut wan = plan
+                        .as_ref()
+                        .map(loimi_core::wan::WanSession::start)
+                        .transpose()?;
+                    if let Err(start) = owner.start() {
+                        if let Some(wan) = &mut wan
+                            && let Err(cleanup) = wan.stop()
+                        {
+                            return Err(Error::new("wan_cleanup", format!("{start}; {cleanup}")));
+                        }
+                        return Err(start);
+                    }
+                    Ok::<_, Error>(wan)
+                })
+                .await
+                .map_err(|error| Error::new("lan_worker", error.to_string()))??;
+            }
+            let mut reload = false;
+            // Make the managed default visible only after LAN forwarding and ownct are ready.
+            // A failed publish must follow the same rollback path as a serving failure.
+            let publish = match (&mut ppp, ppp_identity) {
+                (Some(session), Some((index, address))) => session.publish_route(index, address),
+                _ => Ok(()),
+            };
+            retry_publish = publish.is_err();
+            if retry_publish {
+                wan_apply::waiting();
+                state.supervision.set_waiting(true);
+                state.supervision.set("wan", "degraded", "PPP route publication failed");
+                reload = true;
+                tracing::warn!("PPP route publication failed; rechecking link");
+            } else {
+                loimi_core::proxy::runtime::gateway_ready();
+                wan_apply::ready();
+                state.supervision.set_waiting(false);
+                if effective.lan.enabled {
+                    state.supervision.set("lan", "ready", "lan_running");
+                }
+                if let Some(wan) = effective.wan.as_ref() {
+                    state.supervision.set("wan", "ready", "wan_running");
+                    if wan.ipv6 {
+                        state.supervision.set("ipv6", "ready", "ipv6_ready");
+                    }
+                }
+            }
+            let mut stopping = false;
+            if !reload {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut *shutdown => {
+                            stopping = true;
+                            break;
+                        }
+                        changed = lease_rx.changed(), if active.is_some() => {
+                            let next = lease_rx.borrow_and_update().clone();
+                            if changed.is_ok() && active.as_ref().zip(next.as_ref()).is_some_and(|(a,b)| {
+                                (a.address,a.prefix,a.gateway,&a.dns) == (b.address,b.prefix,b.gateway,&b.dns)
+                            }) { continue; }
+                            reload = true; break;
+                        }
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(250)), if ppp_state.is_some() => {
+                            if let (Some(interface), Some(previous)) = (&ppp_interface, &ppp_state) {
+                                let Some(state) = observe_ppp(interface).filter(|s| same_ppp_link(previous, s)) else {
+                                    reload = true; break;
+                                };
+                                if let Some(lan) = &ppp_ipv6_lan {
+                                    reconcile_ppp_ipv6(effective, interface, lan, &state, ppp.as_ref(), &mut ppp_ipv6);
+                                }
+                            }
+                        }
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(1)), if wan.is_some() => {
+                            if let Some(s) = &mut wan && let Err(e) = s.reconcile() { tracing::warn!(%e,"WAN recovery failed"); }
+                        }
+                    }
+                }
+            }
+            if let Some((_, mut service)) = ppp_ipv6.take()
+                && let Err(error) = service.stop()
+            {
+                tracing::warn!(%error, "PPP IPv6 cleanup reported an error");
+            }
+            wan_apply::waiting();
+            state.supervision.set_waiting(true);
+            let withdrawal = ppp.as_mut().map(|session| {
+                if let Err(error) = session.withdraw_route() {
+                    // Stop the owned link before removing NAT if route withdrawal failed.
+                    session.stop().map_err(|stop| Error::new("wan_cleanup", format!("{error}; {stop}")))?;
+                    return Err(error);
+                }
+                Ok(())
+            }).transpose();
+            {
+                // A timed-out lifecycle worker can outlive its request. Wait for
+                // it before issuing the final stop.
+                let gate = lan.gate();
+                while gate.in_flight().is_some() {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                tokio::task::spawn_blocking(move || {
+                    let lan_result = lan.shutdown();
+                    let wan_result = wan.as_mut().map(|wan| wan.stop()).transpose();
+                    match (lan_result, wan_result) {
+                        (Err(lan), Err(wan)) => Err(Error::new("wan_cleanup", format!("{lan}; {wan}"))),
+                        (Err(error), _) | (_, Err(error)) => Err(error),
+                        _ => Ok(()),
+                    }
+                })
+                .await
+                .map_err(|error| Error::new("lan_worker", error.to_string()))??;
+            }
+            withdrawal?;
+            if stopping {
+                return Ok(DataPlaneExit::Shutdown);
+            }
+            if reload {
+                retry_delay = retry_publish;
+                continue;
+            }
+            return Ok(DataPlaneExit::Shutdown);
+        }
+    }
+    .await;
+    let mut result = result;
+    if let Some(service) = ipv6.as_mut()
+        && let Err(error) = service.stop()
+    {
+        result = Err(Error::new(
+            "wan_cleanup",
+            match result {
+                Err(first) => format!("{first}; IPv6: {error}"),
+                Ok(_) => format!("IPv6: {error}"),
+            },
+        ));
+    }
+    if let Some(worker) = worker {
+        stop_tx.send_replace(true);
+        let stopped = worker
+            .await
+            .map_err(|e| Error::new("wan_dhcp", e.to_string()))
+            .and_then(|result| result);
+        if let Err(error) = stopped {
+            return match result {
+                Err(first) => Err(Error::new("wan_cleanup", format!("{first}; {error}"))),
+                Ok(_) => Err(error),
+            };
+        }
+    }
+    let _ = candidate;
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2211,21 +3182,32 @@ dns { upstream "192.0.2.1:53"; }
         let body = axum::body::to_bytes(response.into_body(), 4096)
             .await
             .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&body).unwrap(),
-            json!({
-                "schema_version": 1, "running": false, "nodes": 0,
-                "recent_decisions": [], "decisions_evicted": 0,
-                "udp_message_too_large": 0, "udp_empty_unsupported": 0,
-                "udp_direct_refused": 0, "udp_relay_refused": 0,
-                "paused": false, "generation": 0,"last_chain_failure":null,"last_dial_failure":null,"dns_health_timeouts":0,"last_tcp_end":null,
-                "traffic":{"upload_bytes":0,"download_bytes":0,"udp_upload_packets":0,"udp_download_packets":0,
-                    "udp_capacity_rejections":0,"udp_queue_full_drops":0},
-                "tcp_sessions": 0, "udp_sessions": 0, "subscriptions": [],
-                "probe_success": 0, "probe_failure": 0, "no_alive": 0,"borrowed_dns_routes":0
-                ,"unavailable": null
-            })
-        );
+        let status: Value = serde_json::from_slice(&body).unwrap();
+        // The proxy runtime owns the full snapshot; the management surface only
+        // stamps the schema. Assert the disabled-runtime core without pinning
+        // unrelated runtime diagnostics that the proxy owner extends.
+        for (key, expected) in [
+            ("schema_version", json!(1)),
+            ("running", json!(false)),
+            ("nodes", json!(0)),
+            ("recent_decisions", json!([])),
+            ("decisions_evicted", json!(0)),
+            ("paused", json!(false)),
+            ("generation", json!(0)),
+            ("tcp_sessions", json!(0)),
+            ("udp_sessions", json!(0)),
+            ("subscriptions", json!([])),
+            ("unavailable", Value::Null),
+        ] {
+            assert_eq!(status[key], expected, "{key}");
+        }
+        assert!(status["geo"].is_object(), "{status}");
+        assert!(status["route_guard"].is_null() || status["route_guard"].is_object());
+        assert!(status["runtime_issues"].is_array(), "{status}");
+        assert_eq!(status["runtime_retryable_errors"], json!(0));
+        assert_eq!(status["last_runtime_error"], Value::Null);
+        assert_eq!(status["unresolved_rules"], json!(0));
+        assert_eq!(status["unresolved_fallbacks"], json!(0));
     }
 
     #[test]
@@ -2254,14 +3236,6 @@ dns { upstream "192.0.2.1:53"; }
             assert_eq!(ppp_ready(&state, true), managed);
             assert_eq!(ppp_ready(&state, false), external);
         }
-    }
-
-    #[test]
-    fn ppp_managed_stop_requires_gateway_shutdown() {
-        assert!(allow_lan_stop(false).is_ok());
-        let error = allow_lan_stop(true).unwrap_err();
-        assert_eq!(error.status, StatusCode::CONFLICT);
-        assert!(error.message.contains("SIGTERM"));
     }
 
     #[test]

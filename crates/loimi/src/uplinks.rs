@@ -276,7 +276,15 @@ async fn serve_primary_backup(
             if finished
                 || !matches!(
                     error.stage(),
-                    "wan" | "pppoe" | "wan_dhcp" | "dhcp_client" | "ipv6" | "config_wan"
+                    "wan"
+                        | "pppoe"
+                        | "wan_dhcp"
+                        | "dhcp_client"
+                        | "ipv6"
+                        | "config_wan"
+                        | "lan_start"
+                        | "lan_bind"
+                        | "lan_nat"
                 )
                 || error.message().contains("rollback failed")
             {

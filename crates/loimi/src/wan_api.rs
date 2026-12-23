@@ -493,9 +493,17 @@ fn runtime_settings(
                 WanMode::Pppoe => loimi_core::pppoe::status(&link.wan.interface),
             };
             let foreign = observation.as_ref().map(foreign_defaults).unwrap_or(0);
+            // The in-process dial-failure record only describes a managed
+            // PPPoE session; a DHCP or static line never writes to it.
+            let last_error = match link.wan.mode {
+                WanMode::Pppoe => {
+                    loimi_core::pppoe::last_error(&link.wan.interface).unwrap_or(Value::Null)
+                }
+                WanMode::Static | WanMode::Dhcp => Value::Null,
+            };
             status.push(json!({
                 "id": link.id, "selected": state.selected, "reason": state.reason,
-                "foreign_defaults": foreign,
+                "foreign_defaults": foreign, "last_error": last_error,
             }));
         }
         return Ok(Json(json!({
@@ -525,7 +533,7 @@ pub(crate) async fn config(State(state): State<AppState>) -> Reply {
             &state.wan,
             None,
             state.weighted_enabled.as_deref(),
-            state.waiting,
+            state.supervision.waiting(),
             state.wan_apply.as_deref().map(wan_apply::Control::baseline),
         )
     })
@@ -542,7 +550,7 @@ pub(crate) async fn put_config(
                 &state.wan,
                 Some(update),
                 state.weighted_enabled.as_deref(),
-                state.waiting,
+                state.supervision.waiting(),
                 state.wan_apply.as_deref().map(wan_apply::Control::baseline),
             )
         };
@@ -563,7 +571,7 @@ pub(crate) async fn status(State(state): State<AppState>) -> Reply {
             &state.wan,
             None,
             state.weighted_enabled.as_deref(),
-            state.waiting,
+            state.supervision.waiting(),
             state.wan_apply.as_deref().map(wan_apply::Control::baseline),
         )?;
         reply.0["wan"] = json!(wan);
@@ -605,7 +613,7 @@ pub(crate) async fn apply(
     Ok((StatusCode::ACCEPTED, response))
 }
 
-fn unavailable() -> ApiError {
+pub(crate) fn unavailable() -> ApiError {
     ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
         "wan_apply",
@@ -1203,5 +1211,66 @@ uplink "primary" {
         }))
         .unwrap();
         assert!(update_settings(&mut other, different, true).is_err());
+    }
+
+    #[test]
+    fn uplink_status_exposes_managed_pppoe_last_error_only_for_pppoe() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut c = Config::parse(
+            r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
+uplink "primary" {
+    priority 10
+    wan {
+        mode "pppoe"
+        interface "ppptest-wan-api"
+        device "ppptest9"
+        username "account@isp"
+        password "PRIVATE-SECRET"
+    }
+}
+uplink "backup" {
+    priority 20
+    wan { interface "ppptest-dhcp"; mode "dhcp"; }
+}
+"#,
+        )
+        .unwrap();
+        c.network.state_path = folder.path().join("ledger");
+        let fresh = settings(&c, None).unwrap().0;
+        assert!(fresh["uplink_status"][0]["last_error"].is_null());
+        assert!(fresh["uplink_status"][1]["last_error"].is_null());
+
+        // A refused managed start records the failure for this interface. It
+        // names the missing device, never the credentials.
+        let error = loimi_core::pppoe::Session::start(
+            "ppptest-wan-api",
+            loimi_core::pppoe::PppoeCredentials {
+                device: "ppptest9".into(),
+                username: "account@isp".into(),
+                password: "PRIVATE-SECRET".into(),
+            },
+        )
+        .err()
+        .unwrap();
+        let report = settings(&c, None).unwrap().0;
+        let recorded = &report["uplink_status"][0]["last_error"];
+        assert_eq!(recorded["kind"], "pppoe_device_missing");
+        assert_eq!(recorded["message"], error.message());
+        assert_eq!(recorded["exit_code"], Value::Null);
+        assert!(recorded["captured_at"].is_string());
+        assert!(!report.to_string().contains("PRIVATE-SECRET"));
+        // The username is configuration readback, but the diagnostic record
+        // itself carries neither credential value.
+        assert!(!recorded.to_string().contains("PRIVATE-SECRET"));
+        assert!(!recorded.to_string().contains("account@isp"));
+        // A non-PPPoE row never adopts another interface's PPPoE record.
+        assert!(report["uplink_status"][1]["last_error"].is_null());
+        // `ppptest-wan-api` is unique to this test, so the process-wide record
+        // it leaves behind cannot affect any other assertion.
     }
 }

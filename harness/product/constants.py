@@ -177,7 +177,6 @@ schema 1
 management {{
     listen "0.0.0.0:{MGMT_PORT}"
     token "{TOKEN}"
-    allow-remote #true
 }}
 
 dns {{

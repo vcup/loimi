@@ -9,7 +9,7 @@
 | 安装现成二进制 | `/bin/sh`、GNU coreutils（含 `stat -c`、`mktemp`、`install`、`mv -fT`）、随附两个 unit 和目标目录写权限 | [安装脚本](../../packaging/install.sh) |
 | 启动历史 x86-64 样本 | glibc 加载器、libc、libm、libgcc_s，具体 SONAME 见下 | 本地 ELF 核对 |
 | 使用随附网关服务 | 支持 `LoadCredential` 的 systemd、0600 配置、可写状态目录。以 root 调整转发 sysctl，权限边界含 `CAP_BPF`、`CAP_NET_ADMIN`、`CAP_NET_BIND_SERVICE`、`CAP_NET_RAW` | [网关 unit](../../packaging/loimi-gateway.service) |
-| ownct NAT | IPv4 转发、BPF 系统调用、TCX 双向链接支持。无需外置 `.o`、clsact、nftables、iptables 或 nf_conntrack | [ownct](../../crates/loimi-core/src/ownct.rs) |
+| ownct NAT | IPv4 转发、BPF 系统调用、TCX 双向链接支持。归属回读只用 `BPF_PROG_QUERY`（program ID、link ID 与 revision），所需能力为 `CAP_BPF` 与 `CAP_NET_ADMIN`，**不需要 `CAP_SYS_ADMIN`**；程序名仅作展示（`query_tcx` 经 `bpf_prog_get_fd_by_id` 读名字，需 `CAP_SYS_ADMIN`，被拒时名字为空，不影响归属判定与启动）。能力被拒时 LAN 启动在写任何资源前以 `nat_unavailable` 拒绝，状态保持「已停用」，不会出现中途 `nat_ebpf`；WAN 接口暂不存在（如 PPP 未就绪）不算能力缺失。无需外置 `.o`、clsact、nftables、iptables 或 nf_conntrack | [ownct](../../crates/loimi-core/src/ownct.rs) |
 | WAN、DHCP 和 IPv6 | iproute2 的 `ip` 需在 PATH 中且可通过 `/usr/bin/ip` 调用，支持 JSON 输出。原始链路收发需 packet socket，双栈需内核 IPv6 | [WAN 管理接口](../../crates/loimi/src/wan_api.rs)、[WAN 模型](../../crates/loimi-core/src/wan.rs)、[DHCP](../../crates/loimi-core/src/dhcp_client.rs)、[IPv6](../../crates/loimi-core/src/ipv6.rs) |
 | 仅有线 PPPoE | `/usr/sbin/pppd`、系统 PPPoE 插件、内核 PPP/PPPoE 支持、root 权限，以及 Loimi 配置中的 `device`/`username`/`password`（无需手写 peer 文件或 secrets 文件） | [拨号实现](../../crates/loimi-core/src/pppoe.rs) |
 | 仅需 USB 模式切换时 | udev 规则触发 `usb_modeswitch`。不使用 ModemManager 或 `mmcli` | [验收范围](v0.4.0-acceptance.md) |

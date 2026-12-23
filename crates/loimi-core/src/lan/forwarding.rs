@@ -51,16 +51,27 @@
 //! leaves a sysctl enabled by Loimi and no evidence of what it was before, and
 //! guessing `0` would disable forwarding some other tool had turned on.
 //!
-//! # The pre-global record is refused, not adopted
+//! # What is refused, and what is only reported (P0-5)
 //!
-//! A `<lease_path>.forwarding` file left by the per-slice form names no slice and
-//! no namespace-wide owner, so this build cannot prove whose pre-state it is. It is
-//! refused by name (`forwarding_legacy_baseline`) with zero sysctl writes rather
-//! than silently adopted: adopting it would let one slice restore a value recorded
-//! by another, which is the very failure the global record exists to prevent. The
-//! operator deletes the file (its content is still readable evidence) and the next
-//! start records a fresh pre-state. [`ForwardingOwnership::legacy_path`] exposes the
-//! path so a refusal, a status and an operator can all name it.
+//! Ownership has exactly two outcomes when a record exists that this slice cannot
+//! prove it may act on, and they are not the same failure domain:
+//!
+//! * A **live foreign owner** — another slice `owner` in **this** namespace — is
+//!   refused by name (`forwarding_foreign`) with zero sysctl writes. That slice is
+//!   alive and using the sysctl; adopting or overwriting its pre-state is the
+//!   collision the owner field exists to expose.
+//! * An **unprovable baseline** — another namespace incarnation, an earlier build's
+//!   default name, the pre-global `<lease_path>.forwarding` file, or a record that
+//!   cannot be read — is **not** a start refusal. It is never adopted, rewritten,
+//!   deleted or restored, so no sysctl and no record byte moves. The slice starts
+//!   (forwarding is used only when the sysctl is already `1`; this build will not
+//!   write `1` without a baseline it can restore), and the status reports
+//!   `restore_pending` with the record path and its kind word. A `stop` over it is
+//!   a no-op for that record.
+//!
+//! The older phrasing that every such record "is refused" described the mutation
+//! half only. What must never happen is adoption, deletion or restoration; blocking
+//! the whole gateway added a recovery debt for a resource this slice never touched.
 //!
 //! Nothing here takes the cross-process **lease** lock ([`crate::lan::lock`]): the
 //! lifecycle layer holds that one level up, so a probe or a `stop` on a stopped
@@ -81,18 +92,18 @@
 //! [`ForwardingState`] therefore carries the namespace identity
 //! ([`crate::lan::netns::NetnsIdentity`]: `netns_id`, `boot_id`, `netns_cookie`)
 //! beside `owner`, and every observation compares them. A record whose namespace is
-//! not this namespace *incarnation* is [`Observation::ForeignNamespace`]: a named
-//! refusal with **zero sysctl writes**, the same zero-side-effect guarantee as a
-//! foreign owner, because adopting it would restore a value another namespace
+//! not this namespace *incarnation* is [`Observation::ForeignNamespace`]: **zero
+//! sysctl writes** and **zero record writes**, reported as an unprovable baseline
+//! with its path, because adopting it would restore a value another namespace
 //! observed. Two slices in one namespace are
 //! unaffected — that is the collision the `owner` field exists for, and it stays a
-//! `forwarding_foreign`. The two refusals are kept apart by name because the
+//! `forwarding_foreign` refusal. The two are kept apart because the
 //! operator's next step differs: one means "another gateway in *this* namespace",
 //! the other means "this record belongs to another namespace entirely", and the
 //! second is what an explicit `lan.forwarding-state-path` on a durable filesystem
 //! produces after the namespace it named is gone.
 //!
-//! A record *without* the namespace fields is refused too
+//! A record *without* the namespace fields is unprovable too
 //! ([`SCHEMA_VERSION`] 2 is the first version that has them). It is evidence this
 //! build cannot place, and treating it as "no record" would let the next slice
 //! overwrite the only evidence of what the sysctl was — the same reasoning the
@@ -114,9 +125,9 @@
 //! `SO_NETNS_COOKIE` (`net->net_cookie`, drawn once per namespace and never reused),
 //! and the default record *name* carries it too (`forwarding-<inode>-<cookie>.toml`)
 //! so two incarnations of one inode are two paths rather than one path and a refusal.
-//! A v2 record — one that names a namespace but not an incarnation — is refused with
-//! [`MISSING_NAMESPACE`], because the only namespace that could claim it is the one
-//! whose inode it happens to share.
+//! A v2 record — one that names a namespace but not an incarnation — is reported as
+//! unprovable under [`MISSING_NAMESPACE`], because the only namespace that could
+//! claim it is the one whose inode it happens to share.
 
 use crate::{
     Error,
@@ -409,11 +420,15 @@ pub enum Observation {
     Foreign(DecodedState),
     /// The record names another network namespace (or another boot). This slice owes
     /// nothing here and may write nothing: the pre-state belongs to a resource this
-    /// gateway does not have.
+    /// gateway does not have. Unprovable (P0-5): reported with `restore_pending`,
+    /// never adopted, deleted or restored, and not a start refusal.
     ForeignNamespace(DecodedState),
-    /// The record cannot be read or interpreted. Counts as a debt, never as absence.
+    /// The record cannot be read or interpreted. Never treated as absence: the file
+    /// is evidence, so it is reported as `restore_pending` with its path and left
+    /// exactly as found.
     Unreadable(Error),
     /// A pre-global `<lease_path>.forwarding` file is present and unmigrated.
+    /// Unprovable: reported and left as evidence, never adopted.
     Legacy(PathBuf),
     /// An **earlier build's default record** is present where this build no longer
     /// looks: B7's `forwarding-<inode>.toml`, or the pre-B7 `forwarding.toml` every
@@ -423,12 +438,39 @@ pub enum Observation {
     /// B7's default name was never opened by this build (the derived name carries the
     /// cookie), so a gateway started with `baseline = 1` in that file, treats the
     /// sysctl as somebody else's, and its `stop` leaves forwarding on. Naming the file
-    /// here is what turns "silently ignored" into a refusal whose repair is a named
-    /// file.
+    /// here is what turns "silently ignored" into a report naming the file, its
+    /// carried baseline and the upgrade steps; it is never adopted.
     Superseded(SupersededRecord),
 }
 
 impl Observation {
+    /// True for another slice's record **in this namespace**: the one ownership
+    /// collision a write must never cross.
+    ///
+    /// A live foreign owner is refused by every mutating path. It is kept apart
+    /// from [`Observation::is_unprovable`] on purpose: the repair is "stop the
+    /// sibling gateway", not "read and delete a stale file", and it is still a
+    /// refusal rather than a degraded start.
+    pub fn is_live_foreign(&self) -> bool {
+        matches!(self, Self::Foreign(_))
+    }
+
+    /// True when a record exists that this build cannot prove it may act on:
+    /// another namespace incarnation, an earlier build's default name, the
+    /// pre-global per-slice file, or an unreadable/corrupt record.
+    ///
+    /// Such a record is never adopted, deleted or restored, and its carried
+    /// value is never written. The lifecycle treats it as a reported
+    /// `restore_pending` observation instead of a start refusal: no sysctl or
+    /// record write is made for it, while the forwarder stays usable (or reports
+    /// forwarding not enabled when the sysctl reads `0`).
+    pub fn is_unprovable(&self) -> bool {
+        matches!(
+            self,
+            Self::ForeignNamespace(_) | Self::Unreadable(_) | Self::Legacy(_) | Self::Superseded(_)
+        )
+    }
+
     /// The baseline this slice owes a restore for, or `None`.
     pub fn owed_baseline(&self) -> Option<&str> {
         match self {
@@ -710,6 +752,12 @@ pub struct ForwardingGrant {
     pub before: String,
     /// True when *this call* created the record.
     pub record_created: bool,
+    /// True when the record met here is one this build cannot prove it may act
+    /// on (another namespace incarnation, an earlier build's default name, the
+    /// pre-global file, or an unreadable record). No record was created, no
+    /// sysctl may be written, and a rollback must restore nothing: the record
+    /// is evidence and the status reports it as `restore_pending` with its path.
+    pub unprovable: bool,
 }
 
 /// Owns `net.ipv4.ip_forward` and the namespace's record for one slice.
@@ -859,6 +907,12 @@ impl ForwardingOwnership {
     }
 
     /// The baseline this slice owes a restore for, or `None` when it owes none.
+    ///
+    /// A record this build cannot prove it may act on is not this slice's
+    /// baseline: it owes no restore and must never write one, so it answers
+    /// `None` rather than a value (or a refusal) here. Only a live foreign owner
+    /// still refuses, because it names another *slice* in this namespace whose
+    /// pre-state must not be read as a baseline to restore.
     pub fn baseline(&self) -> Result<Option<String>, Error> {
         match self.observe() {
             Observation::Ours(state) => Ok(Some(state.baseline)),
@@ -874,36 +928,73 @@ impl ForwardingOwnership {
                 ),
             )
             .with_kind("forwarding_foreign")),
-            Observation::ForeignNamespace(state) => Err(self.foreign_namespace_error(&state)),
-            Observation::Unreadable(error) => Err(error),
-            Observation::Legacy(_) => Err(self.legacy_error()),
-            Observation::Superseded(record) => Err(self.superseded_error(&record)),
+            // Unprovable records: nothing to restore and nothing this slice may
+            // write. The status reports them as `restore_pending` with their path.
+            Observation::ForeignNamespace(_)
+            | Observation::Unreadable(_)
+            | Observation::Legacy(_)
+            | Observation::Superseded(_) => Ok(None),
         }
     }
 
-    /// True when this slice still owes an `ip_forward` restore.
+    /// Whether this observation reports a record that still needs restoration or
+    /// cannot be cleared by this build.
     ///
-    /// A record that cannot be read counts as pending, because "cannot read the
-    /// record" is not "there is no record". A **foreign** record does not: the debt
-    /// it names is another slice's, and claiming it here would make a second slice
-    /// look like it owes a restore it must not perform. A
-    /// [`Observation::ForeignNamespace`] does not either, and for the stronger
-    /// reason that the *resource* is not this gateway's: the pre-state belongs to
-    /// another namespace's `ip_forward`, which this slice cannot even write. A
-    /// pre-global file is pending: this build cannot prove the namespace's pre-state
-    /// was recorded, and `apply`/`remove` refuse by name until an operator removes
-    /// it.
+    /// True for a record this slice owns (the ordinary durable baseline) and for
+    /// every record this build cannot prove it may act on: another namespace
+    /// incarnation, an earlier build's name, the pre-global file, or an unreadable
+    /// one. The caller reports the latter as `restore_pending` with the record path;
+    /// this method alone does not say that this slice may restore it. A **live**
+    /// foreign record is another slice's and is not pending for this one.
     pub fn restore_pending(&self) -> bool {
+        let observation = self.observe();
+        observation.is_ours() || observation.is_unprovable()
+    }
+
+    /// True only when this slice itself owns a record it must restore.
+    ///
+    /// The lifecycle keeps cleanup debt and `需恢复` decisions on this narrower
+    /// question: an unprovable record is reported as a pending observation, not a
+    /// baseline this slice can restore or delete.
+    pub fn owns_restore_debt(&self) -> bool {
+        self.observe().is_ours()
+    }
+
+    /// The path and explanation of an unprovable record, for a status report.
+    ///
+    /// Returns `None` for records this build can act on (a baseline it owns, an
+    /// absent record, or a live foreign owner, which is a refusal rather than a
+    /// pending observation). The error's kind is the record's own word; its message
+    /// is the operator instruction sheet, which is why a status embeds it rather
+    /// than inventing a shorter one.
+    pub fn unprovable_pending(&self) -> Option<(PathBuf, Error)> {
         match self.observe() {
-            Observation::Ours(_) | Observation::Unreadable(_) | Observation::Legacy(_) => true,
-            // An earlier build's record is a debt in the strongest sense: the value it
-            // carries is *on* the sysctl and this build is the only thing that can say
-            // so. Reporting it as absent is what let a deleted v2 record leave
-            // forwarding enabled.
-            Observation::Superseded(_) => true,
-            Observation::Absent | Observation::Foreign(_) | Observation::ForeignNamespace(_) => {
-                false
+            Observation::ForeignNamespace(state) => Some((
+                self.state_path.clone(),
+                self.foreign_namespace_error(&state),
+            )),
+            Observation::Legacy(path) => Some((path, self.legacy_error())),
+            Observation::Unreadable(error) => Some((self.state_path.clone(), error)),
+            Observation::Superseded(record) => {
+                let path = record.path.clone();
+                let error = self.superseded_error(&record);
+                Some((path, error))
             }
+            Observation::Ours(_) | Observation::Foreign(_) | Observation::Absent => None,
+        }
+    }
+
+    /// The record path a pending report names, for either this slice's own
+    /// baseline or an unprovable one. `None` when there is nothing pending.
+    pub fn pending_path(&self) -> Option<PathBuf> {
+        match self.observe() {
+            Observation::Ours(_) => Some(self.state_path.clone()),
+            Observation::ForeignNamespace(_) | Observation::Unreadable(_) => {
+                Some(self.state_path.clone())
+            }
+            Observation::Legacy(path) => Some(path),
+            Observation::Superseded(record) => Some(record.path),
+            Observation::Absent | Observation::Foreign(_) => None,
         }
     }
 
@@ -1082,24 +1173,32 @@ impl ForwardingOwnership {
     /// a first attempt wrote `1`, that observation is `1`, and recording it would
     /// destroy the true pre-state permanently.
     pub fn reserve_baseline(&self, observed: &str) -> Result<ForwardingGrant, Error> {
-        // Ownership is decided before the record is touched: a foreign record or a
-        // pre-global one is a refusal with zero side effects, including zero sysctl
-        // writes and zero record writes.
+        // Ownership is decided before the record is touched. A **live** foreign
+        // record (another slice of this namespace) is a refusal with zero side
+        // effects. A record this build cannot prove it may act on -- another
+        // namespace incarnation, an earlier build's name, the pre-global file, or
+        // an unreadable one -- is not a refusal: it is never adopted, rewritten or
+        // deleted, so the grant is marked `unprovable` and no sysctl write follows.
         let _guard = self.serializer.acquire()?;
         match self.observe() {
             Observation::Ours(state) => {
                 return Ok(ForwardingGrant {
                     before: state.baseline,
                     record_created: false,
+                    unprovable: false,
                 });
             }
             Observation::Foreign(state) => return Err(self.foreign_error(&state)),
-            Observation::ForeignNamespace(state) => {
-                return Err(self.foreign_namespace_error(&state));
+            Observation::ForeignNamespace(_)
+            | Observation::Legacy(_)
+            | Observation::Unreadable(_)
+            | Observation::Superseded(_) => {
+                return Ok(ForwardingGrant {
+                    before: observed.to_owned(),
+                    record_created: false,
+                    unprovable: true,
+                });
             }
-            Observation::Legacy(_) => return Err(self.legacy_error()),
-            Observation::Unreadable(error) => return Err(error),
-            Observation::Superseded(record) => return Err(self.superseded_error(&record)),
             Observation::Absent => {}
         }
         let value = forwarding_value(observed).ok_or_else(|| {
@@ -1117,6 +1216,7 @@ impl ForwardingOwnership {
         Ok(ForwardingGrant {
             before: value.to_owned(),
             record_created: true,
+            unprovable: false,
         })
     }
 
@@ -1142,12 +1242,12 @@ impl ForwardingOwnership {
                 })?;
             }
             Observation::Foreign(state) => return Err(self.foreign_error(&state)),
-            Observation::ForeignNamespace(state) => {
-                return Err(self.foreign_namespace_error(&state));
-            }
-            Observation::Legacy(_) => return Err(self.legacy_error()),
-            Observation::Unreadable(error) => return Err(error),
-            Observation::Superseded(record) => return Err(self.superseded_error(&record)),
+            // An unprovable record is left exactly as found: no sysctl write, no
+            // record rewrite. The caller's status reports it as `restore_pending`.
+            Observation::ForeignNamespace(_)
+            | Observation::Legacy(_)
+            | Observation::Unreadable(_)
+            | Observation::Superseded(_) => return Ok(()),
             // No record and no reservation: writing the sysctl here would be a claim
             // without a pre-state, which is the bug the reserve step exists to stop.
             Observation::Absent => {
@@ -1218,23 +1318,23 @@ impl ForwardingOwnership {
     /// A restore that cannot be confirmed is a named failure and **keeps** the
     /// record: the debt is still owed, and the next attempt must find what to write
     /// back.
+    ///
+    /// An unprovable record is a no-op: this slice never restored it, never
+    /// adopted its value and must not delete the evidence. The caller's status
+    /// reports it as `restore_pending` with its path, so a clean `stop` does not
+    /// overwrite the fact that the file is still there.
     pub fn release(&self) -> Result<(), Error> {
         let _guard = self.serializer.acquire()?;
         match self.observe() {
             Observation::Absent => Ok(()),
             Observation::Foreign(_) => Ok(()),
-            // Not this namespace's resource, so there is nothing here to release --
-            // and the refusal is named rather than silent, because a `stop` that
-            // says "clean" over a record pointing at another namespace would be
-            // claiming a resource this gateway does not have.
-            Observation::ForeignNamespace(state) => Err(self.foreign_namespace_error(&state)),
-            Observation::Legacy(_) => Err(self.legacy_error()),
-            Observation::Unreadable(error) => Err(error),
-            // This build may not restore or delete an earlier build's record: the
-            // value in it was observed by a namespace this build cannot name, and
-            // adopting it on the way out is the same adoption B7/B8 refuse on the way
-            // in. The refusal names the file the operator must read and remove.
-            Observation::Superseded(record) => Err(self.superseded_error(&record)),
+            // Unprovable records are not this slice's to restore or delete. No
+            // sysctl write and no file mutation: the status reports the record's
+            // path and `restore_pending` instead.
+            Observation::ForeignNamespace(_)
+            | Observation::Legacy(_)
+            | Observation::Unreadable(_)
+            | Observation::Superseded(_) => Ok(()),
             Observation::Ours(state) => {
                 if state.applied {
                     self.restore(&state.baseline)?;
@@ -1258,10 +1358,14 @@ impl ForwardingOwnership {
                 String::from("no record; this slice owns no forwarding to restore"),
             )),
             Observation::Foreign(state) => Err(self.foreign_error(&state)),
-            Observation::ForeignNamespace(state) => Err(self.foreign_namespace_error(&state)),
-            Observation::Legacy(_) => Err(self.legacy_error()),
-            Observation::Unreadable(error) => Err(error),
-            Observation::Superseded(record) => Err(self.superseded_error(&record)),
+            // Restoring an unprovable record would be the adoption this build
+            // refuses: the value it names was observed on a resource this slice
+            // cannot prove is its own. Nothing is written; the status reports the
+            // record as `restore_pending` with its path.
+            Observation::ForeignNamespace(_)
+            | Observation::Legacy(_)
+            | Observation::Unreadable(_)
+            | Observation::Superseded(_) => Ok(()),
         }
     }
 
@@ -1275,15 +1379,14 @@ impl ForwardingOwnership {
         match self.observe() {
             Observation::Ours(_) => self.store.clear(),
             Observation::Foreign(_) => Ok(()),
-            // A record from another namespace is not ours to delete either: it is
-            // the only evidence that other namespace's pre-state exists. Deleting it
-            // here is precisely the cross-namespace destruction B7 reported.
-            Observation::ForeignNamespace(state) => Err(self.foreign_namespace_error(&state)),
-            Observation::Legacy(_) => Err(self.legacy_error()),
-            Observation::Unreadable(error) => Err(error),
-            // Not ours to delete: it is the only evidence of the pre-state an earlier
-            // build observed for an incarnation nobody can name.
-            Observation::Superseded(record) => Err(self.superseded_error(&record)),
+            // A record this build cannot prove it may act on is not deleted: it is
+            // the only evidence of the pre-state it observed (another namespace's,
+            // another build's, or one that cannot be read at all). It is left
+            // byte-for-byte as found and reported as `restore_pending`.
+            Observation::ForeignNamespace(_)
+            | Observation::Legacy(_)
+            | Observation::Unreadable(_)
+            | Observation::Superseded(_) => Ok(()),
             Observation::Absent => Ok(()),
         }
     }

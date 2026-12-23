@@ -18,6 +18,8 @@ StateDirectoryMode=0700
 UMask=0077
 ExecStartPre=/usr/local/bin/loimi --config %d/loimi.kdl config check
 ExecStart=/usr/local/bin/loimi --config %d/loimi.kdl serve --start-lan
+Restart=on-failure
+RestartSec=5s
 
 [Install]
 WantedBy=multi-user.target

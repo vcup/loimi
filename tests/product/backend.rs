@@ -212,8 +212,7 @@ fn config_text(address: &str, upstream: &str) -> String {
         r#"schema 1
 management {{
     listen "{address}"
-    token "{TOKEN}"
-    allow-remote #true{tls}
+    token "{TOKEN}"{tls}
 }}
 dns {{
     upstream "{upstream}"
@@ -1462,21 +1461,55 @@ fn reconcile_requires_explicit_irreversible_confirmation_with_zero_side_effects(
     assert!(server.tls, "a non-loopback management listener is TLS-only");
     let before = std::fs::read(&server.state).unwrap();
 
-    let (status, error) =
+    // P1-8(d): confirmation is per interface and the whole-batch 409 no
+    // longer pre-empts per-interface checks. Here the only desired interface is
+    // the management listener itself, so the preflight self-lock is the named
+    // failure: the report is a 200 carrying a failed operation, applied/actual
+    // stay not_started (zero kernel writes), and the ledger records the failure.
+    let (status, report) =
         server.request("POST", "/api/v1/network/reconcile", Some(TOKEN), Some("{}"));
-    assert_eq!(status, 409, "{error}");
-    assert_eq!(error["kind"], "irreversible_unconfirmed");
-    assert_eq!(std::fs::read(&server.state).unwrap(), before);
+    assert_eq!(status, 200, "{report}");
+    let failed = report["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|operation| operation["phase"] == "failed")
+        .unwrap_or_else(|| panic!("no named failed operation: {report}"));
+    assert_eq!(failed["error"]["kind"], "self_lock", "{report}");
+    assert_eq!(
+        failed["effects"]["applied"]["status"], "not_started",
+        "{report}"
+    );
+    assert_eq!(
+        failed["effects"]["actual"]["status"], "not_started",
+        "{report}"
+    );
+    assert_eq!(report["failures"].as_array().unwrap().len(), 1, "{report}");
+    // The ledger records the failed operation; the kernel was not written.
+    // (The sandbox's 127.0.0.0/8 is on `lo`; the reconcile's preflight fails
+    // before any address write, so the observed address set is unchanged.)
+    assert_ne!(std::fs::read(&server.state).unwrap(), before);
 
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
         .args(["interface", "reconcile", "--config"])
         .arg(&server.config)
         .output()
         .unwrap();
+    // The CLI still exits nonzero because the report carries a failed
+    // operation; the report is on stdout and the unresolved envelope on stderr.
     assert!(!output.status.success());
-    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["kind"], "irreversible_unconfirmed");
-    assert_eq!(std::fs::read(&server.state).unwrap(), before);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|operation| operation["phase"] == "failed"
+                && operation["error"]["kind"] == "self_lock"),
+        "{report}"
+    );
+    let envelope: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(envelope["status"], "unresolved");
 
     let output = Command::new(env!("CARGO_BIN_EXE_loimi"))
         .args([
@@ -1849,7 +1882,6 @@ fn lan_config_text(dir: &std::path::Path, address: &str, enabled: bool) -> Strin
 management {{
     listen "{address}"
     token "{TOKEN}"
-    allow-remote #true
 }}
 dns {{
     upstream "{LAN_UPSTREAM}:53"
@@ -3040,7 +3072,6 @@ fn wedged_lan_config(dir: &std::path::Path, address: &str, lease_path: &std::pat
 management {{
     listen "{address}"
     token "{TOKEN}"
-    allow-remote #true
 }}
 dns {{
     upstream "{LAN_UPSTREAM}:53"
@@ -3584,7 +3615,7 @@ fn config_check_refuses_remote_listen_without_tls_and_reports_tls_fields() {
             .unwrap()
     };
     let plain = format!(
-        "schema 1\nmanagement {{\n    listen \"0.0.0.0:8787\"\n    token \"{TOKEN}\"\n    allow-remote #true\n}}\ndns {{ upstream \"127.0.0.1:9\"; }}\n"
+        "schema 1\nmanagement {{\n    listen \"0.0.0.0:8787\"\n    token \"{TOKEN}\"\n}}\ndns {{ upstream \"127.0.0.1:9\"; }}\n"
     );
     let refused = check(&plain);
     assert!(!refused.status.success());
@@ -3594,7 +3625,7 @@ fn config_check_refuses_remote_listen_without_tls_and_reports_tls_fields() {
     assert!(!String::from_utf8_lossy(&refused.stderr).contains(TOKEN));
 
     let tls = format!(
-        "schema 1\nmanagement {{\n    listen \"0.0.0.0:8787\"\n    token \"{TOKEN}\"\n    allow-remote #true\n    state-dir \"/var/lib/loomi/management\"\n    public-url \"https://gw.example:8787\"\n    tls {{\n        server-name \"gw.example\"\n    }}\n}}\ndns {{ upstream \"127.0.0.1:9\"; }}\n"
+        "schema 1\nmanagement {{\n    listen \"0.0.0.0:8787\"\n    token \"{TOKEN}\"\n    state-dir \"/var/lib/loomi/management\"\n    public-url \"https://gw.example:8787\"\n    tls {{\n        server-name \"gw.example\"\n    }}\n}}\ndns {{ upstream \"127.0.0.1:9\"; }}\n"
     );
     let accepted = check(&tls);
     assert!(

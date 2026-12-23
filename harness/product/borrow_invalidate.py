@@ -47,6 +47,12 @@ if not invalidate:
     packet, source = relay.recvfrom(512)
     assert packet == bytes.fromhex("000000010a0d00c82328") + b"retry"
     relay.sendto(packet, source)
+else:
+    # Every member is cooling and no DNS sample remains. The bounded recovery
+    # attempt dials both members once; both handshakes are refused.
+    for listener in (a, b):
+        with associate(listener, False):
+            pass
 deadline = time.monotonic() + 6
 while not done.exists():
     assert time.monotonic() < deadline

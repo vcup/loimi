@@ -253,6 +253,9 @@ pub(super) fn lane(net: Network, dst: SocketAddr) -> usize {
         }
 }
 
+/// Upper bound on candidates attempted when every pool member is cooling.
+const COOLING_ATTEMPTS: usize = 2;
+
 #[derive(Debug, Default)]
 struct Observations {
     issued: u64,
@@ -389,7 +392,9 @@ impl Policy {
         }
     }
 
-    /// A singleton remains eligible for recovery. Failed multi-node pools close.
+    /// A singleton remains eligible for recovery. A fully cooled multi-node
+    /// pool is probed through a bounded, ordered set of candidates instead of
+    /// rejecting every packet until a cooldown expires on its own.
     pub fn route(
         &self,
         network: Network,
@@ -408,6 +413,11 @@ impl Policy {
         domain: Option<&str>,
     ) -> &Action {
         self.selected_with_dscp(network, source, destination, domain, None)
+    }
+    /// The explicit local default action, used when an imported rule list
+    /// cannot decide or is only partially evaluable.
+    pub(super) fn default_action(&self) -> &Action {
+        &self.default
     }
     pub(super) fn needs_dscp(&self) -> bool {
         self.needs_dscp
@@ -463,11 +473,20 @@ impl Policy {
             });
         }
         if ready.is_empty() && deferred.len() > 1 {
-            return self.unavailable(
-                deferred.into_iter().map(String::as_str),
+            // Every member is cooling down. An explicitly authorized DNS
+            // sample may admit one retry; otherwise attempt a bounded prefix
+            // of the pool, earliest cooldown to expire first, so a recovered
+            // peer can be found before its cooldown expires. A single member
+            // is always attempted.
+            if let Some(borrowed) = self.borrow_cooling(
+                deferred.iter().map(|name| name.as_str()),
                 network,
                 destination,
-            );
+            ) {
+                return borrowed;
+            }
+            deferred.sort_by_cached_key(|name| self.cooling_until(name, network, destination));
+            deferred.truncate(COOLING_ATTEMPTS);
         }
         ready.append(&mut deferred);
         (
@@ -475,12 +494,17 @@ impl Policy {
             false,
         )
     }
-    fn unavailable<'a>(
+    /// DNS health may admit DATA UDP routes only after explicit authorization.
+    /// A richer set of cooling candidates may still recover; when every data
+    /// attempt fails, this retry path can borrow a DNS sample so the next dial
+    /// is attempted instead of closing the pool. Returns `None` when no DNS
+    /// sample is authorized or available.
+    pub(super) fn borrow_cooling<'a>(
         &self,
         names: impl Iterator<Item = &'a str>,
         network: Network,
         dst: SocketAddr,
-    ) -> (Vec<Action>, bool) {
+    ) -> Option<(Vec<Action>, bool)> {
         if self.borrow_dns_health && network == Network::Udp && dst.port() != 53 {
             let dns = SocketAddr::new(dst.ip(), 53);
             let borrowed: Vec<_> = names
@@ -489,11 +513,10 @@ impl Policy {
                 .collect();
             if !borrowed.is_empty() {
                 self.borrowed_dns_routes.fetch_add(1, Ordering::Relaxed);
-                return (borrowed, true);
+                return Some((borrowed, true));
             }
         }
-        self.no_alive.fetch_add(1, Ordering::Relaxed);
-        (vec![Action::Reject], false)
+        None
     }
     pub(super) fn rank_imported(
         &self,
@@ -507,19 +530,27 @@ impl Policy {
             .count();
         if count > 1 {
             let now = Instant::now();
-            let mut failed = 0;
             actions[..count].sort_by_cached_key(|a| {
                 let Action::Node(name) = a else { return false };
-                let down = self.failed[name][lane(net, dst)]
+                self.failed[name][lane(net, dst)]
                     .lock()
                     .unwrap()
                     .until
-                    .is_some_and(|t| t > now);
-                failed += usize::from(down);
-                down
+                    .is_some_and(|t| t > now)
             });
-            if failed == count {
-                return self.unavailable(
+            let cooling = actions[..count]
+                .iter()
+                .take_while(|a| match a {
+                    Action::Node(name) => self.failed[name][lane(net, dst)]
+                        .lock()
+                        .unwrap()
+                        .until
+                        .is_some_and(|t| t > now),
+                    _ => false,
+                })
+                .count();
+            if cooling == count {
+                if let Some(borrowed) = self.borrow_cooling(
                     actions[..count].iter().filter_map(|a| {
                         if let Action::Node(n) = a {
                             Some(n.as_str())
@@ -529,7 +560,16 @@ impl Policy {
                     }),
                     net,
                     dst,
-                );
+                ) {
+                    return borrowed;
+                }
+                actions[..count].sort_by_cached_key(|a| match a {
+                    Action::Node(name) => self.cooling_until(name, net, dst),
+                    _ => Instant::now(),
+                });
+                // Keep non-node trailing actions (local DIRECT/REJECT); only
+                // bound the cooled node attempts.
+                actions.drain(COOLING_ATTEMPTS..count);
             }
         }
         (actions, false)
@@ -539,6 +579,20 @@ impl Policy {
             .lock()
             .unwrap()
             .latency_at(Instant::now())
+    }
+    pub(super) fn cooling(&self, node: &str, net: Network, dst: SocketAddr) -> bool {
+        self.failed[node][lane(net, dst)]
+            .lock()
+            .unwrap()
+            .until
+            .is_some_and(|until| until > Instant::now())
+    }
+    fn cooling_until(&self, node: &str, net: Network, dst: SocketAddr) -> Instant {
+        self.failed[node][lane(net, dst)]
+            .lock()
+            .unwrap()
+            .until
+            .unwrap_or_else(Instant::now)
     }
     // Every active UDP probe speaks DNS, including probes sent to custom ports.
     pub(super) fn probe_health(&self, node: &str, net: Network, mut dst: SocketAddr) -> Health {
@@ -916,7 +970,12 @@ mod tests {
             p.health(n, Udp, dns).report(false);
             p.probe_health(n, Udp, dns).invalidate_sample();
         }
-        assert_eq!(p.route(Udp, addr(), dns, None), [Reject]);
+        // A fully cooled pool now makes a bounded recovery attempt instead of
+        // rejecting every packet until a cooldown expires on its own.
+        assert_eq!(
+            p.route(Udp, addr(), dns, None),
+            [Node("a".into()), Node("b".into())]
+        );
     }
     #[test]
     fn inherited_dns_sample_expires_without_passive_renewal() {
@@ -967,10 +1026,13 @@ mod tests {
                 || live.rank_imported(vec![Node("a".into()), Node("b".into()), Direct], Udp, dst);
             assert_eq!(
                 live.expand(&Group("g".into()), Udp, dst),
-                (vec![Reject], false)
+                (vec![Node("a".into()), Node("b".into())], false)
             );
-            assert_eq!(imported(), (vec![Reject], false));
-            assert_eq!(live.no_alive.load(Ordering::Relaxed), 2);
+            assert_eq!(
+                imported(),
+                (vec![Node("a".into()), Node("b".into()), Direct], false)
+            );
+            assert_eq!(live.no_alive.load(Ordering::Relaxed), 0);
             assert_eq!(live.borrowed_dns_routes.load(Ordering::Relaxed), 0);
             live.probe_health("b", Udp, dns).record(true, Some(rtt));
             assert_eq!(imported(), (vec![Node("b".into())], true));
@@ -998,11 +1060,13 @@ mod tests {
         p.probe_health("a", Udp, "192.0.2.1:5353".parse().unwrap())
             .record(true, Some(sample));
         p.borrow_dns_health = true;
-        assert_eq!(route(&p), (vec![Reject], false));
+        // a has no DNS sample for this destination, so the fully cooled pool
+        // makes its normal bounded recovery attempt.
+        assert_eq!(route(&p), (vec![Node("a".into()), Node("b".into())], false));
         p.probe_health("b", Udp, "[2001:db8::2]:5353".parse().unwrap())
             .record(true, Some(sample));
         p.borrow_dns_health = false;
-        assert_eq!(route(&p), (vec![Reject], false));
+        assert_eq!(route(&p), (vec![Node("a".into()), Node("b".into())], false));
         p.borrow_dns_health = true;
         assert_eq!(route(&p), (vec![Node("b".into())], true));
         assert_eq!(
@@ -1017,19 +1081,85 @@ mod tests {
         assert_eq!(p.latency("b", Udp, addr()), None);
         let dns = "[2001:db8::2]:53".parse().unwrap();
         p.probe_health("b", Udp, dns).report(false);
-        assert_eq!(route(&p), (vec![Reject], false));
+        // b's DNS sample is gone; a and b are both cooling and a has no LAN
+        // DNS sample, so the pool attempts them without borrowing health.
+        assert_eq!(route(&p), (vec![Node("a".into()), Node("b".into())], false));
         p.health("b", Udp, dns).report(true);
-        assert_eq!(route(&p), (vec![Reject], false));
+        assert_eq!(route(&p), (vec![Node("a".into()), Node("b".into())], false));
         assert_eq!(p.borrowed_dns_routes.load(Ordering::Relaxed), 2);
         p.probe_health("b", Udp, dns).record(true, Some(sample));
         assert_eq!(route(&p), (vec![Node("b".into())], true));
         p.failed["b"][4].lock().unwrap().sample =
             Some((Instant::now() - Duration::from_secs(121), sample));
-        assert_eq!(route(&p), (vec![Reject], false));
+        assert_eq!(route(&p), (vec![Node("a".into()), Node("b".into())], false));
         p.health("b", Udp, addr()).report(true);
         let (actions, borrowed) = route(&p);
         assert!(!borrowed);
         assert_eq!(actions[0], Node("b".into()));
+    }
+    #[test]
+    fn cooling_pool_attempts_bounded_candidates_in_expiry_order() {
+        let nodes = ["a", "b", "c", "d"].map(str::to_owned).to_vec();
+        let p = Policy::compile(
+            &[],
+            &Group("g".into()),
+            &[super::Group {
+                name: "g".into(),
+                members: nodes.clone(),
+                strategy: Strategy::Fallback,
+            }],
+            &nodes,
+        )
+        .unwrap();
+        let now = Instant::now();
+        let until = [30, 5, 10, 20];
+        for (name, delay) in nodes.iter().zip(until) {
+            p.health(name, Tcp, addr()).report(false);
+            p.failed[name][lane(Tcp, addr())].lock().unwrap().until =
+                Some(now + Duration::from_secs(delay));
+        }
+        // Bounded and ordered by the earliest cooldown expiry, not list order.
+        assert_eq!(
+            p.expand(&Group("g".into()), Tcp, addr()),
+            (vec![Node("b".into()), Node("c".into())], false)
+        );
+        assert_eq!(
+            p.rank_imported(
+                vec![
+                    Node("a".into()),
+                    Node("b".into()),
+                    Node("c".into()),
+                    Node("d".into()),
+                    Direct
+                ],
+                Tcp,
+                addr()
+            ),
+            (vec![Node("b".into()), Node("c".into()), Direct], false)
+        );
+        // The same bound applies to a singleton, which is always attempted.
+        let single = Policy::compile(
+            &[],
+            &Group("s".into()),
+            &[super::Group {
+                name: "s".into(),
+                members: vec!["a".into()],
+                strategy: Strategy::Fallback,
+            }],
+            &nodes,
+        )
+        .unwrap();
+        single.health("a", Tcp, addr()).report(false);
+        assert_eq!(
+            single.expand(&Group("s".into()), Tcp, addr()),
+            (vec![Node("a".into())], false)
+        );
+        // Once one peer becomes healthy it is tried first; the cooled ones keep
+        // their original order after it.
+        p.failed["b"][lane(Tcp, addr())].lock().unwrap().until = None;
+        let (actions, _) = p.expand(&Group("g".into()), Tcp, addr());
+        assert_eq!(actions[0], Node("b".into()));
+        assert_eq!(actions.len(), 4);
     }
     #[test]
     fn pools() {
@@ -1079,16 +1209,16 @@ mod tests {
         fastest.health("b", Tcp, addr()).report(false);
         assert_eq!(first(&fastest, Tcp), Node("a".into()));
         fastest.health("a", Tcp, addr()).report(false);
-        assert_eq!(first(&fastest, Tcp), Reject);
+        assert_eq!(first(&fastest, Tcp), Node("b".into()));
         assert_eq!(
             fastest.rank_imported(
                 vec![Node("a".into()), Node("b".into()), Direct],
                 Tcp,
                 addr()
             ),
-            (vec![Reject], false)
+            (vec![Node("b".into()), Node("a".into()), Direct], false)
         );
-        assert_eq!(fastest.no_alive.load(Ordering::Relaxed), 2);
+        assert_eq!(fastest.no_alive.load(Ordering::Relaxed), 0);
         let only = make(vec!["a".into()], Strategy::Fallback);
         only.health("a", Tcp, addr()).report(false);
         assert_eq!(first(&only, Tcp), Node("a".into()));

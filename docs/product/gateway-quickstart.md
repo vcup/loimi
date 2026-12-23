@@ -16,7 +16,6 @@
 management {
     listen "0.0.0.0:8787"
     token "EXAMPLE_ONLY_REPLACE_BEFORE_USE_0000"
-    allow-remote #true
     state-dir "/var/lib/loomi/management"
     public-url "https://gw.example:8787"
     tls {
@@ -27,12 +26,12 @@ management {
 
 完整示例见[配置手册](configuration.md#一份可远程管理的配置)。
 
-非回环监听缺少 `allow-remote #true` 或 `management.tls` 会被配置校验与启动拒绝。远程 CLI 必须用 `https://` 并校验证书；不提供跳过校验的开关。
+非回环监听（`listen` 不是回环地址）缺少 `management.tls` 会被配置校验与启动拒绝；`listen` 本身即暴露面声明，不再需要 `allow-remote`（旧配置中的该节点会作为未知节点被拒绝）。远程 CLI 必须用 `https://` 并校验证书；不提供跳过校验的开关。
 
 ## 手动配置部署
 
 1. 按[依赖矩阵](runtime-requirements.md)准备匹配的 `rust-src` 和 `bpf-linker`，在仓库根目录运行 `make loimi-single`，得到内嵌 WebUI 和 ownct eBPF 对象的 `target/release/loimi`。如需单独打包 WebUI，运行 `make webui-build` 并收集 `webui/dist/`。
-2. 在私有目录 `/etc/loimi`创建 `loimi.kdl`（权限 `0600`），填入以下配置。令牌可用 `od -An -N32 -tx1 /dev/urandom | tr -d " \n"` 生成，不使用示例字面值。`upstream` 应指向部署环境实际可达的 DNS；不使用外部解析时可省略 `dns` 块，网关仍会启动，相关查询会返回具名失败。若要远程管理，按上一节加入 `allow-remote`、`state-dir` 与 `tls`；只在本机使用可保留回环明文。
+2. 在私有目录 `/etc/loimi`创建 `loimi.kdl`（权限 `0600`），填入以下配置。令牌可用 `od -An -N32 -tx1 /dev/urandom | tr -d " \n"` 生成，不使用示例字面值。`upstream` 应指向部署环境实际可达的 DNS；不使用外部解析时可省略 `dns` 块，网关仍会启动，相关查询会返回具名失败。若要远程管理，按上一节把 `listen` 改为非回环地址并加入 `state-dir` 与 `tls`；只在本机使用可保留回环明文。
 
 ```kdl
 schema 1
@@ -53,7 +52,7 @@ network {
 }
 ```
 
-3. 运行 `target/release/loimi --config /etc/loimi/loimi.kdl config check`。成功显示 `Config valid`（`-o json` 返回 `"status":"valid"`）；同时报告管理监听地址和是否配置 LAN，不输出令牌。此命令不绑定端口、不启动服务或验证实际 DNS 连通性。
+3. 运行 `target/release/loimi --config /etc/loimi/loimi.kdl config check`。成功显示 `Config valid`（`-o json` 返回 `"status":"valid"`）；同时报告管理监听地址、是否配置 LAN 以及 `warnings`（如主配置权限过宽、`lan.enabled #false` 的残留字段、尚未部署的外部证书）。警告不阻断预检。`config check` 不输出令牌，不绑定端口、不启动服务或验证实际 DNS 连通性。
 4. 用同一配置运行 `target/release/loimi --config /etc/loimi/loimi.kdl serve`。从管理员所在机器验证：本机可运行 `loimi --config /etc/loimi/loimi.kdl status`；远程用 `loimi --server https://gw.example:8787 --ca <证书> status`（自签证书从 state dir 导出或使用 `--ca`）。`config_read` 表示配置文件无法读取；`config_parse` 表示不能解析；`listen` 表示服务无法绑定配置的管理地址。在浏览器打开管理地址（回环明文或 HTTPS），用启动日志中的 bootstrap 链接建号后登录。切换到 systemd 前停止前台服务。
 
 ## 安装管理服务
@@ -216,7 +215,7 @@ uplink "backup" {
 
 在 WebUI 的“多线路配置”中，可分别填写 TCP 探测目标（IPv4 地址和端口，例如 `192.0.2.1:8080`）与连续失败次数（1–10）。两项同时留空即可关闭该线路的主动探测。可仅保存或在线应用。
 
-`serve --start-lan` 启动后可点击“在线应用”。先准备独立管理通道：切换可能中断连接。`POST /api/v1/wan/apply` 返回 202 仅表示受理；用 `GET /api/v1/wan/apply` 核对操作 ID 和结果。候选就绪后才持久化；启动失败或 45 秒内未就绪会尝试恢复原配置。`applied`、`rolled_back` 和 `rollback_failed` 分别表示应用成功、已恢复、无法确认恢复。最后一种情况先检查实际出口、保存文件与日志，不要重复提交。
+`serve --start-lan` 启动后可点击“在线应用”。先准备独立管理通道：切换可能中断连接。`POST /api/v1/wan/apply` 返回 202 仅表示受理；用 `GET /api/v1/wan/apply` 核对操作 ID 和结果。**保存与激活分离**：候选配置可以先保存，即使它的链路当前未就绪；激活时在有限窗口（约 15 秒）内重试观察候选静态链路，失败则恢复原配置。候选就绪后才持久化；启动失败或 45 秒内未就绪会尝试恢复原配置。`applied`、`rolled_back` 和 `rollback_failed` 分别表示应用成功、已恢复、无法确认恢复。`rollback_failed` 时不要重复提交同一改动：可调用 `POST /api/v1/wan/recover`（或 `loimi` 管理接口）重新监督当前已保存配置并恢复；恢复成功记为 `recovered`，恢复失败仍是 `rollback_failed`。`rollback_failed` 期间只拦 WAN 激活与其他竞争性网络写，登录、只读诊断、配置保存、代理管理与该恢复操作仍可用。管理面先于数据面启动：`/api/v1/status` 顶层 `supervision` 报告 `waiting` 与各组件状态（`ready|waiting|degraded|unavailable|needs_recovery`）；等待 WAN 就绪期间只有与网络 owner 竞争的写被拒绝（`wan_waiting`），管理面其余功能保持可用。
 
 在 `uplink` 中可设置稳定的 `maintenance-line 1` 和 `quota { sim 1; outlet 1; group 1; interface "wan0"; }`。先创建对应账本及限额；托管 PPP 必须显式指定物理计数接口。约每两秒采样，非逐包限速。硬限、维护窗口或相关账本不可用会排除绑定线路。按月换期或维护结束后还须符合链路健康条件。
 
@@ -230,7 +229,7 @@ uplink "backup" {
 
 ## IPv4 多活与区域传送
 
-加权模式要求启用 LAN 和 ownct，支持静态 IPv4、DHCPv4 和托管 PPPoE，可按线路启用 `ipv6 #true`。委派前缀的源路由绑定提供前缀的出口；托管 PPP 先协商 IPv6CP。所有 `uplink` 都需填写 `weight`（1–256，写在 `wan` 之前），例如分别填 1 和 2。清空全部权重恢复主备模式。权重影响新流的分布，不承诺带宽比例。
+加权模式支持静态 IPv4、DHCPv4 和托管 PPPoE，可按线路启用 `ipv6 #true`。LAN 启用时 NAT 由 ownct 承担；`lan.masquerade #false` 或加权 IPv6 无 LAN 不再拒绝配置，而是在 `config check` 与运行状态中报告该项功能不可用（IPv4 加权路由照常安装）。委派前缀的源路由绑定提供前缀的出口；托管 PPP 先协商 IPv6CP。所有 `uplink` 都需填写 `weight`（1–256，写在 `wan` 之前），例如分别填 1 和 2。清空全部权重恢复主备模式。权重影响新流的分布，不承诺带宽比例。
 
 在 WebUI 的“多线路配置”中为每条线路设置权重，然后在“首选本线路的客户端”中填写内网 IPv4 地址，多个地址用英文逗号分隔。清空该字段可取消偏好。可在线应用或仅保存后重启。
 
@@ -248,9 +247,9 @@ LAN 显式指定的解析器优先。否则可在 `uplink` 下填写 `dns-upstre
 
 加权线路可各自配置 `probe { tcp "192.0.2.1:8080"; failures 2; }`。目标必须是该 WAN 直连子网的其他主机，确保撤销默认路由后仍可探测。连续失败时移除该出口，全部失败时撤销默认路由；探测成功后重新加入。切换可能改变存量流出口。
 
-`dns` 中的同名 `zone` 可按 `client "10.14.0.0/24"` 区分来源，最长前缀优先，省略 `client` 表示默认视图。没有可用视图时拒绝查询，不转给上游。管理解析仅使用默认视图。转发前移除 ECS 和 COOKIE，保留 DO 位；这不等同于本地 DNSSEC 验证。
+`dns` 中的同名 `zone` 可按 `client "10.14.0.0/24"` 区分来源，最长前缀优先，省略 `client` 表示默认视图。受限子域没有匹配该来源的视图时回退到默认视图/递归解析并计入 `zone_view_fallback` 报告（管理解析仍只使用默认视图，不因此放宽授权）。转发前移除 ECS 和 COOKIE，保留 DO 位；这不等同于本地 DNSSEC 验证。
 
-网关在当前网络命名空间设置 IPv4 多路径四层哈希，正常停止时撤销自己的默认路由并恢复原哈希策略。主表已有其他默认路由时，Loimi 保留外部默认并安装自有的加权默认路由；若同一度量值已被外部路由占用而无法安装，网关保持运行并报告该线路不可用。运行中不要直接启停 LAN。
+网关在当前网络命名空间设置 IPv4 多路径四层哈希，正常停止时撤销自己的默认路由并恢复原哈希策略。`fib_multipath_hash_policy` 被外部改成其他值或写/读回失败不会让 generation 失败：Loimi 不覆盖外部值，在状态中报告 `multipath_hash_policy` 降级词并继续安装加权默认路由（外部改动后恢复原值的义务也随之中止）。主表已有其他默认路由时，Loimi 保留外部默认并安装自有的加权默认路由；若同一度量值已被外部路由占用而无法安装，网关保持运行并报告该线路不可用。加权模式下仍可由管理面 `lan start`/`lan stop` 启停 LAN，由同一个 owner 状态机协调：停止后撤下加权路由并等待，重新启动后恢复；路由器不会在管理员停止后自行再启动 LAN。
 
 `dns` 中的 `zone` 可选 `allow-transfer "10.14.0.10"`，仅允许名单中的源地址通过 TCP 请求该静态区域的 AXFR；省略时拒绝所有传送。只在受控内网使用，IP 名单不提供加密或身份签名。动态 DHCP 名称不随区域传送。
 

@@ -4,10 +4,12 @@
 
 ## 判定原则
 
-1. 外部已有默认路由/额外地址/同目标主机路由/同优先级规则或同表路由/代理表 19536 与优先级 100/`conf.all.rp_filter=2` 视为可共存配置：保留原状，Loimi 安装自己的资源，或跳过无法安全安装的部分并在状态中报告。
+1. 外部已有默认路由/额外地址/同目标主机路由/同优先级规则或同表路由/代理表 19536 与优先级 100（或代理实际要用的空闲表/优先级）/`conf.all.rp_filter=2` 视为可共存配置：保留原状，Loimi 安装自己的资源（代理守卫改用空闲表/更早优先级），或跳过无法安全安装的部分并在状态中报告。
 2. 自有身份必须可证明：静态 WAN → journal claim（interface/index/gateway/随机高 bit metric）+ `proto 242`；DHCP → `proto dhcp`、dev、prefsrc、`metric 4243`；PPP → dev、`proto static`、prefsrc、无 gateway、`metric 0`；加权默认 → `proto static`、`metric 4242` 与完整 nexthop 集合；ownct → 进程内 registry；转发/反向路径 → lease digest + 命名空间化身；代理 → `/run` 锁 + 快照。
 3. 不能证明就不认领：同形但无记录/快照的外部资源保留，不纳入清理；无法安装时报告降级或外部状态，不把外部资源说成自有成功。
-4. 仍拒绝的启动前提：配置语法/语义错误，静态 WAN 接口不存在/未 UP，同名 PPP 接口，LAN lease 锁与 `forwarding_foreign`/`source_validation_foreign*` 记录冲突，NAT/ownct 能力或归属失败，LAN 端口 `bind_failed`，加权配置语义错误等。
+4. 仍拒绝的启动前提：配置语法/语义错误，静态 WAN 接口不存在/未 UP，同名 PPP 接口，LAN lease 锁与**活着的**外部所有权（`forwarding_foreign`/`source_validation_foreign`，即同命名空间另一 slice 的记录）或外部表/归属失败，NAT/ownct 能力失败，加权配置语义错误等。
+   - **不可证明的旧记录不再阻断启动（P0-5）**：另一命名空间化身、旧版本默认名、无化身记录、pre-global 文件或不可读的记录不 adopt、不删除、不还原、不写 sysctl；启动照常进行，状态以 `restore_pending` + 记录路径 + 该记录的原因词报告。
+   - **端口绑定失败不再是回收债务（P0-4）**：`start` 先 reserve 套接字再写 NAT/sysctl；端口被占记为可重试的 `已停用` + `bind_failed:`，不留下任何自有内核状态。只有 cleanup 无法确认（unbind/NAT 释放失败或仍持有自有基线）才进 `需恢复`。
 
 ## 状态词（IPv4 WAN 观测：静态、DHCP、PPPoE）
 
@@ -49,7 +51,7 @@ WebUI 中文：`default_external` → 「仅检测到外部默认路由；Loimi 
 - 进程内状态：被 metric 4242 外部路由阻塞的线路 `uplink_status.reason = "unavailable"`；仅偏好冲突且线路仍可选的 `reason = "preference_conflict"`（`selected` 保持真实选线）；多线上行状态附加 `foreign_defaults`。
 - 探测主机路由：已存在同目标路由时跳过安装并保留外部路由，不再报 `existing probe route`；只清理自有身份匹配项。
 - 客户端偏好：发现优先级/守卫/表 41000+ 被外部规则或路由占用时，整条该线路偏好跳过且不写任何条目，其他线路偏好仍可生效。
-- 多路径哈希策略外部变更仍保持原拒绝语义。
+- 多路径哈希策略（`fib_multipath_hash_policy`）不再让 generation 失败：外部值不覆盖、不写，状态报告 `external`；外部改动后放弃自身恢复义务并报告 `conflict`；写/读回失败各自报告降级词，加权默认路由照常安装。只有 `0`（内核默认）才会被临时写为 `1` 并在停止时还原。
 
 ### IPv6（`ipv6.rs`）
 - `WeightedDefault::sync` 遇到外部 `metric 42` 默认路由时保留外部路由并跳过自有加权 IPv6 默认安装，不报 `conflicting IPv6 default metric 42`；外部移除后下一次同步再安装。`SourceRoute` 与上游网关缺失逻辑不变。
@@ -57,11 +59,16 @@ WebUI 中文：`default_external` → 「仅检测到外部默认路由；Loimi 
 ### 透明代理（`proxy/runtime.rs`、`api.rs`、WebUI、KVM 脚本）
 - 代理捕获/守卫冲突不再结束网关进程：`serve_with_lan` 捕获 `Runtime::start` 错误，记录代理不可用并继续运行网关（LAN/WAN/管理面）；运行中 `proxy.run()` 失败同样只停止代理并清理自有守卫/路由，网关继续。
 - `/api/v1/proxy/status` 在失败时含 `unavailable: {reason, error}`（`reason` 为 `start_failed` 或 `runtime_failed`），`running=false`；WebUI 显示为代理不可用，不显示为普通停用。
-- 外部表 19536、优先级 100 规则与重叠标记规则保留；Loimi 自有资源按原快照与锁规则清理。启动期失败或运行期失败均记录 `start_failed`/`runtime_failed`，成功后清除；运行期失败先清除会话与当前代理状态，再等待下一次成功启动（或重启）自动清除记录。
+- 守卫身份改为启动时分配：优先表 19536/优先级 100，被外部占用时改用 19635–40999 空闲表与不超过 100 的最大空闲优先级，排在更早重叠规则之后前移；`route_guard` 报告实际分配身份。没有空闲表或更早优先级时不安装代理捕获并报告不可用，外部表和规则原样保留。
+- 外部同形表/优先级规则与重叠标记规则保留，不被认领；Loimi 自有资源按实际分配身份与安装快照清理。启动期失败或运行期失败均记录 `start_failed`/`runtime_failed`，成功后清除；运行期失败先清除会话与当前代理状态，再等待下一次成功启动（或重启）自动清除记录。
+- 运行期包级收发/监控/地址刷新错误分为可重试与致命：可重试错误丢弃该包或事件、计数并在有界退避后重试，不停止代理；守卫归属丢失、快照不一致、冲突等致命错误只停止代理并清理自有资源。状态新增 `runtime_retryable_errors`、`last_runtime_error`、`runtime_issues`、`unresolved_rules`、`unresolved_fallbacks`、`geo`、`refreshing`。
+- 订阅规则无法评估的条件跳过并计入 `unresolved_rules`，全部未命中时回退本地 `default` 并计入 `unresolved_fallbacks`；显式 `REJECT` 仍拒绝。成员全冷却的组按冷却到期顺序最多尝试两个候选，全部失败才计 `no_alive`。订阅下载最多跟随 3 跳重定向并逐跳校验。
 - 外部同形路由/规则保留且不被认领；`/api/v1/proxy/status` 的 `unavailable` 字段在不失败时为 `null`。
 
 ### 源校验（`lan/backend.rs`、`lan/source_validation.rs`）
-- `conf.all.rp_filter=2` 覆盖 per-interface strict 时，不拒绝启动：不写 `conf.all`、不写该接口 `rp_filter`，转发照常启用，状态 `strict=false` 并保留 `source_validation_override` 原因。其他源校验拒绝（`unconfigured`、未知接口、foreign 记录）不变。
+- `conf.all.rp_filter=2` 覆盖 per-interface strict 时，不拒绝启动：不写 `conf.all`、不写该接口 `rp_filter`，转发照常启用，状态 `strict=false` 并保留 `source_validation_override` 原因。该分支先于记录处理，因此不可证明的旧记录不会把它变成写入路径。
+- 不可证明的反向路径记录（另一命名空间化身、旧版本默认名、无化身记录、`policy="auto"`、不可读）不 adopt、不还原、不删除、不写 `rp_filter`；启动照常，状态 `strict=false`，原因头词 `source_validation_unreadable`，含 `restore_pending`、记录路径及其原因词。**活着的** foreign 记录（同命名空间另一 slice）仍拒绝写入且先于 override 判断。
+- 显式 `rp_filter` 下部分目标接口不存在时局部降级：其余目标照常 strict 并记录，缺失接口在状态中报告（`strict=false`、`source_validation_unreadable: missing …`）；**全部**目标缺失仍 fail-closed 拒绝（`source_validation_unknown_interface`，`已停用`、零写入）。`unconfigured`（policy on 无目标）不变。
 
 ## 验证
 

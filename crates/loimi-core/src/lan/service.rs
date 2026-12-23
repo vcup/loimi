@@ -1,11 +1,30 @@
 //! LAN lifecycle: start, stop and status.
 //!
-//! Ordering is the contract. `start` establishes NAT ownership **before** any
-//! socket binds, so a bind failure rolls back the NAT resource and forwarding instead
-//! of leaving a masquerade rule behind a dead service. `stop` unbinds first and
-//! only then releases NAT, so no packet is forwarded while the DHCP/DNS handlers
-//! are already gone. `status` never mutates: it reads the resource, the sysctl and
-//! the lease book without writing the lease file.
+//! Ordering is the contract. `start` reserves the sockets **before** any NAT or
+//! sysctl write: a port that is already taken is a fact about the host, owns
+//! nothing, and is retryable as `已停用`. Only once the sockets are bound does NAT
+//! take a baseline and enable forwarding, and only once that succeeded does the
+//! runtime begin serving. If a step after binding fails, the attempt unbinds and
+//! releases NAT in reverse order and is `已停用` when the cleanup is confirmed;
+//! it is `需恢复` **only** when this slice may still hold kernel state it could not
+//! confirm it released. `stop` unbinds first and only then releases NAT, so no
+//! packet is forwarded while the DHCP/DNS handlers are already gone. `status`
+//! never mutates: it reads the resource, the sysctl and the lease book without
+//! writing the lease file.
+//!
+//! The failure domain is split three ways (P0-4/P0-5):
+//!
+//! * **Input, host and capability facts** — a corrupt lease file, a bind failure,
+//!   a missing ingress that leaves no target at all — own nothing, stay `已停用`
+//!   with the cause named, and keep the guard released so the next start is a retry.
+//! * **Unprovable records** — a forwarding or reverse-path baseline written by
+//!   another namespace incarnation, an earlier build's name, or a file that cannot be
+//!   read — are never adopted, restored or deleted. The start proceeds, claims no
+//!   ownership of that record, and the NAT observation reports `restore_pending`
+//!   with the record's path. They do not make a `Stopped` slice `需恢复`.
+//! * **A live foreign owner** — another slice in this namespace whose record names
+//!   it — is a refusal with zero writes, and a stopped slice that meets one is
+//!   `需恢复` because a table or sysctl it cannot answer for is present.
 //!
 //! Serialization is the other half of the contract, at two scopes.
 //!
@@ -24,8 +43,9 @@
 //! `lan_already_running` before the lease book, NAT or a socket is touched,
 //! and the kernel releases the lock when the holder exits.
 //!
-//! Every partial failure ends in `需恢复` with a named reason; the service never
-//! reports `已停用` when a resource may still be owned.
+//! The service never reports `已停用` when a resource may still be owned; a
+//! partial failure that cannot be confirmed as clean ends in `需恢复` with a named
+//! reason.
 
 use crate::{
     Error,
@@ -169,10 +189,13 @@ pub struct LanService {
 }
 
 impl LanService {
+    /// Builds the service from a configuration that has already passed
+    /// [`Config::validate`] — parsing ([`Config::parse`], [`Config::load`]) is the
+    /// one gate, and [`LanPlan::from_config`] re-checks only the LAN section it
+    /// turns into a plan. Re-running the whole configuration validator here was a
+    /// second conclusion over the same file (P1-7) and could only ever disagree
+    /// with the first.
     pub fn new(config: &Config, dependencies: LanDependencies) -> Result<Self, Error> {
-        config.validate().map_err(|error| {
-            Error::new("config_validation", error.message()).with_kind(error.stage())
-        })?;
         let plan = LanPlan::from_config(config)?;
         Ok(Self {
             config: config.clone(),
@@ -241,8 +264,11 @@ impl LanService {
             .map(Arc::new)
     }
 
-    /// Opens the lease book, establishes NAT, then binds. Any failure after NAT
-    /// ownership releases it and leaves `需恢复` with a named reason.
+    /// Opens the lease book, reserves the sockets, then establishes NAT and begins
+    /// serving. A failure before any kernel state is taken (a corrupt book, a busy
+    /// port, a capability gap) leaves the slice `已停用` with the cause named and the
+    /// guard released; a failure after the sockets are bound unbinds and releases NAT
+    /// and is `已停用` when that cleanup is confirmed, `需恢复` only when it is not.
     ///
     /// The whole sequence runs under one transaction lock, so a concurrent
     /// `start` or `stop` observes only the phase before it or the phase after it,
@@ -332,85 +358,64 @@ impl LanService {
             inner.phase = Phase::Starting;
             inner.reason = "lan_starting".into();
         }
-        let (book, restore) = match LeaseBook::load(
-            plan.pool().clone(),
-            self.dependencies.leases.clone(),
-            plan.lease_seconds(),
-            plan.offer_seconds(),
-            plan.quarantine_seconds(),
-            self.dependencies.clock.now_seconds(),
-        ) {
+        // Construction only: the lease book, the DHCP service and the DNS forwarder
+        // are all in memory. A corrupt lease file, an unresolvable DNS setting or a
+        // book for another pool is a fact about the input, not kernel state, so the
+        // slice returns to `Stopped` with the cause named and **no** recovery debt:
+        // nothing was bound, applied or recorded, and the guard is dropped so the
+        // operator can fix the file and retry (or another gateway can take over).
+        let loaded =
+            (|| -> Result<(LeaseBook, RestoreReport, Arc<DhcpService>, Arc<LiveDns>), Error> {
+                let (book, restore) = LeaseBook::load(
+                    plan.pool().clone(),
+                    self.dependencies.leases.clone(),
+                    plan.lease_seconds(),
+                    plan.offer_seconds(),
+                    plan.quarantine_seconds(),
+                    self.dependencies.clock.now_seconds(),
+                )?;
+                let dhcp = Arc::new(DhcpService::new(book.clone(), plan.clone())?);
+                let dns = Arc::new(LiveDns(Mutex::new((
+                    self.forwarder(&self.config, plan, book.clone())?,
+                    plan.view(),
+                ))));
+                Ok((book, restore, dhcp, dns))
+            })();
+        let (book, restore, dhcp, dns) = match loaded {
             Ok(value) => value,
-            // No NAT, no socket and no lease book is owned yet, so there is
-            // nothing to roll back and nothing is released here.
-            Err(error) => return Err(self.fail("lan_start", error)),
-        };
-        let dhcp = match DhcpService::new(book.clone(), plan.clone()) {
-            Ok(service) => Arc::new(service),
-            Err(error) => return Err(self.fail("lan_start", error)),
-        };
-        let dns = match self.forwarder(&self.config, plan, book.clone()) {
-            Ok(forwarder) => Arc::new(LiveDns(Mutex::new((forwarder, plan.view())))),
-            Err(error) => return Err(self.fail("lan_start", error)),
+            Err(error) => return Err(self.start_failed_before_bind(error, lease_lock)),
         };
 
-        let nat = match self.dependencies.nat.apply() {
-            Ok(status) => status,
-            // `apply` already unwound whatever it created; a second release here
-            // would delete an adopted resource and rewrite `ip_forward`. A rollback
-            // that could not finish is still an owned resource, so the lock is kept
-            // in that case: another gateway must not adopt-or-delete what this
-            // attempt may still hold while it is in `需恢复`.
-            Err(error) => {
-                let owned = self.dependencies.nat.status().owned;
-                let failure = self.fail("lan_start", error);
-                if owned {
-                    self.park_lock(lease_lock);
-                }
-                return Err(failure);
-            }
-        };
+        // P0-4: reserve the sockets **before** any NAT/sysctl write. A port that is
+        // already taken is a retryable fact about the host, so a failure here owns
+        // nothing at all: no `ip_forward` write, no record, no lease book. `bind`
+        // is all-or-nothing (a partial DNS pair drops its DHCP socket too), which
+        // is why no `stop` is needed on this path.
         let handlers = LanHandlers {
             dhcp: dhcp.clone(),
             dns: dns.clone(),
             dhcp_bind: plan.dhcp_bind(),
             dns_bind: plan.dns_listen(),
         };
-        let bind = match self.dependencies.runtime.start(handlers) {
+        let bind = match self.dependencies.runtime.bind(handlers) {
             Ok(summary) => summary,
-            Err(error) => {
-                // NAT is owned by this attempt but nothing is bound: release it,
-                // then report. The lease book was never published, so it needs no
-                // unwinding.
-                let cleanup = self.dependencies.nat.remove();
-                let reason = match cleanup {
-                    Ok(_) => format!("bind_failed_after_nat_rollback: {}", error.message()),
-                    Err(ref cleanup) => format!(
-                        "bind_failed_and_nat_cleanup_failed: {}; {}",
-                        error.message(),
-                        cleanup.message()
-                    ),
-                };
-                let mut inner = self.lock_inner()?;
-                inner.phase = Phase::NeedsRecovery;
-                inner.reason = reason;
-                let released = cleanup.is_ok();
-                inner.nat = Some(match cleanup {
-                    Ok(status) => status,
-                    Err(_) => self.dependencies.nat.status(),
-                });
-                inner.book_opened = false;
-                drop(inner);
-                // The lock outlives a failure only while this attempt might
-                // still own kernel state. A confirmed unwind releases it, so the
-                // next gateway is not blocked by a gateway that owns nothing.
-                if !released {
-                    self.park_lock(lease_lock);
-                }
-                return Err(Error::new("lan_start", error.message())
-                    .with_kind(error.kind().unwrap_or("bind_failed")));
-            }
+            Err(error) => return Err(self.bind_failed(error, lease_lock)),
         };
+        let nat = match self.dependencies.nat.apply() {
+            Ok(status) => status,
+            // The sockets are bound but NAT may be partly owned. Unbind first (no
+            // packet is forwarded for sockets that are gone), then let the backend
+            // release whatever it took. A confirmed cleanup is a retryable
+            // `Stopped` failure; only an unconfirmable one becomes `需恢复` and
+            // keeps the guard so no other gateway adopts-or-deletes residue.
+            Err(error) => return Err(self.unwind_start(error, lease_lock, None)),
+        };
+        // Only now, with NAT applied and its records written, does the runtime begin
+        // serving on the reserved sockets. An activation failure unwinds both halves
+        // exactly like an apply failure.
+        if let Err(error) = self.dependencies.runtime.activate() {
+            return Err(self.unwind_start(error, lease_lock, None));
+        }
         // Publish the resources before the phase: a concurrent `status` then sees
         // either `Starting` with no book or `Running` with the real book, never
         // `Running` with an empty one. A lock failure here is a partial start, so
@@ -422,28 +427,7 @@ impl LanService {
             Ok(())
         })();
         if let Err(error) = published {
-            let unbind = self.dependencies.runtime.stop();
-            let cleanup = self.dependencies.nat.remove();
-            let released = unbind.is_ok() && cleanup.is_ok();
-            let mut inner = self.lock_inner()?;
-            inner.phase = Phase::NeedsRecovery;
-            inner.reason = format!(
-                "lan_publish_failed: {}; unbind={} nat={}",
-                error.message(),
-                unbind.is_ok(),
-                cleanup.is_ok()
-            );
-            inner.nat = Some(match cleanup {
-                Ok(status) => status,
-                Err(_) => self.dependencies.nat.status(),
-            });
-            inner.bind = None;
-            inner.book_opened = false;
-            drop(inner);
-            if !released {
-                self.park_lock(lease_lock);
-            }
-            return Err(Error::new("lan_start", error.message()).with_kind("lan_lock"));
+            return Err(self.unwind_start(error, lease_lock, Some("lan_publish_failed")));
         }
         // Ownership is settled: park the guard before publishing `Running` so a
         // reader never sees a running slice whose lock this service does not
@@ -462,6 +446,114 @@ impl LanService {
         Ok(status)
     }
 
+    /// A start failure that happened before any kernel state was taken: the phase
+    /// stays `Stopped`, the cause is named, and the lease guard is released.
+    ///
+    /// The error keeps the backend's own kind, so a classified fact (a corrupt
+    /// lease file, a plan mismatch) is not flattened into a generic start failure.
+    fn start_failed_before_bind(&self, error: Error, lease_lock: LeaseLock) -> Error {
+        let reason = format!(
+            "{}: {}",
+            error.kind().unwrap_or("lan_start"),
+            error.message()
+        );
+        if let Ok(mut inner) = self.lock_inner() {
+            inner.phase = Phase::Stopped;
+            inner.reason = reason;
+            inner.nat = self.plan.as_ref().map(|_| self.dependencies.nat.status());
+            inner.bind = None;
+            inner.book_opened = false;
+        }
+        drop(lease_lock);
+        Error::new("lan_start", error.message()).with_kind(error.kind().unwrap_or("lan_start"))
+    }
+
+    /// A socket bind failure: the role and address are in the message, the slice
+    /// stays `Stopped`, and nothing was owned — so it is retryable without repair.
+    fn bind_failed(&self, error: Error, lease_lock: LeaseLock) -> Error {
+        let reason = format!("bind_failed: {}", error.message());
+        if let Ok(mut inner) = self.lock_inner() {
+            inner.phase = Phase::Stopped;
+            inner.reason = reason;
+            inner.nat = self.plan.as_ref().map(|_| self.dependencies.nat.status());
+            inner.bind = None;
+            inner.book_opened = false;
+        }
+        drop(lease_lock);
+        Error::new("lan_start", error.message()).with_kind(error.kind().unwrap_or("bind_failed"))
+    }
+
+    /// Unwinds a start that failed after sockets and/or NAT were taken.
+    ///
+    /// Order: unbind first, then release NAT (the reverse of acquisition), so no
+    /// packet is forwarded for sockets that are gone. Cleanup is *confirmed* from
+    /// three observations — unbind succeeded, the backend owns nothing, and this
+    /// slice owes no restore debt on either record half. A confirmed cleanup is a
+    /// retryable `Stopped` failure and the guard is dropped; only an unconfirmable
+    /// one keeps the guard and `需恢复`, because another gateway must not
+    /// adopt-or-delete what this attempt may still hold.
+    ///
+    /// `label` names a phase-specific failure (the publish step); otherwise the
+    /// reason starts with the error's own kind, so a live foreign owner still reads
+    /// `forwarding_foreign:` and a capability gap `nat_unavailable:`.
+    fn unwind_start(&self, error: Error, lease_lock: LeaseLock, label: Option<&str>) -> Error {
+        let unbind = self.dependencies.runtime.stop();
+        let cleanup = self.dependencies.nat.remove();
+        let observed = self.dependencies.nat.status();
+        let confirmed = unbind.is_ok()
+            && cleanup.is_ok()
+            && !observed.owned
+            && !self.dependencies.nat.forwarding_owns_restore_debt()
+            && !self.dependencies.nat.source_validation_owns_restore_debt();
+        let detail = match label {
+            Some(label) => format!("{label}: {}", error.message()),
+            None => format!(
+                "{}: {}",
+                error.kind().unwrap_or("lan_start"),
+                error.message()
+            ),
+        };
+        let kind = error.kind().unwrap_or("lan_start");
+        if confirmed {
+            if let Ok(mut inner) = self.lock_inner() {
+                inner.phase = Phase::Stopped;
+                inner.reason = detail;
+                inner.nat = Some(observed);
+                inner.bind = None;
+                inner.book_opened = false;
+            }
+            drop(lease_lock);
+            return Error::new("lan_start", error.message()).with_kind(kind);
+        }
+        let reason = format!(
+            "{detail}; cleanup unconfirmed: unbind={} nat={} owned={} pending={}/{}",
+            unbind
+                .as_ref()
+                .err()
+                .map(|failure| failure.kind().unwrap_or("stop_failed"))
+                .unwrap_or("ok"),
+            cleanup
+                .as_ref()
+                .err()
+                .map(|failure| failure.kind().unwrap_or("nat_error"))
+                .unwrap_or("ok"),
+            observed.owned,
+            self.dependencies.nat.forwarding_owns_restore_debt(),
+            self.dependencies.nat.source_validation_owns_restore_debt(),
+        );
+        if let Ok(mut inner) = self.lock_inner() {
+            inner.phase = Phase::NeedsRecovery;
+            inner.reason = reason;
+            inner.nat = Some(observed);
+            inner.bind = None;
+            inner.book_opened = false;
+        }
+        // Whatever may still be owned must not be adopted-and-deleted by the next
+        // gateway, so the guard stays parked.
+        self.park_lock(lease_lock);
+        Error::new("lan_start", error.message()).with_kind(kind)
+    }
+
     /// The named refusal a capability gap produces, or `None` when the backend can
     /// act on this host and plan.
     ///
@@ -478,11 +570,10 @@ impl LanService {
     ///   forwards instead of refusing startup.
     ///
     /// The second used to surface from `NatController::apply`, which meant `start`
-    /// created `ip_forward` and its record, unwound them, and then routed the error
-    /// through [`Self::fail`] into `需恢复`. A slice that never ran has no debt, and
-    /// `需恢复` claimed one. The preflight is read-only, so consulting it here costs
-    /// one `/proc` read per configured ingress on a path that is about to write
-    /// sysctls anyway.
+    /// created `ip_forward` and its record, unwound them, and then reported `需恢复`
+    /// over a slice that never ran and owes nothing. The preflight is read-only, so
+    /// consulting it here costs one `/proc` read per configured ingress on a path
+    /// that is about to write sysctls anyway.
     fn backend_gap(&self) -> Option<Error> {
         match self.dependencies.nat.availability() {
             NatAvailability::Available => {}
@@ -620,8 +711,11 @@ impl LanService {
         };
         let observed = self.dependencies.nat.status();
         // A partial cleanup may leave either baseline after the resource is gone.
-        let pending = self.dependencies.nat.forwarding_restore_pending()
-            || self.dependencies.nat.source_validation_restore_pending();
+        // Only baselines this slice *owns* are its cleanup debt: a record it cannot
+        // prove it may act on is reported by `status` and left untouched, never
+        // adopted or deleted on the way out (P0-5).
+        let pending = self.dependencies.nat.forwarding_owns_restore_debt()
+            || self.dependencies.nat.source_validation_owns_restore_debt();
         if !observed.owned && !pending {
             // Nothing of ours is in the kernel. Forwarding alone never proves
             // ownership, so a foreign or absent resource with no
@@ -743,15 +837,21 @@ impl LanService {
         // would both cost a syscall per scrape and turn an unrelated file fault
         // into a status failure; a `Stopped` slice is the only phase whose word
         // this observation is allowed to change.
+        //
+        // P0-5: only a baseline **this slice owns** is a residue it owes a restore
+        // for. A record it cannot prove it may act on is reported by the NAT
+        // observation (`restore_pending` + path) and is not a reason to call a
+        // clean stop `需恢复`: this slice wrote nothing and has nothing to put
+        // back.
         let forwarding_pending = self.plan.is_some()
             && phase == Phase::Stopped
-            && self.dependencies.nat.forwarding_restore_pending();
+            && self.dependencies.nat.forwarding_owns_restore_debt();
         // The third namespace half, read under the same guard: a `Stopped` slice
         // whose reverse-path record still names it owes a real restore, and
         // `已停用` would answer for a sysctl this gateway may still be holding.
         let source_validation_pending = self.plan.is_some()
             && phase == Phase::Stopped
-            && self.dependencies.nat.source_validation_restore_pending();
+            && self.dependencies.nat.source_validation_owns_restore_debt();
         let nat = if self.plan.is_some() {
             match (phase, observed_nat) {
                 (Phase::Running | Phase::NeedsRecovery, Some(observed)) => Some(observed),
@@ -761,7 +861,18 @@ impl LanService {
             None
         };
         let (state, reason) = match (phase, nat.as_ref()) {
-            (Phase::Running, Some(observed)) if observed.state != "运行中" => {
+            // A running slice whose forwarding is not `运行中` is drift — **except**
+            // when the NAT observation reports an unprovable record: this slice then
+            // owns no forwarding to have lost, `ip_forward` may legitimately still be
+            // 0 (nothing was written), and the record is reported as `restore_pending`
+            // with its path rather than as a recovery debt. The slice is serving
+            // DHCP/DNS and is `运行中`; the NAT block carries the named gap.
+            (Phase::Running, Some(observed))
+                if observed.state != "运行中"
+                    && !((observed.restore_pending
+                        || observed.source_validation_restore_pending)
+                        && !observed.owned) =>
+            {
                 ("需恢复", format!("nat_drift: {}", observed.reason))
             }
             // A stopped slice is only `已停用` when it can positively show that
@@ -902,18 +1013,6 @@ impl LanService {
         self.lease_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn fail(&self, stage: &'static str, error: Error) -> Error {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.phase = Phase::NeedsRecovery;
-            inner.reason = format!(
-                "{}: {}",
-                error.kind().unwrap_or("lan_error"),
-                error.message()
-            );
-        }
-        Error::new(stage, error.message()).with_kind(error.kind().unwrap_or("lan_error"))
     }
 
     fn lock_inner(&self) -> Result<std::sync::MutexGuard<'_, Inner>, Error> {

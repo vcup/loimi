@@ -74,7 +74,7 @@ fn login_failure_message(error: &ApiFailure, attempted_totp: bool) -> String {
             Some(seconds) => format!("尝试过于频繁，{seconds} 秒后重试。"),
             None => "尝试过于频繁，请稍后重试。".into(),
         },
-        Some("locked") => "登录已锁定（连续失败 20 次）。请用 loimi admin reset-password --remote --server <URL> 重置密码并解除锁定。".into(),
+        Some("locked") => "登录已锁定 15 分钟（连续失败 20 次），到期自动解除；也可等待或由管理员使用 loimi admin reset-password --remote --server <URL> 重置密码，或调用 POST /api/v1/admin/unlock 只解除锁定。".into(),
         Some("origin_invalid") | Some("csrf_failed") => {
             "来源校验失败（Origin/CSRF）：请通过配置的公开地址重新打开本页。".into()
         }

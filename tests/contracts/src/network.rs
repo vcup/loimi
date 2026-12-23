@@ -1,5 +1,8 @@
 //! Reconcile decision projection of network reconciliation. Enumerate
 //! guard combinations, including unreachable ones, independently of global BFS.
+//! Confirmation is per interface: there is no whole-batch rejection, so the
+//! former state-level `irreversible` guard is retained only as an enumerated
+//! dimension and no longer decides the outcome.
 use serde_json::{Value, json};
 type Text = &'static str;
 #[derive(Clone, Copy, Debug)]
@@ -7,6 +10,10 @@ struct State {
     persisted: bool,
     resumed: bool,
     eligible_phase: bool,
+    // Kept only to enumerate the historical 64 guard combinations. Per-interface
+    // confirmation removed the whole-batch `irreversible` guard, so this
+    // dimension no longer decides the outcome; all 64 states still project.
+    #[allow(dead_code)]
     irreversible: bool,
     op1: bool,
     recorded: bool,
@@ -53,22 +60,20 @@ fn oracle(s: State, e: Event) -> Decision {
         s.persisted,
         s.resumed,
         s.eligible_phase,
-        s.irreversible,
-        e.confirm,
         e.key && s.op1,
         s.recorded,
     ) {
-        (true, false, true, true, false, _, _) => {
-            return ("rejected", "irreversible-confirmation-required", false);
-        }
-        (true, false, true, _, _, false, _) => {
+        (true, false, true, false, _) => {
             return ("rejected", "reconcile-key-mismatch", false);
         }
-        (true, false, true, _, _, true, false) => (),
+        (true, false, true, true, false) => (),
         _ => return ("unchanged", "", false),
     }
     match (e.peer, e.confirm, e.initial, e.write, e.last) {
-        ("unobservable", ..) => ("failed", "reconcile-observe-unknown", true),
+        // An unconfirmed interface cannot be proven reversible: an
+        // unobservable peer is unknown irreversibility, not a reversible one.
+        ("unobservable", false, ..) => ("failed", "reconcile-irreversible-unconfirmed", true),
+        ("unobservable", true, ..) => ("failed", "reconcile-observe-unknown", true),
         ("irreversible", false, ..) => ("failed", "reconcile-irreversible-unconfirmed", true),
         (_, _, "consistent", ..) => ("applied", "reconcile-no-write-needed", true),
         (_, _, "unobservable", ..) => ("unknown", "reconcile-unobservable", true),
@@ -101,11 +106,10 @@ fn step(s: State, mut e: Event, f: Fault) -> Decision {
         }
         return ("unchanged", "", false);
     }
-    if f == Confirm && s.irreversible {
+    if f == Confirm {
+        // The mutant ignores the interface's own confirmation and treats an
+        // unconfirmed irreversible/unobservable interface as confirmed.
         e.confirm = true;
-    }
-    if !e.confirm && s.irreversible {
-        return ("rejected", "irreversible-confirmation-required", false);
     }
     if f != Key {
         if !s.op1 || !e.key {
@@ -117,7 +121,11 @@ fn step(s: State, mut e: Event, f: Fault) -> Decision {
     }
     let append = f != Partial;
     if e.peer == "unobservable" {
-        return ("failed", "reconcile-observe-unknown", append);
+        return if e.confirm {
+            ("failed", "reconcile-observe-unknown", append)
+        } else {
+            ("failed", "reconcile-irreversible-unconfirmed", append)
+        };
     }
     if f != Prescan && !e.confirm && e.peer == "irreversible" {
         return ("failed", "reconcile-irreversible-unconfirmed", append);
@@ -210,13 +218,20 @@ fn network_matrix() {
     let report = check().unwrap();
     assert_eq!(report["status"], "passed", "{report}");
     assert_eq!(report["mutants"].as_array().unwrap().len(), 5);
-    // Python step vs _oracle for the same 64 guard combinations.
+    // All five mutants are still killed. Pair counts are unchanged; the
+    // mismatch counts below were rebaselined after P1-8(d) replaced the
+    // whole-batch `irreversible-confirmation-required` gate with per-interface
+    // confirmation (unconfirmed + unobservable is a named failure, never a
+    // reversible interface). The former gate short-circuited inputs before the
+    // per-interface seam, so two mutants now diverge on more inputs, while the
+    // confirm-ignored seam now hits the per-interface decision directly and
+    // diverges on fewer.
     for (audit, (pairs, mismatches)) in report["mutants"].as_array().unwrap().iter().zip([
         (1536, 1536),
-        (2304, 27),
+        (2304, 36),
         (2880, 900),
-        (192, 12),
-        (5760, 45),
+        (192, 4),
+        (5760, 90),
     ]) {
         assert_eq!(audit["pairs"], pairs);
         assert_eq!(audit["mismatches"], mismatches);

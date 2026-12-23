@@ -51,6 +51,11 @@ const MAX_LOGIN_FAILURES: u32 = 20;
 const BACKOFF_START_FAILURES: u32 = 5;
 const BACKOFF_BASE_SECS: u64 = 30;
 const BACKOFF_MAX_SECS: u64 = 3600;
+/// How long the account stays locked after [`MAX_LOGIN_FAILURES`] failed
+/// sign-ins. A lockout is a cooling-off window, not a permanent state: a
+/// LAN client must not be able to lock the sole administrator out forever.
+const LOCKOUT_SECS: u64 = 15 * 60;
+const LOGIN_STATE_VERSION: u32 = 2;
 const TOTP_STEP_SECS: u64 = 30;
 const TOTP_DIGITS: u32 = 6;
 const RECOVERY_CODE_COUNT: usize = 10;
@@ -142,6 +147,40 @@ struct StoreInner {
     settings: AuthSettings,
     lock: Mutex<()>,
     startup_token: Option<String>,
+    clock: Clock,
+}
+
+/// Wall-clock source for every auth decision. Injected so lockout and backoff
+/// tests advance time instead of sleeping.
+#[derive(Clone)]
+enum Clock {
+    System,
+    /// Test-only manual clock: a production binary never constructs it, so the
+    /// variant is absent from non-test builds instead of reading as dead code.
+    #[cfg(test)]
+    Manual(Arc<std::sync::atomic::AtomicI64>),
+}
+
+impl Clock {
+    #[cfg(test)]
+    fn fixed(secs: i64) -> Self {
+        Self::Manual(Arc::new(std::sync::atomic::AtomicI64::new(secs)))
+    }
+
+    fn now(&self) -> i64 {
+        match self {
+            Self::System => now_secs(),
+            #[cfg(test)]
+            Self::Manual(now) => now.load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+
+    #[cfg(test)]
+    fn advance(&self, seconds: i64) {
+        if let Self::Manual(now) = self {
+            now.fetch_add(seconds, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
 }
 
 /// Persistent account, bootstrap, session and lockout state.
@@ -199,6 +238,15 @@ impl AuthStore {
         settings: AuthSettings,
         create_bootstrap: bool,
     ) -> Result<Self, AuthError> {
+        Self::open_inner_at(state_dir, settings, create_bootstrap, Clock::System)
+    }
+
+    fn open_inner_at(
+        state_dir: &Path,
+        settings: AuthSettings,
+        create_bootstrap: bool,
+        clock: Clock,
+    ) -> Result<Self, AuthError> {
         crate::state::ensure_private_dir(state_dir).map_err(storage)?;
         let has_account = state_dir.join(ACCOUNT_FILE).is_file();
         let has_bootstrap = state_dir.join(BOOTSTRAP_FILE).is_file();
@@ -221,8 +269,13 @@ impl AuthStore {
                 settings,
                 lock: Mutex::new(()),
                 startup_token,
+                clock,
             }),
         })
+    }
+
+    fn now(&self) -> i64 {
+        self.inner.clock.now()
     }
 
     pub fn settings(&self) -> &AuthSettings {
@@ -338,13 +391,33 @@ impl AuthStore {
         };
         let state: LoginState =
             serde_json::from_slice(&bytes).map_err(|error| corrupt(&error.to_string()))?;
+        if state.schema_version > LOGIN_STATE_VERSION {
+            return Err(corrupt("unsupported login state version"));
+        }
         Ok(state)
     }
 
     fn write_login_state(&self, state: &LoginState) -> Result<(), AuthError> {
+        let state = LoginState {
+            schema_version: LOGIN_STATE_VERSION,
+            ..state.clone()
+        };
         let bytes =
-            serde_json::to_vec_pretty(state).map_err(|error| corrupt(&error.to_string()))?;
+            serde_json::to_vec_pretty(&state).map_err(|error| corrupt(&error.to_string()))?;
         write_private(&self.inner.dir, LOGIN_STATE_FILE, &bytes)
+    }
+
+    /// Login state for a recovery operation that overwrites the record.
+    ///
+    /// An unreadable `login-state.json` must not make the break-glass commands
+    /// fail: they replace the record with a clean one, which is exactly the
+    /// recovery an operator asked for. Ordinary login keeps failing closed
+    /// (`auth_storage`) so corrupted state never silently resets the counter.
+    fn login_state_for_recovery(&self) -> LoginState {
+        self.read_login_state().unwrap_or_else(|error| {
+            tracing::warn!(?error, "replacing unreadable login state during recovery");
+            LoginState::default()
+        })
     }
 
     fn lock_store(&self) -> Result<StoreLock<'_>, AuthError> {
@@ -379,7 +452,7 @@ impl AuthStore {
         let hash = sha256_hex(cookie.as_bytes());
         let _lock = self.lock_store()?;
         let mut sessions = self.read_sessions()?;
-        let now = now_secs();
+        let now = self.now();
         let before = sessions.sessions.len();
         sessions.sessions.retain(|session| session.expires_at > now);
         let mut found = None;
@@ -413,7 +486,7 @@ impl AuthStore {
     }
 
     fn revoke_all_sessions_locked(&self) -> Result<usize, AuthError> {
-        let now = now_secs();
+        let now = self.now();
         let mut sessions = self.read_sessions()?;
         sessions.sessions.retain(|session| session.expires_at > now);
         let revoked = sessions.sessions.len();
@@ -424,7 +497,7 @@ impl AuthStore {
 
     /// Number of active (unexpired) sessions.
     pub fn session_count(&self) -> Result<usize, AuthError> {
-        let now = now_secs();
+        let now = self.now();
         let sessions = self.read_sessions()?;
         Ok(sessions
             .sessions
@@ -437,10 +510,19 @@ impl AuthStore {
 
     fn login(&self, request: &LoginRequest, tls: bool) -> Result<(Value, Vec<String>), AuthError> {
         let _lock = self.lock_store()?;
-        let now = now_secs();
+        let now = self.now();
         let mut login_state = self.read_login_state()?;
         if login_state.locked {
-            return Err(locked_error());
+            if login_state.locked_until > now {
+                return Err(locked_error((login_state.locked_until - now) as u64));
+            }
+            // The lockout window elapsed: this attempt starts from a clean
+            // counter, so a wrong password counts from one again.
+            login_state.failures = 0;
+            login_state.locked = false;
+            login_state.locked_until = 0;
+            login_state.backoff_until = 0;
+            self.write_login_state(&login_state)?;
         }
         if login_state.backoff_until > now {
             return Err(rate_limited((login_state.backoff_until - now) as u64));
@@ -501,6 +583,7 @@ impl AuthStore {
         }
         login_state.failures = 0;
         login_state.locked = false;
+        login_state.locked_until = 0;
         login_state.backoff_until = 0;
         self.write_login_state(&login_state)?;
         let mut sessions = self.read_sessions()?;
@@ -532,9 +615,10 @@ impl AuthStore {
         state.last_failure_at = now;
         if state.failures >= MAX_LOGIN_FAILURES {
             state.locked = true;
+            state.locked_until = now + LOCKOUT_SECS as i64;
             state.backoff_until = 0;
             self.write_login_state(state)?;
-            return Ok(locked_error());
+            return Ok(locked_error(LOCKOUT_SECS));
         }
         if state.failures >= BACKOFF_START_FAILURES {
             let backoff = backoff_seconds(state.failures);
@@ -601,9 +685,10 @@ impl AuthStore {
             recovery_codes: Vec::new(),
         };
         self.write_account(&account)?;
-        let mut login_state = self.read_login_state()?;
+        let mut login_state = self.login_state_for_recovery();
         login_state.failures = 0;
         login_state.locked = false;
+        login_state.locked_until = 0;
         login_state.backoff_until = 0;
         self.write_login_state(&login_state)?;
         Ok(json!({"schema_version": 1, "status": "created", "username": username}))
@@ -647,7 +732,7 @@ impl AuthStore {
         })?;
         account.password = hash_password(&new_password)?;
         self.write_account(&account)?;
-        let now = now_secs();
+        let now = self.now();
         let mut sessions = self.read_sessions()?;
         sessions.sessions.retain(|session| session.expires_at > now);
         let mut revoked = 0usize;
@@ -794,7 +879,7 @@ impl AuthStore {
     fn sessions_list(&self, context: &AuthContext) -> Result<Value, AuthError> {
         let _lock = self.lock_store()?;
         let mut sessions = self.read_sessions()?;
-        let now = now_secs();
+        let now = self.now();
         let before = sessions.sessions.len();
         sessions.sessions.retain(|session| session.expires_at > now);
         if sessions.sessions.len() != before {
@@ -828,7 +913,7 @@ impl AuthStore {
     ) -> Result<(Value, Vec<String>), AuthError> {
         let _lock = self.lock_store()?;
         let mut sessions = self.read_sessions()?;
-        let now = now_secs();
+        let now = self.now();
         sessions.sessions.retain(|session| session.expires_at > now);
         let (revoked, clear) = match (request.all, request.id.as_deref()) {
             (true, None) => {
@@ -939,9 +1024,10 @@ impl AuthStore {
         account.pending_totp = None;
         account.recovery_codes.clear();
         self.write_account(&account)?;
-        let mut login_state = self.read_login_state()?;
+        let mut login_state = self.login_state_for_recovery();
         login_state.failures = 0;
         login_state.locked = false;
+        login_state.locked_until = 0;
         login_state.backoff_until = 0;
         self.write_login_state(&login_state)?;
         let revoked = self.revoke_all_sessions_locked()?;
@@ -950,6 +1036,46 @@ impl AuthStore {
             "status": "reset",
             "username": account.username,
             "revoked_sessions": revoked,
+        }))
+    }
+
+    /// Clear the failed-sign-in counter, backoff and lockout without touching
+    /// the password, TOTP or sessions. A locked-out administrator recovers
+    /// either by waiting out the lockout window, by this unlock, or by a full
+    /// password reset; all three are reachable locally and over the
+    /// Bearer-authenticated admin API.
+    pub fn unlock_account(&self, username: Option<&str>) -> Result<Value, AuthError> {
+        let _lock = self.lock_store()?;
+        let Some(account) = self.read_account()? else {
+            return Err(AuthError::new(
+                StatusCode::NOT_FOUND,
+                "auth_admin",
+                Some("not_configured"),
+                "no administrator account exists; run loimi admin reset-bootstrap first",
+            ));
+        };
+        if let Some(expected) = username
+            && expected.trim().to_ascii_lowercase() != account.username
+        {
+            return Err(AuthError::new(
+                StatusCode::NOT_FOUND,
+                "auth_admin",
+                Some("username_mismatch"),
+                "the configured administrator has a different username",
+            ));
+        }
+        let mut login_state = self.login_state_for_recovery();
+        let cleared = login_state.locked || login_state.failures > 0;
+        login_state.failures = 0;
+        login_state.locked = false;
+        login_state.locked_until = 0;
+        login_state.backoff_until = 0;
+        self.write_login_state(&login_state)?;
+        Ok(json!({
+            "schema_version": 1,
+            "status": "unlocked",
+            "username": account.username,
+            "cleared": cleared,
         }))
     }
 
@@ -1205,14 +1331,18 @@ struct SessionRecord {
     expires_at: i64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct LoginState {
     schema_version: u32,
     failures: u32,
     locked: bool,
     backoff_until: i64,
     last_failure_at: i64,
+    /// End of the lockout window. A locked record with no window (a state
+    /// file written before lockouts expired) is treated as already expired
+    /// rather than locking the sole administrator out forever.
+    #[serde(default)]
+    locked_until: i64,
 }
 
 impl Default for LoginState {
@@ -1223,6 +1353,7 @@ impl Default for LoginState {
             locked: false,
             backoff_until: 0,
             last_failure_at: 0,
+            locked_until: 0,
         }
     }
 }
@@ -1404,6 +1535,13 @@ struct AdminResetPasswordRequest {
     username: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdminUnlockRequest {
+    #[serde(default)]
+    username: Option<String>,
+}
+
 // ---- middleware ----------------------------------------------------------
 
 /// Authentication, CSRF and Origin enforcement for every protected API route.
@@ -1531,6 +1669,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/auth/sessions/revoke", post(sessions_revoke))
         .route("/api/v1/admin/reset-bootstrap", post(admin_reset_bootstrap))
         .route("/api/v1/admin/reset-password", post(admin_reset_password))
+        .route("/api/v1/admin/unlock", post(admin_unlock))
         .route("/api/v1/admin/revoke-sessions", post(admin_revoke_sessions))
 }
 
@@ -1645,7 +1784,7 @@ async fn session_info(
         let Some(account) = auth.read_account()? else {
             return Err(not_configured());
         };
-        let now = now_secs();
+        let now = auth.now();
         let sessions = auth.read_sessions()?;
         let sessions_count = sessions
             .sessions
@@ -1819,6 +1958,25 @@ async fn admin_revoke_sessions(
     }
 }
 
+async fn admin_unlock(
+    State(state): State<AppState>,
+    Extension(context): Extension<AuthContext>,
+    body: Result<Json<AdminUnlockRequest>, JsonRejection>,
+) -> Response {
+    if !context.is_bearer() {
+        return bearer_required();
+    }
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return json_rejection(rejection),
+    };
+    let auth = state.auth.clone();
+    match blocking(move || auth.unlock_account(request.username.as_deref())).await {
+        Ok(value) => ok_json(value, &[]),
+        Err(error) => error.into_response(),
+    }
+}
+
 // ---- helpers -------------------------------------------------------------
 
 fn unauthorized() -> Response {
@@ -1881,18 +2039,20 @@ fn rate_limited(seconds: u64) -> AuthError {
     .with_retry_after(seconds)
 }
 
-fn locked_error() -> AuthError {
+fn locked_error(retry_after: u64) -> AuthError {
     AuthError::new(
         StatusCode::TOO_MANY_REQUESTS,
         "auth_login",
         Some("locked"),
-        "account locked after 20 failed sign-in attempts; run 'loimi admin reset-password' on the server (or 'loimi admin reset-password --remote --server <url>' with the management token) to reset the password and unlock",
+        "account locked for 15 minutes after 20 failed sign-in attempts; run 'loimi admin reset-password' on the server (or 'loimi admin reset-password --remote --server <url>' with the management token) to reset the password and unlock immediately",
     )
     .with_details(json!({
         "operator_action": "reset-password",
         "local_command": "loimi admin reset-password",
         "remote_command": "loimi admin reset-password --remote --server <url>",
+        "retry_after_seconds": retry_after,
     }))
+    .with_retry_after(retry_after)
 }
 
 fn bootstrap_invalid() -> AuthError {
@@ -2440,7 +2600,8 @@ mod tests {
     fn lockout_and_reset_password_clear_everything() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("management");
-        let store = AuthStore::open(&state, settings()).unwrap();
+        let clock = Clock::fixed(1_700_000_000);
+        let store = AuthStore::open_inner_at(&state, settings(), true, clock.clone()).unwrap();
         let message = store.startup_message().unwrap();
         let token = message
             .split("/bootstrap?t=")
@@ -2499,10 +2660,100 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind(), Some("locked"));
         assert!(error.message().contains("reset-password"));
+        // The lockout is a 15-minute window, reported in the body and header.
+        let state_after_lock = store.read_login_state().unwrap();
+        assert!(state_after_lock.locked);
+        assert_eq!(
+            state_after_lock.locked_until,
+            1_700_000_000 + LOCKOUT_SECS as i64
+        );
+        assert_eq!(error.status_code(), 429);
+        // While the window runs even the correct password is refused with the
+        // remaining time, never as a plain credential error.
+        let locked = store
+            .login(
+                &LoginRequest {
+                    username: "admin".into(),
+                    password: "correct horse battery staple".into(),
+                    totp: None,
+                    recovery_code: None,
+                },
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(locked.kind(), Some("locked"));
+        assert_eq!(locked.status_code(), 429);
+        assert!(locked.message().contains("15 minutes"));
+        // One second before the window ends the lock still holds.
+        clock.advance(LOCKOUT_SECS as i64 - 1);
+        let almost = store
+            .login(
+                &LoginRequest {
+                    username: "admin".into(),
+                    password: "correct horse battery staple".into(),
+                    totp: None,
+                    recovery_code: None,
+                },
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(almost.kind(), Some("locked"));
+        // After the window the account unlocks itself: a wrong password starts
+        // a fresh count and the correct password signs in.
+        clock.advance(1);
+        let wrong = store
+            .login(
+                &LoginRequest {
+                    username: "admin".into(),
+                    password: "wrong password for sure".into(),
+                    totp: None,
+                    recovery_code: None,
+                },
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(wrong.kind(), Some("invalid_credentials"));
+        let unlocked_state = store.read_login_state().unwrap();
+        assert!(!unlocked_state.locked);
+        assert_eq!(unlocked_state.locked_until, 0);
+        assert_eq!(unlocked_state.failures, 1);
+        let (signed_in, _) = store
+            .login(
+                &LoginRequest {
+                    username: "admin".into(),
+                    password: "correct horse battery staple".into(),
+                    totp: None,
+                    recovery_code: None,
+                },
+                false,
+            )
+            .unwrap();
+        assert_eq!(signed_in["status"], "authenticated");
+        assert_eq!(store.read_login_state().unwrap().failures, 0);
+        // A fresh lockout can be cleared immediately by break-glass reset.
+        for _ in 0..MAX_LOGIN_FAILURES {
+            let mut state = store.read_login_state().unwrap();
+            state.backoff_until = 0;
+            store.write_login_state(&state).unwrap();
+            let _ = store.login(
+                &LoginRequest {
+                    username: "admin".into(),
+                    password: "wrong password for sure".into(),
+                    totp: None,
+                    recovery_code: None,
+                },
+                false,
+            );
+        }
+        assert!(store.read_login_state().unwrap().locked);
         let reset = store
             .reset_password(None, "another correct horse battery")
             .unwrap();
         assert_eq!(reset["status"], "reset");
+        let state = store.read_login_state().unwrap();
+        assert!(!state.locked);
+        assert_eq!(state.locked_until, 0);
+        assert_eq!(state.failures, 0);
         let (value, _) = store
             .login(
                 &LoginRequest {
@@ -2515,6 +2766,166 @@ mod tests {
             )
             .unwrap();
         assert_eq!(value["status"], "authenticated");
+    }
+
+    #[test]
+    fn legacy_locked_and_corrupt_login_state_recover() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("management");
+        let clock = Clock::fixed(1_700_030_000);
+        let store = AuthStore::open_inner_at(&state, settings(), true, clock.clone()).unwrap();
+        let token = store
+            .startup_message()
+            .unwrap()
+            .split("/bootstrap?t=")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        store
+            .bootstrap(&BootstrapRequest {
+                token,
+                username: "admin".into(),
+                password: "correct horse battery staple".into(),
+            })
+            .unwrap();
+        // A state file written by the older permanent-lockout code (locked
+        // without a window, and without `locked_until`) must not lock the only
+        // administrator out: the missing window reads as already expired.
+        let legacy = json!({
+            "schema_version": 1,
+            "failures": 20,
+            "locked": true,
+            "backoff_until": 0,
+            "last_failure_at": 1_700_020_000i64,
+        });
+        // The legacy record may even carry fields this build no longer knows.
+        let mut legacy_extra = legacy.clone();
+        legacy_extra["legacy_field"] = json!(true);
+        write_private(
+            &state,
+            LOGIN_STATE_FILE,
+            &serde_json::to_vec(&legacy_extra).unwrap(),
+        )
+        .unwrap();
+        let (signed_in, _) = store
+            .login(
+                &LoginRequest {
+                    username: "admin".into(),
+                    password: "correct horse battery staple".into(),
+                    totp: None,
+                    recovery_code: None,
+                },
+                false,
+            )
+            .unwrap();
+        assert_eq!(signed_in["status"], "authenticated");
+        assert_eq!(store.read_login_state().unwrap().failures, 0);
+        // A login state that cannot be parsed fails closed (the counter is not
+        // silently reset), but both break-glass paths replace the record.
+        write_private(&state, LOGIN_STATE_FILE, b"{not json").unwrap();
+        let error = store
+            .login(
+                &LoginRequest {
+                    username: "admin".into(),
+                    password: "correct horse battery staple".into(),
+                    totp: None,
+                    recovery_code: None,
+                },
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(error.status_code(), 500);
+        assert!(error.message().contains("unreadable"));
+        let unlocked = store.unlock_account(Some("admin")).unwrap();
+        assert_eq!(unlocked["status"], "unlocked");
+        let (signed_in, _) = store
+            .login(
+                &LoginRequest {
+                    username: "admin".into(),
+                    password: "correct horse battery staple".into(),
+                    totp: None,
+                    recovery_code: None,
+                },
+                false,
+            )
+            .unwrap();
+        assert_eq!(signed_in["status"], "authenticated");
+        // A corrupt state file does not stop break-glass reset-password either.
+        write_private(&state, LOGIN_STATE_FILE, b"{not json").unwrap();
+        let reset = store
+            .reset_password(None, "another correct horse battery")
+            .unwrap();
+        assert_eq!(reset["status"], "reset");
+        assert_eq!(store.read_login_state().unwrap().failures, 0);
+    }
+
+    #[test]
+    fn unlock_clears_lockout_without_changing_the_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("management");
+        let clock = Clock::fixed(1_700_040_000);
+        let store = AuthStore::open_inner_at(&state, settings(), true, clock.clone()).unwrap();
+        let token = store
+            .startup_message()
+            .unwrap()
+            .split("/bootstrap?t=")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        store
+            .bootstrap(&BootstrapRequest {
+                token,
+                username: "admin".into(),
+                password: "correct horse battery staple".into(),
+            })
+            .unwrap();
+        for _ in 0..MAX_LOGIN_FAILURES {
+            let mut login_state = store.read_login_state().unwrap();
+            login_state.backoff_until = 0;
+            store.write_login_state(&login_state).unwrap();
+            let _ = store.login(
+                &LoginRequest {
+                    username: "admin".into(),
+                    password: "wrong password for sure".into(),
+                    totp: None,
+                    recovery_code: None,
+                },
+                false,
+            );
+        }
+        assert!(store.read_login_state().unwrap().locked);
+        assert_eq!(
+            store.unlock_account(Some("other")).unwrap_err().kind(),
+            Some("username_mismatch")
+        );
+        assert!(store.read_login_state().unwrap().locked);
+        let unlocked = store.unlock_account(None).unwrap();
+        assert_eq!(unlocked["status"], "unlocked");
+        assert_eq!(unlocked["username"], "admin");
+        assert_eq!(unlocked["cleared"], true);
+        let state_after = store.read_login_state().unwrap();
+        assert!(!state_after.locked);
+        assert_eq!(state_after.locked_until, 0);
+        assert_eq!(state_after.failures, 0);
+        // The password is unchanged, so the old credential signs in again.
+        let (signed_in, _) = store
+            .login(
+                &LoginRequest {
+                    username: "admin".into(),
+                    password: "correct horse battery staple".into(),
+                    totp: None,
+                    recovery_code: None,
+                },
+                false,
+            )
+            .unwrap();
+        assert_eq!(signed_in["status"], "authenticated");
     }
 
     #[test]

@@ -20,6 +20,31 @@ struct Views {
     default: Option<Zone>,
     restricted: Vec<(Vec<Prefix>, Zone)>,
 }
+/// A restricted child matched the name, but the peer has no view and the
+/// child has no default view. This is a named gap: the LAN forwarder may fall
+/// back to its local recursive path and report it, while management resolution
+/// and zone transfers keep the explicit refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NoView;
+/// Outcome of a peer-aware authoritative lookup.
+pub(super) enum ZoneAnswer {
+    /// The zone answered, including its explicit REFUSED for malformed classes.
+    Reply(Vec<u8>),
+    /// A restricted child shadows the name, but no view applies to this peer.
+    /// The caller may recurse; it must never fall through to the parent view.
+    NoView,
+}
+impl ZoneAnswer {
+    /// The reply bytes of an answered lookup. A no-view outcome has none; it is
+    /// a gap the caller decides how to resolve.
+    #[cfg(test)]
+    fn reply(self) -> Vec<u8> {
+        match self {
+            Self::Reply(reply) => reply,
+            Self::NoView => panic!("no-view outcome has no reply"),
+        }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Prefix {
     start: IpAddr,
@@ -325,16 +350,30 @@ impl Zones {
         Ok(zones)
     }
     // A restricted child shadows its parent even when no view matches.
-    fn lookup(&self, owner: &Name, peer: Option<IpAddr>) -> Result<Option<&Zone>, ()> {
+    fn lookup(&self, owner: &Name, peer: Option<IpAddr>) -> Result<Option<&Zone>, NoView> {
         if let Some(v) = (0..owner.len()).find_map(|i| self.0.get(&owner[i..])) {
-            return v.select(peer).map(Some).ok_or(());
+            return v.select(peer).map(Some).ok_or(NoView);
         }
         Ok(self.1.as_ref().and_then(|r| r.authority(owner)))
     }
     pub(crate) fn answer(&self, query: &[u8]) -> Option<Vec<u8>> {
-        self.answer_from(None, query)
+        match self.answer_from(None, query)? {
+            ZoneAnswer::Reply(reply) => Some(reply),
+            // Management resolution has no recursion fallback for a shadowed
+            // name: it keeps the explicit refusal instead of consulting a
+            // parent view or an upstream.
+            ZoneAnswer::NoView => {
+                let question = super::first_question(query)?;
+                Some(super::DnsService::local_reply(
+                    query,
+                    5,
+                    Some(&question),
+                    "zone",
+                ))
+            }
+        }
     }
-    pub(super) fn answer_from(&self, peer: Option<IpAddr>, query: &[u8]) -> Option<Vec<u8>> {
+    pub(super) fn answer_from(&self, peer: Option<IpAddr>, query: &[u8]) -> Option<ZoneAnswer> {
         if self.0.is_empty() && self.1.is_none() {
             return None;
         }
@@ -348,10 +387,10 @@ impl Zones {
         let reply = |code| super::DnsService::local_reply(query, code, Some(&question), "zone");
         let mut zone = match self.lookup(&owner, peer) {
             Ok(zone) => zone?,
-            Err(()) => return Some(reply(5)),
+            Err(NoView) => return Some(ZoneAnswer::NoView),
         };
         if !matches!(question.class, 1 | 255) {
-            return Some(reply(5));
+            return Some(ZoneAnswer::Reply(reply(5)));
         }
         let mut out = reply(0);
         out[2] |= 4; // AA
@@ -374,7 +413,7 @@ impl Zones {
                 r.kind == question.record_type || question.record_type == 255 || r.kind == 5
             }) {
                 if out.len() + r.wire.len() + opt.len() > u16::MAX as usize {
-                    return Some(reply(2));
+                    return Some(ZoneAnswer::Reply(reply(2)));
                 }
                 out.extend(&r.wire);
                 count += 1;
@@ -399,14 +438,17 @@ impl Zones {
             let next = match self.lookup(target, peer) {
                 Ok(Some(z)) => z,
                 Ok(None) => break,
-                Err(()) => return Some(reply(5)),
+                // The alias target is shadowed by a restricted view this peer
+                // has no view for. Keep the explicit refusal: recursing the
+                // original query would resolve the shadowed target upstream.
+                Err(NoView) => return Some(ZoneAnswer::Reply(reply(5))),
             };
             current = target;
             zone = next;
         }
         out[6..8].copy_from_slice(&count.to_be_bytes());
         out.extend(opt);
-        Some(out)
+        Some(ZoneAnswer::Reply(out))
     }
 }
 
@@ -636,6 +678,7 @@ mod tests {
                 views
                     .answer_from(ip, &q)
                     .unwrap()
+                    .reply()
                     .ends_with(&[192, 0, 2, last])
             );
         }
@@ -646,6 +689,66 @@ mod tests {
         );
         let restricted = Zones::new(&[network.clone()]).unwrap();
         assert_eq!(restricted.answer(&q).unwrap()[3] & 15, 5);
+        // The same unmatched peer through the peer-aware path is a named gap,
+        // not a refusal, so the LAN forwarder can recurse and report it.
+        let outsider: IpAddr = "10.15.0.1".parse().unwrap();
+        assert!(matches!(
+            restricted.answer_from(Some(outsider), &q),
+            Some(ZoneAnswer::NoView)
+        ));
+        // A matching view still answers, and a client-only default still serves
+        // peers outside every restricted suffix.
+        let mut default_only = config(&[("host", "A", "192.0.2.1")]);
+        default_only.name = "public.test".into();
+        let both = Zones::new(&[network.clone(), default_only]).unwrap();
+        assert!(
+            both.answer_from(Some(peer), &query("host.public.test", 1))
+                .unwrap()
+                .reply()
+                .ends_with(&[192, 0, 2, 1])
+        );
+        let mut nested = config(&[("host", "A", "192.0.2.7")]);
+        nested.name = "sub.home.arpa".into();
+        nested.clients = Some(vec!["10.14.0.5/32".into()]);
+        let mut parent = config(&[("host", "A", "192.0.2.8")]);
+        parent.clients = Some(vec!["10.14.0.0/24".into()]);
+        let shadowed = Zones::new(&[parent, nested]).unwrap();
+        // The matching restricted child answers its own client...
+        assert!(
+            shadowed
+                .answer_from(Some(peer), &query("host.sub.home.arpa", 1))
+                .unwrap()
+                .reply()
+                .ends_with(&[192, 0, 2, 7])
+        );
+        // ...and shadows the parent for a peer the child does not serve, even
+        // though the parent's network would match that peer.
+        assert!(matches!(
+            shadowed.answer_from(
+                Some("10.14.0.6".parse().unwrap()),
+                &query("host.sub.home.arpa", 1)
+            ),
+            Some(ZoneAnswer::NoView)
+        ));
+        // Names outside the child still select the parent view.
+        assert!(
+            shadowed
+                .answer_from(
+                    Some("10.14.0.6".parse().unwrap()),
+                    &query("host.home.arpa", 1)
+                )
+                .unwrap()
+                .reply()
+                .ends_with(&[192, 0, 2, 8])
+        );
+        // A peer outside the restricted parent has no view; the shadow holds.
+        assert!(matches!(
+            shadowed.answer_from(
+                Some("10.15.0.1".parse().unwrap()),
+                &query("host.home.arpa", 1)
+            ),
+            Some(ZoneAnswer::NoView)
+        ));
         assert!(Zones::new(&[network.clone(), network]).is_err());
         for net in ["10.14.0.1/24", "::/129", "10.14.0.1"] {
             exact.clients = Some(vec![net.into()]);
@@ -660,6 +763,35 @@ mod tests {
         b.name = "other.arpa".into();
         b.clients = Some(vec!["10.1.0.0/16".into()]);
         assert!(Zones::new(&[a, b]).is_err());
+    }
+    #[test]
+    fn alias_into_a_shadowed_view_is_refused_not_recurseed() {
+        // The parent default view aliases into a restricted child. A peer with
+        // no view must not have the child's name resolved by recursion: the
+        // alias is refused instead of handing the query to an upstream.
+        let mut parent = config(&[("alias", "CNAME", "host.sub.home.arpa")]);
+        parent.name = "home.arpa".into();
+        let mut child = config(&[("host", "A", "192.0.2.7")]);
+        child.name = "sub.home.arpa".into();
+        child.clients = Some(vec!["10.14.0.5/32".into()]);
+        let zones = Zones::new(&[parent, child]).unwrap();
+        let peer: IpAddr = "10.14.0.6".parse().unwrap();
+        let answered = zones
+            .answer_from(Some(peer), &query("alias.home.arpa", 1))
+            .unwrap();
+        assert!(matches!(answered, ZoneAnswer::Reply(_)));
+        assert_eq!(answered.reply()[3] & 15, 5);
+        // The client that owns the child view resolves through the alias.
+        let owner: IpAddr = "10.14.0.5".parse().unwrap();
+        let answered = zones
+            .answer_from(Some(owner), &query("alias.home.arpa", 1))
+            .unwrap();
+        assert!(answered.reply().ends_with(&[192, 0, 2, 7]));
+        // Management resolution (no peer) keeps its refusal too.
+        assert_eq!(
+            zones.answer(&query("alias.home.arpa", 1)).unwrap()[3] & 15,
+            5
+        );
     }
     #[test]
     fn rejects_invalid() {

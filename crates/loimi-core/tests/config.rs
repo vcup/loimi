@@ -68,7 +68,21 @@ fn rejects_short_or_whitespace_token() {
 fn rejects_non_loopback_bind_without_explicit_opt_in() {
     let error = Config::parse(&valid().replace("127.0.0.1:8080", "0.0.0.0:8080")).unwrap_err();
     assert_eq!(error.stage(), "config_listen");
-    assert!(error.to_string().contains("allow-remote"));
+    assert!(error.to_string().contains("management.tls"));
+    // `allow-remote` is gone rather than honoured-and-ignored: the old node is
+    // refused as an unknown field, while TLS alone is enough on a non-loopback
+    // listener.
+    let legacy = valid().replace("127.0.0.1:8080", "0.0.0.0:8080").replace(
+        "management {\n",
+        "management {\n    allow-remote #true\n    tls { server-name \"gw.example\"; }\n",
+    );
+    let error = Config::parse(&legacy).unwrap_err();
+    assert_eq!(error.stage(), "config_parse");
+    let tls = valid().replace(
+        "management {\n",
+        "management {\n    tls { server-name \"gw.example\"; }\n",
+    );
+    assert!(Config::parse(&tls).is_ok());
 }
 
 #[test]
@@ -129,4 +143,59 @@ fn load_reads_file_and_reports_io_errors() {
     assert_eq!(Config::load(&path).unwrap(), config);
     let error = Config::load(dir.path().join("absent.kdl")).unwrap_err();
     assert_eq!(error.stage(), "config_read");
+}
+
+#[test]
+fn file_warnings_report_loose_permissions_without_refusing_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("loimi.kdl");
+    let config = Config::parse(valid()).unwrap();
+    std::fs::write(&path, config.to_kdl().unwrap()).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    // The file still loads and validates: permissions are a warning, not a
+    // refusal. It carries the management token, so group/other read is named.
+    assert!(Config::load(&path).is_ok());
+    let warnings = Config::file_warnings(&path);
+    assert!(
+        warnings.iter().any(|w| w.code == "config_permissions"),
+        "{warnings:?}"
+    );
+    let message = &warnings[0].message;
+    assert!(message.contains("0644"), "{message}");
+    assert!(message.contains("0600"), "{message}");
+    assert!(!message.contains(&config.management.token), "{message}");
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let warnings = Config::file_warnings(&path);
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.code == "config_permissions" && w.message.contains("write")),
+        "{warnings:?}"
+    );
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(Config::file_warnings(&path).is_empty());
+    // A missing file is an error for the loader, not a fabricated permission
+    // warning.
+    assert!(Config::file_warnings(dir.path().join("absent.kdl")).is_empty());
+}
+
+#[test]
+fn lan_residue_pool_default_and_off_policy_warnings_are_visible() {
+    let base = valid();
+    let disabled = format!("{base}lan {{ enabled #false; interface \"eth1\"; }}\n");
+    let config = Config::parse(&disabled).unwrap();
+    let warnings = config.warnings();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].code, "lan_fields_ignored");
+    assert!(warnings[0].message.contains("lan.interface"));
+    // `LanPlan` is None for a disabled slice, whatever fields remain.
+    assert!(
+        loimi_core::lan::LanPlan::from_config(&config)
+            .unwrap()
+            .is_none()
+    );
 }

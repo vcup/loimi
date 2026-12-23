@@ -20,6 +20,7 @@ loimi serve --config /wan.kdl --start-lan &
 pid=$!
 python3 -c "import time; time.sleep(2)"
 kill -0 "$pid"
+python3 /probe.py recovered
 python3 /tcx.py lan0 ingress 1
 client
 """ + proxy.INIT[proxy.INIT.index('wait "$observer"'):]
@@ -73,6 +74,14 @@ def settle(proc, reason, message):
         assert time.monotonic() < deadline, "proxy unavailable status missing"
         time.sleep(.05)
 
+def guard_rule(family):
+    rows = subprocess.check_output(["ip", family, "rule", "show"], text=True).splitlines()
+    row, = [line for line in rows
+            if "fwmark 0x4c50" in line and "iif lan0" in line and "lookup" in line]
+    priority = int(row.split(":")[0])
+    table = int(row.split("lookup")[1].split()[0])
+    return priority, table, row
+
 if sys.argv[1:] and sys.argv[1] == "kill":
     pid = int(sys.argv[2])
     guards = []
@@ -87,18 +96,22 @@ if sys.argv[1:] and sys.argv[1] == "kill":
     os.kill(guard, 9)
     os.kill(pid, 9)
 elif sys.argv[1:] == ["changed"]:
+    priority, table, _ = guard_rule("-6")
     def replace(old, new):
         for op, proto in (("del", old), ("add", new)):
-            subprocess.run(f"ip -6 rule {op} priority 100 iif lan0 fwmark 0x4c50 lookup 19536 protocol {proto}".split(), check=True)
+            subprocess.run(["ip", "-6", "rule", op, "priority", str(priority), "iif", "lan0",
+                            "fwmark", "0x4c50", "lookup", str(table), "protocol", str(proto)],
+                           check=True)
     def snapshot():
-        return [subprocess.check_output(["ip", family, "-N", *cmd.split()])
-                for family in ("-4", "-6") for cmd in ("rule show", "route show table 19536")]
+        return [subprocess.check_output(["ip", family, "-N", "-o", *cmd.split()])
+                for family in ("-4", "-6") for cmd in ("rule show", f"route show table {table}")]
     replace(196, 197)
     changed = snapshot()
     proc = subprocess.Popen(["loimi", "serve", "--config", "/wan.kdl", "--start-lan"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
-        settle(proc, "start_failed", "table 19536 or priority 100 unavailable")
+        settle(proc, "start_failed",
+               f"incomplete or unowned routes (table {table}, priority {priority})")
         assert status() is not None, "gateway stopped on proxy start failure"
         assert snapshot() == changed, (snapshot(), changed)
     finally:
@@ -109,13 +122,28 @@ elif sys.argv[1:] == ["changed"]:
     assert snapshot() == changed
     replace(197, 196)
     print("CHANGED_REFUSED", flush=True)
+elif sys.argv[1:] == ["recovered"]:
+    priority, table, _ = guard_rule("-4")
+    deadline = time.monotonic() + 10
+    while True:
+        view = status()
+        if view is not None and view["running"]:
+            break
+        assert time.monotonic() < deadline, "proxy did not recover"
+        time.sleep(.05)
+    assert view["unavailable"] is None, view
+    assert view["route_guard"] == {
+        "table": table, "priority": priority, "mark": "0x4c50",
+        "protocol": 196, "assigned": True, "recovered": True,
+    }, view
+    print("GUARD_RECOVERED", flush=True)
 elif sys.argv[1:]:
     time.sleep(1)
     for family in ("-4", "-6"):
-        rules = subprocess.check_output(["ip", family, "rule", "show"], text=True)
-        route = subprocess.check_output(["ip", family, "route", "show", "table", "19536"], text=True)
-        print(family, rules, route, flush=True)
-        assert "lookup 19536" in rules and "local" in route
+        priority, table, row = guard_rule(family)
+        route = subprocess.check_output(["ip", family, "route", "show", "table", str(table)], text=True)
+        print(family, row, route, flush=True)
+        assert "local" in route, route
     print("RESIDUAL_DUAL_STACK", flush=True)
 else:
     for host in hosts:
@@ -127,7 +155,7 @@ else:
 
 if __name__ == "__main__":
     lines = wan.run_vm(CONFIG, INIT, PEER, PROBE)
-    required = {"CHANGED_REFUSED", "RESIDUAL_DUAL_STACK", "CLEAN_PROXY", "LOIMI_VM_RESULT=0"}
+    required = {"CHANGED_REFUSED", "GUARD_RECOVERED", "RESIDUAL_DUAL_STACK", "CLEAN_PROXY", "LOIMI_VM_RESULT=0"}
     if required.difference(lines) or sum(line.startswith("CONNECT_OK ") for line in lines) != 4:
         raise SystemExit("\n".join(lines[-50:]))
     print("\n".join(lines))

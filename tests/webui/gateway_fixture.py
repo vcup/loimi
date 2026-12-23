@@ -953,6 +953,7 @@ class Api:
     plan_points: dict = {}
     applies: list = []
     apply_bodies: list = []
+    reconcile_bodies: list = []
     idempotency: dict = {}
     operations: dict = {}
     reconcile_calls = 0
@@ -1000,6 +1001,7 @@ class Api:
         cls.plan_points = {}
         cls.applies = []
         cls.apply_bodies = []
+        cls.reconcile_bodies = []
         cls.idempotency = {}
         cls.reconcile_calls = 0
         cls.groups_revision = 401
@@ -1687,9 +1689,42 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/network/reconcile":
             Api.reconcile_calls += 1
+            Api.reconcile_bodies.append(dict(raw))
+            confirm = raw.get("confirm_irreversible") is True
+            named = raw.get("confirm_interfaces") or []
+            if not isinstance(named, list):
+                self.reply(400, failure("network_config", "invalid_input",
+                                        "confirm_interfaces must be a list"))
+                return
+            known = {item["interface_id"] for item in (interface_config(i) for i in
+                     ("if-lo", "if-eth0", "if-eth1")) if item is not None}
+            unknown = [item for item in named if item not in known]
+            if unknown:
+                self.reply(400, failure("network_config", "invalid_input",
+                                        "confirm_interfaces names unknown interface"))
+                return
+            # Per-interface confirmation: one confirmed interface never vouches
+            # for another. If eth0's desired admin_state is down (the admin_down
+            # action), an unconfirmed reconcile reports a named failed operation
+            # with zero kernel writes instead of refusing the whole batch.
+            operations = []
+            failures = []
+            config = interface_config("if-eth0")
+            needs = config is not None and config["desired"]["admin_state"] == "down"
+            if needs and not confirm and "if-eth0" not in named:
+                failed = operation("failed", "op-reconcile-if-eth0-1", "reconcile",
+                                   created_at=now_iso())
+                failed["target"] = {"id": "if-eth0", "name": "eth0", "index": 2}
+                failed["error"] = {"kind": "irreversible_unconfirmed",
+                                    "message": "if-eth0 has an irreversible step that was not confirmed"}
+                failed["effects"] = {"applied": {"status": "not_started"},
+                                     "actual": {"status": "not_started"}}
+                operations.append(failed)
+                failures.append({"interface_id": "if-eth0",
+                                 "error": failed["error"]})
             self.reply(200, {"schema_version": 1, "captured_at": now_iso(),
-                             "source_revision": SOURCE_REVISION, "operations": [],
-                             "failures": []})
+                             "source_revision": SOURCE_REVISION,
+                             "operations": operations, "failures": failures})
             return
         if path == "/api/v1/dns/resolve":
             self.dns_resolve(raw)
@@ -1860,6 +1895,17 @@ class Handler(BaseHTTPRequestHandler):
             points.append({"step_id": "remove-replaced",
                            "description": "被替换的旧地址会从内核移除"})
         plan_id = f"plan-{Api.plan_calls}"
+        # `stale_plan` models a plan past its advisory 5-minute window: it is
+        # still applicable, because apply re-observes and recomputes steps.
+        stale = self.mode() == "stale_plan"
+        validity = {
+            "expires_at": "2020-01-01T00:00:00Z" if stale else "2099-12-31T23:59:59Z",
+            "advisory": True,
+            "preconditions": ["revision 精确匹配"],
+        }
+        warnings = ["补偿只尝试恢复观察到的旧状态，不承诺自动回滚"]
+        if stale:
+            warnings.append("计划超过建议有效期（300 秒）：应用时会重新观察接口并按最新状态重算步骤")
         issued = {
             "schema_version": 1, "captured_at": now_iso(),
             "source_revision": SOURCE_REVISION, "plan_id": plan_id,
@@ -1873,10 +1919,9 @@ class Handler(BaseHTTPRequestHandler):
                           "reason": "management_listen_address_not_observed_on_interface",
                           "alternative_path": None},
             "expected_revisions": ["net-7"],
-            "validity": {"expires_at": "2099-12-31T23:59:59Z",
-                         "preconditions": ["revision 精确匹配"]},
+            "validity": validity,
             "compensation": "失败时尝试恢复旧管理状态与地址，并再次 readback",
-            "warnings": ["补偿只尝试恢复观察到的旧状态，不承诺自动回滚"],
+            "warnings": warnings,
         }
         Api.plans[plan_id] = issued
         Api.plan_points[plan_id] = bool(points)
@@ -1922,6 +1967,9 @@ class Handler(BaseHTTPRequestHandler):
         op = operation("applied", op_id, plan["change"]["action"], change=plan["change"],
                        idem=key, created_at=now_iso())
         op["plan_id"] = plan_id
+        # A stale plan is re-observed; the applied operation carries the notice.
+        if self.mode() == "stale_plan":
+            op["warnings"] = ["计划超过建议有效期（300 秒）：已重新观察接口并按最新状态重算步骤"]
         Api.operations[op_id] = op
         Api.idempotency[key] = op_id
         Api.applies.append({"plan_id": plan_id, "interface_id": interface_id,

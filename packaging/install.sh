@@ -89,6 +89,10 @@ else
         printf '\ndns {\n    upstream "1.1.1.1:53"\n}\n'
         printf '\nnetwork {\n    state-path "/var/lib/loomi/network-state.toml"\n}\n'
     } > "$config_tmp"
+    # mktemp creates 0600; state it explicitly so the generated file's mode is
+    # this script's contract (it carries the management token), not an artefact
+    # of the temporary file API.
+    chmod 600 "$config_tmp"
 fi
 umask 022
 stage_file /usr/local/bin/loimi

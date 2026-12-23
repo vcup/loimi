@@ -6,6 +6,92 @@ use super::{metadata::Metadata, profile::Profile, transport::Node};
 
 const MAX_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_NODES: usize = 1024;
+const MAX_REDIRECTS: usize = 3;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+const INVALID_REDIRECT: &str = "invalid subscription redirect";
+const REDIRECT_LIMIT: &str = "subscription redirect limit exceeded";
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::Arc;
+
+    use tokio::{
+        io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    use tokio_rustls::{
+        TlsAcceptor,
+        rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer},
+    };
+
+    pub(crate) async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> Vec<u8> {
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(stream.read_u8().await.unwrap());
+        }
+        request
+    }
+
+    /// Serve one response per accepted connection, returning the request headers.
+    pub(crate) async fn serve_http(listener: &TcpListener, responses: Vec<String>) -> Vec<String> {
+        let mut requests = Vec::new();
+        for response in responses {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut stream).await;
+            requests.push(String::from_utf8_lossy(&request).into_owned());
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+        requests
+    }
+
+    pub(crate) struct TlsFixture {
+        pub(crate) listener: TcpListener,
+        pub(crate) acceptor: TlsAcceptor,
+        pub(crate) root: reqwest::Certificate,
+    }
+
+    pub(crate) async fn tls_fixture(names: &[&str]) -> TlsFixture {
+        let cert = rcgen::generate_simple_self_signed(
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let der = cert.cert.der().clone();
+        let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+        #[allow(deprecated)]
+        let provider = tokio_rustls::rustls::crypto::ring::default_provider();
+        let config = ServerConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![der.clone()], key.into())
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = reqwest::Certificate::from_der(der.as_ref()).unwrap();
+        TlsFixture {
+            listener,
+            acceptor: TlsAcceptor::from(Arc::new(config)),
+            root,
+        }
+    }
+
+    /// Serve one HTTPS response per accepted connection.
+    pub(crate) async fn serve_tls(fixture: &TlsFixture, responses: Vec<String>) -> Vec<String> {
+        let mut requests = Vec::new();
+        for response in responses {
+            let (stream, _) = fixture.listener.accept().await.unwrap();
+            let mut stream = fixture.acceptor.accept(stream).await.unwrap();
+            let request = read_request(&mut stream).await;
+            requests.push(String::from_utf8_lossy(&request).into_owned());
+            stream.write_all(response.as_bytes()).await.unwrap();
+            let _ = stream.shutdown().await;
+        }
+        requests
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -140,19 +226,63 @@ pub(super) fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-fn validated_http_url(raw: &str) -> Result<reqwest::Url, String> {
-    let url = reqwest::Url::parse(raw).map_err(|_| "invalid subscription URL")?;
+fn validate_http_url(url: &reqwest::Url) -> Result<(), ()> {
     if !matches!(url.scheme(), "http" | "https")
         || !url.has_host()
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
         || url.port() == Some(0)
-        || raw.contains(char::is_control)
     {
+        return Err(());
+    }
+    Ok(())
+}
+fn validated_http_url(raw: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(raw).map_err(|_| "invalid subscription URL")?;
+    if raw.contains(char::is_control) || validate_http_url(&url).is_err() {
         return Err("expected HTTP(S) subscription URL without credentials or fragment".into());
     }
     Ok(url)
+}
+fn is_redirect_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+}
+fn redirect_target(
+    current: &reqwest::Url,
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+) -> Result<reqwest::Url, String> {
+    let mut locations = headers.get_all(reqwest::header::LOCATION).iter();
+    let Some(location) = locations.next() else {
+        // A redirect status without a Location is just a non-success response.
+        return Err(format!("subscription HTTP status {}", status.as_u16()));
+    };
+    if locations.next().is_some() {
+        return Err(INVALID_REDIRECT.into());
+    }
+    let raw = location.to_str().map_err(|_| INVALID_REDIRECT)?;
+    if raw.contains(char::is_control) || raw.trim().is_empty() {
+        return Err(INVALID_REDIRECT.into());
+    }
+    let next = current.join(raw.trim()).map_err(|_| INVALID_REDIRECT)?;
+    validate_http_url(&next).map_err(|_| INVALID_REDIRECT)?;
+    if current.scheme() == "https" && next.scheme() != "https" {
+        return Err(INVALID_REDIRECT.into());
+    }
+    Ok(next)
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_ROOT: reqwest::Certificate;
+}
+#[cfg(test)]
+pub(super) async fn with_test_root<T>(
+    root: reqwest::Certificate,
+    future: impl std::future::Future<Output = T>,
+) -> T {
+    TEST_ROOT.scope(root, future).await
 }
 
 impl Subscription {
@@ -219,18 +349,49 @@ impl Subscription {
         Ok(self.download().await?.nodes)
     }
     pub(super) async fn http_get(&self, url: &reqwest::Url) -> Result<reqwest::Response, String> {
+        validate_http_url(url).map_err(|_| "invalid subscription URL")?;
+        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+        let mut current = url.clone();
+        let mut hops = 0;
+        loop {
+            let response = self.http_get_once(&current, deadline).await?;
+            let status = response.status();
+            if !is_redirect_status(status) {
+                return Ok(response);
+            }
+            if hops == MAX_REDIRECTS {
+                return Err(REDIRECT_LIMIT.into());
+            }
+            current = redirect_target(&current, status, response.headers())?;
+            hops += 1;
+        }
+    }
+    async fn http_get_once(
+        &self,
+        url: &reqwest::Url,
+        deadline: tokio::time::Instant,
+    ) -> Result<reqwest::Response, String> {
         const FAILED: &str = "subscription request failed";
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(FAILED.into());
+        }
         let client = || {
-            reqwest::Client::builder()
+            let builder = reqwest::Client::builder()
                 .user_agent(concat!("Loimi/", env!("CARGO_PKG_VERSION")))
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
+                .retry(reqwest::retry::never());
+            #[cfg(test)]
+            let builder = match TEST_ROOT.try_with(Clone::clone) {
+                Ok(cert) => builder.add_root_certificate(cert),
+                Err(_) => builder,
+            };
+            builder
         };
         let Some(device) = &self.interface else {
             return client()
-                .timeout(Duration::from_secs(15))
+                .timeout(remaining)
                 .build()
                 .map_err(|_| FAILED)?
                 .get(url.clone())
@@ -242,9 +403,13 @@ impl Subscription {
             .port_or_known_default()
             .ok_or("invalid subscription URL")?;
         let addresses = if let Some(host) = url.domain() {
-            super::egress::resolve(host, port, Some(device), self.resolver)
-                .await
-                .map_err(|_| "subscription DNS failed")?
+            tokio::time::timeout(
+                remaining,
+                super::egress::resolve(host, port, Some(device), self.resolver),
+            )
+            .await
+            .map_err(|_| "subscription DNS failed")?
+            .map_err(|_| "subscription DNS failed")?
         } else {
             url.socket_addrs(|| None)
                 .map_err(|_| "invalid subscription URL")?
@@ -275,11 +440,12 @@ impl Subscription {
                 break;
             }
             let attempts = (families[0].len() + families[1].len() + 1).min(4);
+            let connect_timeout = (remaining / attempts as u32).max(Duration::from_millis(1));
             let mut builder = client()
                 .interface(device)
                 .local_address(source)
                 .timeout(remaining)
-                .connect_timeout(remaining / attempts as u32);
+                .connect_timeout(connect_timeout);
             if let Some(domain) = url.domain() {
                 builder = builder.resolve(domain, addr);
             }
@@ -445,7 +611,9 @@ pub(super) fn failure_kind(error: &str) -> &'static str {
         "subscription DNS failed"
         | "cannot initialize subscription client"
         | "subscription request failed"
-        | "subscription body read failed" => "download",
+        | "subscription body read failed"
+        | "invalid subscription redirect"
+        | "subscription redirect limit exceeded" => "download",
         e if e.starts_with("subscription HTTP status ") => "download",
         "empty subscription" => "empty",
         "unsupported subscription protocol" => "unsupported_protocol",
@@ -499,6 +667,7 @@ pub(super) fn parse_nodes(body: &[u8]) -> Result<Vec<Node>, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::{read_request, serve_http, serve_tls, tls_fixture};
     use super::*;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -1012,6 +1181,8 @@ proxy-providers:
         assert_eq!(failure_kind("invalid rule provider"), "provider");
         assert_eq!(failure_kind("subscription HTTP status 403"), "download");
         assert_eq!(failure_kind("subscription DNS failed"), "download");
+        assert_eq!(failure_kind(INVALID_REDIRECT), "download");
+        assert_eq!(failure_kind(REDIRECT_LIMIT), "download");
         assert_eq!(failure_kind("url?secret=hidden"), "parse");
     }
     #[test]
@@ -1137,16 +1308,450 @@ proxy-providers:
         assert_eq!(nodes[0].name, "n");
         assert_eq!(nodes[0].interface.as_deref(), Some("lo"));
         assert_eq!(nodes[0].resolver, Some("127.0.0.1:53".parse().unwrap()));
-        for response in [
-            "HTTP/1.1 302 Found\r\nLocation: /secret\r\n\r\n".into(),
-            "HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n".into(),
-            format!(
-                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
-                " ".repeat(MAX_BYTES + 1)
+        for (response, expected) in [
+            (
+                "HTTP/1.1 302 Found\r\nLocation: file:///secret\r\n\r\n".to_owned(),
+                INVALID_REDIRECT,
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n".to_owned(),
+                "byte limit",
+            ),
+            (
+                format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+                    " ".repeat(MAX_BYTES + 1)
+                ),
+                "byte limit",
             ),
         ] {
             let error = fetch(response).await.unwrap_err();
-            assert!(error.contains("byte limit") || error.contains("302"));
+            assert!(error.contains(expected), "{error}");
         }
+    }
+
+    #[test]
+    fn hop_urls_must_be_http_without_userinfo_or_fragment() {
+        for raw in [
+            "http://feed.test/x",
+            "https://feed.test:8443/x",
+            "http://[::1]:8080/x",
+        ] {
+            assert!(
+                validate_http_url(&reqwest::Url::parse(raw).unwrap()).is_ok(),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "file:///etc/passwd",
+            "ftp://feed.test/x",
+            "http://user@feed.test/x",
+            "http://user:pass@feed.test/x",
+            "http://feed.test/x#frag",
+            "http://feed.test:0/x",
+            "mailto:user@feed.test",
+        ] {
+            assert!(
+                validate_http_url(&reqwest::Url::parse(raw).unwrap()).is_err(),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn redirect_urls_are_strictly_validated() {
+        use reqwest::{
+            StatusCode,
+            header::{HeaderMap, HeaderValue, LOCATION},
+        };
+        let base = reqwest::Url::parse("https://feed.test/dir/list").unwrap();
+        let plain = reqwest::Url::parse("http://feed.test/dir/list").unwrap();
+        let status = StatusCode::FOUND;
+        let with = |location: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(LOCATION, HeaderValue::from_str(location).unwrap());
+            headers
+        };
+        let resolved = |current: &reqwest::Url, location: &str| {
+            redirect_target(current, status, &with(location))
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(resolved(&base, "next"), "https://feed.test/dir/next");
+        assert_eq!(resolved(&base, "/root"), "https://feed.test/root");
+        assert_eq!(
+            resolved(&base, "https://other.test/path?q=1"),
+            "https://other.test/path?q=1"
+        );
+        assert_eq!(resolved(&plain, "next"), "http://feed.test/dir/next");
+        assert_eq!(
+            resolved(&plain, "https://feed.test/secure"),
+            "https://feed.test/secure"
+        );
+        for location in [
+            "http://feed.test/secret",
+            "http://user:pass@feed.test/secret",
+            "http://feed.test/secret#fragment",
+            "file:///etc/passwd",
+            "ftp://feed.test/secret",
+            "http://feed.test:0/secret",
+            "//user:pass@feed.test/secret",
+        ] {
+            assert_eq!(
+                redirect_target(&base, status, &with(location)),
+                Err(INVALID_REDIRECT.into()),
+                "{location}"
+            );
+        }
+        for location in [
+            "file:///etc/passwd",
+            "ftp://feed.test/secret",
+            "http://user:pass@feed.test/secret",
+            "http://feed.test/secret#fragment",
+            "http://feed.test:0/secret",
+            "//user:pass@feed.test/secret",
+        ] {
+            assert_eq!(
+                redirect_target(&plain, status, &with(location)),
+                Err(INVALID_REDIRECT.into()),
+                "{location}"
+            );
+        }
+        assert_eq!(
+            redirect_target(&base, status, &with("   ")),
+            Err(INVALID_REDIRECT.into())
+        );
+        let mut duplicate = with("/one");
+        duplicate.append(LOCATION, HeaderValue::from_static("/two"));
+        assert_eq!(
+            redirect_target(&base, status, &duplicate),
+            Err(INVALID_REDIRECT.into())
+        );
+        assert_eq!(
+            redirect_target(&base, status, &HeaderMap::new()),
+            Err("subscription HTTP status 302".into())
+        );
+        let mut tab = HeaderMap::new();
+        tab.insert(LOCATION, HeaderValue::from_static("http://feed.test/a\tb"));
+        assert_eq!(
+            redirect_target(&base, status, &tab),
+            Err(INVALID_REDIRECT.into())
+        );
+        let mut binary = HeaderMap::new();
+        binary.insert(
+            LOCATION,
+            HeaderValue::from_bytes(b"http://feed.test/\xff").unwrap(),
+        );
+        assert_eq!(
+            redirect_target(&base, status, &binary),
+            Err(INVALID_REDIRECT.into())
+        );
+        for code in [301, 302, 303, 307, 308] {
+            assert!(is_redirect_status(StatusCode::from_u16(code).unwrap()));
+        }
+        for code in [200, 204, 300, 304, 305, 306, 400, 500] {
+            assert!(!is_redirect_status(StatusCode::from_u16(code).unwrap()));
+        }
+    }
+
+    fn bound_source(url: &str) -> Subscription {
+        let mut sub = source(url);
+        sub.interface = Some("lo".into());
+        sub.resolver = Some("127.0.0.1:53".parse().unwrap());
+        sub
+    }
+
+    #[tokio::test]
+    async fn redirect_chain_is_bounded_and_requests_are_revalidated() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sub = bound_source(&format!("http://{addr}/start"));
+        let responses = vec![
+            "HTTP/1.1 301 Moved Permanently\r\nLocation: /one\r\nConnection: close\r\n\r\n"
+                .to_owned(),
+            format!(
+                "HTTP/1.1 303 See Other\r\nLocation: http://{addr}/two\r\nConnection: close\r\n\r\n"
+            ),
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: three?x=1\r\nConnection: close\r\n\r\n"
+                .to_owned(),
+            format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n[{NODE}]"),
+        ];
+        let server = serve_http(&listener, responses);
+        let (requests, result) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, sub.fetch())
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap().len(), 1);
+        let starts: Vec<_> = requests
+            .iter()
+            .map(|request| request.lines().next().unwrap())
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                "GET /start HTTP/1.1",
+                "GET /one HTTP/1.1",
+                "GET /two HTTP/1.1",
+                "GET /three?x=1 HTTP/1.1",
+            ]
+        );
+        for request in &requests {
+            let request = request.to_ascii_lowercase();
+            assert!(request.contains("\r\nuser-agent: loimi/"));
+            assert!(!request.contains("\r\nauthorization:"));
+            assert!(!request.contains("\r\nproxy-authorization:"));
+            assert!(!request.contains("\r\ncookie:"));
+        }
+    }
+
+    #[tokio::test]
+    async fn redirect_chain_stops_after_three_hops() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sub = bound_source(&format!("http://{addr}/0"));
+        let responses = (1..=4)
+            .map(|next| {
+                format!("HTTP/1.1 302 Found\r\nLocation: /{next}\r\nConnection: close\r\n\r\n")
+            })
+            .collect();
+        let server = serve_http(&listener, responses);
+        let (requests, result) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, sub.fetch())
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap_err(), REDIRECT_LIMIT);
+        assert_eq!(requests.len(), 4);
+        assert!(requests[3].starts_with("GET /3 "));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn illegal_redirect_target_is_rejected_before_following() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sub = bound_source(&format!("http://{addr}/start"));
+        let server = serve_http(
+            &listener,
+            vec![
+                "HTTP/1.1 302 Found\r\nLocation: http://user:pass@127.0.0.1/secret\r\nConnection: close\r\n\r\n".to_owned(),
+            ],
+        );
+        let (requests, result) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, sub.fetch())
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap_err(), INVALID_REDIRECT);
+        assert_eq!(requests.len(), 1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn redirect_without_location_reports_http_status() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sub = bound_source(&format!("http://{addr}/start"));
+        let server = serve_http(
+            &listener,
+            vec!["HTTP/1.1 302 Found\r\nConnection: close\r\n\r\n".to_owned()],
+        );
+        let (requests, result) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, sub.fetch())
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap_err(), "subscription HTTP status 302");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(failure_kind("subscription HTTP status 302"), "download");
+    }
+
+    #[tokio::test]
+    async fn redirect_response_body_is_not_read() {
+        use tokio::time::sleep;
+        let source_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = target_listener.local_addr().unwrap();
+        let sub = bound_source(&format!(
+            "http://{}/start",
+            source_listener.local_addr().unwrap()
+        ));
+        let source_task = tokio::spawn(async move {
+            let (mut stream, _) = source_listener.accept().await.unwrap();
+            let request = read_request(&mut stream).await;
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{target}/final\r\nContent-Length: 1048576\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            // Hold the announced body back. Following the redirect must not
+            // wait for it.
+            sleep(Duration::from_secs(2)).await;
+            request
+        });
+        let target_task = tokio::spawn(async move {
+            let (mut stream, _) = target_listener.accept().await.unwrap();
+            let request = read_request(&mut stream).await;
+            stream
+                .write_all(
+                    format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n[{NODE}]").as_bytes(),
+                )
+                .await
+                .unwrap();
+            let _ = stream.shutdown().await;
+            request
+        });
+        let nodes = tokio::time::timeout(Duration::from_secs(1), sub.fetch())
+            .await
+            .expect("must not wait for the redirect body")
+            .unwrap();
+        assert_eq!(nodes.len(), 1);
+        source_task.abort();
+        let _ = source_task.await;
+        let target_request = target_task.await.unwrap();
+        assert!(target_request.starts_with(b"GET /final "));
+    }
+
+    #[tokio::test]
+    async fn bound_redirect_resolves_each_hop() {
+        use hickory_net::proto::{
+            op::{Message, MessageType},
+            rr::{
+                RData, Record, RecordType,
+                rdata::{A, AAAA},
+            },
+        };
+        use tokio::net::UdpSocket;
+        let dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let resolver = dns.local_addr().unwrap();
+        let source_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target_listener.local_addr().unwrap().port();
+        let mut sub = bound_source(&format!(
+            "http://{}/start",
+            source_listener.local_addr().unwrap()
+        ));
+        sub.resolver = Some(resolver);
+        let dns_task = async {
+            for _ in 0..2 {
+                let mut buf = [0; 512];
+                let (n, peer) = dns.recv_from(&mut buf).await.unwrap();
+                let mut reply = Message::from_vec(&buf[..n]).unwrap();
+                reply.metadata.message_type = MessageType::Response;
+                let q = &reply.queries[0];
+                let data = match q.query_type() {
+                    RecordType::A => RData::A(A::new(127, 0, 0, 1)),
+                    RecordType::AAAA => RData::AAAA(AAAA(std::net::Ipv6Addr::LOCALHOST)),
+                    _ => unreachable!(),
+                };
+                reply
+                    .answers
+                    .push(Record::from_rdata(q.name().clone(), 60, data));
+                dns.send_to(&reply.to_vec().unwrap(), peer).await.unwrap();
+            }
+        };
+        let source = serve_http(
+            &source_listener,
+            vec![format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://feed.test:{target_port}/next\r\nConnection: close\r\n\r\n"
+            )],
+        );
+        let target = serve_http(
+            &target_listener,
+            vec![format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n[{NODE}]"
+            )],
+        );
+        let (_, _, target_requests, result) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(dns_task, source, target, sub.fetch())
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap().len(), 1);
+        assert_eq!(target_requests.len(), 1);
+        let request = target_requests[0].to_ascii_lowercase();
+        assert!(request.starts_with("get /next http/1.1\r\n"));
+        assert!(request.contains(&format!("\r\nhost: feed.test:{target_port}\r\n")));
+    }
+
+    #[tokio::test]
+    async fn secure_redirect_chain_keeps_tls() {
+        let fixture = tls_fixture(&["127.0.0.1"]).await;
+        let addr = fixture.listener.local_addr().unwrap();
+        let sub = source(&format!("https://{addr}/start"));
+        let responses = vec![
+            "HTTP/1.1 301 Moved Permanently\r\nLocation: /one\r\nConnection: close\r\n\r\n"
+                .to_owned(),
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: /two\r\nConnection: close\r\n\r\n"
+                .to_owned(),
+            "HTTP/1.1 308 Permanent Redirect\r\nLocation: three\r\nConnection: close\r\n\r\n"
+                .to_owned(),
+            format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n[{NODE}]"),
+        ];
+        let server = serve_tls(&fixture, responses);
+        let (requests, result) = with_test_root(fixture.root.clone(), async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(server, sub.fetch())
+            })
+            .await
+            .unwrap()
+        })
+        .await;
+        assert_eq!(result.unwrap().len(), 1);
+        let starts: Vec<_> = requests
+            .iter()
+            .map(|request| request.lines().next().unwrap())
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                "GET /start HTTP/1.1",
+                "GET /one HTTP/1.1",
+                "GET /two HTTP/1.1",
+                "GET /three HTTP/1.1",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn secure_redirect_cannot_downgrade_to_http() {
+        let fixture = tls_fixture(&["127.0.0.1"]).await;
+        let plain = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let plain_addr = plain.local_addr().unwrap();
+        let addr = fixture.listener.local_addr().unwrap();
+        let sub = source(&format!("https://{addr}/start"));
+        let server = serve_tls(
+            &fixture,
+            vec![format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{plain_addr}/secret\r\nConnection: close\r\n\r\n"
+            )],
+        );
+        let (_, result) = with_test_root(fixture.root.clone(), async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(server, sub.fetch())
+            })
+            .await
+            .unwrap()
+        })
+        .await;
+        assert_eq!(result.unwrap_err(), INVALID_REDIRECT);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), plain.accept())
+                .await
+                .is_err()
+        );
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KVM: keep external rules when a masked conflict makes the proxy unavailable."""
+"""KVM: move the guard before earlier shadows; refuse only when no earlier priority exists."""
 import wan_smoke as wan
 
 CONFIG = wan.CONFIG + '''proxy {
@@ -21,6 +21,16 @@ def rules(version):
 def routes():
     return subprocess.check_output(["ip", family, "route", "show", "table", "123"], text=True)
 
+def table_routes(table):
+    probe = subprocess.run(["ip", family, "-N", "-o", "route", "show", "table", str(table)],
+                           capture_output=True, text=True)
+    return probe.stdout.strip() if probe.returncode == 0 else ""
+
+def guard(version):
+    rows = [row for row in rules(version)
+            if all(token in row for token in ("fwmark 0x4c50", "iif lan0", "lookup", "proto 196"))]
+    return rows[0] if rows else None
+
 def status():
     try:
         conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=2)
@@ -36,6 +46,7 @@ def status():
     except OSError:
         return None
 
+reject = isinstance(expect, str)
 subprocess.run(["ip", family, "route", "add", "default", "dev", "lo", "table", "123"], check=True)
 original_routes = routes()
 priority = rule.split()[0]
@@ -56,7 +67,7 @@ with subprocess.Popen(["loimi", "serve", "--config", "/wan.kdl", "--start-lan"],
             if view is None:
                 time.sleep(.05)
                 continue
-            active = any(row.startswith("100:") and "fwmark 0x4c50" in row for row in current)
+            active = guard(family) is not None
             if reject:
                 if view["unavailable"] is not None:
                     break
@@ -71,18 +82,31 @@ with subprocess.Popen(["loimi", "serve", "--config", "/wan.kdl", "--start-lan"],
         if reject:
             unavailable = view["unavailable"]
             assert view["running"] is False and unavailable["reason"] == "start_failed", view
-            assert "mark 0x4c50 overlaps an earlier routing rule" in unavailable["error"], unavailable
+            assert expect in unavailable["error"], unavailable
+            assert guard(family) is None, rules(family)
             assert status() is not None, "gateway stopped after proxy refusal"
             print("MARK_REFUSED", flush=True)
         else:
             assert view["unavailable"] is None and view["running"], view
+            row = guard(family)
+            seen = int(row.split(":")[0])
+            table = int(row.split("lookup")[1].split()[0])
+            assert seen == expect, (seen, expect, row)
+            assert view["route_guard"] == {
+                "table": table, "priority": seen, "mark": "0x4c50",
+                "protocol": 196, "assigned": True, "recovered": False,
+            }, view
+            if shadow:
+                assert seen < int(priority), (seen, priority, row)
             print("MARK_ALLOWED", flush=True)
+            print("MARK_ALLOCATED", family, seen, table, flush=True)
     finally:
         if proc.poll() is None:
             proc.terminate()
         log, _ = proc.communicate(timeout=8)
         assert proc.returncode == 0, (proc.returncode, log)
 assert routes() == original_routes
+assert table_routes(19536) == "", table_routes(19536)
 for version, original in before.items():
     assert rules(version) == original, (version, original, rules(version))
 print("MARK_PRESERVED", family, rule, flush=True)
@@ -90,19 +114,21 @@ print("MARK_PRESERVED", family, rule, flush=True)
 
 if __name__ == "__main__":
     cases = [
-        ("70 iif lan0 lookup 123", ["iif lan0", "lookup 123"], True),
-        ("70 fwmark 0x4c50 oif lo lookup 123", ["oif lo", "lookup 123"], False),
-        ("80 fwmark 0x4c00/0xff00 lookup 123", ["0x4c00/0xff00", "lookup 123"], True),
-        ("80 fwmark 0x4d00/0xff00 lookup 123", ["0x4d00/0xff00", "lookup 123"], False),
-        ("70 iif lan0 blackhole", ["iif lan0", "blackhole"], True),
-        ("70 fwmark 0x4c50 ipproto 1 blackhole", ["fwmark 0x4c50", "ipproto", "blackhole"], False),
+        ("70 iif lan0 lookup 123", ["iif lan0", "lookup 123"], 69, True),
+        ("70 fwmark 0x4c50 oif lo lookup 123", ["oif lo", "lookup 123"], 100, False),
+        ("80 fwmark 0x4c00/0xff00 lookup 123", ["0x4c00/0xff00", "lookup 123"], 79, True),
+        ("80 fwmark 0x4d00/0xff00 lookup 123", ["0x4d00/0xff00", "lookup 123"], 100, False),
+        ("70 iif lan0 blackhole", ["iif lan0", "blackhole"], 69, True),
+        ("70 fwmark 0x4c50 ipproto 1 blackhole", ["fwmark 0x4c50", "ipproto", "blackhole"], 100, False),
+        ("1 iif lan0 lookup 123", ["iif lan0", "lookup 123"],
+         "no free rule priority before shadow rule at priority 1", True),
     ]
-    for family, (rule, checks, reject) in ((v, case) for v in ("-4", "-6") for case in cases):
+    for family, (rule, checks, expect, shadow) in ((v, case) for v in ("-4", "-6") for case in cases):
         if family == "-6":
             rule = rule.replace("ipproto 1 ", "ipproto 58 ")
-        params = f"family, rule, checks, reject = {(family, rule, checks, reject)!r}\n"
+        params = f"family, rule, checks, expect, shadow = {(family, rule, checks, expect, shadow)!r}\n"
         lines = wan.run_vm(CONFIG, INIT, "", params + PROBE)
-        outcome = "MARK_REFUSED" if reject else "MARK_ALLOWED"
+        outcome = "MARK_REFUSED" if isinstance(expect, str) else "MARK_ALLOWED"
         required = {outcome, f"MARK_PRESERVED {family} {rule}", "MARK_CLEAN", "LOIMI_VM_RESULT=0"}
         if required.difference(lines):
             raise SystemExit("\n".join(lines[-35:]))

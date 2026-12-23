@@ -2,8 +2,17 @@
 //!
 //! Every mutation runs under one mutex and is committed to the persistence seam
 //! before it becomes visible: a failed write leaves both the in-memory state and
-//! the on-disk file untouched. Loading is fail-closed — a corrupt file is a named
-//! error, never a silently reset pool.
+//! the on-disk file untouched.
+//!
+//! Loading is fail-closed for the things that make the file *unreadable as a
+//! lease book* — a file that does not parse and a version this build does not
+//! know are `lease_corrupt`, never a silently reset pool. A single **record** that
+//! cannot be trusted (a client identity this server could not have written, an
+//! unknown state, a malformed address, a duplicate client or a duplicate address)
+//! is a different failure domain: it is isolated and counted in [`RestoreReport`]
+//! while every valid record is restored. One damaged line in a book of live leases
+//! must not cost the whole pool, and a collision is never resolved by silently
+//! picking one side: **every** record involved is isolated.
 
 use crate::{Error, lan::plan::AddressPool};
 use serde::{Deserialize, Serialize};
@@ -171,6 +180,12 @@ pub struct RestoreReport {
     pub restored: usize,
     pub dropped_expired: usize,
     pub dropped_out_of_pool: usize,
+    /// Records with a field this server could not have written (empty or oversized
+    /// client identity, unknown state, malformed address). Isolated, not fatal.
+    pub dropped_invalid: usize,
+    /// Records that collide with another live record on `client` or `address`.
+    /// Every member of the collision is isolated, so no side is chosen silently.
+    pub dropped_duplicate: usize,
 }
 
 impl RestoreReport {
@@ -364,14 +379,44 @@ impl LeaseBook {
         let mut report = RestoreReport::default();
         let mut leases = BTreeMap::new();
         if let Some(state) = persistence.load()? {
-            validate_state(&state, &pool, now)?;
+            // Only the file-level facts — the version it claims — remain fatal.
+            // Everything below is per record and isolated: a book with one damaged
+            // or colliding line still restores every other lease.
+            validate_version(&state)?;
+            let mut candidates: Vec<(LeaseRecord, Ipv4Addr)> = Vec::new();
             for record in state.leases {
+                let known = !record.client.trim().is_empty()
+                    && record.client.len() <= MAX_CLIENT_IDENTITY_CHARS
+                    && STATES.contains(&record.state.as_str());
+                let address = record.address.parse::<Ipv4Addr>().ok();
+                let (true, Some(address)) = (known, address) else {
+                    report.dropped_invalid += 1;
+                    continue;
+                };
                 if record.expires_at <= now {
                     report.dropped_expired += 1;
                     continue;
                 }
-                if !pool.leaseable(record.address.parse().unwrap_or(Ipv4Addr::UNSPECIFIED)) {
+                if !pool.leaseable(address) {
                     report.dropped_out_of_pool += 1;
+                    continue;
+                }
+                candidates.push((record, address));
+            }
+            // Collisions are decided over the *surviving* records, so an expired or
+            // out-of-pool duplicate does not taint a live one. Both a duplicate
+            // client and a duplicate address isolate **all** participants: choosing
+            // one side would silently hand a client an address the file also gives
+            // another client.
+            let mut clients: BTreeMap<String, usize> = BTreeMap::new();
+            let mut addresses: BTreeMap<Ipv4Addr, usize> = BTreeMap::new();
+            for (record, address) in &candidates {
+                *clients.entry(record.client.clone()).or_default() += 1;
+                *addresses.entry(*address).or_default() += 1;
+            }
+            for (record, address) in candidates {
+                if clients[&record.client] > 1 || addresses[&address] > 1 {
+                    report.dropped_duplicate += 1;
                     continue;
                 }
                 report.restored += 1;
@@ -379,7 +424,7 @@ impl LeaseBook {
                     record.client.clone(),
                     Entry {
                         mac: record.mac,
-                        address: record.address.parse().expect("validated above"),
+                        address,
                         state: record.state,
                         hostname: record.hostname.as_deref().and_then(host_label),
                         offered_at: record.offered_at,
@@ -760,48 +805,16 @@ impl Book {
     }
 }
 
-fn validate_state(state: &LeaseState, pool: &AddressPool, now: u64) -> Result<(), Error> {
+/// The one file-level refusal left: a version this build cannot interpret.
+///
+/// Every record-level defect is isolated by [`LeaseBook::load`] instead, so a
+/// single unreadable record does not discard the rest of the book.
+fn validate_version(state: &LeaseState) -> Result<(), Error> {
     if state.version != LEASE_STATE_VERSION {
         return Err(corrupt(format!(
             "lease file version {} is not supported (expected {LEASE_STATE_VERSION})",
             state.version
         )));
-    }
-    let mut clients = BTreeMap::new();
-    let mut addresses = BTreeMap::new();
-    for record in &state.leases {
-        if record.client.trim().is_empty() || record.client.len() > MAX_CLIENT_IDENTITY_CHARS {
-            return Err(corrupt("persisted lease has an invalid client identity"));
-        }
-        if !STATES.contains(&record.state.as_str()) {
-            return Err(corrupt(format!(
-                "persisted lease {} has unknown state {}",
-                record.client, record.state
-            )));
-        }
-        let address: Ipv4Addr = record.address.parse().map_err(|_| {
-            corrupt(format!(
-                "persisted lease {} has invalid address {}",
-                record.client, record.address
-            ))
-        })?;
-        if !pool.leaseable(address) {
-            continue;
-        }
-        if let Some(previous) = clients.insert(record.client.clone(), address) {
-            return Err(corrupt(format!(
-                "persisted leases duplicate client {} ({previous} and {address})",
-                record.client
-            )));
-        }
-        if record.expires_at > now
-            && let Some(previous) = addresses.insert(address, record.client.clone())
-        {
-            return Err(corrupt(format!(
-                "persisted leases duplicate address {address} ({previous} and {})",
-                record.client
-            )));
-        }
     }
     Ok(())
 }

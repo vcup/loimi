@@ -63,12 +63,17 @@
 //! per-interface sysctls, not one global one), not because it is a different
 //! namespace.
 //!
-//! A slice that does not own the record is refused with [`FOREIGN`] and **zero
-//! sysctl writes**; only the owner may write and restore. Callers must therefore
-//! apply source validation only after the namespace forwarding record has been
-//! granted to them — which is what [`crate::lan::backend::Forwarding::apply`]
-//! does, so "may this gateway turn forwarding on" and "may it tighten reverse-path
-//! filtering" are one decision, not two.
+//! A **live foreign** record (another slice in this namespace) is refused with
+//! [`FOREIGN`] and **zero sysctl writes**; only the owner may write and restore.
+//! A record this build cannot prove it may act on — another namespace incarnation,
+//! an earlier build's name, a file that cannot be read — is not adopted, restored
+//! or rewritten either, but it is **reported**, not a start refusal (P0-5): no
+//! sysctl is written, the lifecycle proceeds, and the status carries
+//! `restore_pending` with the record's path. Callers apply source validation only
+//! after the namespace forwarding record has been granted to them — which is what
+//! [`crate::lan::backend::Forwarding::apply`] does, so "may this gateway turn
+//! forwarding on" and "may it tighten reverse-path filtering" are one decision,
+//! not two.
 //!
 //! # The namespace is part of the identity, not part of the path (B7)
 //!
@@ -82,9 +87,10 @@
 //! identity exactly like the forwarding record — `netns_id`, `boot_id` and (B8)
 //! `netns_cookie`, because inode numbers are reused inside one boot and the pair
 //! alone cannot separate a dead namespace's baselines from a live one's. A record
-//! from another namespace incarnation is [`Observation::ForeignNamespace`] and
-//! refuses with zero sysctl writes, and [`UNKNOWN_STATE`] names a record that carries
-//! no namespace (or no incarnation) at all.
+//! from another namespace incarnation is [`Observation::ForeignNamespace`]: it is
+//! never adopted, restored or rewritten (zero sysctl writes), and it is reported as
+//! `restore_pending` rather than refusing the start. [`UNKNOWN_STATE`] names a
+//! record that carries no namespace (or no incarnation) at all.
 
 use crate::{
     Error,
@@ -792,7 +798,11 @@ pub enum Observation {
     Foreign(DecodedState),
     /// A record written in another network namespace (or another boot). Its
     /// interfaces are not this gateway's, so nothing in it may be restored here.
+    /// Unprovable (P0-5): reported as `restore_pending`, never adopted or deleted,
+    /// and not a start refusal.
     ForeignNamespace(DecodedState),
+    /// The record cannot be read or interpreted. Never treated as absence: the file
+    /// is evidence, so it is reported as `restore_pending` and left as found.
     Unreadable(Error),
     /// An **earlier build's default record** sits where this build no longer looks:
     /// B7's `source-validation-<inode>.toml`, or the pre-B7 shared
@@ -801,12 +811,33 @@ pub enum Observation {
     /// Invisible before, and that was the measured defect (M-b, the reverse-path
     /// half): the derived name carries the cookie, so a v2 record at B7's name was
     /// never opened, the derived name read as "no record", and the interfaces the old
-    /// build made strict were left strict with nobody's name on them. The refusal
-    /// names the file, the baselines in it, and the upgrade steps.
+    /// build made strict were left strict with nobody's name on them. The report
+    /// names the file, the baselines in it, and the upgrade steps; the record is
+    /// never adopted.
     Superseded(SupersededRecord),
 }
 
 impl Observation {
+    /// True for another slice's record **in this namespace**: the one ownership
+    /// collision a write must never cross.
+    pub fn is_live_foreign(&self) -> bool {
+        matches!(self, Self::Foreign(_))
+    }
+
+    /// True when a record exists that this build cannot prove it may act on:
+    /// another namespace incarnation, an earlier build's default name, or an
+    /// unreadable/corrupt record.
+    ///
+    /// Such a record is never adopted, deleted or restored, and its baselines are
+    /// never written back. The lifecycle reports it as `restore_pending` with its
+    /// path instead of refusing the start.
+    pub fn is_unprovable(&self) -> bool {
+        matches!(
+            self,
+            Self::ForeignNamespace(_) | Self::Unreadable(_) | Self::Superseded(_)
+        )
+    }
+
     pub fn is_ours(&self) -> bool {
         matches!(self, Self::Ours(_))
     }
@@ -1068,23 +1099,57 @@ impl SourceValidation {
         }
     }
 
-    /// True when this slice still owes an `rp_filter` restore.
+    /// True when this slice must report a reverse-path `restore_pending`.
     ///
-    /// A record that cannot be read counts as pending, because "cannot read the
-    /// record" is not "there is no record". A **foreign** record does not: the debt
-    /// it names is another slice's.
+    /// True for this slice's own record and for every record this build cannot
+    /// prove it may act on: another namespace incarnation, an earlier build's
+    /// default name, or one that cannot be read. The caller reports the latter with
+    /// the record path; this method alone does not say the slice may restore it.
+    /// A **live foreign** record is another slice's and is not pending for this one.
     pub fn restore_pending(&self) -> bool {
+        let observation = self.observe();
+        observation.is_ours() || observation.is_unprovable()
+    }
+
+    /// True only when this slice itself owns a record it must restore.
+    ///
+    /// Cleanup debt and `需恢复` decisions stay on this narrower question: an
+    /// unprovable record is a reported pending observation, not a baseline this
+    /// slice can restore or delete.
+    pub fn owns_restore_debt(&self) -> bool {
+        self.observe().is_ours()
+    }
+
+    /// The path and explanation of an unprovable record, for a status report.
+    ///
+    /// Returns `None` for records this build can act on (a baseline it owns, an
+    /// absent record, or a live foreign owner, which is a refusal rather than a
+    /// pending observation).
+    pub fn unprovable_pending(&self) -> Option<(PathBuf, Error)> {
         match self.observe() {
-            Observation::Ours(_) | Observation::Unreadable(_) => true,
-            // A record from another namespace names another namespace's interfaces.
-            // This slice owes nothing there and could not restore it if it tried.
-            // An earlier build's record is a debt in the strongest sense: the interfaces
-            // it made strict are still strict and only this build can say so. Reporting
-            // it as absent is what let a deleted v2 record leave rp_filter strict.
-            Observation::Superseded(_) => true,
-            Observation::Absent | Observation::Foreign(_) | Observation::ForeignNamespace(_) => {
-                false
+            Observation::ForeignNamespace(state) => Some((
+                self.state_path.clone(),
+                self.foreign_namespace_error(&state),
+            )),
+            Observation::Unreadable(error) => Some((self.state_path.clone(), error)),
+            Observation::Superseded(record) => {
+                let path = record.path.clone();
+                let error = self.superseded_error(&record);
+                Some((path, error))
             }
+            Observation::Ours(_) | Observation::Foreign(_) | Observation::Absent => None,
+        }
+    }
+
+    /// The record path a pending report names, for either this slice's own
+    /// baseline or an unprovable one. `None` when there is nothing pending.
+    pub fn pending_path(&self) -> Option<PathBuf> {
+        match self.observe() {
+            Observation::Ours(_)
+            | Observation::ForeignNamespace(_)
+            | Observation::Unreadable(_) => Some(self.state_path.clone()),
+            Observation::Superseded(record) => Some(record.path),
+            Observation::Absent | Observation::Foreign(_) => None,
         }
     }
 
@@ -1210,23 +1275,21 @@ impl SourceValidation {
 
     /// The **capability** refusal this plan meets on this host, read-only.
     ///
-    /// [`UNKNOWN_INTERFACE`] is not a failure of a slice: it is a fact about the plan
-    /// and the namespace that would be true before any file or sysctl was touched —
-    /// the configured ingress does not exist here, so there is nothing to make strict.
-    /// It means "this gateway must not start", not "this gateway started and broke".
-    ///
-    /// `apply` discovers it too — it has to, since it is the only writer — but by then
-    /// it has already been reached through a lifecycle that wrote `ip_forward` and
-    /// created its record, and the unwind cannot undo the lifecycle's own state word.
-    /// So the capability check is also offered **before** anything is owned:
-    /// [`crate::lan::service::LanService::start`] calls it while the phase is still
-    /// `Stopped`, which is what keeps a slice that never ran at `已停用` with a named
-    /// reason instead of pushing it into `需恢复` for a resource it never held.
+    /// [`UNKNOWN_INTERFACE`] is reserved for the one case the write path cannot
+    /// degrade around: **every** configured ingress is absent here, so there is
+    /// nothing to make strict and an explicitly enabled policy would forward
+    /// unprotected while reading as configured (fail-closed, and `apply` returns the
+    /// same refusal). A *partial* absence is not a capability refusal: the available
+    /// ingresses are made strict, the missing ones are reported by the status with
+    /// `strict=false` and `source_validation_unreadable` naming them, and the slice
+    /// starts. The audit's P0-5 named the old all-or-nothing refusal as over-broad:
+    /// a spare WAN that is not plugged in must not refuse the whole LAN.
     ///
     /// An overriding `conf.all.rp_filter = 2` is **not** a refusal here: the write path
     /// tolerates it by writing nothing, and the status reports `strict=false` with
     /// [`OVERRIDE`], so a host with a namespace-wide loose value still starts and
-    /// forwards.
+    /// forwards. The write path checks availability for that branch too, with the
+    /// same all-missing rule.
     ///
     /// Read-only by construction: it opens no record, writes no sysctl and takes no
     /// lock, and it never reads `conf.all` — an override there is tolerated by `apply`
@@ -1242,26 +1305,47 @@ impl SourceValidation {
             // claimed here.
             return None;
         }
-        for interface in &targets {
-            match self.sysctl.read(interface) {
-                Ok(value) if rp_value(&value).is_some() => {}
-                Ok(_) => return None,
-                Err(_) => return Some(self.unknown_interface(interface)),
-            }
+        let missing: Vec<String> = targets
+            .iter()
+            .filter(|interface| self.sysctl.read(interface).is_err())
+            .cloned()
+            .collect();
+        // Only an all-missing set is a capability refusal. One readable ingress is
+        // enough to make the policy meaningful; the absent ones are reported as a
+        // partial degradation by `apply`/`status`, never as a start refusal.
+        if missing.len() == targets.len() {
+            return Some(self.unknown_interface(&missing[0]));
         }
         None
     }
 
     /// Tightens reverse-path filtering on the configured ingress interfaces.
     ///
-    /// Order, and why: the record's ownership checks come first, so a foreign,
-    /// foreign-namespace, unreadable or superseded record still refuses even when
-    /// `conf.all` would have overridden the write. An overriding
-    /// `conf.all.rp_filter = 2` then returns without any write: no `rp_filter`, no
-    /// `conf.all`, no record, and the observation reports `strict=false` with
-    /// [`OVERRIDE`]. Otherwise the baselines are recorded **before** the first write
-    /// (the pre-state is observable exactly once), and the effective value is read
-    /// back **after** the write (a write the kernel folds away is not a protection).
+    /// Order, and why (P0-5):
+    ///
+    /// 1. An `off` policy is a pure observation.
+    /// 2. A policy that is on with **no** usable target is refused
+    ///    ([`UNCONFIGURED`], fail-closed: it would forward forged sources while
+    ///    reading as configured).
+    /// 3. A **live foreign** record — another slice `owner` in this namespace — is
+    ///    refused with zero writes. That slice is alive and using the sysctls.
+    /// 4. `conf.all.rp_filter = 2` returns **before** any unprovable-record handling:
+    ///    the namespace-wide value folds away every per-interface `1`, so no write
+    ///    is made at all (no `rp_filter`, no `conf.all`, no record) and the status
+    ///    reports `strict=false` with [`OVERRIDE`]. Still refused in this branch:
+    ///    all targets missing (the same fail-closed fact as `preflight`).
+    /// 5. A record this build cannot prove it may act on — another namespace
+    ///    incarnation, an earlier build's default name, or one that cannot be read —
+    ///    is **not** refused and not adopted: no write, no record change, no
+    ///    restore. Its presence is reported as `restore_pending` with the path;
+    ///    because no baseline of this slice exists, this call writes **nothing**
+    ///    and the status reports `strict=false`.
+    /// 6. This slice's **own** record is reused (a mismatched policy on it still
+    ///    refuses: its baselines belong to the other policy). Otherwise baselines
+    ///    are recorded **before** the first write, and the effective value read back
+    ///    **after** it (a write the kernel folds away is not a protection). A target
+    ///    interface that no longer exists is skipped, the remaining ones are made
+    ///    strict, and the status reports `strict=false` naming the missing one.
     ///
     /// Idempotent: a retry that meets this slice's own record reuses its recorded
     /// baselines rather than re-recording the value this gateway already wrote —
@@ -1292,8 +1376,35 @@ impl SourceValidation {
             .with_kind(UNCONFIGURED));
         }
         let _guard = self.serializer.acquire()?;
+        let observation = self.observe();
+        // A live foreign owner is the one record collision that refuses, and it
+        // refuses before `conf.all` is even read: the sibling slice is using these
+        // sysctls, so the override must not make the refusal conditional on the
+        // host's value.
+        if let Observation::Foreign(state) = &observation {
+            return Err(self.foreign_error(state));
+        }
         let all_value = self.sysctl.read_all()?;
-        let existing = match self.observe() {
+        // The namespace-wide `2` folds away any per-interface `1`, so writing would
+        // only produce a protection this gateway does not have. Tolerate the host's
+        // setting without touching it: no `conf.all`, no interface, no record. This
+        // branch runs **before** any record is acted on, so an unprovable record
+        // (another namespace incarnation, an earlier build's name, an unreadable
+        // file) cannot turn a tolerated host into a write path: nothing is written
+        // either way, and the status reports `strict=false` with [`OVERRIDE`] plus
+        // the pending record's path. The all-targets-missing refusal is a fact about
+        // the plan, not the sysctl, and still applies.
+        if rp_value(&all_value) == Some("2") {
+            if let Some(refusal) = self.preflight() {
+                return Err(refusal);
+            }
+            return Ok(self.status());
+        }
+        // Unprovable records are never adopted, restored or rewritten: their values
+        // were observed on interfaces this build cannot prove are its own. With no
+        // baseline of this slice nothing may be written either, so this returns
+        // before the grant and the status reports `restore_pending` with the path.
+        let existing = match observation {
             Observation::Ours(state) => {
                 if state.policy != self.policy {
                     return Err(state_error(
@@ -1310,30 +1421,12 @@ impl SourceValidation {
                 }
                 Some(state)
             }
-            Observation::Foreign(state) => return Err(self.foreign_error(&state)),
-            Observation::ForeignNamespace(state) => {
-                return Err(self.foreign_namespace_error(&state));
-            }
-            Observation::Unreadable(error) => return Err(error),
-            // An earlier build's record may not be reused as this attempt's baselines:
-            // the values in it were observed in a namespace incarnation this build
-            // cannot name, and reusing them is the B7/B8 adoption one level down.
-            Observation::Superseded(record) => return Err(self.superseded_error(&record)),
+            Observation::Foreign(_) => unreachable!("handled above"),
+            Observation::ForeignNamespace(_)
+            | Observation::Unreadable(_)
+            | Observation::Superseded(_) => return Ok(self.status()),
             Observation::Absent => None,
         };
-        // The namespace-wide `2` folds away any per-interface `1`, so writing would
-        // only produce a protection this gateway does not have. Tolerate the host's
-        // setting without touching it: no `conf.all`, no interface, no record. The
-        // status reports `strict=false` with [`OVERRIDE`] and forwarding stays up.
-        // The override does not excuse an ingress this namespace does not have: the
-        // known-interface refusal is a fact about the plan, not about the sysctl, so
-        // it still refuses (and `start` reaches the same answer through `preflight`).
-        if rp_value(&all_value) == Some("2") {
-            if let Some(refusal) = self.preflight() {
-                return Err(refusal);
-            }
-            return Ok(self.status());
-        }
         let grant = match existing {
             Some(state) => SourceValidationGrant {
                 baselines: state.baselines,
@@ -1343,12 +1436,32 @@ impl SourceValidation {
             None => {
                 let mut indices = BTreeMap::new();
                 let mut baselines = Vec::with_capacity(targets.len());
+                let mut missing = Vec::new();
                 for interface in &targets {
-                    let index = self.sysctl.index(interface)?;
-                    if let Some(id) = index {
-                        indices.insert(interface.clone(), id);
-                    }
-                    let baseline = self.sysctl.read_owned(interface, index)?;
+                    // A target that has gone away (a spare WAN that is not plugged in)
+                    // is a partial degradation, not a start refusal: the remaining
+                    // targets are still made strict and the status reports the
+                    // missing one. An all-missing set was refused by `preflight`.
+                    let index = match self.sysctl.index(interface) {
+                        Ok(index) => index,
+                        Err(error) if error.kind() == Some("source_validation_readback") => {
+                            return Err(error);
+                        }
+                        Err(_) => {
+                            missing.push(interface.clone());
+                            continue;
+                        }
+                    };
+                    let baseline = match self.sysctl.read_owned(interface, index) {
+                        Ok(baseline) => baseline,
+                        Err(error) if error.kind() == Some("source_validation_readback") => {
+                            return Err(error);
+                        }
+                        Err(_) => {
+                            missing.push(interface.clone());
+                            continue;
+                        }
+                    };
                     if rp_value(&baseline).is_none() {
                         return Err(state_error(
                             &self.state_path,
@@ -1358,7 +1471,17 @@ impl SourceValidation {
                             ),
                         ));
                     }
+                    if let Some(id) = index {
+                        indices.insert(interface.clone(), id);
+                    }
                     baselines.push((interface.clone(), baseline));
+                }
+                // No readable target at all: fail closed rather than write a
+                // record that would claim an empty set was made strict.
+                if baselines.is_empty() {
+                    return Err(self.unknown_interface(
+                        missing.first().map(String::as_str).unwrap_or_default(),
+                    ));
                 }
                 let grant = SourceValidationGrant {
                     baselines,
@@ -1497,15 +1620,13 @@ impl SourceValidation {
         match self.observe() {
             Observation::Absent => Ok(self.status()),
             Observation::Foreign(_) => Ok(self.status()),
-            // Another namespace's record is not this slice's to clear, and a `stop`
-            // that reported clean over it would claim a resource this gateway does
-            // not have.
-            Observation::ForeignNamespace(state) => Err(self.foreign_namespace_error(&state)),
-            Observation::Unreadable(error) => Err(error),
-            // This build may not restore or delete an earlier build's record: the
-            // baselines in it were observed by a namespace this build cannot name, and
-            // writing them back is the same adoption `apply` refuses.
-            Observation::Superseded(record) => Err(self.superseded_error(&record)),
+            // Unprovable records are not this slice's to restore or delete: another
+            // namespace's baselines, an earlier build's default record, or one that
+            // cannot be read. No sysctl write and no file mutation; the status
+            // reports the record as `restore_pending` with its path.
+            Observation::ForeignNamespace(_)
+            | Observation::Unreadable(_)
+            | Observation::Superseded(_) => Ok(self.status()),
             Observation::Ours(state) => {
                 if state.applied {
                     for (interface, baseline) in &state.baselines {
@@ -1560,24 +1681,56 @@ impl SourceValidation {
             ),
             _ => (Vec::new(), false),
         };
-        // An earlier build's default record is the one observation a status must
-        // never summarise away: its baselines are still the values the sysctls hold
-        // (the previous build wrote them and nothing put them back), and the reason
-        // is the only place an operator who never starts a slice can learn the file
-        // exists. It outranks the policy words below for the same reason a foreign
-        // record does: none of them is about *whose* the record is.
-        if let Some(record) = record.superseded() {
+        let policy = self.configured_policy.as_str();
+        // A record this build cannot prove it may act on is reported, not hidden,
+        // and never summarised away: its baselines may still be the values the
+        // sysctls hold (the previous build wrote them and nothing put them back),
+        // and a status is the only place an operator who never starts a slice can
+        // learn the file exists. It stays `restore_pending` with its path and the
+        // record's own kind word, and `strict=false` because this slice wrote
+        // nothing. The head word is the closed vocabulary's `unreadable`, so a
+        // reader can branch on it like every other observation.
+        if record.is_unprovable() {
+            let (kind, message) = match &record {
+                Observation::ForeignNamespace(state) => (
+                    FOREIGN_NAMESPACE,
+                    self.foreign_namespace_error(state).message().to_owned(),
+                ),
+                Observation::Unreadable(error) => (
+                    error.kind().unwrap_or("source_validation_state"),
+                    error.message().to_owned(),
+                ),
+                Observation::Superseded(record) => (
+                    UNKNOWN_STATE,
+                    self.superseded_error(record).message().to_owned(),
+                ),
+                _ => unreachable!("only unprovable records reach this arm"),
+            };
+            // Beside the pending report, name an overriding namespace-wide value
+            // when there is one: it is the other reason this slice's `strict` is
+            // false, and an operator reading only the reason should not have to
+            // guess whether the record is the whole story.
+            let overridden = self
+                .sysctl
+                .read_all()
+                .ok()
+                .filter(|value| rp_value(value) == Some("2"))
+                .map(|value| {
+                    format!(
+                        "; conf.all.rp_filter is {value}, so the effective value is loose \
+                         whatever the interfaces carry"
+                    )
+                })
+                .unwrap_or_default();
             return SourceValidationObservation {
-                policy: self.configured_policy.as_str(),
+                policy,
                 interfaces,
                 reason: format!(
-                    "{UNKNOWN_STATE}: {}",
-                    self.superseded_error(record).message()
+                    "source_validation_unreadable: restore_pending; {kind}: {message}{overridden}"
                 ),
                 strict: false,
             };
         }
-        let policy = self.configured_policy.as_str();
         if !self.policy.applies() {
             return SourceValidationObservation {
                 policy,
@@ -1624,6 +1777,37 @@ impl SourceValidation {
                 reason: format!(
                     "{OVERRIDE}: conf.all.rp_filter is {all_value}, so the effective value is loose \
                      whatever the interfaces carry"
+                ),
+                strict: false,
+            };
+        }
+        // A target that is configured but absent from this namespace is a partial
+        // degradation, reported without borrowing the "strict" claim: after an
+        // apply that skipped it, the record names only the interfaces that were
+        // written, so comparing the record against the configuration is what keeps
+        // the missing one visible instead of silently dropped (P0-5).
+        let missing: Vec<String> = if interfaces.is_empty() {
+            Vec::new()
+        } else {
+            configured
+                .iter()
+                .filter(|interface| !interfaces.contains(interface))
+                .cloned()
+                .collect()
+        };
+        if !missing.is_empty() {
+            let named: Vec<String> = missing
+                .iter()
+                .map(|interface| format!("conf.{interface}.rp_filter"))
+                .collect();
+            return SourceValidationObservation {
+                policy,
+                interfaces,
+                reason: format!(
+                    "source_validation_unreadable: missing {}: the configured ingress is not \
+                     present in this namespace, so it could not be made strict; the remaining \
+                     interfaces were handled and the reverse-path gap applies to the absent one",
+                    named.join(", ")
                 ),
                 strict: false,
             };
@@ -1768,18 +1952,35 @@ fn superseded_reverse_path_record_exposes_baselines_and_blocks_writes() {
     std::fs::write(&old, text).unwrap();
     let status = validation.status();
     assert!(
+        status.reason.contains("restore_pending"),
+        "the unprovable record is reported as pending: {}",
+        status.reason
+    );
+    assert!(
         status.reason.contains("eth0") && status.reason.contains("\"2\""),
-        "{}",
+        "with the baselines only the old file carries: {}",
+        status.reason
+    );
+    assert!(
+        status.reason.contains(&old.display().to_string()),
+        "and its path: {}",
         status.reason
     );
     assert!(!status.strict);
-    for result in [validation.apply(), validation.release()] {
-        assert_eq!(result.unwrap_err().kind(), Some(UNKNOWN_STATE));
-    }
+    // P0-5: an unprovable record is not a start refusal. Neither half adopts,
+    // restores, deletes or rewrites anything: the old file and the sysctl are
+    // byte-identical after both calls, and this build's own record is not created.
+    validation.apply().unwrap();
+    validation.release().unwrap();
     assert_eq!(std::fs::read_to_string(old).unwrap(), text);
     assert_eq!(
         std::fs::read_to_string(root.join("conf/eth0/rp_filter")).unwrap(),
         "1"
     );
     assert!(!validation.state_path.exists());
+    assert!(validation.restore_pending(), "the record is still reported");
+    assert!(
+        !validation.owns_restore_debt(),
+        "but it is not a baseline this slice can restore"
+    );
 }

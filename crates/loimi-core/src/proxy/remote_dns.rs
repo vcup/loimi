@@ -5,6 +5,20 @@ use serde_yaml_ng::Value;
 use std::{collections::BTreeMap, fmt, net::IpAddr};
 
 const INVALID: &str = "invalid subscription DNS policy";
+/// Why an imported DNS policy could not select a locally authorized resolver.
+///
+/// Both variants are degradations, not refusals: the LAN resolver keeps the
+/// query on its local path and reports the gap, and no endpoint outside the
+/// local authorization list is ever contacted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PolicyGap {
+    /// The policy needs geo/rule-set data that is unavailable, or the query
+    /// name cannot be matched.
+    Unresolved,
+    /// The policy (or a declared default/fallback) named only endpoints that
+    /// local configuration does not authorize.
+    Unauthorized,
+}
 #[derive(Clone, PartialEq, Eq)]
 pub enum Host {
     Addresses(Vec<IpAddr>),
@@ -317,12 +331,19 @@ impl RemoteDns {
         }
         servers
     }
+    /// Select locally authorized resolvers for one query.
+    ///
+    /// `Ok(Some(_))` is a policy selection made only of endpoints local
+    /// configuration authorizes; `Ok(None)` means no policy applied. A policy
+    /// that cannot be evaluated or that selects no authorized endpoint is a
+    /// named gap so the caller can fall back to local upstreams instead of
+    /// failing the query. An unauthorized endpoint is never returned.
     pub(crate) fn permitted(
         &self,
         query: Option<&str>,
         allowed: &[std::net::SocketAddr],
         geo: &Geo,
-    ) -> Result<Option<Vec<std::net::SocketAddr>>, ()> {
+    ) -> Result<Option<Vec<std::net::SocketAddr>>, PolicyGap> {
         if self.enabled == Some(false) {
             return Ok(None);
         }
@@ -330,12 +351,15 @@ impl RemoteDns {
             Some(q) => {
                 let mut policy = find(&self.policies, q);
                 if policy.is_none() && !self.sites.is_empty() {
-                    let domain = name(q).map_err(|_| ())?;
+                    let domain = name(q).map_err(|_| PolicyGap::Unresolved)?;
                     for (tag, servers) in &self.sites {
                         let matched = if let Some(id) = tag.strip_prefix("rule-set:") {
-                            find(self.sets.get(id).ok_or(())?, &domain).is_some()
+                            let set = self.sets.get(id).ok_or(PolicyGap::Unresolved)?;
+                            find(set, &domain).is_some()
                         } else {
-                            geo.site(tag).ok_or(())?.contains(&domain)
+                            geo.site(tag)
+                                .ok_or(PolicyGap::Unresolved)?
+                                .contains(&domain)
                         };
                         if matched {
                             policy = Some(servers);
@@ -356,12 +380,16 @@ impl RemoteDns {
                 .chain(self.fallback.iter().filter(|_| query.is_none())),
             allowed,
         );
-        if (query.is_some() || !self.default.is_empty() || !self.fallback.is_empty())
-            && servers.is_empty()
-        {
-            return Err(());
+        if servers.is_empty() {
+            // A policy, or a declared default/fallback, named servers but none
+            // of them is authorized locally. Report the gap; never fall through
+            // to an unlisted endpoint.
+            if query.is_some() || !self.default.is_empty() || !self.fallback.is_empty() {
+                return Err(PolicyGap::Unauthorized);
+            }
+            return Ok(None);
         }
-        Ok((!servers.is_empty()).then_some(servers))
+        Ok(Some(servers))
     }
     /// Return one mapping only. The caller must bound any alias traversal.
     pub fn lookup(&self, query: &str) -> Option<&Host> {
@@ -447,7 +475,10 @@ mod tests {
             d.permitted(Some("other.org"), &allowed, &geo).unwrap(),
             None
         );
-        assert!(d.permitted(Some("example.org"), &[], &geo).is_err());
+        assert_eq!(
+            d.permitted(Some("example.org"), &[], &geo),
+            Err(PolicyGap::Unauthorized)
+        );
     }
     #[test]
     fn scoped_rules_and_redaction() {
@@ -502,7 +533,10 @@ dns:
                 .unwrap(),
             allowed[1..]
         );
-        assert!(dns.permitted(None, &[], &Geo::default()).is_err());
+        assert_eq!(
+            dns.permitted(None, &[], &Geo::default()),
+            Err(PolicyGap::Unauthorized)
+        );
     }
     #[test]
     fn geosite_attribute_selects_only_authorized_resolvers() {
@@ -521,7 +555,10 @@ dns:
                 d.permitted(Some(q), &allowed, &geo),
                 Ok(Some(vec![allowed[i]]))
             );
-            assert!(d.permitted(Some(q), &[allowed[1 - i]], &geo).is_err());
+            assert_eq!(
+                d.permitted(Some(q), &[allowed[1 - i]], &geo),
+                Err(PolicyGap::Unauthorized)
+            );
         }
     }
     #[test]
@@ -532,13 +569,19 @@ dns:
             "192.0.2.2:53".parse().unwrap(),
         ];
         let q = Some("WWW.Test.");
-        assert!(dns.permitted(q, &allowed, &Geo::default()).is_err());
+        assert_eq!(
+            dns.permitted(q, &allowed, &Geo::default()),
+            Err(PolicyGap::Unresolved)
+        );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("site");
         std::fs::write(&path, b"\x0a\x0e\x0a\x02CN\x12\x08\x08\x02\x12\x04test").unwrap();
         let geo = Geo::load(None, Some(&path)).unwrap();
         assert_eq!(dns.permitted(q, &allowed, &geo), Ok(Some(vec![allowed[1]])));
-        assert!(dns.permitted(q, &allowed[..1], &geo).is_err());
+        assert_eq!(
+            dns.permitted(q, &allowed[..1], &geo),
+            Err(PolicyGap::Unauthorized)
+        );
         assert_eq!(dns.permitted(Some("other.net"), &allowed, &geo), Ok(None));
         assert_eq!(
             dns.permitted(Some("exact.test"), &allowed, &geo),
@@ -558,5 +601,45 @@ dns:
         let d=parse("hosts: {test: 192.0.2.1}\ndns: {enable: false, use-hosts: false, nameserver: [192.0.2.2]}").unwrap();
         assert!(d.lookup("test").is_none());
         assert!(d.nameservers("test").is_empty());
+    }
+    #[test]
+    fn unauthorized_policy_reports_gap_without_ever_returning_it() {
+        let d = parse(
+            "dns: {nameserver: [192.0.2.10], fallback: [192.0.2.11], nameserver-policy: {private.test: [192.0.2.12]}}",
+        )
+        .unwrap();
+        // The local allowlist authorizes none of the policy endpoints.
+        assert_eq!(
+            d.permitted(Some("private.test"), &[], &Geo::default()),
+            Err(PolicyGap::Unauthorized)
+        );
+        assert_eq!(
+            d.permitted(None, &[], &Geo::default()),
+            Err(PolicyGap::Unauthorized)
+        );
+        // Only the locally authorized endpoint is selected, never the others.
+        let allowed = ["192.0.2.10:53".parse().unwrap()];
+        assert_eq!(
+            d.permitted(Some("private.test"), &allowed, &Geo::default()),
+            Err(PolicyGap::Unauthorized)
+        );
+        assert_eq!(
+            d.permitted(None, &allowed, &Geo::default()),
+            Ok(Some(allowed.to_vec()))
+        );
+        // A missing rule-set is an unresolved policy, distinct from an
+        // unauthorized one, and still yields no server.
+        let missing = parse(
+            "dns: {nameserver: [192.0.2.10], nameserver-policy: {'rule-set:missing': [192.0.2.10]}}",
+        )
+        .unwrap();
+        assert_eq!(
+            missing.permitted(
+                Some("host.any.test"),
+                &["192.0.2.10:53".parse().unwrap()],
+                &Geo::default()
+            ),
+            Err(PolicyGap::Unresolved)
+        );
     }
 }

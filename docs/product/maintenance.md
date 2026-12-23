@@ -56,3 +56,23 @@ WebUI 的 `/maintenance` 页面提供同样的申请、查看、确认、完成�
 CLI 直接读写 [配额账本所在的私有目录](quota-usage.md#状态目录)，无需启动网关。默认取 KDL 中 `network` 的 `state-path` 同级目录 `governance`。显式指定 `loomi maintenance status --state-dir /var/lib/loomi/governance` 会跳过配置读取。请在整个工作流中使用同一目录。systemd 部署下使用 `StateDirectory=loomi` 内的目录（例如 `/var/lib/loomi/governance`），确保服务用户可写。
 
 WebUI 的 `/maintenance` 页面与鉴权 `POST /api/v1/governance/maintenance` 可申请、查看、确认、完成和取消窗口。本机 CLI 仍可用于应急或脚本；远程管理员不需要登录主机。远程管理必须启用 TLS，见[配置手册](configuration.md#tls-与远程访问)与[部署指南](gateway-quickstart.md#远程管理的最小配置)。
+
+## 管理员账号锁定与恢复
+
+管理员登录失败会累计计数：第 5 次失败起按指数退避（30 秒起，单次最多 1 小时），退避期间正确密码也会被拒绝并返回 `rate_limited` 与 `retry_after_seconds`。累计 20 次失败后进入 15 分钟锁定，返回 `kind: "locked"`、`retry_after_seconds`（同时写入 `Retry-After` 头）以及 `loimi admin reset-password` 的本地/远程恢复命令提示。**锁定是时间窗而不是永久标志**：窗口到期后自动解除，下一次尝试重新从 1 计数；期间任何一次成功登录都会清零失败计数。状态文件 `login-state.json` 的 schema 为 v2（新增 `locked_until`），旧的 v1 文件（缺少该字段或永久 `locked`）按已过期处理，不会把唯一管理员永久锁在门外。
+
+锁定或忘记密码时，按可用的管理通道选择一种恢复方式：
+
+- **等待窗口结束**：15 分钟后用原密码登录。适用于仍能等待、且密码未丢失的情况。
+- **本机重置密码（break-glass）**：网关主机上运行 `loimi admin reset-password --password-stdin`（交互终端会读取两遍且不回显）。该命令直接改状态目录、不经过管理 API，会清除失败计数/退避/锁定，并同时清空 TOTP、恢复码、撤销全部会话；执行前会在 stderr 打印将失效的会话数。
+- **远程重置密码**：`loimi admin reset-password --remote --password-stdin`（可加 `--server https://gw.example:8787`）。远程接口只接受 Bearer 管理令牌，需 TLS，效果与本机重置相同。
+- **仅解锁、不改密码**：`POST /api/v1/admin/unlock`，请求体为 `{}` 或 `{"username": "admin"}`，只接受 Bearer 管理令牌（会话 cookie 返回 403 `bearer_required`，无凭证返回 401）。成功返回 `status: "unlocked"`、`username` 与 `cleared`（本次是否真的清除了计数或锁定）；它只清除失败计数、退避与锁定，**不改变密码、TOTP 和现有会话**。用户名不匹配返回 404 `username_mismatch`，尚未创建管理员返回 404 `not_configured`。
+
+```sh
+# 仅解除锁定（管理令牌经环境变量传入，避免写入 shell 历史）
+curl -fsS -X POST https://gw.example:8787/api/v1/admin/unlock \
+  -H "Authorization: Bearer $LOIMI_MANAGEMENT_TOKEN" \
+  -H 'Content-Type: application/json' -d '{}'
+```
+
+`login-state.json` 无法解析时，普通登录按失败关闭处理（返回 500 `auth_storage`，不会静默重置计数）；上述 `reset-password` 与 `unlock` 恢复命令会直接替换损坏的记录，因此仍可恢复，无需手工编辑状态文件。登录、会话与 admin 接口的完整行为见[命令行手册](cli.md)；状态目录与权限见[配置手册](configuration.md#tls-与远程访问)。

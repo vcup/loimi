@@ -86,7 +86,6 @@
 | `proxy/default` | 字符串 | 1 |
 | `management/listen` | IP:端口 | 1 |
 | `management/token` | 敏感字符串 | 1 |
-| `management/allow-remote` | `#true` / `#false` | 0..1 |
 | `management/state-dir` | 字符串 | 0..1 |
 | `management/public-url` | 字符串 | 0..1 |
 | `management/tls` | 子节点块 | 0..1 |

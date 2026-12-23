@@ -1,12 +1,12 @@
 //! What a record refusal *is* on the management surface: one table, one truth.
 //!
-//! The forwarding and reverse-path records refuse for five named reasons that all
-//! mean "a file exists and this gateway may not act on it" — two cross-namespace
-//! words, two no-namespace words, and the pre-global baseline file. Until this module
-//! each of them reached the HTTP envelope through the generic fallback, so the
-//! operator saw `500` ("this gateway is broken") for a state that is neither broken
-//! nor unknown: the record is readable, nothing was written, and the repair is a
-//! named action on a named file.
+//! The forwarding and reverse-path records are unprovable (or a live foreign owner)
+//! for five named reasons that all mean "a file exists and this gateway may not act
+//! on it" — two cross-namespace words, two no-namespace words, and the pre-global
+//! baseline file. Until this module each of them reached the HTTP envelope through the
+//! generic fallback, so the operator saw `500` ("this gateway is broken") for a state
+//! that is neither broken nor unknown: the record is readable, nothing was written,
+//! and the repair is a named action on a named file.
 //!
 //! The three facts the surface needs are therefore declared **here**, beside the
 //! constants that produce the kinds, rather than spelled again in the API layer:
@@ -18,17 +18,27 @@
 //! * [`RefusalFacts::operator_action_note`] — why that action and not another,
 //!   including why *retrying* is not one.
 //!
-//! Every word here is a refusal with **zero writes** (both records refuse before the
-//! first sysctl write, see [`crate::lan::forwarding`] and
-//! [`crate::lan::source_validation`]), so none of them is `unresolved`: a caller that
-//! retries gets the same answer and a caller that repairs state gets a different one.
-//! That is the difference the classification records, and it is why these are `409`
-//! rather than the `503`-for-unknown and `500`-for-broken neighbours.
+//! Every word here is a **record refusal** with **zero writes**: it reaches the
+//! operator when the record is the reason a request could not proceed, and the
+//! repair is a named action on a named file (P0-5). The record itself is
+//! *unprovable* — another namespace incarnation, an earlier build's name, a file
+//! with no incarnation, the pre-global file — and the lifecycle treats it that way:
+//! it is never adopted, restored, rewritten or deleted, and a plain `start` is not
+//! refused by it: the start proceeds with its own observed pre-state and reports
+//! `restore_pending` with the record's path and this table's message. A **live
+//! foreign owner** (another slice in this namespace) is the one record collision
+//! that still refuses the start.
+//!
+//! So the classification answers a caller that meets one of these words on an error
+//! or in a status report: retrying the same verb without repairing the file gets
+//! the same word, which is why these are `409` rather than the `503`-for-unknown
+//! and `500`-for-broken neighbours. It is not a promise that `start` itself is
+//! refused.
 //!
 //! The action words are deliberately **not** `restart_process`. That action exists for
 //! an uncancellable lifecycle worker (see the API's `LAN_OPERATOR_ACTION`) and would
 //! be actively wrong advice here: restarting the process leaves the stale file exactly
-//! where it is, so the next start meets the same refusal.
+//! where it is.
 
 use crate::lan::{forwarding, source_validation};
 

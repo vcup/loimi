@@ -25,7 +25,20 @@ use std::{
 };
 
 const STATE_VERSION: u32 = 1;
+/// Suggested freshness window for a single-interface plan. Exceeding it is an
+/// advisory, not a refusal: apply always re-observes and recomputes the steps.
 const PLAN_TTL_SECONDS: u64 = 300;
+/// Plans stay applicable in memory for a while after the advisory window so a
+/// stale plan can still be applied (each apply re-observes). The map is bounded
+/// by this retention window and a hard cap; an operation's own ledger row keeps
+/// `plan_id` and `input_digest`, so evicting a plan does not break an
+/// idempotent replay of an already-applied operation.
+const PLAN_RETENTION_SECONDS: u64 = 3600;
+const MAX_RETAINED_PLANS: usize = 128;
+const STALE_PLAN_WARNING: &str =
+    "计划超过建议有效期（300 秒）：应用时会重新观察接口并按最新状态重算步骤";
+const STALE_APPLY_WARNING: &str =
+    "计划超过建议有效期（300 秒）：已重新观察接口并按最新状态重算步骤";
 const RETENTION_POLICY: &str = "durable-until-explicit-maintenance";
 const DEFAULT_OPERATION_LIMIT: usize = 50;
 const MAX_OPERATION_LIMIT: usize = 200;
@@ -114,16 +127,6 @@ fn reconcile_unconfirmed(interface_id: &str, error: &Error) -> Error {
     .with_kind("irreversible_unconfirmed")
 }
 
-/// Result of pre-scanning the desired interfaces before a reconcile write pass.
-enum ReconcileGate {
-    /// Every desired interface is observable; no irreversible step is planned.
-    Clear,
-    /// At least one observable interface would perform an irreversible step.
-    Irreversible,
-    /// An interface could not be observed, so irreversibility is unknown.
-    Unobservable(String, Error),
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InterfaceObservation {
@@ -140,6 +143,21 @@ pub trait NetworkWriter: Send + Sync {
     fn set_admin(&self, ifindex: u32, up: bool) -> Result<(), Error>;
     fn ensure_address(&self, ifindex: u32, address: &Ipv4Address) -> Result<(), Error>;
     fn remove_address(&self, ifindex: u32, address: &Ipv4Address) -> Result<(), Error>;
+}
+
+/// Wall clock seam for plan age, advisory expiry and plan retention. Production
+/// uses [`SystemNetworkClock`]; tests freeze and advance time deterministically.
+pub trait NetworkClock: Send + Sync {
+    fn now_seconds(&self) -> u64;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SystemNetworkClock;
+
+impl NetworkClock for SystemNetworkClock {
+    fn now_seconds(&self) -> u64 {
+        unix_now()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -392,6 +410,9 @@ pub struct Plan {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanValidity {
     pub expires_at: Option<String>,
+    /// Whether `expires_at` is advisory: apply re-observes and never refuses
+    /// solely because the suggested window has passed.
+    pub advisory: bool,
     pub preconditions: Vec<String>,
 }
 
@@ -619,6 +640,7 @@ impl std::ops::DerefMut for StateLock {
 pub struct NetworkService {
     path: PathBuf,
     writer: Arc<dyn NetworkWriter>,
+    clock: Arc<dyn NetworkClock>,
     plans: Mutex<BTreeMap<String, StoredPlan>>,
     management_listen: Option<String>,
 }
@@ -629,6 +651,7 @@ impl NetworkService {
             config.network.state_path.clone(),
             Arc::new(SystemNetworkWriter),
             Some(config.management.listen.to_string()),
+            Arc::new(SystemNetworkClock),
         )
     }
 
@@ -636,7 +659,7 @@ impl NetworkService {
         path: impl Into<PathBuf>,
         writer: Arc<dyn NetworkWriter>,
     ) -> Result<Self, Error> {
-        Self::with_options(path.into(), writer, None)
+        Self::with_options(path.into(), writer, None, Arc::new(SystemNetworkClock))
     }
 
     /// Embedding seam that binds plans to the actual management listener.
@@ -645,13 +668,30 @@ impl NetworkService {
         writer: Arc<dyn NetworkWriter>,
         management_listen: Option<String>,
     ) -> Result<Self, Error> {
-        Self::with_options(path.into(), writer, management_listen)
+        Self::with_options(
+            path.into(),
+            writer,
+            management_listen,
+            Arc::new(SystemNetworkClock),
+        )
+    }
+
+    /// Embedding and test seam that also injects the wall clock used for the
+    /// advisory plan validity and in-memory plan retention.
+    pub fn with_writer_and_management_and_clock(
+        path: impl Into<PathBuf>,
+        writer: Arc<dyn NetworkWriter>,
+        management_listen: Option<String>,
+        clock: Arc<dyn NetworkClock>,
+    ) -> Result<Self, Error> {
+        Self::with_options(path.into(), writer, management_listen, clock)
     }
 
     fn with_options(
         path: PathBuf,
         writer: Arc<dyn NetworkWriter>,
         management_listen: Option<String>,
+        clock: Arc<dyn NetworkClock>,
     ) -> Result<Self, Error> {
         if path.as_os_str().is_empty() {
             return Err(Error::new(
@@ -662,6 +702,7 @@ impl NetworkService {
         let service = Self {
             path,
             writer,
+            clock,
             plans: Mutex::new(BTreeMap::new()),
             management_listen,
         };
@@ -965,7 +1006,7 @@ impl NetworkService {
             &serde_json::to_vec(request)
                 .map_err(|error| Error::new("plan_json", error.to_string()))?,
         );
-        let now = unix_now();
+        let now = self.clock.now_seconds();
         let plan = Plan {
             schema_version: 1,
             captured_at: captured_at(),
@@ -995,6 +1036,7 @@ impl NetworkService {
             expected_revisions: vec![request.expected_revision.clone()],
             validity: PlanValidity {
                 expires_at: Some(expires_at(now + PLAN_TTL_SECONDS)),
+                advisory: true,
                 preconditions: vec![
                     "revision 精确匹配".into(),
                     "接口 name 与 ifindex 仍一致".into(),
@@ -1007,13 +1049,12 @@ impl NetworkService {
             .plans
             .lock()
             .map_err(|_| Error::new("network_plan_lock", "plan lock poisoned"))?;
-        plans.retain(|id, stored| {
-            now.saturating_sub(stored.created_unix) <= PLAN_TTL_SECONDS
-                || state
-                    .operations
-                    .values()
-                    .any(|operation| operation.plan_id == *id)
-        });
+        // A stale plan stays applicable until the retention window ends: every
+        // apply re-observes and recomputes the steps, so age is an advisory.
+        // Plans are in-memory only and never needed to replay an existing
+        // operation (the ledger carries plan_id and input digest), so the
+        // retention window and the cap below are the whole bound.
+        plans.retain(|_, stored| now.saturating_sub(stored.created_unix) <= PLAN_RETENTION_SECONDS);
         plans.insert(
             plan.plan_id.clone(),
             StoredPlan {
@@ -1022,6 +1063,19 @@ impl NetworkService {
                 created_unix: now,
             },
         );
+        // Bound the map even when many plans are issued within the window.
+        while plans.len() > MAX_RETAINED_PLANS {
+            let oldest = plans
+                .iter()
+                .min_by_key(|(_, stored)| stored.created_unix)
+                .map(|(id, _)| id.clone());
+            match oldest {
+                Some(id) => {
+                    plans.remove(&id);
+                }
+                None => break,
+            }
+        }
         Ok(plan)
     }
 
@@ -1030,15 +1084,25 @@ impl NetworkService {
             .plans
             .lock()
             .map_err(|_| Error::new("network_plan_lock", "plan lock poisoned"))?;
+        let now = self.clock.now_seconds();
         let stored = plans.get(plan_id).ok_or_else(|| {
             Error::new("network_plan", "plan not found; create a new plan")
                 .with_kind("plan_not_found")
         })?;
-        if unix_now().saturating_sub(stored.created_unix) > PLAN_TTL_SECONDS {
+        if now.saturating_sub(stored.created_unix) > PLAN_RETENTION_SECONDS {
             plans.remove(plan_id);
-            return Err(Error::new("network_plan", "plan expired").with_kind("plan_expired"));
+            return Err(
+                Error::new("network_plan", "plan not found; create a new plan")
+                    .with_kind("plan_not_found"),
+            );
         }
-        Ok(stored.plan.clone())
+        let mut plan = stored.plan.clone();
+        // Past the suggested freshness window the plan is still applicable, but
+        // its own response says so instead of pretending it is fresh.
+        if now.saturating_sub(stored.created_unix) > PLAN_TTL_SECONDS {
+            push_warning(&mut plan.warnings, STALE_PLAN_WARNING);
+        }
+        Ok(plan)
     }
 
     pub fn apply(
@@ -1111,11 +1175,21 @@ impl NetworkService {
             return Err(invalid("idempotency_key must contain 1..=128 bytes"));
         }
         let mut state = self.lock_state()?;
-        let plans = self
+        let mut plans = self
             .plans
             .lock()
             .map_err(|_| Error::new("network_plan_lock", "plan lock poisoned"))?;
+        let now = self.clock.now_seconds();
         let stored = plans.get(plan_id).cloned();
+        // Past the retention window the plan is evicted exactly as `plan_by_id`
+        // would; an existing operation still replays by idempotency key below.
+        let stored = match stored {
+            Some(stored) if now.saturating_sub(stored.created_unix) > PLAN_RETENTION_SECONDS => {
+                plans.remove(plan_id);
+                None
+            }
+            other => other,
+        };
         if let Some(existing) = state
             .operations
             .values()
@@ -1158,9 +1232,10 @@ impl NetworkService {
         if !stored.plan.irreversible_points.is_empty() && !confirm_irreversible {
             return Err(irreversible_unconfirmed());
         }
-        if unix_now().saturating_sub(stored.created_unix) > PLAN_TTL_SECONDS {
-            return Err(Error::new("network_plan", "plan expired").with_kind("plan_expired"));
-        }
+        // The advisory freshness window never blocks apply: the write path
+        // re-observes and recomputes the real steps below. Record the stale
+        // advisory on the operation so the response states it truthfully.
+        let stale = now.saturating_sub(stored.created_unix) > PLAN_TTL_SECONDS;
         if let Some(expected) = expected_revision
             && expected != stored.plan.expected_revision
         {
@@ -1211,6 +1286,9 @@ impl NetworkService {
         let mut operation = new_operation(&stored.plan, &state, idempotency_key);
         operation.steps = operation_steps(&fresh_steps);
         operation.irreversible_points = fresh_irreversible;
+        if stale {
+            push_warning(&mut operation.warnings, STALE_APPLY_WARNING);
+        }
         operation.phase = "accepted".into();
         state
             .operations
@@ -1557,64 +1635,52 @@ impl NetworkService {
         })
     }
 
-    /// Pre-scan of the reconciled interfaces.
-    ///
-    /// An unobservable interface can hide irreversible steps, so it is neither
-    /// "clear" nor "reversible": the caller must treat it as unknown and fail
-    /// closed instead of assuming there is nothing to confirm.
-    fn reconcile_gate(&self, desired: &BTreeMap<String, DesiredInterface>) -> ReconcileGate {
-        let mut unknown: Option<(&str, Error)> = None;
-        for (id, wanted) in desired {
-            let before = match self.writer.observe(id) {
-                Ok(before) => before,
-                Err(error) => {
-                    unknown.get_or_insert((id.as_str(), error));
-                    continue;
-                }
-            };
-            let desired_addresses = wanted.ipv4.iter().cloned().collect::<BTreeSet<_>>();
-            let actual_addresses = before.addresses.iter().cloned().collect::<BTreeSet<_>>();
-            if before.admin_up == wanted.admin_up && desired_addresses == actual_addresses {
-                continue;
-            }
-            let extra_addresses = before
-                .addresses
-                .iter()
-                .filter(|address| !desired_addresses.contains(*address))
-                .count();
-            if reconcile_steps(&before, wanted, extra_addresses)
-                .iter()
-                .any(|step| step.irreversible)
-            {
-                return ReconcileGate::Irreversible;
-            }
-        }
-        match unknown {
-            Some((id, error)) => ReconcileGate::Unobservable(id.to_owned(), error),
-            None => ReconcileGate::Clear,
-        }
-    }
-
     /// Explicitly converge persisted desired state after restart or observed drift.
     pub fn reconcile(&self) -> Result<ReconcileReport, Error> {
         self.reconcile_confirmed(false)
     }
 
+    /// Convergence with confirmation granularity at the interface level.
+    ///
+    /// `confirm_irreversible` remains the explicit "confirm every interface"
+    /// shorthand. `confirm_interfaces` names individual interface IDs confirmed
+    /// for irreversible steps. Every interface is still re-observed and its
+    /// steps recomputed immediately before its own write; an interface that is
+    /// not confirmed and either has an irreversible step or cannot be observed
+    /// (irreversibility unknown) becomes a named `failed` operation with zero
+    /// kernel writes, while confirmed or fully reversible interfaces converge.
+    /// There is no batch-wide refusal: a confirmation for one interface never
+    /// vouches for another, and no irreversible write runs without consent.
     pub fn reconcile_confirmed(
         &self,
         confirm_irreversible: bool,
     ) -> Result<ReconcileReport, Error> {
+        self.reconcile_selected(confirm_irreversible, &[])
+    }
+
+    pub fn reconcile_selected(
+        &self,
+        confirm_irreversible: bool,
+        confirm_interfaces: &[String],
+    ) -> Result<ReconcileReport, Error> {
         let mut state = self.lock_state()?;
         let desired = state.desired.clone();
-        if !confirm_irreversible {
-            match self.reconcile_gate(&desired) {
-                ReconcileGate::Clear => {}
-                ReconcileGate::Irreversible => return Err(irreversible_unconfirmed()),
-                ReconcileGate::Unobservable(id, error) => {
-                    return Err(reconcile_unconfirmed(&id, &error));
-                }
+        for id in confirm_interfaces {
+            if !desired.contains_key(id) {
+                // A request naming a nonexistent interface is invalid input,
+                // not a reconcile conflict: the API maps `network_config` to
+                // 400 and `network_reconcile` to 409.
+                return Err(invalid(&format!(
+                    "confirm_interfaces names unknown interface {id}"
+                )));
             }
         }
+        // Confirmation is per interface: the boolean confirms all, the list
+        // confirms exactly the named interfaces. An interface absent from both
+        // must run no irreversible step, and an unobservable one is unknown,
+        // never "reversible".
+        let confirmed =
+            |id: &str| confirm_irreversible || confirm_interfaces.iter().any(|item| item == id);
         let mut result = Vec::new();
         let mut failures = Vec::new();
         for (id, wanted) in desired {
@@ -1632,6 +1698,9 @@ impl NetworkService {
                         carries_management: None,
                         evidence: error.message().into(),
                     };
+                    // An unobservable interface may hide irreversible steps, so
+                    // its plan is recorded as the observation failure and never
+                    // as a reversible plan: no irreversible step is executed.
                     let plan = reconcile_plan(
                         &state,
                         &synthetic,
@@ -1641,6 +1710,11 @@ impl NetworkService {
                         None,
                         Some(&error),
                     )?;
+                    let error = if confirmed(&id) {
+                        error
+                    } else {
+                        reconcile_unconfirmed(&id, &error)
+                    };
                     let operation = self.record_reconcile_failure(&mut state, &plan, error)?;
                     failures.push(ReconcileFailure {
                         interface_id: id,
@@ -1699,12 +1773,12 @@ impl NetworkService {
                 management_address.as_ref(),
                 None,
             )?;
-            // The pre-scan ran before any write, but the kernel can drift while
-            // an earlier interface is being written. Re-check this interface's
-            // own fresh plan before its kernel mutation: an unconfirmed
-            // irreversible step must stop here with zero side effects for this
-            // interface instead of being carried over from the pre-scan.
-            if !confirm_irreversible && !plan.irreversible_points.is_empty() {
+            // The kernel can drift while an earlier interface is being written.
+            // Re-check this interface's own fresh plan before its kernel
+            // mutation: an unconfirmed irreversible step must stop here with
+            // zero side effects for this interface. Confirmation for a different
+            // interface never covers this one.
+            if !confirmed(&id) && !plan.irreversible_points.is_empty() {
                 let operation = self.record_reconcile_failure(
                     &mut state,
                     &plan,
@@ -1993,6 +2067,7 @@ fn reconcile_plan(
         expected_revisions: vec![revision_string(state.revision)],
         validity: PlanValidity {
             expires_at: None,
+            advisory: false,
             preconditions,
         },
         compensation: "failure leaves desired persisted and reports needs_recovery".into(),
@@ -2330,6 +2405,13 @@ fn expires_at(unix: u64) -> String {
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_default()
 }
+/// Append an advisory warning once, so a replay or repeated read never grows
+/// the warning list without bound.
+fn push_warning(warnings: &mut Vec<String>, warning: &str) {
+    if !warnings.iter().any(|item| item == warning) {
+        warnings.push(warning.into());
+    }
+}
 fn error_info(error: &Error) -> ErrorInfo {
     ErrorInfo {
         stage: error.stage().into(),
@@ -2570,14 +2652,26 @@ mod tests {
     }
 
     #[test]
-    fn plan_ttl_cleanup_preserves_idempotent_replay() {
+    fn plan_retention_is_bounded_and_stale_plans_stay_applicable() {
+        // The 5-minute window is advisory; the in-memory map is bounded by a
+        // longer retention window and a hard cap. Evicted plans report
+        // plan_not_found; an already-applied operation still replays by key.
+        struct Fixed(u64);
+        impl NetworkClock for Fixed {
+            fn now_seconds(&self) -> u64 {
+                self.0
+            }
+        }
         let dir = tempfile::tempdir().unwrap();
-        let service = NetworkService::with_writer(
+        let service = NetworkService::with_writer_and_management_and_clock(
             dir.path().join("state.toml"),
             Arc::new(SystemNetworkWriter),
+            None,
+            Arc::new(Fixed(10_000)),
         )
         .unwrap();
         let used = plan(&service, "net-0");
+        assert!(used.validity.advisory);
         let orphan = service
             .plan(&PlanRequest {
                 interface_id: "if-lo".into(),
@@ -2591,26 +2685,91 @@ mod tests {
             })
             .unwrap();
         let operation = service.apply(&used.plan_id, None, "ttl-replay").unwrap();
-        let now = unix_now();
-        service
-            .plans
-            .lock()
-            .unwrap()
-            .get_mut(&used.plan_id)
-            .unwrap()
-            .created_unix = now.saturating_sub(PLAN_TTL_SECONDS + 1);
-        service
-            .plans
-            .lock()
-            .unwrap()
-            .get_mut(&orphan.plan_id)
-            .unwrap()
-            .created_unix = now.saturating_sub(PLAN_TTL_SECONDS + 1);
-        plan(&service, "net-1");
-        assert!(service.plans.lock().unwrap().contains_key(&used.plan_id));
-        assert!(!service.plans.lock().unwrap().contains_key(&orphan.plan_id));
+        // Aged past the advisory window but inside retention: still readable and
+        // flagged stale, and the idempotent replay still returns the operation.
+        {
+            let mut plans = service.plans.lock().unwrap();
+            plans.get_mut(&used.plan_id).unwrap().created_unix = 10_000 - PLAN_TTL_SECONDS - 1;
+            plans.get_mut(&orphan.plan_id).unwrap().created_unix = 10_000 - PLAN_TTL_SECONDS - 1;
+        }
+        let reread = service.plan_by_id(&used.plan_id).unwrap();
+        assert!(
+            reread
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("建议有效期"))
+        );
         let replay = service.apply(&used.plan_id, None, "ttl-replay").unwrap();
         assert_eq!(replay.id, operation.id);
+        // Past retention both are pruned; the applied operation still replays
+        // from the ledger without the in-memory plan.
+        {
+            let mut plans = service.plans.lock().unwrap();
+            plans.get_mut(&used.plan_id).unwrap().created_unix =
+                10_000 - PLAN_RETENTION_SECONDS - 1;
+            plans.get_mut(&orphan.plan_id).unwrap().created_unix =
+                10_000 - PLAN_RETENTION_SECONDS - 1;
+        }
+        plan(&service, "net-1");
+        assert!(!service.plans.lock().unwrap().contains_key(&used.plan_id));
+        assert!(!service.plans.lock().unwrap().contains_key(&orphan.plan_id));
+        assert_eq!(
+            service.plan_by_id(&used.plan_id).unwrap_err().kind(),
+            Some("plan_not_found")
+        );
+        let replay = service.apply(&used.plan_id, None, "ttl-replay").unwrap();
+        assert_eq!(replay.id, operation.id);
+    }
+
+    #[test]
+    fn plan_map_is_capped_even_within_the_retention_window() {
+        struct Advancing(Arc<std::sync::atomic::AtomicU64>);
+        impl NetworkClock for Advancing {
+            fn now_seconds(&self) -> u64 {
+                self.0.load(std::sync::atomic::Ordering::SeqCst)
+            }
+        }
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(20_000));
+        let dir = tempfile::tempdir().unwrap();
+        let service = NetworkService::with_writer_and_management_and_clock(
+            dir.path().join("state.toml"),
+            Arc::new(SystemNetworkWriter),
+            None,
+            Arc::new(Advancing(clock.clone())),
+        )
+        .unwrap();
+        let mut issued = Vec::new();
+        for index in 0..MAX_RETAINED_PLANS + 8 {
+            // A distinct change gives a distinct plan id; `plan` is pure, so
+            // repeating one request would only rewrite the same map entry.
+            let planned = service
+                .plan(&PlanRequest {
+                    interface_id: "if-lo".into(),
+                    expected_revision: "net-0".into(),
+                    change: ChangeRequest {
+                        action: "ipv4_add".into(),
+                        admin_up: None,
+                        ipv4: Some(
+                            Ipv4Address::parse(&format!(
+                                "10.{}.{}.1/32",
+                                index / 250,
+                                index % 250 + 1
+                            ))
+                            .unwrap(),
+                        ),
+                        replace_target: None,
+                    },
+                })
+                .unwrap();
+            issued.push(planned.plan_id);
+            clock.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        let newest = plan(&service, "net-0").plan_id;
+        let plans = service.plans.lock().unwrap();
+        assert!(plans.len() <= MAX_RETAINED_PLANS, "len {}", plans.len());
+        assert!(!plans.contains_key(&issued[0]));
+        assert!(plans.contains_key(&newest));
+        assert!(plans.contains_key(issued.last().unwrap()));
     }
 
     #[test]

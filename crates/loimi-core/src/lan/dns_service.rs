@@ -147,9 +147,15 @@ pub trait DnsHandler: Send + Sync {
 ///
 /// `rejected` counts client frames this forwarder refused to forward. That includes
 /// both frames it answered locally with `FORMERR`/`NOTIMP` (RFC 1035 §4.1.1) and
-/// frames it had to drop because they carried no transaction to answer; the field
-/// set stays as it was so this status surface keeps its published shape. Which of
+/// frames it had to drop because they carried no transaction to answer. Which of
 /// the two happened for a given frame is on [`DnsOutcome::outcome`].
+///
+/// The three trailing fields count degradations where the query stayed on the
+/// local path instead of failing: an imported policy could not be evaluated
+/// (`remote_policy_unresolved`), selected only locally unauthorized nameservers
+/// (`remote_policy_unauthorized`), or a restricted zone view shadowed the name
+/// for a client it does not serve (`zone_view_fallback`). They are additive;
+/// existing fields keep their meaning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub struct DnsCounters {
     pub authoritative: u64,
@@ -170,6 +176,19 @@ pub struct DnsCounters {
     pub rejected: u64,
     pub tcp_fallback: u64,
     pub timeout: u64,
+    /// Imported DNS policies that needed geo/rule-set data which was
+    /// unavailable, so the query stayed on the local path.
+    #[serde(default)]
+    pub remote_policy_unresolved: u64,
+    /// Imported DNS policies that selected only nameservers the local
+    /// configuration does not authorize; the query stayed on the local path
+    /// and no unauthorized server was contacted.
+    #[serde(default)]
+    pub remote_policy_unauthorized: u64,
+    /// Queries whose name is shadowed by a restricted zone view that does not
+    /// apply to the client, so the query fell back to local recursion.
+    #[serde(default)]
+    pub zone_view_fallback: u64,
 }
 
 pub struct DnsService {
@@ -202,6 +221,9 @@ struct AtomicCounters {
     rejected: AtomicU64,
     tcp_fallback: AtomicU64,
     timeout: AtomicU64,
+    remote_policy_unresolved: AtomicU64,
+    remote_policy_unauthorized: AtomicU64,
+    zone_view_fallback: AtomicU64,
 }
 
 impl AtomicCounters {
@@ -219,6 +241,9 @@ impl AtomicCounters {
             rejected: self.rejected.load(Ordering::Relaxed),
             tcp_fallback: self.tcp_fallback.load(Ordering::Relaxed),
             timeout: self.timeout.load(Ordering::Relaxed),
+            remote_policy_unresolved: self.remote_policy_unresolved.load(Ordering::Relaxed),
+            remote_policy_unauthorized: self.remote_policy_unauthorized.load(Ordering::Relaxed),
+            zone_view_fallback: self.zone_view_fallback.load(Ordering::Relaxed),
         }
     }
 }
@@ -430,17 +455,29 @@ impl DnsService {
             reply[3] &= !0x80;
             return respond("refused", None, reply);
         }
-        if let Some(mut reply) = self.zones.answer_from(peer, query) {
-            if reply[3] & 15 == 5 {
-                self.counters.rejected.fetch_add(1, Ordering::Relaxed);
-                reply[3] &= !0x80;
-                return respond("refused", None, reply);
+        match self.zones.answer_from(peer, query) {
+            Some(zone::ZoneAnswer::Reply(mut reply)) => {
+                if reply[3] & 15 == 5 {
+                    self.counters.rejected.fetch_add(1, Ordering::Relaxed);
+                    reply[3] &= !0x80;
+                    return respond("refused", None, reply);
+                }
+                self.counters.authoritative.fetch_add(1, Ordering::Relaxed);
+                if self.upstreams.is_empty() && self.routes.is_empty() {
+                    reply[3] &= !0x80;
+                }
+                return respond("authoritative", None, reply);
             }
-            self.counters.authoritative.fetch_add(1, Ordering::Relaxed);
-            if self.upstreams.is_empty() && self.routes.is_empty() {
-                reply[3] &= !0x80;
+            // The name is shadowed by a restricted view that does not apply to
+            // this client. Keep it off the parent view and out of upstream
+            // policy: fall through to the local recursive path and count the
+            // degradation.
+            Some(zone::ZoneAnswer::NoView) => {
+                self.counters
+                    .zone_view_fallback
+                    .fetch_add(1, Ordering::Relaxed);
             }
-            return respond("authoritative", None, reply);
+            None => {}
         }
         let upstreams = self
             .routes
@@ -479,18 +516,27 @@ impl DnsService {
                                 break 'routes;
                             }
                             Ok(None) => {}
-                            Err(()) => {
-                                self.counters.servfail.fetch_add(1, Ordering::Relaxed);
-                                return respond(
-                                    "servfail",
-                                    None,
-                                    Self::local_reply(
-                                        query,
-                                        RCODE_SERVFAIL,
-                                        Some(&question),
-                                        "policy unavailable",
-                                    ),
-                                );
+                            Err(gap) => {
+                                // The imported policy cannot select a locally
+                                // authorized resolver. Keep the query on the
+                                // local path and report the gap; never fail the
+                                // client or contact an unauthorized server.
+                                match gap {
+                                    crate::proxy::remote_dns::PolicyGap::Unresolved => self
+                                        .counters
+                                        .remote_policy_unresolved
+                                        .fetch_add(1, Ordering::Relaxed),
+                                    crate::proxy::remote_dns::PolicyGap::Unauthorized => self
+                                        .counters
+                                        .remote_policy_unauthorized
+                                        .fetch_add(1, Ordering::Relaxed),
+                                };
+                                // A matched policy that cannot name an
+                                // authorized resolver is terminal for policy
+                                // selection: do not try the profile default
+                                // afterwards, and never contact the listed
+                                // endpoints. The local upstreams below remain.
+                                break 'routes;
                             }
                         }
                     }
@@ -1803,28 +1849,52 @@ lan {
     }
 
     #[test]
-    fn missing_site_or_unauthorized_upstream_stops_dns() {
+    fn missing_site_or_unauthorized_upstream_falls_back_locally() {
         use crate::proxy::{profile::Profile, remote_dns::RemoteDns};
         let config = fixture();
         let plan = LanPlan::from_config(&config).unwrap().unwrap();
         let mut service = DnsService::new(&config, &plan).unwrap();
         service.projection = Some(Default::default());
-        let upstream = UdpSocket::bind("127.0.0.1:0").unwrap();
-        service.upstreams = vec![upstream.local_addr().unwrap()];
+        let local = UdpSocket::bind("127.0.0.1:0").unwrap();
+        local
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let local_addr = local.local_addr().unwrap();
+        service.upstreams = vec![local_addr];
+        // Both a missing geo site and a policy naming only unauthorized
+        // endpoints must fall back to the authorized local upstream. The
+        // unauthorized endpoint is never contacted.
         for key in ["geosite:missing", "+.test"] {
             let yaml = format!("dns: {{nameserver-policy: {{'{key}': [192.0.2.199]}}}}");
             let profile = RemoteDns::parse(&Profile::parse(yaml.as_bytes()).unwrap()).unwrap();
             let mut packet = QUERY[..12].to_vec();
             write_name(&mut packet, &[b"api".to_vec(), b"test".to_vec()]);
             packet.extend([0, 1, 0, 1]);
+            let responder = std::thread::spawn({
+                let local = local.try_clone().unwrap();
+                move || {
+                    let mut buf = [0; 512];
+                    let (n, peer) = local.recv_from(&mut buf).unwrap();
+                    buf[2] = 0x81;
+                    buf[3] = 0x80;
+                    local.send_to(&buf[..n], peer).unwrap();
+                }
+            });
             let response = service
                 .forward_with_profiles(None, DnsTransport::Udp, &packet, || {
                     (vec![Arc::new(profile)], Default::default())
                 })
                 .unwrap();
-            assert_eq!(response.reply[3] & 15, 2);
-            assert_eq!(service.counters().upstream_attempts, 0);
+            responder.join().unwrap();
+            assert_eq!(response.reply[3] & 15, 0);
+            assert_eq!(response.upstream, Some(local_addr));
         }
+        let counters = service.counters();
+        assert_eq!(counters.remote_policy_unresolved, 1);
+        assert_eq!(counters.remote_policy_unauthorized, 1);
+        assert_eq!(counters.upstream_attempts, 2);
+        assert_eq!(counters.servfail, 0);
+        assert_eq!(counters.rejected, 0);
     }
     #[test]
     fn subscription_policy_is_scoped_and_cache_isolated() {
@@ -1896,6 +1966,138 @@ lan {
         assert_eq!(ask("api.test", true).upstream, Some(selected_addr));
         assert_eq!(ask("api.test", false).reply.last(), Some(&1));
         server.join().unwrap();
+    }
+    #[test]
+    fn zone_view_gap_falls_back_to_local_recursion() {
+        let config = configured(
+            r#"zone "private.test" {
+                ttl 60
+                client "10.14.0.100/32"
+                record "host" { type "A"; value "192.0.2.12" }
+            }"#,
+        );
+        let plan = LanPlan::from_config(&config).unwrap().unwrap();
+        let mut service = DnsService::new(&config, &plan).unwrap();
+        let local = UdpSocket::bind("127.0.0.1:0").unwrap();
+        local
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let local_addr = local.local_addr().unwrap();
+        service.upstreams = vec![local_addr];
+        service.timeout = Duration::from_secs(2);
+        let mut packet = QUERY[..12].to_vec();
+        write_name(
+            &mut packet,
+            &[b"host".to_vec(), b"private".to_vec(), b"test".to_vec()],
+        );
+        packet.extend([0, 1, 0, 1]);
+        let answer = |sock: &UdpSocket| {
+            std::thread::spawn({
+                let sock = sock.try_clone().unwrap();
+                move || {
+                    let mut buf = [0; 512];
+                    let (n, peer) = sock.recv_from(&mut buf).unwrap();
+                    let mut reply = buf[..n].to_vec();
+                    reply[2] = 0x81;
+                    reply[3] = 0x80;
+                    reply[7] = 1;
+                    reply.extend_from_slice(&[
+                        0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 50,
+                    ]);
+                    sock.send_to(&reply, peer).unwrap();
+                }
+            })
+        };
+        // The client with a matching view is answered authoritatively.
+        let reply = service
+            .handle_query_from("10.14.0.100".parse().unwrap(), DnsTransport::Udp, &packet)
+            .unwrap();
+        assert_eq!(reply[3] & 15, 0);
+        assert!(reply.ends_with(&[192, 0, 2, 12]));
+        assert_eq!(service.counters().zone_view_fallback, 0);
+        assert_eq!(service.counters().authoritative, 1);
+        // The peer without a view is not refused and never sees the parent
+        // view: it falls back to the authorized local upstream and is counted.
+        let responder = answer(&local);
+        let reply = service
+            .handle_query_from("10.14.0.101".parse().unwrap(), DnsTransport::Udp, &packet)
+            .unwrap();
+        responder.join().unwrap();
+        assert_eq!(reply[3] & 15, 0);
+        assert!(reply.ends_with(&[192, 0, 2, 50]));
+        let counters = service.counters();
+        assert_eq!(counters.zone_view_fallback, 1);
+        assert_eq!(counters.rejected, 0);
+        assert_eq!(counters.upstream_attempts, 1);
+    }
+    #[test]
+    fn zone_view_gap_and_unauthorized_policy_both_fall_back_locally() {
+        use crate::proxy::{profile::Profile, remote_dns::RemoteDns};
+        let config = configured(
+            r#"zone "private.test" {
+                ttl 60
+                client "10.14.0.100/32"
+                record "host" { type "A"; value "192.0.2.12" }
+            }"#,
+        );
+        let plan = LanPlan::from_config(&config).unwrap().unwrap();
+        let mut service = DnsService::new(&config, &plan).unwrap();
+        service.projection = Some(Default::default());
+        let local = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let policy = UdpSocket::bind("127.0.0.1:0").unwrap();
+        local
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        policy.set_nonblocking(true).unwrap();
+        let local_addr = local.local_addr().unwrap();
+        let policy_addr = policy.local_addr().unwrap();
+        // The policy endpoint is deliberately not in the local upstream list,
+        // so it is unauthorized and must never be contacted. Both the shadowed
+        // view and the policy gap degrade to the same authorized local upstream.
+        service.upstreams = vec![local_addr];
+        service.timeout = Duration::from_secs(2);
+        let yaml = format!("dns: {{nameserver-policy: {{'+.private.test': ['{policy_addr}']}}}}");
+        let profile =
+            Arc::new(RemoteDns::parse(&Profile::parse(yaml.as_bytes()).unwrap()).unwrap());
+        let mut packet = QUERY[..12].to_vec();
+        write_name(
+            &mut packet,
+            &[b"host".to_vec(), b"private".to_vec(), b"test".to_vec()],
+        );
+        packet.extend([0, 1, 0, 1]);
+        let responder = std::thread::spawn({
+            let local = local.try_clone().unwrap();
+            move || {
+                let mut buf = [0; 512];
+                let (n, peer) = local.recv_from(&mut buf).unwrap();
+                let mut reply = buf[..n].to_vec();
+                reply[2] = 0x81;
+                reply[3] = 0x80;
+                reply[7] = 1;
+                reply.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 50]);
+                local.send_to(&reply, peer).unwrap();
+            }
+        });
+        let reply = service
+            .forward_with_profiles(
+                Some("10.14.0.101".parse().unwrap()),
+                DnsTransport::Udp,
+                &packet,
+                || (vec![profile.clone()], Default::default()),
+            )
+            .unwrap();
+        responder.join().unwrap();
+        assert_eq!(reply.reply[3] & 15, 0);
+        assert_eq!(reply.upstream, Some(local_addr));
+        let counters = service.counters();
+        assert_eq!(counters.zone_view_fallback, 1);
+        assert_eq!(counters.remote_policy_unauthorized, 1);
+        assert_eq!(counters.upstream_attempts, 1);
+        let mut buf = [0; 512];
+        assert_eq!(
+            policy.recv_from(&mut buf).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
     #[test]
     fn cd_bypasses_cache_and_clears_upstream_ad() {

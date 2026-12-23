@@ -4,6 +4,27 @@ use std::{collections::HashSet, net::SocketAddr, path::Path};
 
 pub const SUPPORTED_CONFIG_VERSION: u32 = 1;
 
+/// A non-fatal observation about the configuration, reported by `config check`
+/// beside the per-feature plans instead of refusing the file.
+///
+/// Warnings never carry credential values; `message` is written for an operator
+/// and `code` is a stable word a script can branch on. The empty list is a
+/// valid answer (the configuration has nothing worth mentioning).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConfigWarning {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ConfigWarning {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -183,8 +204,6 @@ fn default_state_path() -> std::path::PathBuf {
 pub struct ManagementConfig {
     pub listen: SocketAddr,
     pub token: String,
-    #[serde(default)]
-    pub allow_remote: bool,
     /// Writable management state directory (accounts, sessions, TLS
     /// material, bootstrap token). Absolute when set; resolved from
     /// `network.state-path` or the configuration directory otherwise.
@@ -402,6 +421,13 @@ impl Config {
         Ok(config)
     }
 
+    /// Non-fatal observations about the configuration file at `path` (owner and
+    /// mode, because it carries the management token). Never fails; a missing or
+    /// unreadable file is the caller's error to report, not a warning.
+    pub fn file_warnings(path: impl AsRef<Path>) -> Vec<ConfigWarning> {
+        crate::kdl_config::permission_warnings(path.as_ref())
+    }
+
     pub fn validate(&self) -> Result<(), Error> {
         if self.version != SUPPORTED_CONFIG_VERSION {
             return Err(Error::new(
@@ -429,12 +455,6 @@ impl Config {
         }
         if self.management.listen.port() == 0 {
             return Err(Error::new("config_listen", "listen port must not be zero"));
-        }
-        if !self.management.allow_remote && !self.management.listen.ip().is_loopback() {
-            return Err(Error::new(
-                "config_listen",
-                "non-loopback listen requires allow-remote #true",
-            ));
         }
         if !self.management.listen.ip().is_loopback() && self.management.tls.is_none() {
             return Err(Error::new(
@@ -542,9 +562,6 @@ impl Config {
         }
         crate::uplinks::validate(self)?;
         if let Some(proxy) = &self.proxy {
-            if !self.lan.enabled {
-                return Err(Error::new("config_proxy", "proxy requires enabled LAN"));
-            }
             proxy.validate()?;
         }
         if self
@@ -717,6 +734,118 @@ impl Config {
         Ok(())
     }
 
+    /// Non-fatal observations, reported by `config check` beside the plans.
+    ///
+    /// This is intentionally separate from [`Self::validate`]: a warning never
+    /// makes the file invalid, so a gateway can start and report the degraded
+    /// feature in its own status instead of exiting. Only facts about this
+    /// configuration value are reported here; file permissions and external
+    /// certificate availability belong to the caller, which knows the path.
+    pub fn warnings(&self) -> Vec<ConfigWarning> {
+        let mut warnings = Vec::new();
+        if !self.lan.enabled {
+            let mut configured = Vec::new();
+            if self.lan.interface.is_some() {
+                configured.push("lan.interface");
+            }
+            if self.lan.address.is_some() {
+                configured.push("lan.address");
+            }
+            if self.lan.pool_start.is_some() {
+                configured.push("lan.pool-start");
+            }
+            if self.lan.pool_end.is_some() {
+                configured.push("lan.pool-end");
+            }
+            if !self.lan.lease_path.as_os_str().is_empty() {
+                configured.push("lan.lease-path");
+            }
+            let mut fields: Vec<&'static str> = configured;
+            for (field, set) in [
+                (
+                    "lan.forwarding-state-path",
+                    self.lan.forwarding_state_path.is_some(),
+                ),
+                ("lan.lease-seconds", self.lan.lease_seconds.is_some()),
+                ("lan.offer-seconds", self.lan.offer_seconds.is_some()),
+                (
+                    "lan.quarantine-seconds",
+                    self.lan.quarantine_seconds.is_some(),
+                ),
+                ("lan.dns-listen", self.lan.dns_listen.is_some()),
+                ("lan.dns-timeout-ms", self.lan.dns_timeout_ms.is_some()),
+                ("lan.masquerade", self.lan.masquerade.is_some()),
+                (
+                    "lan.source-validation",
+                    self.lan.source_validation.is_some(),
+                ),
+                ("lan.wan-interface", self.lan.wan_interface.is_some()),
+            ] {
+                if set {
+                    fields.push(field);
+                }
+            }
+            if !self.lan.dns_upstreams.is_empty() {
+                fields.push("lan.dns-upstream");
+            }
+            if self.lan.tcx_order != crate::config::TcxOrder::Last {
+                fields.push("lan.tcx-order");
+            }
+            if !fields.is_empty() {
+                warnings.push(ConfigWarning::new(
+                    "lan_fields_ignored",
+                    format!(
+                        "lan.enabled is #false, so these fields have no effect: {}. \
+                         Set lan.enabled #true to use them, or remove them to silence this warning",
+                        fields.join(", ")
+                    ),
+                ));
+            }
+        }
+        if self.proxy.is_some() && !self.lan.enabled {
+            warnings.push(ConfigWarning::new(
+                "proxy_without_lan",
+                "proxy is configured while lan.enabled is #false; the transparent proxy cannot \
+                 serve without an enabled LAN and reports itself unavailable while management and \
+                 routing continue",
+            ));
+        }
+        // Per-rule proxy shapes that the proxy reports as unavailable at start
+        // rather than refusing the whole file (P2-12): fake-ip filter without a
+        // range, an unusable probe set, a chain whose only node is a protocol it
+        // cannot transport. They are still visible before first start here.
+        if let Some(proxy) = &self.proxy {
+            for issue in proxy.runtime_issues() {
+                warnings.push(ConfigWarning::new("proxy_runtime_issue", issue));
+            }
+        }
+        // Weighted deployments whose full feature set cannot run are reported,
+        // not refused: the router installs what the configuration does describe
+        // (IPv4 ECMP, forwarding-only LAN) and reports the missing half here and
+        // at start. These are the same facts `active::degraded` reports per
+        // generation; `config check` shows them before the first start.
+        if self.uplinks.iter().any(|uplink| uplink.weight.is_some()) {
+            let degraded = crate::wan::active::degraded(self);
+            if degraded.nat_unavailable {
+                warnings.push(ConfigWarning::new(
+                    "weighted_nat_unavailable",
+                    "lan.masquerade is #false while weighted uplinks are configured: NAT is \
+                     unavailable to the LAN and clients need another return path; the weighted \
+                     IPv4 routing itself still installs",
+                ));
+            }
+            if degraded.ipv6_unavailable {
+                warnings.push(ConfigWarning::new(
+                    "weighted_ipv6_unavailable",
+                    "a weighted uplink enables ipv6 while lan.enabled is #false: prefix delegation \
+                     has no downstream LAN, so the IPv6 half is unavailable and IPv4 weighted \
+                     routing continues",
+                ));
+            }
+        }
+        warnings
+    }
+
     pub fn check_wan_subnet(
         &self,
         address_v4: std::net::Ipv4Addr,
@@ -815,84 +944,13 @@ impl LanConfig {
         let names = [
             ("lan.interface", self.interface.as_deref()),
             ("lan.address", self.address.as_deref()),
-            ("lan.pool-start", self.pool_start.as_deref()),
-            ("lan.pool-end", self.pool_end.as_deref()),
         ];
         if !self.enabled {
-            // A disabled section is inert: every field is rejected, not only the
-            // four required ones. A stray `dns_listen` or `masquerade` next to
-            // `enabled = false` reads as configuration the operator expects to be
-            // honoured, and honoring nothing while accepting the field is how a
-            // half-configured gateway gets past review.
-            let stray = [
-                ("lan.interface", self.interface.as_deref()),
-                ("lan.address", self.address.as_deref()),
-                ("lan.pool-start", self.pool_start.as_deref()),
-                ("lan.pool-end", self.pool_end.as_deref()),
-                (
-                    "lan.lease-path",
-                    self.lease_path.to_str().filter(|text| !text.is_empty()),
-                ),
-                (
-                    "lan.forwarding-state-path",
-                    self.forwarding_state_path
-                        .as_deref()
-                        .and_then(|path| path.to_str())
-                        .filter(|text| !text.is_empty()),
-                ),
-            ];
-            for (label, value) in stray {
-                if value.is_some() {
-                    return Err(Error::new(
-                        "config_lan",
-                        format!("{label} is set while lan.enabled #false"),
-                    ));
-                }
-            }
-            let numeric = [
-                ("lan.lease-seconds", self.lease_seconds),
-                ("lan.offer-seconds", self.offer_seconds),
-                ("lan.quarantine-seconds", self.quarantine_seconds),
-                ("lan.dns-timeout-ms", self.dns_timeout_ms),
-            ];
-            for (label, value) in numeric {
-                if value.is_some() {
-                    return Err(Error::new(
-                        "config_lan",
-                        format!("{label} is set while lan.enabled #false"),
-                    ));
-                }
-            }
-            if self.dns_listen.is_some() {
-                return Err(Error::new(
-                    "config_lan",
-                    "lan.dns-listen is set while lan.enabled #false",
-                ));
-            }
-            if !self.dns_upstreams.is_empty() {
-                return Err(Error::new(
-                    "config_lan",
-                    "lan.dns-upstream is set while lan.enabled #false",
-                ));
-            }
-            if self.masquerade.is_some() {
-                return Err(Error::new(
-                    "config_lan",
-                    "lan.masquerade is set while lan.enabled #false",
-                ));
-            }
-            if self.source_validation.is_some() {
-                return Err(Error::new(
-                    "config_lan",
-                    "lan.source-validation is set while lan.enabled #false",
-                ));
-            }
-            if self.wan_interface.is_some() {
-                return Err(Error::new(
-                    "config_lan",
-                    "lan.wan-interface is set while lan.enabled #false",
-                ));
-            }
+            // A disabled section is inert. Residue is reported by
+            // [`Config::warnings`] (so `config check` shows it) instead of
+            // refusing the whole file: `enabled #false` is a deployment choice a
+            // gateway can start with while the operator finishes a migration.
+            // The slice owns nothing and `LanPlan::from_config` returns `None`.
             return Ok(());
         }
         for (label, value) in names {
@@ -1014,45 +1072,73 @@ impl LanConfig {
                 format!("lan.address {gateway} is the network or broadcast address"),
             ));
         }
-        let pool_start: std::net::Ipv4Addr = self
-            .pool_start
-            .as_deref()
-            .unwrap_or_default()
-            .parse()
-            .map_err(|_| Error::new("config_lan", "lan.pool-start is not a valid IPv4 address"))?;
-        let pool_end: std::net::Ipv4Addr = self
-            .pool_end
-            .as_deref()
-            .unwrap_or_default()
-            .parse()
-            .map_err(|_| Error::new("config_lan", "lan.pool-end is not a valid IPv4 address"))?;
-        if pool_start > pool_end {
-            return Err(Error::new(
-                "config_lan",
-                "lan.pool-start must not be greater than lan.pool-end",
-            ));
-        }
-        for (label, value) in [("lan.pool-start", pool_start), ("lan.pool-end", pool_end)] {
-            if value < network || value > broadcast {
+        // The pool is optional: when both ends are omitted `LanPlan` derives a
+        // pool from `lan.address` that excludes the network, broadcast and
+        // gateway addresses. A single explicit end is still a half-written pool
+        // and is refused rather than silently completing the pair.
+        let pool = match (self.pool_start.as_deref(), self.pool_end.as_deref()) {
+            (None, None) => None,
+            (Some(start), Some(end)) => Some((
+                start.parse::<std::net::Ipv4Addr>().map_err(|_| {
+                    Error::new("config_lan", "lan.pool-start is not a valid IPv4 address")
+                })?,
+                end.parse::<std::net::Ipv4Addr>().map_err(|_| {
+                    Error::new("config_lan", "lan.pool-end is not a valid IPv4 address")
+                })?,
+            )),
+            (Some(_), None) => {
                 return Err(Error::new(
                     "config_lan",
-                    format!(
-                        "{label} {value} is outside the lan.address subnet {network}/{prefixlen}"
-                    ),
+                    "lan.pool-end is required when lan.pool-start is set",
                 ));
             }
-            if value == network || value == broadcast {
+            (None, Some(_)) => {
                 return Err(Error::new(
                     "config_lan",
-                    format!("{label} {value} is the network or broadcast address"),
+                    "lan.pool-start is required when lan.pool-end is set",
                 ));
             }
-            if value == gateway {
+        };
+        if let Some((pool_start, pool_end)) = pool {
+            if pool_start > pool_end {
                 return Err(Error::new(
                     "config_lan",
-                    format!("{label} {value} must not be the gateway address"),
+                    "lan.pool-start must not be greater than lan.pool-end",
                 ));
             }
+            if gateway >= pool_start && gateway <= pool_end {
+                return Err(Error::new(
+                    "config_lan",
+                    "lan.pool-start/lan.pool-end must not include the gateway address",
+                ));
+            }
+            for (label, value) in [("lan.pool-start", pool_start), ("lan.pool-end", pool_end)] {
+                if value < network || value > broadcast {
+                    return Err(Error::new(
+                        "config_lan",
+                        format!(
+                            "{label} {value} is outside the lan.address subnet {network}/{prefixlen}"
+                        ),
+                    ));
+                }
+                if value == network || value == broadcast {
+                    return Err(Error::new(
+                        "config_lan",
+                        format!("{label} {value} is the network or broadcast address"),
+                    ));
+                }
+                if value == gateway {
+                    return Err(Error::new(
+                        "config_lan",
+                        format!("{label} {value} must not be the gateway address"),
+                    ));
+                }
+            }
+        } else {
+            // The plan derives the pool when neither end is written. Validate
+            // that derivation here too so a /31 or /32 prefix with no pool is a
+            // configuration error at `config check` time, not a start failure.
+            crate::lan::plan::derived_pool_bounds(gateway, prefixlen)?;
         }
         for (label, value, min, max) in [
             (
@@ -1130,7 +1216,7 @@ impl LanConfig {
 
     /// Validates `lan.source-validation` and `lan.wan-interface`.
     ///
-    /// Four refusals, all at the configuration stage:
+    /// Three refusals, all at the configuration stage:
     ///
     /// * an unknown policy word — `"rp_filter"` and `"off"` are the whole set;
     /// * a `wan_interface` element that is empty or carries whitespace, because an
@@ -1139,16 +1225,17 @@ impl LanConfig {
     /// * the **LAN ingress** named as a WAN interface, which would make the gateway
     ///   strictly filter its own DHCP/DNS and every asymmetric LAN client — the
     ///   measurement in [`crate::lan::source_validation`] shows a routed LAN client
-    ///   being dropped by exactly that write;
-    /// * `"off"` **combined** with `wan_interface`, which reads as an intention to
-    ///   protect that a later reader would believe.
+    ///   being dropped by exactly that write.
     ///
-    /// `"rp_filter"` with no `wan_interface` is not refused here: it is a plan that
-    /// starts and reports the named gap ([`crate::lan::source_validation::UNCONFIGURED`]),
-    /// because a LAN-only namespace is a real deployment and a start refusal would
-    /// make the gap impossible to observe from a running gateway.
+    /// `"off"` combined with `wan_interface` is **not** refused here: the list is
+    /// reported as the configured ingress and the plan resolves the policy to
+    /// `off` with `strict=false`. `"rp_filter"` with no `wan_interface` is also a
+    /// starting plan: it reports the named gap
+    /// ([`crate::lan::source_validation::UNCONFIGURED`]), because a LAN-only
+    /// namespace is a real deployment and a start refusal would make the gap
+    /// impossible to observe from a running gateway.
     fn validate_source_validation(&self) -> Result<(), Error> {
-        let policy = crate::lan::source_validation::SourceValidationPolicy::parse(
+        crate::lan::source_validation::SourceValidationPolicy::parse(
             self.source_validation
                 .as_deref()
                 .unwrap_or(crate::lan::source_validation::AUTO),
@@ -1167,18 +1254,6 @@ impl LanConfig {
                 "lan.wan-interface is empty: either name the ingress untrusted traffic arrives on, \
                  or omit the field entirely — an empty list under \"auto\" would resolve to no \
                  source validation while looking configured",
-            )
-            .with_kind("invalid_lan_config"));
-        }
-        if !policy.asks_for_check() {
-            return Err(Error::new(
-                "config_lan",
-                format!(
-                    "lan.wan-interface is set while lan.source-validation {:?}: naming the \
-                     ingress implies the reverse-path check, and \"off\" says it is not done. \
-                     Set lan.source-validation \"rp_filter\" or remove the interface list",
-                    policy.as_str()
-                ),
             )
             .with_kind("invalid_lan_config"));
         }
@@ -1244,18 +1319,9 @@ dns { upstream "192.0.2.1:53"; }
     }
 
     #[test]
-    fn remote_listen_requires_allow_remote_and_tls() {
+    fn remote_listen_requires_tls_and_no_longer_an_allow_remote_flag() {
         let remote = BASE.replace("127.0.0.1:8787", "0.0.0.0:8787");
         let error = Config::parse(&remote).unwrap_err();
-        assert_eq!(error.stage(), "config_listen");
-        assert!(error.message().contains("allow-remote"));
-
-        let allow_only = remote.replacen(
-            "management {\n",
-            "management {\n    allow-remote #true\n",
-            1,
-        );
-        let error = Config::parse(&allow_only).unwrap_err();
         assert_eq!(error.stage(), "config_listen");
         assert!(
             error.message().contains("management.tls"),
@@ -1263,20 +1329,24 @@ dns { upstream "192.0.2.1:53"; }
             error.message()
         );
 
+        // `allow-remote` is gone as a schema node: a file that still writes it
+        // is refused as an unknown node rather than silently accepted as a flag
+        // with no effect.
+        let legacy = remote.replacen(
+            "management {\n",
+            "management {\n    allow-remote #true\n",
+            1,
+        );
+        let error = Config::parse(&legacy).unwrap_err();
+        assert_eq!(error.stage(), "config_parse");
+        assert!(error.message().contains("unknown node"), "{error}");
+
         let tls_only = remote.replacen(
             "management {\n",
             "management {\n    tls { server-name \"gw.example\"; }\n",
             1,
         );
-        let error = Config::parse(&tls_only).unwrap_err();
-        assert_eq!(error.stage(), "config_listen");
-
-        let both = remote.replacen(
-            "management {\n",
-            "management {\n    allow-remote #true\n    tls { server-name \"gw.example\"; }\n",
-            1,
-        );
-        let config = Config::parse(&both).unwrap();
+        let config = Config::parse(&tls_only).unwrap();
         assert_eq!(
             config
                 .management
@@ -1288,6 +1358,196 @@ dns { upstream "192.0.2.1:53"; }
             Some("gw.example")
         );
         assert_eq!(Config::parse(&config.to_kdl().unwrap()).unwrap(), config);
+    }
+
+    #[test]
+    fn disabled_lan_residue_is_reported_as_a_warning_not_a_refusal() {
+        let text = format!(
+            "{BASE}lan {{\n    enabled #false\n    interface \"eth1\"\n    address \"10.14.0.1/24\"\n    pool-start \"10.14.0.100\"\n    pool-end \"10.14.0.110\"\n    lease-path \"/run/loimi/leases.toml\"\n    masquerade #false\n    source-validation \"rp_filter\"\n    tcx-order \"first\"\n}}\n"
+        );
+        let config = Config::parse(&text).unwrap();
+        assert!(!config.lan.enabled);
+        assert!(crate::lan::LanPlan::from_config(&config).unwrap().is_none());
+        let warnings = config.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].code, "lan_fields_ignored");
+        for field in [
+            "lan.interface",
+            "lan.address",
+            "lan.pool-start",
+            "lan.pool-end",
+            "lan.lease-path",
+            "lan.masquerade",
+            "lan.source-validation",
+            "lan.tcx-order",
+        ] {
+            assert!(
+                warnings[0].message.contains(field),
+                "{field}: {}",
+                warnings[0].message
+            );
+        }
+        // An empty disabled section has nothing to warn about.
+        let empty = Config::parse(&format!("{BASE}lan {{ enabled #false; }}\n")).unwrap();
+        assert!(empty.warnings().is_empty());
+    }
+
+    #[test]
+    fn pool_is_optional_and_derived_from_the_gateway_address() {
+        let bare = Config::parse(&format!(
+            "{BASE}lan {{\n    enabled #true\n    interface \"eth1\"\n    address \"10.14.0.1/24\"\n    lease-path \"/run/loimi/leases.toml\"\n}}\n"
+        ))
+        .unwrap();
+        let plan = crate::lan::LanPlan::from_config(&bare).unwrap().unwrap();
+        assert_eq!(
+            plan.pool().start(),
+            "10.14.0.2".parse::<std::net::Ipv4Addr>().unwrap()
+        );
+        assert_eq!(
+            plan.pool().end(),
+            "10.14.0.254".parse::<std::net::Ipv4Addr>().unwrap()
+        );
+        assert!(
+            !plan
+                .pool()
+                .leaseable("10.14.0.1".parse::<std::net::Ipv4Addr>().unwrap())
+        );
+
+        // A gateway in the middle leaves two sides; the larger one is chosen.
+        let middle =
+            crate::lan::plan::derived_pool_bounds("10.14.0.100".parse().unwrap(), 24).unwrap();
+        assert_eq!(middle.0.to_string(), "10.14.0.101");
+        assert_eq!(middle.1.to_string(), "10.14.0.254");
+
+        // Only one end: half a pool, refused by name rather than completed.
+        for (from, to) in [
+            ("pool-start", "pool-start \"10.14.0.10\""),
+            ("pool-end", "pool-end \"10.14.0.20\""),
+        ] {
+            let text = format!(
+                "{BASE}lan {{\n    enabled #true\n    interface \"eth1\"\n    address \"10.14.0.1/24\"\n    {from}\n    lease-path \"/run/loimi/leases.toml\"\n}}\n"
+            );
+            let text = text.replace(from, to);
+            let error = Config::parse(&text).unwrap_err();
+            assert_eq!(error.stage(), "config_lan", "{from}");
+        }
+
+        // /31 and /32 have no address that is neither network nor broadcast, so
+        // the gateway-address invariant refuses them before the pool can even
+        // be derived; the prefix still fails at config check, by name.
+        for prefix in [31, 32] {
+            let text = format!(
+                "{BASE}lan {{\n    enabled #true\n    interface \"eth1\"\n    address \"10.14.0.1/{prefix}\"\n    lease-path \"/run/loimi/leases.toml\"\n}}\n"
+            );
+            let error = Config::parse(&text).unwrap_err();
+            assert_eq!(error.stage(), "config_lan", "{prefix}");
+            assert!(
+                error.message().contains("network or broadcast")
+                    || error.message().contains("no address for a DHCP pool"),
+                "{error}"
+            );
+        }
+
+        // A /30 with a gateway at .1 derives the one remaining host, and the
+        // derivation helper itself refuses a subnet with no room for a pool.
+        let narrow =
+            crate::lan::plan::derived_pool_bounds("10.14.0.1".parse().unwrap(), 30).unwrap();
+        assert_eq!(narrow.0.to_string(), "10.14.0.2");
+        assert_eq!(narrow.1.to_string(), "10.14.0.2");
+        assert!(crate::lan::plan::derived_pool_bounds("10.14.0.1".parse().unwrap(), 31).is_err());
+    }
+
+    #[test]
+    fn off_policy_may_name_an_ingress_and_reports_off() {
+        let text = format!(
+            "{BASE}lan {{\n    enabled #true\n    interface \"eth1\"\n    address \"10.14.0.1/24\"\n    lease-path \"/run/loimi/leases.toml\"\n    source-validation \"off\"\n    wan-interface \"eth0\"\n}}\n"
+        );
+        let config = Config::parse(&text).unwrap();
+        let plan = crate::lan::LanPlan::from_config(&config).unwrap().unwrap();
+        assert_eq!(plan.configured_source_validation().as_str(), "off");
+        assert_eq!(plan.source_validation().as_str(), "off");
+        assert_eq!(plan.wan_interfaces(), ["eth0"]);
+        assert_eq!(plan.view().source_validation_resolved, "off");
+
+        // Unknown policy words and an explicitly empty list are still refused.
+        for (from, to) in [
+            (
+                "source-validation \"off\"",
+                "source-validation \"rpfilter\"",
+            ),
+            ("wan-interface \"eth0\"", "wan-interface \"\""),
+        ] {
+            assert!(Config::parse(&text.replace(from, to)).is_err(), "{to}");
+        }
+        let empty = text.replace("wan-interface \"eth0\"", "");
+        let error = Config::parse(&empty.replacen(
+            "source-validation \"off\"",
+            "source-validation \"off\"\n    wan-interface \"\"",
+            1,
+        ))
+        .unwrap_err();
+        assert_eq!(error.stage(), "config_lan");
+    }
+
+    #[test]
+    fn proxy_without_lan_is_a_warning_not_a_refusal() {
+        let text = format!("{BASE}proxy {{ default \"reject\"; }}\n");
+        let config = Config::parse(&text).unwrap();
+        let codes: Vec<_> = config.warnings().into_iter().map(|w| w.code).collect();
+        assert_eq!(codes, ["proxy_without_lan"]);
+    }
+
+    #[test]
+    fn weighted_degradation_is_a_warning_not_a_refusal() {
+        let weighted = r#"
+uplink "a" {
+    priority 1
+    weight 1
+    wan { interface "wan0"; address "192.0.2.2/24"; gateway "192.0.2.1"; ipv6 #true; }
+}
+"#;
+        let forwarding_only = format!(
+            "{BASE}{weighted}lan {{ enabled #true; interface \"eth1\"; address \"10.14.0.1/24\"; \
+             lease-path \"/run/loimi/leases.toml\"; masquerade #false; }}\n"
+        );
+        let config = Config::parse(&forwarding_only).unwrap();
+        let codes: Vec<_> = config.warnings().into_iter().map(|w| w.code).collect();
+        assert_eq!(codes, ["weighted_nat_unavailable"], "{codes:?}");
+        // Weighted IPv6 without an enabled LAN is the other gap, and the IPv4
+        // configuration above remains valid.
+        let no_lan = Config::parse(&format!("{BASE}{weighted}")).unwrap();
+        let codes: Vec<_> = no_lan.warnings().into_iter().map(|w| w.code).collect();
+        assert_eq!(codes, ["weighted_ipv6_unavailable"], "{codes:?}");
+        // A plain weighted deployment with an enabled LAN and IPv4 only has none.
+        let clean = Config::parse(&format!(
+            "{BASE}uplink \"a\" {{ priority 1; weight 1; wan {{ interface \"wan0\"; address \"192.0.2.2/24\"; gateway \"192.0.2.1\"; }} }}\nlan {{ enabled #true; interface \"eth1\"; address \"10.14.0.1/24\"; lease-path \"/run/loimi/leases.toml\"; }}\n"
+        ))
+        .unwrap();
+        assert!(clean.warnings().is_empty(), "{:?}", clean.warnings());
+    }
+
+    #[test]
+    fn proxy_runtime_issues_are_warnings_not_refusals() {
+        // A fake-ip filter without a range is a per-rule shape the proxy reports
+        // as unavailable at start (P2-12); it must not make the whole config
+        // invalid. The hard structural checks (unknown node, empty chain) stay.
+        let text =
+            format!("{BASE}proxy {{ default \"reject\"; fake-ip-filter \"bypass.example\"; }}\n");
+        let config = Config::parse(&text).unwrap_or_else(|error| panic!("{error}"));
+        let warnings = config.warnings();
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.code == "proxy_without_lan"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.code == "proxy_runtime_issue"
+                    && warning.message.contains("fake-ip-range")),
+            "{warnings:?}"
+        );
     }
 
     #[test]

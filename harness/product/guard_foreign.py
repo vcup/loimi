@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KVM: keep identical foreign routes when the gateway starts without its proxy."""
+"""KVM: keep identical foreign routes when the guard allocates another identity."""
 import wan_smoke as wan
 
 CONFIG = wan.CONFIG + '''proxy {
@@ -18,8 +18,8 @@ import json
 import subprocess
 import time
 
-def ip(family, command):
-    return subprocess.check_output(["ip", family, *command.split()], text=True)
+def ip(family, *args):
+    return subprocess.check_output(["ip", family, *args], text=True)
 
 def status():
     try:
@@ -38,17 +38,24 @@ def status():
 
 families = ("-4", "-6")
 for family in families:
-    ip(family, "route add local default dev lo table 19536 proto 196 metric 19536")
-    ip(family, "rule add priority 100 iif lan0 fwmark 0x4c50 lookup 19536 protocol 196")
+    ip(family, "route", "add", "local", "default", "dev", "lo",
+       "table", "19536", "proto", "196", "metric", "19536")
+    ip(family, "rule", "add", "priority", "100", "iif", "lan0",
+       "fwmark", "0x4c50", "lookup", "19536", "protocol", "196")
 
-def snapshot():
-    return {family: (ip(family, "-details route show table 19536"),
-                     ip(family, "-details rule show")) for family in families}
+# Only the foreign table-19536 objects are compared across the guard lifetime;
+# the guard now adds and removes its own allocated identity beside them.
+def foreign():
+    return {family: (ip(family, "-details", "route", "show", "table", "19536"),
+                     [row for row in ip(family, "-details", "rule", "show").splitlines()
+                      if row.startswith("100:") or "19536" in row])
+            for family in families}
 
-before = snapshot()
+before = foreign()
+rules_before = {family: ip(family, "-details", "rule", "show") for family in families}
 for family, (route, rules) in before.items():
     assert "local default" in route and "metric 19536" in route, route
-    rule, = [line for line in rules.splitlines() if line.startswith("100:")]
+    rule, = [line for line in rules if line.startswith("100:")]
     assert all(token in rule for token in ("lan0", "0x4c50", "19536")), rule
     print(family, route.strip(), rule, flush=True)
 
@@ -60,28 +67,46 @@ try:
     while time.monotonic() < deadline:
         assert proc.poll() is None, "gateway exited"
         view = status()
-        if view is not None:
+        if view is not None and (view["running"] or view["unavailable"] is not None):
             break
         time.sleep(.05)
-    assert view is not None, "management API did not start"
-    assert view["running"] is False, view
-    unavailable = view["unavailable"]
-    assert unavailable["reason"] == "start_failed", unavailable
-    assert "table 19536 or priority 100 unavailable" in unavailable["error"], unavailable
-    assert snapshot() == before, (before, snapshot())
+    else:
+        raise AssertionError("management API did not settle")
+    assert view["running"] is True and view["unavailable"] is None, view
+    # Both families already hold table 19536 and priority 100, so the guard
+    # must move to the first free table and the nearest free earlier priority.
+    assert view["route_guard"] == {
+        "table": 19635, "priority": 99, "mark": "0x4c50",
+        "protocol": 196, "assigned": True, "recovered": False,
+    }, view
+    assert foreign() == before, (before, foreign())
+    for family in families:
+        rows = ip(family, "-N", "-o", "-d", "rule", "show").splitlines()
+        ours, = [row for row in rows if "fwmark 0x4c50" in row and "lookup 19635" in row]
+        assert ours.split()[0] == "99:", ours
+        route = ip(family, "-N", "-o", "route", "show", "table", "19635")
+        assert "default" in route and "proto 196" in route, route
     assert status() is not None, "management API stopped"
-    print("FOREIGN_UNAVAILABLE_PRESERVED", flush=True)
+    print("GUARD_ALLOCATED", view["route_guard"], flush=True)
 finally:
     if proc.poll() is None:
         proc.terminate()
     log, _ = proc.communicate(timeout=8)
     assert proc.returncode == 0, (proc.returncode, log)
-assert snapshot() == before, (before, snapshot())
+assert foreign() == before, (before, foreign())
+assert {family: ip(family, "-details", "rule", "show") for family in families} == rules_before
+for family in families:
+    rows = ip(family, "-N", "-o", "-d", "rule", "show")
+    assert "lookup 19635" not in rows, rows
+    probe = subprocess.run(["ip", family, "-N", "-o", "route", "show", "table", "19635"],
+                           capture_output=True, text=True)
+    assert probe.returncode != 0 or not probe.stdout.strip(), probe.stdout
+print("FOREIGN_PRESERVED", flush=True)
 """
 
 if __name__ == "__main__":
     lines = wan.run_vm(CONFIG, INIT, "", PROBE)
-    required = {"FOREIGN_UNAVAILABLE_PRESERVED", "GUARD_CLEAN", "LOIMI_VM_RESULT=0"}
+    required = {"FOREIGN_PRESERVED", "GUARD_CLEAN", "LOIMI_VM_RESULT=0"}
     if required.difference(lines):
         raise SystemExit("\n".join(lines[-35:]))
-    print("\n".join(line for line in lines if line in required or "19536" in line))
+    print("\n".join(line for line in lines if line in required or "19536" in line or "19635" in line))

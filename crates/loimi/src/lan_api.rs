@@ -191,6 +191,7 @@ impl LanSurface {
             nat: None,
             dhcp: DhcpCounters::default(),
             dns: DnsCounters::default(),
+            dns_bind_error: None,
             leases: LeaseSummary::default(),
             restored: 0,
             book_opened: false,
@@ -292,6 +293,7 @@ impl LanSurface {
     /// | --- | --- |
     /// | core `运行中` and the pool can still admit a client | `运行中` |
     /// | core `运行中` but `leases.free == 0` (`lan_pool_exhausted`) | `降级` |
+    /// | core `运行中` with `dns_bind_error` (`lan_dns_bind_failed`) | `降级` |
     /// | core `需恢复` | `需恢复` |
     /// | core `已停用` | `已停用` |
     /// | status unobservable (lock/worker error) | `未知` |
@@ -335,17 +337,27 @@ impl LanSurface {
 /// Projects one [`LanStatus`] onto `(L1 word, reason)`.
 ///
 /// The only word this layer adds is `降级`: a running slice whose pool cannot
-/// admit another client. Everything else is core's own lifecycle word, and an
-/// unreachable word becomes `未知` rather than leaking a foreign word upward.
+/// admit another client or whose DNS listener did not bind. Core keeps the
+/// lifecycle word `运行中` because DHCP and forwarding are serving, and names
+/// the DNS gap beside it; the projection surfaces that gap as `降级` so an
+/// operator cannot read a DNS-less gateway as fully healthy. Everything else is
+/// core's own lifecycle word, and an unreachable word becomes `未知` rather
+/// than leaking a foreign word upward.
 fn component_state(status: &LanStatus) -> (&'static str, String) {
     match l1_state(status.state) {
-        "运行中" if status.leases.free == 0 => (
-            "降级",
-            format!(
-                "lan_pool_exhausted: {} of {} addresses are leased",
-                status.leases.capacity, status.leases.capacity
-            ),
-        ),
+        "运行中" if status.leases.free == 0 || status.dns_bind_error.is_some() => {
+            let mut reasons = Vec::new();
+            if let Some(failure) = &status.dns_bind_error {
+                reasons.push(format!("lan_dns_bind_failed: {}", failure.message));
+            }
+            if status.leases.free == 0 {
+                reasons.push(format!(
+                    "lan_pool_exhausted: {} of {} addresses are leased",
+                    status.leases.capacity, status.leases.capacity
+                ));
+            }
+            ("降级", reasons.join("; "))
+        }
         state => (state, status.reason.clone()),
     }
 }
@@ -695,7 +707,8 @@ mod tests {
         ) -> Result<loimi_core::lan::BindSummary, Error> {
             Ok(loimi_core::lan::BindSummary {
                 dhcp: handlers.dhcp_bind,
-                dns: handlers.dns_bind,
+                dns: Some(handlers.dns_bind),
+                dns_error: None,
             })
         }
 
@@ -1142,6 +1155,7 @@ mod tests {
 #[cfg(test)]
 mod component_tests {
     use super::*;
+    use loimi_core::lan::DnsBindFailure;
     use loimi_core::lan::{DhcpCounters, DnsCounters, LeaseSummary};
 
     fn status(state: &'static str, free: usize, capacity: usize) -> LanStatus {
@@ -1155,6 +1169,7 @@ mod component_tests {
             nat: None,
             dhcp: DhcpCounters::default(),
             dns: DnsCounters::default(),
+            dns_bind_error: None,
             leases: LeaseSummary {
                 capacity,
                 offered: 0,
@@ -1222,5 +1237,36 @@ mod component_tests {
                 assert!(L1.contains(&word), "{state}/{free} produced {word}");
             }
         }
+    }
+
+    #[test]
+    fn a_running_slice_without_a_dns_listener_is_degraded_and_names_the_bind() {
+        // The slice still serves DHCP and forwarding: core's state stays `运行中`
+        // and the DNS role that failed is named in `dns_bind_error`. The overview
+        // must not present that as a fully healthy LAN component.
+        let mut failed = status("运行中", 5, 21);
+        failed.dns_bind_error = Some(DnsBindFailure {
+            role: "dns_tcp",
+            address: "10.14.0.1:53".parse().unwrap(),
+            message: "dns_tcp 10.14.0.1:53: Address already in use (os error 98)".into(),
+        });
+        let (state, reason) = component_state(&failed);
+        assert_eq!(state, "降级");
+        assert!(reason.starts_with("lan_dns_bind_failed:"), "{reason}");
+        assert!(reason.contains("dns_tcp"), "{reason}");
+
+        // Both degradations present: both are named, and neither hides the other.
+        failed.leases.free = 0;
+        let (state, reason) = component_state(&failed);
+        assert_eq!(state, "降级");
+        assert!(reason.contains("lan_dns_bind_failed:"), "{reason}");
+        assert!(reason.contains("lan_pool_exhausted:"), "{reason}");
+
+        // Without the DNS failure the healthy running word is unchanged.
+        let healthy = status("运行中", 5, 21);
+        assert_eq!(
+            component_state(&healthy),
+            ("运行中", "core_reason_for_运行中".into())
+        );
     }
 }

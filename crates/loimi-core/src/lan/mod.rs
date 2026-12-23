@@ -56,7 +56,9 @@ pub use lock::{LeaseLock, lock_path};
 pub use netns::{NetnsCookieReader, NetnsIdentity, NetnsProbe, ProcNetns, SocketNetnsCookie};
 pub use plan::{AddressPool, LanPlan, LanPlanView};
 pub use refusal::{NAMESPACE_KINDS, RECORD_REFUSALS, RefusalFacts, refusal_facts};
-pub use runtime::{BindSummary, LanClock, LanHandlers, LanRuntime, SocketLanRuntime, SystemClock};
+pub use runtime::{
+    BindSummary, DnsBindFailure, LanClock, LanHandlers, LanRuntime, SocketLanRuntime, SystemClock,
+};
 pub use service::{LanDependencies, LanService, LanStatus};
 pub use source_validation::{
     FOREIGN as SOURCE_VALIDATION_FOREIGN, OFF as SOURCE_VALIDATION_OFF,

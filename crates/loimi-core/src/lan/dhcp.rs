@@ -144,6 +144,17 @@ pub struct DhcpService {
     book: LeaseBook,
     plan: LanPlan,
     counters: std::sync::Arc<std::sync::Mutex<DhcpCounters>>,
+    /// Whether a LAN DNS listener actually bound this start.
+    ///
+    /// RFC 2131 §4.3.1 option 6 names the resolver the client should use. A
+    /// resolver that did not bind must not be advertised: when this is `false`
+    /// the reply omits option 6 (the router option still gives the gateway).
+    /// Defaults to `true` so a standalone/unit handler keeps the full option set;
+    /// `LanService` sets it from the bind summary on every start.
+    /// Shared like `counters`, because the runtime seam receives `Arc<dyn
+    /// DhcpHandler>`: the service is in an `Arc` before it knows whether a DNS
+    /// listener bound, so the flag is set through interior mutability.
+    dns_advertised: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 struct ParsedFrame<'a> {
@@ -192,7 +203,18 @@ impl DhcpService {
             book,
             plan,
             counters: std::sync::Arc::new(std::sync::Mutex::new(DhcpCounters::default())),
+            dns_advertised: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         })
+    }
+
+    /// Records whether a DNS listener actually bound for this start.
+    ///
+    /// Set only from the runtime's bind result. `false` omits option 6 from
+    /// OFFER/ACK replies; it never changes option 3 (the gateway) or any lease
+    /// handling. A later start on the same service updates this again.
+    pub fn set_dns_advertised(&self, advertised: bool) {
+        self.dns_advertised
+            .store(advertised, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Convenience constructor that opens the book from the plan.
@@ -604,14 +626,23 @@ impl DhcpService {
         options.push(OPTION_SUBNET_MASK);
         options.push(4);
         options.extend_from_slice(&self.plan.pool().mask().octets());
-        let dns = match self.plan.dns_listen().ip() {
-            std::net::IpAddr::V4(address) => address,
-            std::net::IpAddr::V6(_) => self.plan.gateway(),
-        };
-        for (code, value) in [(OPTION_ROUTER, self.plan.gateway()), (OPTION_DNS, dns)] {
-            options.push(code);
+        options.push(OPTION_ROUTER);
+        options.push(4);
+        options.extend_from_slice(&self.plan.gateway().octets());
+        // A resolver that did not bind is not advertised: omitting option 6 is
+        // the honest answer, because the only address this server could name is
+        // its own DNS listener, which is not there.
+        if self
+            .dns_advertised
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            let dns = match self.plan.dns_listen().ip() {
+                std::net::IpAddr::V4(address) => address,
+                std::net::IpAddr::V6(_) => self.plan.gateway(),
+            };
+            options.push(OPTION_DNS);
             options.push(4);
-            options.extend_from_slice(&value.octets());
+            options.extend_from_slice(&dns.octets());
         }
         push_client_identifier(&mut options, parsed);
 

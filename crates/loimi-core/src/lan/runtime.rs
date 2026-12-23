@@ -33,10 +33,60 @@ pub struct LanHandlers {
 }
 
 /// Addresses actually bound, reported back to the service after a start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BindSummary {
     pub dhcp: SocketAddr,
-    pub dns: SocketAddr,
+    /// The DNS listen address only when **both** UDP and TCP were reserved.
+    ///
+    /// `None` means the DNS pair did not bind: the caller must not advertise a
+    /// resolver (DHCP option 6) and must report the accompanying [`DnsBindFailure`].
+    pub dns: Option<SocketAddr>,
+    /// Why the DNS pair did not bind, when `dns` is `None`.
+    ///
+    /// The DHCP socket is bound and will serve. The failure is carried here so
+    /// `LanStatus::dns_bind_error` can name the DNS side instead of claiming a
+    /// resolver; it is `None` exactly when `dns` is `Some`.
+    pub dns_error: Option<DnsBindFailure>,
+}
+
+/// A DNS socket role that could not be bound, with the OS error text.
+///
+/// Only a DNS role is reported this way. A DHCP bind failure is the whole start
+/// failing (`Err` with kind `bind_failed`): there is no DHCP listener to serve.
+/// A DNS failure happens beside an already-bound DHCP socket and must not
+/// discard it; the failure travels to `LanStatus::dns_bind_error` so status and
+/// observation name the failed DNS side without claiming a resolver.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DnsBindFailure {
+    /// `dns_tcp` or `dns_udp`.
+    pub role: &'static str,
+    /// The address the pair was requested at.
+    pub address: SocketAddr,
+    /// The named role/address bind error, including the OS error.
+    pub message: String,
+}
+
+impl DnsBindFailure {
+    fn from_error(error: &Error, requested: SocketAddr) -> Self {
+        let role = if error.message().starts_with("dns_tcp ") {
+            "dns_tcp"
+        } else if error.message().starts_with("dns_udp ") {
+            "dns_udp"
+        } else {
+            "dns"
+        };
+        let address = error
+            .message()
+            .split_once(' ')
+            .and_then(|(_, rest)| rest.split_once(": "))
+            .and_then(|(address, _)| address.parse().ok())
+            .unwrap_or(requested);
+        Self {
+            role,
+            address,
+            message: error.message().to_owned(),
+        }
+    }
 }
 
 /// Owns the LAN sockets for one start/stop cycle.
@@ -225,9 +275,18 @@ fn bind_dns_pair_with<B: DnsPairBinder>(
 /// Sockets reserved by `bind`, with the handlers their threads will serve.
 struct Bound {
     dhcp: UdpSocket,
-    dns_tcp: TcpListener,
-    dns_udp: UdpSocket,
+    /// The DNS pair is one failure domain: both sides are reserved or neither
+    /// is. A DNS bind failure drops only these sockets; the DHCP socket stays
+    /// reserved and keeps serving.
+    dns: Option<DnsBound>,
     handlers: LanHandlers,
+}
+
+/// One reserved DNS port pair (UDP and TCP on the same number).
+struct DnsBound {
+    tcp: TcpListener,
+    udp: UdpSocket,
+    address: SocketAddr,
 }
 
 struct Running {
@@ -302,26 +361,54 @@ impl LanRuntime for SocketLanRuntime {
         // not atomic: the UDP port can be claimed between them, and a bounded
         // re-pick is what keeps a concurrent test binary from turning that into a
         // spurious `bind_failed`.
-        let (dns_tcp, dns_udp, dns_bind) = bind_dns_pair(handlers.dns_bind)?;
-        dns_udp
-            .set_read_timeout(Some(POLL))
-            .map_err(|error| bind_error("dns_udp", dns_bind, error))?;
-        dns_tcp
-            .set_nonblocking(true)
-            .map_err(|error| bind_error("dns_tcp", dns_bind, error))?;
+        // DNS is a separate failure domain from DHCP. The DHCP socket is already
+        // reserved here and must keep serving if DNS cannot bind: this runtime has
+        // written no kernel state (no `ip_forward`, no record), so a DNS port
+        // collision must not discard a working DHCP socket or fail the slice. A
+        // failed or half-built pair is dropped before returning; only a complete
+        // pair is kept and reported.
+        let (dns, dns_error) = match bind_dns_pair(handlers.dns_bind) {
+            Ok((dns_tcp, dns_udp, address)) => {
+                let setup = (|| -> Result<(), Error> {
+                    dns_udp
+                        .set_read_timeout(Some(POLL))
+                        .map_err(|error| bind_error("dns_udp", address, error))?;
+                    dns_tcp
+                        .set_nonblocking(true)
+                        .map_err(|error| bind_error("dns_tcp", address, error))?;
+                    Ok(())
+                })();
+                match setup {
+                    Ok(()) => (
+                        Some(DnsBound {
+                            tcp: dns_tcp,
+                            udp: dns_udp,
+                            address,
+                        }),
+                        None,
+                    ),
+                    Err(error) => (None, Some(DnsBindFailure::from_error(&error, address))),
+                }
+            }
+            Err(error) => (
+                None,
+                Some(DnsBindFailure::from_error(&error, handlers.dns_bind)),
+            ),
+        };
 
+        let address = dhcp
+            .local_addr()
+            .map_err(|error| bind_error("dhcp", handlers.dhcp_bind, error))?;
         let summary = BindSummary {
-            dhcp: dhcp
-                .local_addr()
-                .map_err(|error| bind_error("dhcp", handlers.dhcp_bind, error))?,
-            // One address serves both transports; it is the TCP port that was
-            // actually assigned, so a reader dials UDP and TCP at the same port.
-            dns: dns_bind,
+            dhcp: address,
+            // Only reported when both DNS transports were reserved; the caller
+            // must not advertise a resolver for a `None` here.
+            dns: dns.as_ref().map(|bound| bound.address),
+            dns_error,
         };
         state.bound = Some(Bound {
             dhcp,
-            dns_tcp,
-            dns_udp,
+            dns,
             handlers,
         });
         Ok(summary)
@@ -344,27 +431,30 @@ impl LanRuntime for SocketLanRuntime {
         };
         let Bound {
             dhcp,
-            dns_tcp,
-            dns_udp,
+            dns,
             handlers,
         } = bound;
         let stop = Arc::new(AtomicBool::new(false));
-        let mut threads = Vec::with_capacity(3);
+        let mut threads = Vec::with_capacity(1 + 2 * usize::from(dns.is_some()));
         threads.push(spawn("dhcp", {
             let stop = stop.clone();
             let handler = handlers.dhcp.clone();
             move || serve_dhcp(dhcp, handler, stop)
         }));
-        threads.push(spawn("dns_udp", {
-            let stop = stop.clone();
-            let handler = handlers.dns.clone();
-            move || serve_dns_udp(dns_udp, handler, stop)
-        }));
-        threads.push(spawn("dns_tcp", {
-            let stop = stop.clone();
-            let handler = handlers.dns.clone();
-            move || serve_dns_tcp(dns_tcp, handler, stop)
-        }));
+        // Only a reserved DNS pair gets serving threads: a DNS bind failure
+        // leaves DHCP serving and the DNS counters honest zeros.
+        if let Some(DnsBound { tcp, udp, .. }) = dns {
+            threads.push(spawn("dns_udp", {
+                let stop = stop.clone();
+                let handler = handlers.dns.clone();
+                move || serve_dns_udp(udp, handler, stop)
+            }));
+            threads.push(spawn("dns_tcp", {
+                let stop = stop.clone();
+                let handler = handlers.dns.clone();
+                move || serve_dns_tcp(tcp, handler, stop)
+            }));
+        }
         state.running = Some(Running { stop, threads });
         Ok(())
     }

@@ -882,6 +882,7 @@ fn lan_status(state: &'static str, reason: &str) -> LanStatus {
         nat: None,
         dhcp: Default::default(),
         dns: Default::default(),
+        dns_bind_error: None,
         leases: Default::default(),
         restored: 0,
         book_opened: false,

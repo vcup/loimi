@@ -7,7 +7,7 @@
 1. 外部已有默认路由/额外地址/同目标主机路由/同优先级规则或同表路由/代理表 19536 与优先级 100（或代理实际要用的空闲表/优先级）/`conf.all.rp_filter=2` 视为可共存配置：保留原状，Loimi 安装自己的资源（代理守卫改用空闲表/更早优先级），或跳过无法安全安装的部分并在状态中报告。
 2. 自有身份必须可证明：静态 WAN → journal claim（interface/index/gateway/随机高 bit metric）+ `proto 242`；DHCP → `proto dhcp`、dev、prefsrc、`metric 4243`；PPP → dev、`proto static`、prefsrc、无 gateway、`metric 0`；加权默认 → `proto static`、`metric 4242` 与完整 nexthop 集合；ownct → 进程内 registry；转发/反向路径 → lease digest + 命名空间化身；代理 → `/run` 锁 + 快照。
 3. 不能证明就不认领：同形但无记录/快照的外部资源保留，不纳入清理；无法安装时报告降级或外部状态，不把外部资源说成自有成功。
-4. 仍拒绝的启动前提：配置语法/语义错误，静态 WAN 接口不存在/未 UP，同名 PPP 接口，LAN lease 锁与**活着的**外部所有权（`forwarding_foreign`/`source_validation_foreign`，即同命名空间另一 slice 的记录）或外部表/归属失败，NAT/ownct 能力失败，加权配置语义错误等。
+4. 仍拒绝的启动前提：配置语法/语义错误，静态 WAN 接口不存在/未 UP，同名 PPP 接口，LAN lease 锁与**活着的**外部所有权（`forwarding_foreign`/`source_validation_foreign`，即同命名空间另一 slice 的记录）、ownct 归属失败、NAT/ownct 能力失败，加权配置语义错误等。
    - **不可证明的旧记录不再阻断启动（P0-5）**：另一命名空间化身、旧版本默认名、无化身记录、pre-global 文件或不可读的记录不 adopt、不删除、不还原、不写 sysctl；启动照常进行，状态以 `restore_pending` + 记录路径 + 该记录的原因词报告。
    - **端口绑定失败不再是回收债务（P0-4）**：`start` 先 reserve 套接字再写 NAT/sysctl；端口被占记为可重试的 `已停用` + `bind_failed:`，不留下任何自有内核状态。只有 cleanup 无法确认（unbind/NAT 释放失败或仍持有自有基线）才进 `需恢复`。
 
@@ -22,7 +22,7 @@
 | `default_missing` | 主表无任何默认路由。 |
 | `configured` | 自有/期望默认路由存在且无其他默认路由。 |
 
-`main_default_matches`/`gateway_match` 继续只表示自有/期望默认路由是否存在，不表示内核一定选中它。观测 JSON 增加 `foreign_defaults`（其他默认路由条数）。`default_conflict` 不作为普通外部默认路由的拒绝理由；仅保留给读取/身份异常且无法归类的旧分支。
+`main_default_matches` 继续只表示自有/期望默认路由是否存在，不表示内核一定选中它；观测 JSON 增加 `foreign_defaults`（其他默认路由条数）。core 不再发射 `gateway_match`（WebUI 仍兼容读取旧字段作为回退）；`default_conflict` 也不再由本构建发射（仅 WebUI 保留旧标签）。
 
 WebUI 中文：`default_external` → 「仅检测到外部默认路由；Loimi 尚未发布自有路由。」；`default_shared` → 「自有默认路由与外部默认路由并存；请核对内核实际选路。」。
 
@@ -35,7 +35,7 @@ WebUI 中文：`default_external` → 「仅检测到外部默认路由；Loimi 
 - `status`：自有存在=可证明的 claim 路由；其他默认均为外部；按上表输出。
 
 ### DHCP（`wan_dhcp.rs`、`dhcp_client.rs`）
-- 观察器容忍额外 IPv4 地址与额外默认路由：从动态全局租约候选中找与 DHCP 默认匹配的一项；无合法动态租约但接口有 IPv4 → `address_conflict`；无 IPv4 → `address_missing`。
+- 观察器容忍额外 IPv4 地址与额外默认路由：取第一个合规的动态全局租约地址，再找与它匹配的 DHCP 默认路由；无合法动态租约但接口有 IPv4 → `address_conflict`；无 IPv4 → `address_missing`。
 - 单 WAN 托管客户端只在自有 DHCP 默认（`proto dhcp`、`metric 4243`、匹配 gateway/dev）缺失时补建；不因外部默认存在而跳过，也不删除/覆盖外部默认。
 
 ### PPPoE（`pppoe.rs`、`api.rs`、`active_ppp.rs`）
@@ -50,7 +50,7 @@ WebUI 中文：`default_external` → 「仅检测到外部默认路由；Loimi 
 - `reconcile_enabled` 只处理自有默认：若 `metric 4242` 被非自有路由占用，保留外部路由并报告该线路不可用（不报启动失败）；外部默认使用其他 metric 时正常安装自有默认并与其并存。撤下时只删自有路由，不因外部默认仍在而报错。
 - 进程内状态：被 metric 4242 外部路由阻塞的线路 `uplink_status.reason = "unavailable"`；仅偏好冲突且线路仍可选的 `reason = "preference_conflict"`（`selected` 保持真实选线）；多线上行状态附加 `foreign_defaults`。
 - 探测主机路由：已存在同目标路由时跳过安装并保留外部路由，不再报 `existing probe route`；只清理自有身份匹配项。
-- 客户端偏好：发现优先级/守卫/表 41000+ 被外部规则或路由占用时，整条该线路偏好跳过且不写任何条目，其他线路偏好仍可生效。
+- 客户端偏好：发现该线路分配的表（`41000+slot`）、优先级（`21000+slot`）或守卫（`20999-slot`）被外部规则或路由占用时，整条该线路偏好跳过且不写任何条目，其他线路偏好仍可生效。
 - 多路径哈希策略（`fib_multipath_hash_policy`）不再让 generation 失败：外部值不覆盖、不写（`Active` 状态词 `external`）；外部改动后放弃自身恢复义务（`conflict`）；写/读回失败各自有降级词，`Active::multipath_hash_policy()` 可读，运行日志只在状态变化时记录（进入 `conflict`/`readback_mismatch`/`write_failed`/`unavailable` 为 WARN，附触发错误；`applied`/`external`/`not_applied` 转换为 INFO；同一状态不逐 tick 重复），加权默认路由照常安装。管理面当前不单独发布该状态词。只有 `0`（内核默认）才会被临时写为 `1` 并在停止时还原。
 
 ### IPv6（`ipv6.rs`）
@@ -59,8 +59,8 @@ WebUI 中文：`default_external` → 「仅检测到外部默认路由；Loimi 
 ### 透明代理（`proxy/runtime.rs`、`api.rs`、WebUI、KVM 脚本）
 - 代理捕获/守卫冲突不再结束网关进程：`serve_with_lan` 捕获 `Runtime::start` 错误，记录代理不可用并继续运行网关（LAN/WAN/管理面）；运行中 `proxy.run()` 失败同样只停止代理并清理自有守卫/路由，网关继续。
 - `/api/v1/proxy/status` 在失败时含 `unavailable: {reason, error}`（`reason` 为 `start_failed` 或 `runtime_failed`），`running=false`；WebUI 显示为代理不可用，不显示为普通停用。
-- 守卫身份改为启动时分配：优先表 19536/优先级 100，被外部占用时改用 19635–40999 空闲表与不超过 100 的最大空闲优先级，排在更早重叠规则之后前移；`route_guard` 报告实际分配身份。没有空闲表或更早优先级时不安装代理捕获并报告不可用，外部表和规则原样保留。
-- 外部同形表/优先级规则与重叠标记规则保留，不被认领；Loimi 自有资源按实际分配身份与安装快照清理。启动期失败或运行期失败均记录 `start_failed`/`runtime_failed`，成功后清除；运行期失败先清除会话与当前代理状态，再等待下一次成功启动（或重启）自动清除记录。
+- 守卫身份改为启动时分配：优先表 19536/优先级 100，被外部占用时改用 19635–40999 空闲表；优先级先在 1–99 取最大空闲，没有时再在 101..limit 取，且始终排在最早的截断规则之前。`route_guard` 报告实际分配身份。没有空闲表或更早优先级时不安装代理捕获并报告不可用，外部表和规则原样保留。
+- 外部同形表/优先级规则与重叠标记规则保留，不被认领；Loimi 自有资源按实际分配身份与安装快照清理。启动期失败或运行期失败均记录 `start_failed`/`runtime_failed`，成功后清除；运行期失败先清除会话与当前代理状态，supervisor 随后按有界退避重试下一次启动（`supervise_proxy`），成功启动即清除记录。
 - 运行期包级收发/监控/地址刷新错误分为可重试与致命：可重试错误丢弃该包或事件、计数并在有界退避后重试，不停止代理；守卫归属丢失、快照不一致、冲突等致命错误只停止代理并清理自有资源。状态新增 `runtime_retryable_errors`、`last_runtime_error`、`runtime_issues`、`unresolved_rules`、`unresolved_fallbacks`、`geo`、`refreshing`。
 - 订阅规则无法评估的条件跳过并计入 `unresolved_rules`，全部未命中时回退本地 `default` 并计入 `unresolved_fallbacks`；显式 `REJECT` 仍拒绝。成员全冷却的组按冷却到期顺序最多尝试两个候选，全部失败才计 `no_alive`。订阅下载最多跟随 3 跳重定向并逐跳校验。
 - 外部同形路由/规则保留且不被认领；`/api/v1/proxy/status` 的 `unavailable` 字段在不失败时为 `null`。

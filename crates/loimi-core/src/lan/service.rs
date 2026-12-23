@@ -57,7 +57,7 @@ use crate::{
         leases::{LeaseBook, LeasePersistence, LeaseSummary, RestoreReport, TomlLeaseStore},
         lock::LeaseLock,
         plan::{LanPlan, LanPlanView},
-        runtime::{BindSummary, LanClock, LanHandlers, LanRuntime, SystemClock},
+        runtime::{BindSummary, DnsBindFailure, LanClock, LanHandlers, LanRuntime, SystemClock},
     },
 };
 use serde::Serialize;
@@ -87,6 +87,8 @@ struct Inner {
     reason: String,
     nat: Option<NatStatus>,
     bind: Option<BindSummary>,
+    /// DNS bind failure carried from the last successful (DHCP-serving) start.
+    dns_bind_error: Option<DnsBindFailure>,
     restore: RestoreReport,
     /// True while this service holds an opened lease book.
     book_opened: bool,
@@ -127,6 +129,15 @@ pub struct LanStatus {
     pub nat: Option<NatStatus>,
     pub dhcp: DhcpCounters,
     pub dns: DnsCounters,
+    /// The DNS socket role that did not bind, when DHCP still serves.
+    ///
+    /// `None` on every normal start and whenever DNS was not attempted (DNS does
+    /// not block the start). `Some` means the slice is serving DHCP and
+    /// forwarding **without** a DNS listener: `dns` counters are zeros, DHCP
+    /// replies omit option 6, and `reason` names the failed role. `state` stays
+    /// the lifecycle word (`运行中`); the management projection reports the LAN
+    /// component as `降级` from this field.
+    pub dns_bind_error: Option<DnsBindFailure>,
     pub leases: LeaseSummary,
     /// Count of leases restored from the durable file at the last `start`.
     pub restored: usize,
@@ -209,6 +220,7 @@ impl LanService {
                 reason: "lan_disabled".into(),
                 nat: None,
                 bind: None,
+                dns_bind_error: None,
                 restore: RestoreReport::default(),
                 book_opened: false,
             }),
@@ -386,11 +398,12 @@ impl LanService {
             Err(error) => return Err(self.start_failed_before_bind(error, lease_lock)),
         };
 
-        // P0-4: reserve the sockets **before** any NAT/sysctl write. A port that is
-        // already taken is a retryable fact about the host, so a failure here owns
-        // nothing at all: no `ip_forward` write, no record, no lease book. `bind`
-        // is all-or-nothing (a partial DNS pair drops its DHCP socket too), which
-        // is why no `stop` is needed on this path.
+        // P0-4: reserve the sockets **before** any NAT/sysctl write. A DHCP port
+        // that is already taken is a retryable fact about the host, so a failure
+        // here owns nothing at all: no `ip_forward` write, no record, no lease
+        // book. DNS is a separate failure domain: its bind failure arrives in the
+        // summary with the DHCP socket bound, so there is no `stop` on the DHCP
+        // failure path and no recovery debt on the DNS one.
         let handlers = LanHandlers {
             dhcp: dhcp.clone(),
             dns: dns.clone(),
@@ -401,6 +414,18 @@ impl LanService {
             Ok(summary) => summary,
             Err(error) => return Err(self.bind_failed(error, lease_lock)),
         };
+        // A DNS bind failure must not abandon the bound DHCP socket: the summary
+        // says whether a resolver is actually listening, and the DHCP service is
+        // told before activation so no reply can advertise an unbound resolver.
+        if let Some(failure) = &bind.dns_error {
+            tracing::warn!(
+                role = failure.role,
+                address = %failure.address,
+                error = %failure.message,
+                "LAN DNS did not bind; DHCP continues without advertising a resolver"
+            );
+        }
+        dhcp.set_dns_advertised(bind.dns.is_some());
         let nat = match self.dependencies.nat.apply() {
             Ok(status) => status,
             // The sockets are bound but NAT may be partly owned. Unbind first (no
@@ -435,9 +460,16 @@ impl LanService {
         self.park_lock(lease_lock);
         let mut inner = self.lock_inner()?;
         inner.phase = Phase::Running;
-        inner.reason = "lan_running".into();
+        inner.reason = match &bind.dns_error {
+            // The slice is serving DHCP and forwarding; only DNS is absent. The
+            // word stays `运行中`, and the reason + `dns_bind_error` say what is
+            // missing so a reader cannot mistake this for a full start.
+            Some(failure) => format!("lan_running_dns_bind_failed: {}", failure.message),
+            None => "lan_running".into(),
+        };
         inner.nat = Some(nat);
-        inner.bind = Some(bind);
+        inner.bind = Some(bind.clone());
+        inner.dns_bind_error = bind.dns_error;
         inner.restore = restore;
         inner.book_opened = true;
         drop(inner);
@@ -462,6 +494,7 @@ impl LanService {
             inner.reason = reason;
             inner.nat = self.plan.as_ref().map(|_| self.dependencies.nat.status());
             inner.bind = None;
+            inner.dns_bind_error = None;
             inner.book_opened = false;
         }
         drop(lease_lock);
@@ -477,6 +510,7 @@ impl LanService {
             inner.reason = reason;
             inner.nat = self.plan.as_ref().map(|_| self.dependencies.nat.status());
             inner.bind = None;
+            inner.dns_bind_error = None;
             inner.book_opened = false;
         }
         drop(lease_lock);
@@ -520,6 +554,7 @@ impl LanService {
                 inner.reason = detail;
                 inner.nat = Some(observed);
                 inner.bind = None;
+                inner.dns_bind_error = None;
                 inner.book_opened = false;
             }
             drop(lease_lock);
@@ -546,6 +581,7 @@ impl LanService {
             inner.reason = reason;
             inner.nat = Some(observed);
             inner.bind = None;
+            inner.dns_bind_error = None;
             inner.book_opened = false;
         }
         // Whatever may still be owned must not be adopted-and-deleted by the next
@@ -646,6 +682,7 @@ impl LanService {
         *self.dns.lock().map_err(lock_error)? = None;
         let mut inner = self.lock_inner()?;
         inner.bind = None;
+        inner.dns_bind_error = None;
         inner.book_opened = false;
         inner.nat = Some(match &cleanup {
             Ok(status) => status.clone(),
@@ -753,6 +790,7 @@ impl LanService {
         let mut inner = self.lock_inner()?;
         inner.book_opened = false;
         inner.bind = None;
+        inner.dns_bind_error = None;
         inner.nat = Some(match &cleanup {
             Ok(status) => status.clone(),
             Err(_) => self.dependencies.nat.status(),
@@ -821,12 +859,13 @@ impl LanService {
     /// corrupt record is a debt this gateway must not silently drop.
     pub fn status(&self) -> Result<LanStatus, Error> {
         let now = self.dependencies.clock.now_seconds();
-        let (phase, stored_reason, stored_nat, restore, book_opened) = {
+        let (phase, stored_reason, stored_nat, stored_dns_error, restore, book_opened) = {
             let inner = self.lock_inner()?;
             (
                 inner.phase,
                 inner.reason.clone(),
                 inner.nat.clone(),
+                inner.dns_bind_error.clone(),
                 inner.restore,
                 inner.book_opened,
             )
@@ -933,6 +972,7 @@ impl LanService {
             nat,
             dhcp: self.counters()?,
             dns,
+            dns_bind_error: stored_dns_error,
             leases,
             restored: restore.restored,
             book_opened,

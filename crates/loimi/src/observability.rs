@@ -917,6 +917,14 @@ fn collect_sample() -> Sample {
                     }
                 }
                 Ok(status_value) => {
+                    // A slice serving DHCP without a DNS listener has real DHCP
+                    // counters and placeholder DNS counters (zeros). Report the
+                    // DNS metrics as unobserved for that named reason instead of
+                    // publishing zeros that would read as "no DNS traffic".
+                    let dns_unobserved = status
+                        .dns_bind_error
+                        .as_ref()
+                        .map(|failure| format!("lan_dns_bind_failed: {}", failure.message));
                     for spec in lan_specs() {
                         let Some((group, field)) = spec
                             .key
@@ -925,6 +933,12 @@ fn collect_sample() -> Sample {
                         else {
                             continue;
                         };
+                        if group == "dns"
+                            && let Some(reason) = &dns_unobserved
+                        {
+                            errors.insert(spec.key.to_string(), reason.clone());
+                            continue;
+                        }
                         match number_at(&status_value, &[group, field]) {
                             Some(value) => {
                                 values.insert(spec.key.to_string(), Some(value));
@@ -1494,6 +1508,7 @@ fn lan_block() -> Value {
             let nat = status.nat.clone();
             let dhcp = status.dhcp;
             let leases = status.leases;
+            let dns_bind_error = status.dns_bind_error.clone();
             json!({
                 "evidence": "observed",
                 "captured_at": status.captured_at,
@@ -1502,6 +1517,7 @@ fn lan_block() -> Value {
                 "plan": plan,
                 "nat": nat,
                 "dhcp": dhcp,
+                "dns_bind_error": dns_bind_error,
                 "leases": leases,
                 "restored": status.restored,
                 "book_opened": status.book_opened,
@@ -1746,10 +1762,25 @@ fn dns_block() -> Value {
         Ok(status) => {
             let dns = &status.dns;
             let plan = status.plan.as_ref();
+            if let Some(failure) = &status.dns_bind_error {
+                // The LAN DNS listener never bound: the counters are placeholders
+                // (zeros), not a measurement of a resolver's traffic. The failure
+                // is named so a reader cannot mistake the zeros for an idle DNS.
+                let mut block = unobserved_block(
+                    format!("lan_dns_bind_failed: {}", failure.message),
+                    status.captured_at.clone(),
+                );
+                if let Value::Object(map) = &mut block {
+                    map.insert("state".into(), json!(status.state));
+                    map.insert("dns_bind_error".into(), json!(failure));
+                }
+                return block;
+            }
             json!({
                 "evidence": "observed",
                 "captured_at": status.captured_at,
                 "state": status.state,
+                "dns_bind_error": Value::Null,
                 "forwarded": dns.forwarded,
                 "servfail": dns.servfail,
                 "rejected": dns.rejected,

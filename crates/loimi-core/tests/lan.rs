@@ -8,10 +8,11 @@
 use loimi_core::Error;
 use loimi_core::config::Config;
 use loimi_core::lan::{
-    BindSummary, DhcpCounters, DhcpHandler, DhcpOutcome, DhcpService, DnsHandler, DnsTransport,
-    Forwarding, LanClock, LanPlan, LanRuntime, LanService, LeaseBook, LeasePersistence,
-    LeaseRecord, LeaseState, LeaseSummary, NatAvailability, NatController, ProcRpFilter,
-    ProcSysctl, RequestOutcome, RequestPath, RestoreReport, TomlLeaseStore, nat_controller,
+    BindSummary, DhcpCounters, DhcpHandler, DhcpOutcome, DhcpService, DnsBindFailure, DnsHandler,
+    DnsTransport, Forwarding, LanClock, LanHandlers, LanPlan, LanRuntime, LanService, LeaseBook,
+    LeasePersistence, LeaseRecord, LeaseState, LeaseSummary, NatAvailability, NatController,
+    ProcRpFilter, ProcSysctl, RequestOutcome, RequestPath, RestoreReport, TomlLeaseStore,
+    nat_controller,
 };
 use loimi_core::lan::{LanDependencies, SystemClock};
 use std::io::{Read, Write};
@@ -3086,7 +3087,9 @@ fn the_socket_runtime_sends_a_locally_answered_formerr_over_udp() {
         .unwrap();
     let mut two_questions = dns_query(0x0a0a, "example.test");
     two_questions[4..6].copy_from_slice(&2u16.to_be_bytes());
-    client.send_to(&two_questions, summary.dns).unwrap();
+    client
+        .send_to(&two_questions, summary.dns.expect("the DNS pair bound"))
+        .unwrap();
     let mut buffer = [0u8; 512];
     let (size, _) = client.recv_from(&mut buffer).unwrap();
     assert_eq!(&buffer[..2], &0x0a0au16.to_be_bytes(), "a reply arrives");
@@ -3136,7 +3139,8 @@ fn one_tcp_connection_answers_every_pipelined_query() {
         })
         .unwrap();
 
-    let mut stream = std::net::TcpStream::connect(summary.dns).unwrap();
+    let mut stream =
+        std::net::TcpStream::connect(summary.dns.expect("the DNS pair bound")).unwrap();
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(10)))
         .unwrap();
@@ -3218,7 +3222,8 @@ fn a_tcp_query_split_across_segments_is_still_answered() {
             dns_bind: bind,
         })
         .unwrap();
-    let mut stream = std::net::TcpStream::connect(summary.dns).unwrap();
+    let mut stream =
+        std::net::TcpStream::connect(summary.dns.expect("the DNS pair bound")).unwrap();
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(10)))
         .unwrap();
@@ -3271,7 +3276,8 @@ fn a_tcp_answer_arrives_with_its_length_prefix_in_one_read() {
             dns_bind: bind,
         })
         .unwrap();
-    let mut stream = std::net::TcpStream::connect(summary.dns).unwrap();
+    let mut stream =
+        std::net::TcpStream::connect(summary.dns.expect("the DNS pair bound")).unwrap();
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(10)))
         .unwrap();
@@ -3329,7 +3335,8 @@ fn a_tcp_answer_is_not_limited_to_the_udp_payload_size() {
             dns_bind: bind,
         })
         .unwrap();
-    let mut stream = std::net::TcpStream::connect(summary.dns).unwrap();
+    let mut stream =
+        std::net::TcpStream::connect(summary.dns.expect("the DNS pair bound")).unwrap();
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(10)))
         .unwrap();
@@ -3390,7 +3397,8 @@ fn a_client_that_closes_early_does_not_disturb_the_next_connection() {
         .unwrap();
     // First connection writes a query and closes without reading the answer.
     {
-        let mut abandoned = std::net::TcpStream::connect(summary.dns).unwrap();
+        let mut abandoned =
+            std::net::TcpStream::connect(summary.dns.expect("the DNS pair bound")).unwrap();
         let query = dns_query(0x7001, "abandoned.test");
         abandoned
             .write_all(&(query.len() as u16).to_be_bytes())
@@ -3399,7 +3407,8 @@ fn a_client_that_closes_early_does_not_disturb_the_next_connection() {
     }
     std::thread::sleep(std::time::Duration::from_millis(100));
     // The listener is still serving: a second connection gets its answer.
-    let mut stream = std::net::TcpStream::connect(summary.dns).unwrap();
+    let mut stream =
+        std::net::TcpStream::connect(summary.dns.expect("the DNS pair bound")).unwrap();
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(10)))
         .unwrap();
@@ -3468,7 +3477,8 @@ impl LanRuntime for FakeRuntime {
         *self.handlers.lock().unwrap() = Some((handlers.dhcp, handlers.dns));
         Ok(BindSummary {
             dhcp: handlers.dhcp_bind,
-            dns: handlers.dns_bind,
+            dns: Some(handlers.dns_bind),
+            dns_error: None,
         })
     }
 
@@ -3477,6 +3487,65 @@ impl LanRuntime for FakeRuntime {
         if self.fail_stop {
             return Err(Error::new("lan_bind", "injected unbind failure").with_kind("stop_failed"));
         }
+        *self.handlers.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+/// A runtime whose DHCP socket binds but whose DNS side fails.
+///
+/// The bind summary is exactly what [`SocketLanRuntime`] now produces for a DNS
+/// port collision: DHCP bound, `dns: None`, and a named DNS bind error. Keeping
+/// this a fake lets the service test assert `bind_failed`-free `运行中`, option 6
+/// omission and recovery without privileged ports 67/53.
+struct DnsFailRuntime {
+    handlers: Mutex<Option<LanHandlers>>,
+    fail_dns: std::sync::atomic::AtomicBool,
+    starts: AtomicU64,
+    stops: AtomicU64,
+}
+
+impl DnsFailRuntime {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            handlers: Mutex::new(None),
+            fail_dns: std::sync::atomic::AtomicBool::new(true),
+            starts: AtomicU64::new(0),
+            stops: AtomicU64::new(0),
+        })
+    }
+
+    fn dns_error(address: SocketAddr) -> DnsBindFailure {
+        DnsBindFailure {
+            role: "dns_tcp",
+            address,
+            message: format!("dns_tcp {address}: Address already in use (os error 98)"),
+        }
+    }
+}
+
+impl LanRuntime for DnsFailRuntime {
+    fn start(&self, handlers: LanHandlers) -> Result<BindSummary, Error> {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        let summary = if self.fail_dns.load(Ordering::SeqCst) {
+            BindSummary {
+                dhcp: handlers.dhcp_bind,
+                dns: None,
+                dns_error: Some(Self::dns_error(handlers.dns_bind)),
+            }
+        } else {
+            BindSummary {
+                dhcp: handlers.dhcp_bind,
+                dns: Some(handlers.dns_bind),
+                dns_error: None,
+            }
+        };
+        *self.handlers.lock().unwrap() = Some(handlers);
+        Ok(summary)
+    }
+
+    fn stop(&self) -> Result<(), Error> {
+        self.stops.fetch_add(1, Ordering::SeqCst);
         *self.handlers.lock().unwrap() = None;
         Ok(())
     }
@@ -4239,6 +4308,110 @@ mod lifecycle {
     }
 
     #[test]
+    fn a_dns_bind_failure_keeps_dhcp_serving_and_omits_option_6() {
+        // P0-4: DNS is a separate failure domain. A DNS port collision must not
+        // abandon a DHCP socket that did bind or make the slice `需恢复`: no NAT
+        // or forwarding write happened before the bind, the DHCP server serves,
+        // and the TCP+UDP pair that failed left neither half reserved.
+        let proc = proc_dir("0");
+        let runtime = DnsFailRuntime::new();
+        let service = service(
+            &section(),
+            runtime.clone(),
+            &proc,
+            Arc::new(MemoryStore::default()),
+        );
+        let started = service.start().expect("DHCP still binds and serves");
+        assert_eq!(started.state, "运行中", "{}", started.reason);
+        assert!(
+            started.reason.starts_with("lan_running_dns_bind_failed:"),
+            "the reason names the DNS bind failure: {}",
+            started.reason
+        );
+        let failure = started
+            .dns_bind_error
+            .as_ref()
+            .expect("the status must name the failed DNS role");
+        assert_eq!(failure.role, "dns_tcp");
+        assert_eq!(failure.address, plan().dns_listen());
+        assert!(failure.message.contains("dns_tcp"), "{}", failure.message);
+        assert_eq!(forwarding(&proc), "1", "forwarding is still owned");
+        assert!(started.book_opened, "the lease book is owned");
+        assert!(
+            !started.nat.as_ref().is_some_and(|nat| nat.owned),
+            "forwarding-only owns no masquerade resource"
+        );
+
+        // The DHCP handler on the reserved socket still serves, and its reply
+        // must not advertise option 6: that address is the DNS listener that did
+        // not bind. The router option still names this gateway.
+        let handlers = runtime
+            .handlers
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("bound handlers");
+        let offer = handlers
+            .dhcp
+            .handle_frame(&dhcp_frame(1, CLIENT_MAC, 0x6001, &[]), NOW)
+            .unwrap()
+            .expect("DHCP still answers");
+        assert_eq!(option(&offer, 53).unwrap(), vec![2], "DHCPOFFER");
+        assert_eq!(option(&offer, 3).unwrap(), vec![10, 14, 0, 1], "router");
+        assert_eq!(
+            option(&offer, 6),
+            None,
+            "a resolver that did not bind must not be advertised"
+        );
+        // And the lease book behind that handler is live: the OFFER was recorded.
+        assert_eq!(service.status().unwrap().dhcp.offers, 1);
+        // The status survives a fresh read and still names the DNS role.
+        let status = service.status().unwrap();
+        assert_eq!(status.state, "运行中", "{}", status.reason);
+        assert_eq!(
+            status.dns_bind_error.as_ref().map(|failure| failure.role),
+            Some("dns_tcp")
+        );
+
+        let stopped = service.stop().expect("stop is clean");
+        assert_eq!(stopped.state, "已停用", "{}", stopped.reason);
+        assert!(
+            stopped.dns_bind_error.is_none(),
+            "a stopped slice does not keep a DNS bind failure"
+        );
+        assert_eq!(forwarding(&proc), "0");
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
+
+        // Repair the cause (the port becomes free) and retry: the same service
+        // binds both sockets, reports the normal running word, and advertises
+        // the resolver again.
+        runtime.fail_dns.store(false, Ordering::SeqCst);
+        let recovered = service
+            .start()
+            .expect("a retry with the DNS port free starts");
+        assert_eq!(recovered.state, "运行中");
+        assert_eq!(recovered.reason, "lan_running");
+        assert!(recovered.dns_bind_error.is_none());
+        let handlers = runtime
+            .handlers
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("bound handlers");
+        let offer = handlers
+            .dhcp
+            .handle_frame(&dhcp_frame(1, CLIENT_MAC, 0x6002, &[]), NOW)
+            .unwrap()
+            .expect("DHCP answers");
+        assert_eq!(
+            option(&offer, 6).unwrap(),
+            vec![10, 14, 0, 1],
+            "DNS is advertised again once the pair actually bound"
+        );
+        service.stop().unwrap();
+    }
+
+    #[test]
     fn an_unbind_failure_is_also_recovery_not_stopped() {
         let proc = proc_dir("0");
         let service = service(
@@ -4521,26 +4694,43 @@ mod lifecycle {
     }
 
     #[test]
-    fn a_socket_runtime_bind_failure_is_namespaced_not_panicking() {
+    fn a_dhcp_bind_failure_is_namespaced_not_panicking_and_binds_no_dns() {
         use loimi_core::lan::SocketLanRuntime;
         let runtime = SocketLanRuntime::new();
-        // Hold the DNS address with a TCP listener so the runtime's TCP bind fails
-        // deterministically; the sockets stay alive until the call returns.
-        let (dns_udp, dns_tcp) = dns_sockets();
-        let dns = dns_udp.local_addr().unwrap();
-        let dhcp = SocketAddr::from(([127, 0, 0, 1], 0));
+        // Hold the DHCP port: this is the whole start failing with a named
+        // `bind_failed`, and no DNS socket may be left reserved by that attempt.
+        let held = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let dhcp = held.local_addr().unwrap();
+        let dns_probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dns = dns_probe.local_addr().unwrap();
+        drop(dns_probe);
         let outcome = runtime.start(loimi_core::lan::LanHandlers {
             dhcp: Arc::new(NoopDhcp),
             dns: Arc::new(NoopDns),
             dhcp_bind: dhcp,
             dns_bind: dns,
         });
-        let error = outcome.expect_err("the DNS address is already taken");
+        let error = outcome.expect_err("the DHCP address is already taken");
         assert_eq!(error.stage(), "lan_bind");
         assert_eq!(error.kind(), Some("bind_failed"));
+        assert!(
+            error.message().starts_with("dhcp "),
+            "the failure names the DHCP role: {}",
+            error.message()
+        );
+        assert!(
+            error.message().contains(&dhcp.to_string()),
+            "the failure names the taken address: {}",
+            error.message()
+        );
+        // The DNS port is still free: the failed attempt did not leave the TCP or
+        // the UDP half bound.
+        let tcp = TcpListener::bind(dns).expect("DNS TCP was never bound");
+        let udp = UdpSocket::bind(dns).expect("DNS UDP was never bound");
+        drop(tcp);
+        drop(udp);
         runtime.stop().unwrap();
-        drop(dns_tcp);
-        drop(dns_udp);
+        drop(held);
     }
 
     #[test]
@@ -4571,12 +4761,13 @@ mod lifecycle {
                 dns_bind: bind,
             })
             .unwrap();
-        assert_ne!(summary.dns.port(), 0, "the OS assigned a port");
+        let dns = summary.dns.expect("the DNS pair bound");
+        assert_ne!(dns.port(), 0, "the OS assigned a port");
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         client
             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
             .unwrap();
-        client.send_to(&query, summary.dns).unwrap();
+        client.send_to(&query, dns).unwrap();
         let mut buffer = [0u8; 1500];
         let (size, _) = client.recv_from(&mut buffer).unwrap();
         assert_eq!(
@@ -4725,7 +4916,8 @@ mod lifecycle {
             self.starts.fetch_add(1, Ordering::SeqCst);
             Ok(BindSummary {
                 dhcp: handlers.dhcp_bind,
-                dns: handlers.dns_bind,
+                dns: Some(handlers.dns_bind),
+                dns_error: None,
             })
         }
 

@@ -51,7 +51,7 @@ WebUI 中文：`default_external` → 「仅检测到外部默认路由；Loimi 
 - 进程内状态：被 metric 4242 外部路由阻塞的线路 `uplink_status.reason = "unavailable"`；仅偏好冲突且线路仍可选的 `reason = "preference_conflict"`（`selected` 保持真实选线）；多线上行状态附加 `foreign_defaults`。
 - 探测主机路由：已存在同目标路由时跳过安装并保留外部路由，不再报 `existing probe route`；只清理自有身份匹配项。
 - 客户端偏好：发现优先级/守卫/表 41000+ 被外部规则或路由占用时，整条该线路偏好跳过且不写任何条目，其他线路偏好仍可生效。
-- 多路径哈希策略（`fib_multipath_hash_policy`）不再让 generation 失败：外部值不覆盖、不写，状态报告 `external`；外部改动后放弃自身恢复义务并报告 `conflict`；写/读回失败各自报告降级词，加权默认路由照常安装。只有 `0`（内核默认）才会被临时写为 `1` 并在停止时还原。
+- 多路径哈希策略（`fib_multipath_hash_policy`）不再让 generation 失败：外部值不覆盖、不写（`Active` 状态词 `external`）；外部改动后放弃自身恢复义务（`conflict`）；写/读回失败各自有降级词，`Active::multipath_hash_policy()` 可读，运行日志在状态变化时记录降级，加权默认路由照常安装。管理面当前不单独发布该状态词。只有 `0`（内核默认）才会被临时写为 `1` 并在停止时还原。
 
 ### IPv6（`ipv6.rs`）
 - `WeightedDefault::sync` 遇到外部 `metric 42` 默认路由时保留外部路由并跳过自有加权 IPv6 默认安装，不报 `conflicting IPv6 default metric 42`；外部移除后下一次同步再安装。`SourceRoute` 与上游网关缺失逻辑不变。

@@ -91,7 +91,7 @@ loimi --config /etc/loimi/loimi.kdl serve
 | `lan/enabled` | `#false` | 启用后需提供 `interface`、`address` 与绝对 `lease-path`；`pool-start`/`pool-end` 省略时由 `address` 推导 |
 | `lan/pool-start`、`lan/pool-end` | 省略时由 `lan.address` 推导 | 只能同时省略或同时给出；显式值必须成对、在子网内且不含网关 |
 | `lan/source-validation` | `auto` | `auto`、`rp_filter` 或 `off`；`off` 可与 `wan-interface` 同时出现，状态报告 `resolved=off`、`strict=false` |
-| `lan/tcx-order` | `last` | `first` 或 `last` |
+| `lan/tcx-order` | `last` | `first` 或 `last`；读取私有 TCX 顺序失败时按配置值运行并记警告，不阻断启动 |
 | `wan/device` | 未设置 | 仅 `mode "pppoe"` 必填，且非 PPPoE 模式不得出现；不等于 `wan/interface`；须为已存在的以太网接口（拨号时生效） |
 | `wan/username` | 未设置 | 仅 `mode "pppoe"` 必填；ASCII 字母、数字及 `@._+-`，最长 253 字节 |
 | `wan/password` | 未设置 | 仅 `mode "pppoe"` 必填；非空，不含回车、换行或 NUL，最长 254 字节；只写，读回不显示 |
@@ -121,8 +121,8 @@ loimi --config /etc/loimi/loimi.kdl serve
 - `lan_fields_ignored`：`lan.enabled #false` 时仍写了 `lan.*` 字段；该块不生效、`LanPlan` 为空。
 - `proxy_without_lan`：配置了 `proxy` 但未启用 LAN；透明代理无法服务并会报告不可用，其余功能继续。
 - `proxy_runtime_issue`：代理规则/节点形状使某项代理功能在启动时不可用（例如 `fake-ip-filter` 无 `fake-ip-range`、探测目标集不合法、链只引用不支持的协议），文件仍可加载并在 `/api/v1/proxy/status` 的 `runtime_issues` 中列出；硬结构错误（未知节点、空链、坏凭据）仍拒绝加载。
-- `weighted_nat_unavailable`：加权上联与 `lan.masquerade #false` 同时出现；LAN 没有 NAT 返回路径，加权 IPv4 路由仍会安装，状态面报告 NAT 不可用。
-- `weighted_ipv6_unavailable`：加权上联启用了 `ipv6` 但 `lan.enabled #false`；没有下联 LAN 可供前缀委派，IPv6 半边不可用，加权 IPv4 路由继续。
+- `weighted_nat_unavailable`：加权上联与 `lan.masquerade #false` 同时出现；LAN 没有 NAT 返回路径，加权 IPv4 路由仍会安装；该降级由 `config check` 警告和运行日志报告（当前管理面没有单独的加权降级字段）。
+- `weighted_ipv6_unavailable`：加权上联启用了 `ipv6` 但 `lan.enabled #false`；没有下联 LAN 可供前缀委派，IPv6 半边不启动，加权 IPv4 路由继续；同样由 `config check` 警告与运行日志报告。
 - `tls_material_unreadable`：`management.tls` 的外部证书、私钥或 CA 文件此时不可读。
 
 真实不变量仍是错误并以具名 `stage` 退出 1：未知节点/字段、`schema` 版本、令牌格式、非回环监听缺 TLS、WAN 与 LAN 同接口、`wan.device` 与 `lan.interface` 同接口、相对 `lease-path`、不存在的 PPPoE 模式字段、非法 DNS 值与无法解析的 DNSSEC 信任锚。`dns.upstream` 重复仍按 `config_dns_upstream` 拒绝：去重会让两份写错的地址静默变成一份，而配置里重复写同一个解析器没有合法用途。

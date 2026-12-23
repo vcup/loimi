@@ -2732,6 +2732,12 @@ async fn data_plane_generation(
                 .lan
                 .get()
                 .map_err(|reason| Error::new("lan_start", reason))?;
+            // A disabled LAN slice is not a data-plane failure: a WAN-only
+            // gateway can run `serve --start-lan` and must still bring up WAN
+            // without being reported as waiting/degraded for a feature that is
+            // deliberately off (P0-1). `LanSurface::start` answers
+            // `lan_disabled`; skipping the call keeps WAN readiness independent.
+            let lan_enabled = config.lan.enabled;
             let mut wan;
             let mut ppp_identity = None;
             let mut ppp_ipv6 = None;
@@ -2762,7 +2768,9 @@ async fn data_plane_generation(
                         .as_ref()
                         .map(loimi_core::wan::WanSession::start)
                         .transpose()?;
-                    if let Err(start) = owner.start() {
+                    if lan_enabled
+                        && let Err(start) = owner.start()
+                    {
                         if let Some(wan) = &mut wan
                             && let Err(cleanup) = wan.stop()
                         {

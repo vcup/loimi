@@ -2164,6 +2164,52 @@ fn assert_lan_owns_nothing(value: &Value, context: &str) {
     assert_eq!(value["book_opened"], false, "{context}: {value}");
 }
 
+/// `serve --start-lan` on a WAN-only configuration must not treat the disabled
+/// LAN as a data-plane failure: nothing is waiting and no LAN component is
+/// reported degraded (P0-1).
+#[test]
+fn disabled_lan_with_start_lan_does_not_stay_waiting() {
+    let mut server = spawn_lan_server_with_args(false, &["--start-lan"]);
+    wait_lan_ready(&mut server);
+    // The data plane may still be publishing when healthz first answers, so
+    // poll until WAN readiness settles; a disabled LAN must never become a
+    // forever-waiting gate.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut last = Value::Null;
+    loop {
+        let (status, body) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+        assert_eq!(status, 200, "{body}");
+        last = body["supervision"].clone();
+        assert!(
+            !last["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|component| component["id"] == "lan"),
+            "disabled LAN must not be reported as a degraded component: {last}"
+        );
+        if last["waiting"] == false {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "disabled LAN left the data plane waiting: {last}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The management plane keeps serving; a manual LAN start still refuses
+    // with the named `lan_disabled` error rather than becoming a 503 gate.
+    let (status, error) = http(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{}"),
+    );
+    assert_eq!(status, 400, "{error}");
+    assert_eq!(error["kind"], "lan_disabled");
+}
+
 #[test]
 fn lan_disabled_surface_is_read_only_and_named() {
     let mut server = spawn_lan_server(false);

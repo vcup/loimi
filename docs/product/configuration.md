@@ -121,8 +121,9 @@ loimi --config /etc/loimi/loimi.kdl serve
 - `lan_fields_ignored`：`lan.enabled #false` 时仍写了 `lan.*` 字段；该块不生效、`LanPlan` 为空。
 - `proxy_without_lan`：配置了 `proxy` 但未启用 LAN；透明代理无法服务并会报告不可用，其余功能继续。
 - `proxy_runtime_issue`：代理规则/节点形状使某项代理功能在启动时不可用（例如 `fake-ip-filter` 无 `fake-ip-range`、探测目标集不合法、链只引用不支持的协议），文件仍可加载并在 `/api/v1/proxy/status` 的 `runtime_issues` 中列出；硬结构错误（未知节点、空链、坏凭据）仍拒绝加载。
-- `weighted_nat_unavailable`：加权上联与 `lan.masquerade #false` 同时出现；LAN 没有 NAT 返回路径，加权 IPv4 路由仍会安装；该降级由 `config check` 警告和运行日志报告（当前管理面没有单独的加权降级字段）。
+- `weighted_nat_unavailable`：加权上联与 `lan.masquerade #false` 同时出现；LAN 没有 NAT 返回路径，加权 IPv4 路由仍会安装；该降级由 `config check` 警告报告（当前管理面没有单独的加权降级字段，启动时同一警告也记入运行日志）。
 - `weighted_ipv6_unavailable`：加权上联启用了 `ipv6` 但 `lan.enabled #false`；没有下联 LAN 可供前缀委派，IPv6 半边不启动，加权 IPv4 路由继续；同样由 `config check` 警告与运行日志报告。
+- `ipv6_without_lan`：单 WAN 或任一上联启用 `ipv6`，但 `lan.enabled #false` 或缺少 `lan.interface`；IPv6 前缀委派半边跳过（管理面 `ipv6` 组件报告 `degraded`），IPv4 WAN 照常启动并重试。
 - `tls_material_unreadable`：`management.tls` 的外部证书、私钥或 CA 文件此时不可读。
 
 真实不变量仍是错误并以具名 `stage` 退出 1：未知节点/字段、`schema` 版本、令牌格式、非回环监听缺 TLS、WAN 与 LAN 同接口、`wan.device` 与 `lan.interface` 同接口、相对 `lease-path`、不存在的 PPPoE 模式字段、非法 DNS 值与无法解析的 DNSSEC 信任锚。`dns.upstream` 重复仍按 `config_dns_upstream` 拒绝：去重会让两份写错的地址静默变成一份，而配置里重复写同一个解析器没有合法用途。

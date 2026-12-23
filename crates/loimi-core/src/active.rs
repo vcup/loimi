@@ -326,34 +326,33 @@ fn reconcile_hash_policy(
     let current = match read() {
         Ok(value) => value,
         Err(error) => {
-            tracing::warn!(%error, "multipath hash policy unreadable; continuing without it");
-            *state = HashPolicyState::Unavailable;
+            transition_hash_policy(state, HashPolicyState::Unavailable, Some(&error));
             return;
         }
     };
     if current == "1" {
-        *state = if restore.is_some() {
+        let next = if restore.is_some() {
             HashPolicyState::Applied
         } else {
             HashPolicyState::External
         };
+        transition_hash_policy(state, next, None);
         return;
     }
     if restore.is_some() {
         *restore = None;
-        *state = HashPolicyState::Conflict;
+        transition_hash_policy(state, HashPolicyState::Conflict, None);
         return;
     }
     // `0` is the kernel default: applying L4 hashing and restoring `0` on
     // shutdown is the feature's documented pre-state. Any other value was
     // deliberately set by another tool in this namespace and is preserved.
     if current != "0" {
-        *state = HashPolicyState::External;
+        transition_hash_policy(state, HashPolicyState::External, None);
         return;
     }
     if let Err(error) = write("1") {
-        tracing::warn!(%error, "multipath hash policy write failed; continuing without it");
-        *state = HashPolicyState::WriteFailed;
+        transition_hash_policy(state, HashPolicyState::WriteFailed, Some(&error));
         return;
     }
     // The write was issued, so the pre-state is recorded before the readback:
@@ -361,14 +360,50 @@ fn reconcile_hash_policy(
     // cannot confirm it. Restore only writes while the value still reads `1`.
     *restore = Some(current);
     match read() {
-        Ok(value) if value == "1" => {
-            *state = HashPolicyState::Applied;
+        Ok(value) if value == "1" => transition_hash_policy(state, HashPolicyState::Applied, None),
+        Ok(_) => transition_hash_policy(state, HashPolicyState::ReadbackMismatch, None),
+        Err(error) => transition_hash_policy(state, HashPolicyState::Unavailable, Some(&error)),
+    }
+}
+
+/// Record a transition of the per-generation hash policy state.
+///
+/// Reconciliation runs on every supervisor tick, so only a change is logged;
+/// a state that has not changed (degraded or not) is not repeated. Entering a
+/// degraded state is a warning carrying the triggering error when there is
+/// one; the other transitions (including `external`, a policy preserved from
+/// another tool) are informational. `applied` is only entered after the
+/// confirmed readback above.
+fn transition_hash_policy(
+    state: &mut HashPolicyState,
+    next: HashPolicyState,
+    error: Option<&Error>,
+) {
+    if *state == next {
+        return;
+    }
+    let previous = *state;
+    *state = next;
+    if next.degraded() {
+        match error {
+            Some(error) => tracing::warn!(
+                %error,
+                previous = previous.as_str(),
+                state = next.as_str(),
+                "multipath hash policy degraded; continuing without L4 policy"
+            ),
+            None => tracing::warn!(
+                previous = previous.as_str(),
+                state = next.as_str(),
+                "multipath hash policy degraded; continuing without L4 policy"
+            ),
         }
-        Ok(_) => *state = HashPolicyState::ReadbackMismatch,
-        Err(error) => {
-            tracing::warn!(%error, "multipath hash policy readback unreadable");
-            *state = HashPolicyState::Unavailable;
-        }
+    } else {
+        tracing::info!(
+            previous = previous.as_str(),
+            state = next.as_str(),
+            "multipath hash policy state changed"
+        );
     }
 }
 
@@ -951,11 +986,11 @@ fn restore_hash_policy(
         return Ok(());
     };
     if read()? != "1" {
-        *state = HashPolicyState::Conflict;
+        transition_hash_policy(state, HashPolicyState::Conflict, None);
         return Ok(());
     }
     write(&old)?;
-    *state = HashPolicyState::NotApplied;
+    transition_hash_policy(state, HashPolicyState::NotApplied, None);
     Ok(())
 }
 
@@ -1530,6 +1565,257 @@ probe { tcp \"192.0.2.1:80\"; failures 1; }",
             |_| panic!("no claim means no write"),
         )
         .unwrap();
+    }
+    /// Fields captured from one `tracing` event, keyed by field name.
+    type CapturedFields = std::collections::BTreeMap<String, String>;
+
+    struct EventRecorder;
+
+    thread_local! {
+        static EVENTS: std::cell::RefCell<Option<Vec<CapturedFields>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    impl EventRecorder {
+        fn messages(&self) -> Vec<CapturedFields> {
+            EVENTS.with_borrow(|events| events.clone().unwrap())
+        }
+    }
+
+    /// Collects every field of one event as its `Debug` rendering.
+    #[derive(Default)]
+    struct FieldCollector {
+        fields: CapturedFields,
+    }
+
+    impl tracing::field::Visit for FieldCollector {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.fields
+                .insert(field.name().to_owned(), format!("{value:?}"));
+        }
+    }
+
+    fn field(event: &CapturedFields, name: &str) -> String {
+        event
+            .get(name)
+            .map(|value| value.trim_matches('"').to_owned())
+            .unwrap_or_default()
+    }
+
+    impl tracing::Subscriber for EventRecorder {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            EVENTS.with_borrow_mut(|events| {
+                let Some(events) = events else { return };
+                let mut collector = FieldCollector::default();
+                event.record(&mut collector);
+                collector
+                    .fields
+                    .insert("level".into(), event.metadata().level().to_string());
+                events.push(collector.fields);
+            });
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    /// One recorder per test binary, like the LAN test binary uses for its
+    /// silence events. The thread-local buffer keeps concurrent tests apart.
+    fn capture_events(body: impl FnOnce(&EventRecorder)) {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            tracing::subscriber::set_global_default(EventRecorder)
+                .expect("the weighted active tests install exactly one global tracing recorder");
+            tracing::callsite::rebuild_interest_cache();
+        });
+        EVENTS.set(Some(Vec::new()));
+        body(&EventRecorder);
+        EVENTS.set(None);
+    }
+
+    #[test]
+    fn hash_policy_state_changes_are_logged_once() {
+        capture_events(|recorder| {
+            let value = std::cell::RefCell::new("0".to_owned());
+            let mut restore = None;
+            let mut state = HashPolicyState::NotApplied;
+            reconcile_hash_policy(
+                &mut restore,
+                &mut state,
+                || Ok(value.borrow().clone()),
+                |next| {
+                    *value.borrow_mut() = next.to_owned();
+                    Ok(())
+                },
+            );
+            assert_eq!(state, HashPolicyState::Applied);
+            // A tick that observes the same state writes nothing new.
+            reconcile_hash_policy(
+                &mut restore,
+                &mut state,
+                || Ok(value.borrow().clone()),
+                |_| panic!("an unchanged applied state must not be rewritten"),
+            );
+            assert_eq!(state, HashPolicyState::Applied);
+            assert_eq!(recorder.messages().len(), 1, "one transition, one event");
+
+            // Another tool replaces what this gateway wrote: dropping the
+            // restore claim is a warning transition, not a silent one.
+            *value.borrow_mut() = "2".to_owned();
+            reconcile_hash_policy(
+                &mut restore,
+                &mut state,
+                || Ok(value.borrow().clone()),
+                |_| panic!("a policy changed by another tool must not be rewritten"),
+            );
+            assert_eq!(state, HashPolicyState::Conflict);
+            // The next tick reports the external policy, then stays quiet while
+            // the value and the state do not change.
+            reconcile_hash_policy(
+                &mut restore,
+                &mut state,
+                || Ok(value.borrow().clone()),
+                |_| panic!("an external policy must not be rewritten"),
+            );
+            reconcile_hash_policy(
+                &mut restore,
+                &mut state,
+                || Ok(value.borrow().clone()),
+                |_| panic!("an external policy must not be rewritten"),
+            );
+            assert_eq!(state, HashPolicyState::External);
+
+            let events = recorder.messages();
+            let summary: Vec<_> = events
+                .iter()
+                .map(|event| {
+                    (
+                        field(event, "level"),
+                        field(event, "previous"),
+                        field(event, "state"),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                summary,
+                [
+                    (
+                        "INFO".to_owned(),
+                        "not_applied".to_owned(),
+                        "applied".to_owned()
+                    ),
+                    (
+                        "WARN".to_owned(),
+                        "applied".to_owned(),
+                        "conflict".to_owned()
+                    ),
+                    (
+                        "INFO".to_owned(),
+                        "conflict".to_owned(),
+                        "external".to_owned()
+                    ),
+                ],
+                "{events:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn hash_policy_degraded_changes_carry_the_error() {
+        capture_events(|recorder| {
+            let mut restore = None;
+            let mut state = HashPolicyState::NotApplied;
+            let fail = |_: &str| Err(error("write denied"));
+            reconcile_hash_policy(&mut restore, &mut state, || Ok("0".into()), fail);
+            assert_eq!(state, HashPolicyState::WriteFailed);
+            // Repeating the same failing observation with the same state is
+            // not logged every tick.
+            reconcile_hash_policy(&mut restore, &mut state, || Ok("0".into()), fail);
+            let events = recorder.messages();
+            assert_eq!(
+                events.len(),
+                1,
+                "the repeated failure must not spam: {events:?}"
+            );
+            assert_eq!(field(&events[0], "level"), "WARN");
+            assert_eq!(field(&events[0], "previous"), "not_applied");
+            assert_eq!(field(&events[0], "state"), "write_failed");
+            assert!(
+                field(&events[0], "error").contains("write denied"),
+                "the warning carries the triggering error: {events:?}"
+            );
+
+            // Recovery is a transition too: the next successful reconcile reports
+            // `applied` and a restore returns to `not_applied`, each once.
+            let value = std::cell::RefCell::new("0".to_owned());
+            reconcile_hash_policy(
+                &mut restore,
+                &mut state,
+                || Ok(value.borrow().clone()),
+                |next| {
+                    *value.borrow_mut() = next.to_owned();
+                    Ok(())
+                },
+            );
+            assert_eq!(state, HashPolicyState::Applied);
+            restore_hash_policy(&mut restore, &mut state, || Ok("1".into()), |_| Ok(())).unwrap();
+            assert_eq!(state, HashPolicyState::NotApplied);
+            let summary: Vec<_> = recorder
+                .messages()
+                .into_iter()
+                .map(|event| (field(&event, "previous"), field(&event, "state")))
+                .collect();
+            assert_eq!(
+                summary,
+                [
+                    ("not_applied".to_owned(), "write_failed".to_owned()),
+                    ("write_failed".to_owned(), "applied".to_owned()),
+                    ("applied".to_owned(), "not_applied".to_owned()),
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn hash_policy_restore_conflict_is_a_logged_transition() {
+        capture_events(|recorder| {
+            let mut restore = Some("0".to_owned());
+            let mut state = HashPolicyState::Applied;
+            restore_hash_policy(
+                &mut restore,
+                &mut state,
+                || Ok("2".into()),
+                |_| panic!("a conflict must not overwrite the external value"),
+            )
+            .unwrap();
+            assert_eq!(state, HashPolicyState::Conflict);
+            // Dropping the claim already left nothing to restore: a second call
+            // neither reads nor logs.
+            restore_hash_policy(
+                &mut restore,
+                &mut state,
+                || panic!("no claim means no read"),
+                |_| panic!("no claim means no write"),
+            )
+            .unwrap();
+            let events = recorder.messages();
+            assert_eq!(events.len(), 1, "{events:?}");
+            assert_eq!(field(&events[0], "level"), "WARN");
+            assert_eq!(field(&events[0], "previous"), "applied");
+            assert_eq!(field(&events[0], "state"), "conflict");
+        });
     }
     #[test]
     fn route_identity_includes_weights_and_metric() {

@@ -7,6 +7,7 @@ use std::{
         fs::{MetadataExt, OpenOptionsExt},
         process::CommandExt,
     },
+    path::Path,
     process::Command,
 };
 
@@ -30,22 +31,10 @@ impl Lease {
             ns.ino()
         );
         std::fs::create_dir_all("/run")?;
-        let run = std::fs::symlink_metadata("/run")?;
-        if !run.is_dir() || run.uid() != 0 || run.mode() & 0o022 != 0 {
-            return Err(io::Error::other("unsafe proxy runtime directory"));
-        }
+        let euid = unsafe { libc::geteuid() };
+        check_runtime_directory(Path::new("/run"), euid)?;
         let path = format!("/run/loimi-capture-{}.lock", ns.ino());
-        let file = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)?;
-        let m = file.metadata()?;
-        if !m.is_file() || m.uid() != 0 || m.mode() & 0o077 != 0 || m.nlink() != 1 {
-            return Err(io::Error::other("unsafe proxy route lock"));
-        }
+        let file = open_lock(Path::new(&path), euid)?;
         lock(&file)?;
         Ok(Self { file, id })
     }
@@ -144,6 +133,111 @@ impl Lease {
         (&self.file).write_all(identity_line(identity).as_bytes())
     }
 }
+/// Whether a runtime directory is safe to create the per-netns route lock in.
+///
+/// It must be a real directory owned by this process's effective uid (a user
+/// namespace or capability deployment) or by root (the usual host layout), and
+/// must not be group- or other-writable. Requiring root ownership would refuse
+/// a capability process that can create and own its own lock; requiring only
+/// the effective uid would refuse the normal root-owned `/run`. Neither weakens
+/// the boundary: a non-owner still cannot create or replace a lock inside an
+/// unwritable directory.
+fn runtime_directory_safe(is_dir: bool, owner: u32, mode: u32, euid: u32) -> bool {
+    is_dir && (owner == euid || owner == 0) && mode & 0o022 == 0
+}
+/// The lock file itself must belong to this process and only to it: another
+/// uid's file, a group/other-accessible file, or a hard link could let a
+/// foreign process observe or replace the ownership record and adopt or remove
+/// routes it does not own.
+fn lock_file_safe(is_file: bool, owner: u32, mode: u32, nlink: u64, euid: u32) -> bool {
+    is_file && owner == euid && mode & 0o077 == 0 && nlink == 1
+}
+fn check_runtime_directory(path: &Path, euid: u32) -> io::Result<()> {
+    let run = std::fs::symlink_metadata(path)?;
+    if !runtime_directory_safe(run.is_dir(), run.uid(), run.mode(), euid) {
+        return Err(io::Error::other("unsafe proxy runtime directory"));
+    }
+    Ok(())
+}
+fn open_lock(path: &Path, euid: u32) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let m = file.metadata()?;
+    if !lock_file_safe(m.is_file(), m.uid(), m.mode(), m.nlink(), euid) {
+        return Err(io::Error::other("unsafe proxy route lock"));
+    }
+    Ok(file)
+}
+/// Upper bound on a logged stderr summary, in characters including the
+/// truncation marker.
+pub(super) const STDERR_SUMMARY_CHARS: usize = 512;
+fn truncate_chars(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(limit.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+/// Turn successful stderr from an `ip` invocation into one log-safe, bounded
+/// warning. Control characters could forge log lines and a verbose command
+/// could flood the log, so terminal escape sequences are removed, whitespace
+/// is collapsed, and the text is truncated. The command carries no secret
+/// arguments, so there is nothing further to redact.
+pub(super) fn stderr_warning(bytes: &[u8]) -> Option<String> {
+    let raw = String::from_utf8_lossy(bytes);
+    let mut text = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&next) {
+                        break;
+                    }
+                }
+            } else {
+                chars.next();
+            }
+            continue;
+        }
+        if ch.is_control() {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                text.push(' ');
+            }
+            continue;
+        }
+        text.push(ch);
+    }
+    let summary = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if summary.is_empty() {
+        return None;
+    }
+    Some(truncate_chars(&summary, STDERR_SUMMARY_CHARS))
+}
+/// Run an inspection command. A non-zero exit is a failure and keeps stderr
+/// for the error; a successful exit is authoritative even when the command
+/// warns on stderr, which is logged (bounded and control-free) instead of
+/// being mistaken for a conflict. Only stdout is parsed.
+pub(super) fn run_ip(program: &Path, args: &[&str]) -> io::Result<std::process::Output> {
+    let output = Command::new(program).args(args).output()?;
+    if output.status.success()
+        && let Some(warning) = stderr_warning(&output.stderr)
+    {
+        tracing::warn!(
+            program = %program.display(),
+            warning = %warning,
+            "route inspection reported stderr warnings"
+        );
+    }
+    Ok(output)
+}
 fn lock(file: &File) -> io::Result<()> {
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::other(
@@ -224,13 +318,16 @@ fn inspect(lan: &str, identity: GuardIdentity) -> io::Result<Snapshot> {
     inspect_with(lan, identity, &mut |args| inspect_command(args))
 }
 fn inspect_command(args: &[&str]) -> io::Result<String> {
-    let out = Command::new("ip").args(args).output().map_err(|error| {
+    inspect_program(Path::new("ip"), args)
+}
+fn inspect_program(program: &Path, args: &[&str]) -> io::Result<String> {
+    let out = run_ip(program, args).map_err(|error| {
         io::Error::new(
             io::ErrorKind::WouldBlock,
             format!("proxy route inspection failed: {error}"),
         )
     })?;
-    if !out.status.success() || !out.stderr.is_empty() {
+    if !out.status.success() {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             format!(
@@ -380,6 +477,121 @@ fn exclusive() {
     lock(file.as_file()).unwrap();
     assert!(lock(&file.reopen().unwrap()).is_err());
 }
+#[test]
+fn runtime_directory_accepts_effective_or_root_owner_but_rejects_foreign_or_writable() {
+    use std::os::unix::fs::PermissionsExt;
+    let euid = unsafe { libc::geteuid() };
+    let dir = tempfile::tempdir().unwrap();
+    // A directory we own with no group/other write is usable, as is the root-owned
+    // /run a capability process normally sees.
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    check_runtime_directory(dir.path(), euid).unwrap();
+    assert!(runtime_directory_safe(true, 0, 0o755, euid));
+    assert!(runtime_directory_safe(true, euid, 0o700, euid));
+    // The root-owned /run a capability process normally sees is acceptable,
+    // but a directory owned by someone else is not, regardless of which side
+    // holds which uid.
+    assert!(!runtime_directory_safe(
+        true,
+        euid.wrapping_add(1),
+        0o755,
+        euid
+    ));
+    assert!(!runtime_directory_safe(true, 12345, 0o700, 54321));
+    assert!(!runtime_directory_safe(false, 0, 0o755, 0));
+    // Group- or other-writable runtime directories are never trusted.
+    for mode in [0o775, 0o777] {
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        let error = check_runtime_directory(dir.path(), euid).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "unsafe proxy runtime directory",
+            "{mode:o}"
+        );
+    }
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    // A directory owned by an unrelated account is foreign, even when unwritable.
+    if euid != 0 {
+        let foreign = euid.checked_add(1).unwrap();
+        let error = check_runtime_directory(dir.path(), foreign).unwrap_err();
+        assert_eq!(error.to_string(), "unsafe proxy runtime directory");
+        assert!(!runtime_directory_safe(true, foreign, 0o700, euid));
+    }
+    // A symlink to a safe directory is not itself a directory.
+    let link = dir.path().join("run-link");
+    std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+    let error = check_runtime_directory(&link, euid).unwrap_err();
+    assert_eq!(error.to_string(), "unsafe proxy runtime directory");
+}
+#[test]
+fn lock_file_must_belong_to_the_effective_uid_and_be_private_and_unlinked() {
+    use std::os::unix::fs::PermissionsExt;
+    let euid = unsafe { libc::geteuid() };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("route.lock");
+    std::fs::write(&path, "").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // A 0600 file we own opens as the route lock.
+    let file = open_lock(&path, euid).unwrap();
+    assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
+    drop(file);
+    // Another account's file is a foreign lock, even at 0600. The predicate is
+    // checked with another owner even when this process is root, so a root
+    // daemon cannot silently adopt a lock another account prepared.
+    assert!(!lock_file_safe(true, euid.wrapping_add(1), 0o600, 1, euid));
+    assert!(!lock_file_safe(false, euid, 0o600, 1, euid));
+    assert!(!lock_file_safe(true, 12345, 0o600, 1, 54321));
+    let foreign = euid.checked_add(1).unwrap();
+    let error = open_lock(&path, foreign).unwrap_err();
+    assert_eq!(error.to_string(), "unsafe proxy route lock");
+    // Group/other access and hard links are refused.
+    for mode in [0o640, 0o644, 0o604, 0o666] {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let error = open_lock(&path, euid).unwrap_err();
+        assert_eq!(error.to_string(), "unsafe proxy route lock", "{mode:o}");
+    }
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let link = dir.path().join("route-hardlink.lock");
+    std::fs::hard_link(&path, &link).unwrap();
+    let error = open_lock(&path, euid).unwrap_err();
+    assert_eq!(error.to_string(), "unsafe proxy route lock");
+    assert!(!lock_file_safe(true, euid, 0o600, 2, euid));
+    // A symlink is never followed into an otherwise acceptable target.
+    let symlink = dir.path().join("route-symlink.lock");
+    std::os::unix::fs::symlink(&path, &symlink).unwrap();
+    assert!(open_lock(&symlink, euid).is_err());
+}
+#[test]
+fn successful_inspection_warnings_do_not_fail_and_errors_keep_stderr() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("ip");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf 'warning: netlink: Route cache flush timed out\\n' >&2\nprintf '0: from all lookup 255 proto 2\\n'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let args = ["-4", "-N", "-o", "-d", "rule", "show"];
+    // Exit status, not stderr, decides success. Only stdout is parsed.
+    assert_eq!(
+        inspect_program(&script, &args).unwrap(),
+        "0: from all lookup 255 proto 2\n"
+    );
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf 'warning: partial output\\n' >&2\nprintf 'RTNETLINK answers: Operation not permitted\\n' >&2\nexit 1\n",
+    )
+    .unwrap();
+    let error = inspect_program(&script, &args).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    let message = error.to_string();
+    assert!(
+        message.contains("RTNETLINK answers: Operation not permitted"),
+        "{message}"
+    );
+}
+
 // The fixtures below are verbatim `ip -N -o` output captured from iproute2:
 // route table references are only printed for non-main tables, and rules
 // print their priority as `N:` followed by the selector.
@@ -647,7 +859,7 @@ fn monitor_mismatch_and_shadow_are_fatal_but_transient_failures_are_not() {
     let mut replaced = |args: &[&str]| -> io::Result<String> {
         Ok(match args {
             [_, _, _, "route", ..] => route.clone(),
-            _ => format!("100: from all fwmark 0x4c50 iif lan0 lookup 123 proto 197\n"),
+            _ => "100: from all fwmark 0x4c50 iif lan0 lookup 123 proto 197\n".to_owned(),
         })
     };
     let now = inspect_with("lan0", identity, &mut replaced).unwrap();

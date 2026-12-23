@@ -2235,6 +2235,10 @@ async fn serve_access(
     links: &[loimi_core::uplinks::Uplink],
 ) -> Result<(), Error> {
     let ppp_interface = supervised_ppp(effective.wan.as_ref(), start_lan).map(str::to_owned);
+    // A disabled LAN is a deployment choice, not a failure of a primary-backup
+    // WAN activation: `LanSurface::start` answers `lan_disabled`, so the
+    // per-link generation skips it exactly like the shared data-plane driver.
+    let lan_enabled = effective.lan.enabled;
     let mut ppp = None;
     if let Some(w) = effective.wan.as_ref().filter(|_| start_lan)
         && w.mode == loimi_core::config::WanMode::Pppoe
@@ -2246,35 +2250,42 @@ async fn serve_access(
             loimi_core::pppoe::Session::start(&w.interface, credentials)?
         });
     }
-    let mut ipv6 = if let Some(w) = effective
+    let mut ipv6 = None;
+    if let Some(w) = effective
         .wan
         .as_ref()
         .filter(|w| start_lan && w.ipv6 && ppp_interface.is_none())
     {
-        let lan = effective
-            .lan
-            .interface
-            .as_deref()
-            .ok_or_else(|| Error::new("ipv6", "missing LAN interface"))?;
-        Some(
-            loimi_core::ipv6::Ipv6Service::start(&w.interface, lan, tcx::desired(&effective)?)
-                .map_err(|err| Error::new("ipv6", err.to_string()))?,
-        )
-    } else {
-        None
-    };
+        match (effective.lan.enabled, effective.lan.interface.as_deref()) {
+            (true, Some(lan)) => match tcx::desired(&effective) {
+                Ok(order) => match loimi_core::ipv6::Ipv6Service::start(&w.interface, lan, order) {
+                    Ok(service) => ipv6 = Some(service),
+                    Err(error) => tracing::warn!(
+                        %error,
+                        "IPv6 service unavailable; continuing without prefix delegation"
+                    ),
+                },
+                Err(error) => tracing::warn!(
+                    %error,
+                    "cannot read TCX order for IPv6; continuing without prefix delegation"
+                ),
+            },
+            _ => tracing::warn!(
+                "IPv6 prefix delegation requires an enabled LAN; continuing without IPv6"
+            ),
+        }
+    }
     let ppp_ipv6_lan = effective
         .wan
         .as_ref()
         .filter(|w| w.ipv6 && ppp_interface.is_some())
-        .map(|_| {
+        .and_then(|_| {
             effective
                 .lan
-                .interface
-                .clone()
-                .ok_or_else(|| Error::new("ipv6", "missing LAN interface"))
-        })
-        .transpose()?;
+                .enabled
+                .then(|| effective.lan.interface.clone())
+                .flatten()
+        });
     let config = &effective;
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let (lease_tx, mut lease_rx) = tokio::sync::watch::channel(None);
@@ -2388,7 +2399,9 @@ async fn serve_access(
                         .as_ref()
                         .map(loimi_core::wan::WanSession::start)
                         .transpose()?;
-                    if let Err(start) = owner.start() {
+                    if lan_enabled
+                        && let Err(start) = owner.start()
+                    {
                         if let Some(wan) = &mut wan
                             && let Err(cleanup) = wan.stop()
                         {
@@ -2622,35 +2635,50 @@ async fn data_plane_generation(
             effective.lan.tcx_order
         }
     };
-    let mut ipv6 = if let Some(w) = effective
+    // IPv6 prefix delegation needs an enabled LAN with an interface, and an
+    // unavailable IPv6 half must not hold the whole data plane (and the
+    // management readiness gate) hostage: IPv4 WAN keeps running and the
+    // failed half is reported instead of endlessly retrying readiness.
+    let mut ipv6 = None;
+    let mut ipv6_skipped: Option<&'static str> = None;
+    if let Some(w) = effective
         .wan
         .as_ref()
         .filter(|w| w.ipv6 && ppp_interface.is_none())
     {
-        let lan = effective
-            .lan
-            .interface
-            .as_deref()
-            .ok_or_else(|| Error::new("ipv6", "missing LAN interface"))?;
-        Some(
-            loimi_core::ipv6::Ipv6Service::start(&w.interface, lan, order)
-                .map_err(|err| Error::new("ipv6", err.to_string()))?,
-        )
-    } else {
-        None
-    };
+        match (effective.lan.enabled, effective.lan.interface.as_deref()) {
+            (true, Some(lan)) => {
+                match loimi_core::ipv6::Ipv6Service::start(&w.interface, lan, order) {
+                    Ok(service) => ipv6 = Some(service),
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            "IPv6 service unavailable; continuing without prefix delegation"
+                        );
+                        ipv6_skipped = Some("IPv6 service unavailable on this host");
+                    }
+                }
+            }
+            _ => {
+                tracing::warn!(
+                    "IPv6 prefix delegation requires an enabled LAN; continuing without IPv6"
+                );
+                ipv6_skipped =
+                    Some("IPv6 prefix delegation requires an enabled LAN with an interface");
+            }
+        }
+    }
     let ppp_ipv6_lan = effective
         .wan
         .as_ref()
         .filter(|w| w.ipv6 && ppp_interface.is_some())
-        .map(|_| {
+        .and_then(|_| {
             effective
                 .lan
-                .interface
-                .clone()
-                .ok_or_else(|| Error::new("ipv6", "missing LAN interface"))
-        })
-        .transpose()?;
+                .enabled
+                .then(|| effective.lan.interface.clone())
+                .flatten()
+        });
     let explicit_dns = false;
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let (lease_tx, mut lease_rx) = tokio::sync::watch::channel(None);
@@ -2807,7 +2835,17 @@ async fn data_plane_generation(
                 if let Some(wan) = effective.wan.as_ref() {
                     state.supervision.set("wan", "ready", "wan_running");
                     if wan.ipv6 {
-                        state.supervision.set("ipv6", "ready", "ipv6_ready");
+                        match ipv6_skipped {
+                            Some(reason) => state.supervision.set("ipv6", "degraded", reason),
+                            None if ipv6.is_some() || ppp_ipv6_lan.is_some() => {
+                                state.supervision.set("ipv6", "ready", "ipv6_ready");
+                            }
+                            None => state.supervision.set(
+                                "ipv6",
+                                "degraded",
+                                "IPv6 prefix delegation is unavailable",
+                            ),
+                        }
                     }
                 }
             }

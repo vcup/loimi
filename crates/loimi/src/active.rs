@@ -1137,7 +1137,7 @@ uplink "a" {{
     .unwrap();
     config.validate().unwrap();
     let codes = config.warnings().iter().map(|w| w.code).collect::<Vec<_>>();
-    assert_eq!(codes, ["weighted_ipv6_unavailable"]);
+    assert_eq!(codes, ["weighted_ipv6_unavailable", "ipv6_without_lan"]);
     let surface = snapshot_lan(&config).unwrap();
     assert!(!surface.enabled());
     assert_eq!(surface.status().unwrap().state, "已停用");

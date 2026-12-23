@@ -229,7 +229,7 @@ uplink "backup" {
 
 ## IPv4 多活与区域传送
 
-加权模式支持静态 IPv4、DHCPv4 和托管 PPPoE，可按线路启用 `ipv6 #true`。LAN 启用时 NAT 由 ownct 承担；`lan.masquerade #false` 或加权 IPv6 无 LAN 不再拒绝配置，而是由 `config check` 报告 `weighted_nat_unavailable` / `weighted_ipv6_unavailable` 警告并继续运行（IPv4 加权路由照常安装；加权 IPv6 无 LAN 时不启动 IPv6 半边）。委派前缀的源路由绑定提供前缀的出口；托管 PPP 先协商 IPv6CP。所有 `uplink` 都需填写 `weight`（1–256，写在 `wan` 之前），例如分别填 1 和 2。清空全部权重恢复主备模式。权重影响新流的分布，不承诺带宽比例。
+加权模式支持静态 IPv4、DHCPv4 和托管 PPPoE，可按线路启用 `ipv6 #true`。LAN 启用时 NAT 由 ownct 承担；`lan.masquerade #false` 或加权 IPv6 无 LAN 不再拒绝配置，而是由 `config check` 报告 `weighted_nat_unavailable` / `weighted_ipv6_unavailable` 警告并继续运行（IPv4 加权路由照常安装；加权 IPv6 无 LAN 时不启动 IPv6 半边）。单 WAN 或主备模式下 `ipv6 #true` 但没有启用的 LAN 或 `lan.interface` 时，IPv6 前缀委派半边跳过并报告 `ipv6_without_lan`，IPv4 WAN 与管理面继续。委派前缀的源路由绑定提供前缀的出口；托管 PPP 先协商 IPv6CP。所有 `uplink` 都需填写 `weight`（1–256，写在 `wan` 之前），例如分别填 1 和 2。清空全部权重恢复主备模式。权重影响新流的分布，不承诺带宽比例。
 
 在 WebUI 的“多线路配置”中为每条线路设置权重，然后在“首选本线路的客户端”中填写内网 IPv4 地址，多个地址用英文逗号分隔。清空该字段可取消偏好。可在线应用或仅保存后重启。
 
@@ -249,7 +249,7 @@ LAN 显式指定的解析器优先。否则可在 `uplink` 下填写 `dns-upstre
 
 `dns` 中的同名 `zone` 可按 `client "10.14.0.0/24"` 区分来源，最长前缀优先，省略 `client` 表示默认视图。受限子域没有匹配该来源的视图时回退到默认视图/递归解析并计入 `zone_view_fallback` 报告（管理解析仍只使用默认视图，不因此放宽授权）。转发前移除 ECS 和 COOKIE，保留 DO 位；这不等同于本地 DNSSEC 验证。
 
-网关在当前网络命名空间设置 IPv4 多路径四层哈希，正常停止时撤销自己的默认路由并恢复原哈希策略。`fib_multipath_hash_policy` 被外部改成其他值或写/读回失败不会让 generation 失败：Loimi 不覆盖外部值，在运行日志中报告 `multipath_hash_policy` 降级状态（`conflict`/`readback_mismatch`/`write_failed`/`unavailable`）并继续安装加权默认路由（外部改动后恢复原值的义务也随之中止）。管理面当前不单独发布该状态词。主表已有其他默认路由时，Loimi 保留外部默认并安装自有的加权默认路由；若同一度量值已被外部路由占用而无法安装，网关保持运行并报告该线路不可用。加权模式下仍可由管理面 `lan start`/`lan stop` 启停 LAN，由同一个 owner 状态机协调：停止后撤下加权路由并等待，重新启动后恢复；路由器不会在管理员停止后自行再启动 LAN。
+网关在当前网络命名空间设置 IPv4 多路径四层哈希，正常停止时撤销自己的默认路由并恢复原哈希策略。`fib_multipath_hash_policy` 被外部改成其他值或写/读回失败不会让 generation 失败：Loimi 不覆盖外部值，在运行日志中按状态变化报告 `multipath_hash_policy`（进入降级状态 `conflict`/`readback_mismatch`/`write_failed`/`unavailable` 时记警告并附触发错误，`applied`/`external`/`not_applied` 的转换记信息；状态未变不逐次刷屏），并继续安装加权默认路由（外部改动后恢复原值的义务也随之中止）。管理面当前不单独发布该状态词。主表已有其他默认路由时，Loimi 保留外部默认并安装自有的加权默认路由；若同一度量值已被外部路由占用而无法安装，网关保持运行并报告该线路不可用。加权模式下仍可由管理面 `lan start`/`lan stop` 启停 LAN，由同一个 owner 状态机协调：停止后撤下加权路由并等待，重新启动后恢复；路由器不会在管理员停止后自行再启动 LAN。
 
 `dns` 中的 `zone` 可选 `allow-transfer "10.14.0.10"`，仅允许名单中的源地址通过 TCP 请求该静态区域的 AXFR；省略时拒绝所有传送。只在受控内网使用，IP 名单不提供加密或身份签名。动态 DHCP 名称不随区域传送。
 

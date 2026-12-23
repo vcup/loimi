@@ -708,13 +708,19 @@ fn allocate_with(
     observed.identity()
 }
 fn allocate(lan: &str) -> io::Result<GuardIdentity> {
+    allocate_program(lan, std::path::Path::new("ip"))
+}
+fn allocate_program(lan: &str, program: &std::path::Path) -> io::Result<GuardIdentity> {
     allocate_with(lan, &mut |args| {
-        let out = Command::new("ip").args(args).output().map_err(|error| {
+        let out = ownership::run_ip(program, args).map_err(|error| {
             io::Error::other(format!(
                 "proxy guard identity unavailable: route inspection failed: {error}"
             ))
         })?;
-        if !out.status.success() || !out.stderr.is_empty() {
+        // A zero exit is authoritative: iproute2 can warn on stderr while the
+        // route table is fully readable. Only a non-zero exit is a failed
+        // inspection, and its stderr belongs in the error.
+        if !out.status.success() {
             return Err(io::Error::other(format!(
                 "proxy guard identity unavailable: route inspection failed: {}",
                 String::from_utf8_lossy(&out.stderr)
@@ -790,6 +796,55 @@ fn local_addresses(program: &mut Ebpf, known: &mut Addresses) -> io::Result<()> 
     }
 }
 
+#[test]
+fn successful_allocation_tolerates_stderr_warnings_but_nonzero_exit_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("ip");
+    // A successful ip that warns on stderr still yields a readable route table;
+    // the warning must not be mistaken for a conflict or an unavailable identity.
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf 'Warning: nexthop device is not up\\n' >&2\ncase \"$*\" in\n    *\" route \"*) printf 'default via 192.0.2.2 dev wan0\\n';;\n    *) printf '0: from all lookup 255 proto 2\\n';;\nesac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let identity = allocate_program("lan0", &script).unwrap();
+    assert_eq!(identity, GuardIdentity::default());
+    // A non-zero exit fails even when its stdout looks usable.
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf 'RTNETLINK answers: Operation not permitted\\n' >&2\nexit 1\n",
+    )
+    .unwrap();
+    let error = allocate_program("lan0", &script).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    let message = error.to_string();
+    assert!(
+        message.contains("proxy guard identity unavailable"),
+        "{message}"
+    );
+    assert!(message.contains("Operation not permitted"), "{message}");
+}
+#[test]
+fn inspection_stderr_warnings_are_bounded_and_control_free() {
+    use ownership::{STDERR_SUMMARY_CHARS, stderr_warning};
+    // Terminal escapes could forge log lines and arbitrary output could flood
+    // the log; the summary strips them and stays bounded.
+    let raw = b"\x1b[31mwarning\x1b[0m: bad\nnext\tline\r\x07\x00\n";
+    assert_eq!(stderr_warning(raw).unwrap(), "warning: bad next line");
+    assert_eq!(stderr_warning(b" \n\t\r\n"), None);
+    assert_eq!(stderr_warning(b""), None);
+    let long = vec![b'x'; 4096];
+    let summary = stderr_warning(&long).unwrap();
+    assert_eq!(summary.chars().count(), STDERR_SUMMARY_CHARS);
+    assert!(summary.ends_with('…'));
+    // Non-UTF-8 stderr is summarized lossily rather than dropping the warning.
+    assert_eq!(
+        stderr_warning(b"bad \xff byte").unwrap(),
+        "bad \u{fffd} byte"
+    );
+}
 #[test]
 fn masked_rule_precedence() {
     let defaults = [default_table("default dev lo table 123 metric 1024 pref medium").unwrap()]

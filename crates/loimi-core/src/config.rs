@@ -843,6 +843,19 @@ impl Config {
                 ));
             }
         }
+        // Single-WAN and primary-backup IPv6 prefix delegation needs an enabled
+        // LAN with an interface. It is an unavailable half rather than a refused
+        // configuration; the IPv4 WAN continues and `serve` reports it.
+        let ipv6_wan = self.wan.as_ref().is_some_and(|wan| wan.ipv6)
+            || self.uplinks.iter().any(|uplink| uplink.wan.ipv6);
+        if ipv6_wan && (!self.lan.enabled || self.lan.interface.is_none()) {
+            warnings.push(ConfigWarning::new(
+                "ipv6_without_lan",
+                "IPv6 prefix delegation needs an enabled LAN with an interface: with \
+                 lan.enabled #false or no lan.interface the IPv6 half is skipped and IPv4 WAN \
+                 continues",
+            ));
+        }
         warnings
     }
 
@@ -1517,7 +1530,24 @@ uplink "a" {
         // configuration above remains valid.
         let no_lan = Config::parse(&format!("{BASE}{weighted}")).unwrap();
         let codes: Vec<_> = no_lan.warnings().into_iter().map(|w| w.code).collect();
-        assert_eq!(codes, ["weighted_ipv6_unavailable"], "{codes:?}");
+        assert_eq!(
+            codes,
+            ["weighted_ipv6_unavailable", "ipv6_without_lan"],
+            "{codes:?}"
+        );
+        // A single static WAN asking for IPv6 with no enabled LAN reports the
+        // same unavailable half instead of failing the whole file.
+        let single = Config::parse(&format!(
+            "{BASE}wan {{ interface \"wan0\"; address \"192.0.2.2/24\"; gateway \"192.0.2.1\"; ipv6 #true; }}\n"
+        ))
+        .unwrap();
+        let codes: Vec<_> = single.warnings().into_iter().map(|w| w.code).collect();
+        assert_eq!(codes, ["ipv6_without_lan"], "{codes:?}");
+        let with_lan = Config::parse(&format!(
+            "{BASE}wan {{ interface \"wan0\"; address \"192.0.2.2/24\"; gateway \"192.0.2.1\"; ipv6 #true; }}\nlan {{ enabled #true; interface \"eth1\"; address \"10.14.0.1/24\"; lease-path \"/run/loimi/leases.toml\"; }}\n"
+        ))
+        .unwrap();
+        assert!(with_lan.warnings().is_empty(), "{:?}", with_lan.warnings());
         // A plain weighted deployment with an enabled LAN and IPv4 only has none.
         let clean = Config::parse(&format!(
             "{BASE}uplink \"a\" {{ priority 1; weight 1; wan {{ interface \"wan0\"; address \"192.0.2.2/24\"; gateway \"192.0.2.1\"; }} }}\nlan {{ enabled #true; interface \"eth1\"; address \"10.14.0.1/24\"; lease-path \"/run/loimi/leases.toml\"; }}\n"

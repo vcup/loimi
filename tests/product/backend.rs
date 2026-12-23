@@ -530,10 +530,12 @@ fn try_wait_ready(server: &mut Server) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         if server.child.try_wait().unwrap().is_some() {
-            return Err(format!(
-                "serve exited before readiness: {}",
-                read_child_stderr(server)
-            ));
+            let mut detail = read_child_stderr(server);
+            if detail.is_empty() {
+                detail = std::fs::read_to_string(server._dir.path().join("serve.log"))
+                    .unwrap_or_default();
+            }
+            return Err(format!("serve exited before readiness: {detail}"));
         }
         if let Ok((status, _)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             server.request("GET", "/healthz", None, None)
@@ -1875,6 +1877,64 @@ fn run_lan_test_in_namespace(test: &str) {
     );
 }
 
+const WAN_NAMESPACE_ENV: &str = "LOIMI_WAN_PRODUCT_NAMESPACE";
+
+fn wan_namespace_available() -> bool {
+    Command::new("unshare")
+        .args(["-rmn", "--", "true"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Re-executes a WAN product test inside a user+network+mount namespace with
+/// a writable `/run`, an observable sysfs and dummy `wan0`/`wan1` devices.
+/// Static WAN ownership writes `/run/loimi` and reads carrier from sysfs, so
+/// the namespace must supply both instead of touching the host.
+fn run_wan_test_in_namespace(test: &str) {
+    assert!(
+        std::env::var_os(WAN_NAMESPACE_ENV).is_none(),
+        "run_wan_test_in_namespace is only for the outer wrapper"
+    );
+    if !wan_namespace_available() {
+        eprintln!("WAN_NAMESPACE_SKIP: unshare -rmn is unavailable; {test} was not executed");
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let script = format!(
+        "mount -t tmpfs -o mode=755 tmpfs /run && mount -t sysfs sysfs /sys && \
+         ip link set lo up && ip link add wan0 type dummy && ip link set wan0 up && \
+         ip link add wan1 type dummy && ip link set wan1 up && \
+         exec {} --exact {} --nocapture --test-threads=1",
+        exe.display(),
+        test
+    );
+    let output = Command::new("unshare")
+        .args(["-rmn", "--", "sh", "-c"])
+        .arg(script)
+        .env(WAN_NAMESPACE_ENV, "1")
+        .output()
+        .expect("re-exec inside the WAN namespace");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        panic!(
+            "the WAN product test failed inside the network namespace (status {:?})\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
+            output.status.code()
+        );
+    }
+    assert!(
+        !stdout.contains("WAN_NAMESPACE_SKIP"),
+        "the namespaced run skipped instead of executing: {stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("test result: ok. 1 passed"),
+        "the namespaced run did not execute exactly one test: {stdout}{stderr}"
+    );
+}
+
 /// `lan` section for the LAN product tests.
 fn lan_config_text(dir: &std::path::Path, address: &str, enabled: bool) -> String {
     let mut text = format!(
@@ -2175,11 +2235,10 @@ fn disabled_lan_with_start_lan_does_not_stay_waiting() {
     // poll until WAN readiness settles; a disabled LAN must never become a
     // forever-waiting gate.
     let deadline = Instant::now() + Duration::from_secs(15);
-    let mut last = Value::Null;
     loop {
         let (status, body) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
         assert_eq!(status, 200, "{body}");
-        last = body["supervision"].clone();
+        let last = body["supervision"].clone();
         assert!(
             !last["components"]
                 .as_array()
@@ -2208,6 +2267,173 @@ fn disabled_lan_with_start_lan_does_not_stay_waiting() {
     );
     assert_eq!(status, 400, "{error}");
     assert_eq!(error["kind"], "lan_disabled");
+}
+
+/// A primary-backup generation (two non-weighted `uplink`s) with
+/// `lan.enabled #false` under `serve --start-lan` is a WAN selector, not a LAN
+/// request: WAN activation must not fail forever on `lan_disabled` (P0-1/P0-4).
+#[test]
+fn primary_backup_with_disabled_lan_does_not_retry_lan_start_forever() {
+    if std::env::var_os(WAN_NAMESPACE_ENV).is_none() {
+        run_wan_test_in_namespace(
+            "primary_backup_with_disabled_lan_does_not_retry_lan_start_forever",
+        );
+        return;
+    }
+    let lifecycle = lock_server_lifecycle();
+    let address = free_address();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("loimi.kdl");
+    let state = dir.path().join("network-state.toml");
+    std::fs::write(
+        &config,
+        format!(
+            r#"schema 1
+management {{
+    listen "{address}"
+    token "{TOKEN}"
+}}
+dns {{ upstream "192.0.2.1:53" }}
+network {{ state-path {:?} }}
+uplink "a" {{
+    priority 1
+    wan {{ interface "wan0"; address "192.0.2.2/24"; gateway "192.0.2.1" }}
+}}
+uplink "b" {{
+    priority 2
+    wan {{ interface "wan1"; address "192.0.3.2/24"; gateway "192.0.3.1" }}
+}}"#,
+            state
+        ),
+    )
+    .unwrap();
+    let log = std::fs::File::create(dir.path().join("serve.log")).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_loimi"))
+        .args(["serve", "--start-lan", "--config"])
+        .arg(&config)
+        .env("RUST_LOG", "info")
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    let mut server = Server {
+        child,
+        address,
+        _dir: dir,
+        config,
+        state,
+        tls: false,
+        _lifecycle: lifecycle,
+    };
+    wait_ready(&mut server);
+    // WAN activation must settle without a LAN component and without cycling
+    // the disabled-LAN start; a failure here shows `waiting=true` or a
+    // degraded `lan`/`wan` component from the retry loop.
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let (status, body) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+        assert_eq!(status, 200, "{body}");
+        let supervision = &body["supervision"];
+        assert!(
+            !supervision["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|component| component["id"] == "lan"),
+            "disabled LAN must not be reported as a degraded component: {supervision}"
+        );
+        if supervision["waiting"] == false {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "primary-backup with disabled LAN stayed waiting: {supervision}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let log = std::fs::read_to_string(server._dir.path().join("serve.log")).unwrap_or_default();
+    assert!(
+        !log.contains("LAN slice is disabled in configuration"),
+        "--start-lan must not retry a disabled LAN: {log}"
+    );
+}
+
+/// A single WAN asking for IPv6 with no enabled LAN skips prefix delegation
+/// instead of looping on `missing LAN interface`; the IPv4 WAN reaches ready
+/// and the IPv6 half is reported degraded rather than waiting (P1-9).
+#[test]
+fn single_wan_ipv6_without_lan_reports_degraded_instead_of_waiting() {
+    if std::env::var_os(WAN_NAMESPACE_ENV).is_none() {
+        run_wan_test_in_namespace(
+            "single_wan_ipv6_without_lan_reports_degraded_instead_of_waiting",
+        );
+        return;
+    }
+    let lifecycle = lock_server_lifecycle();
+    let address = free_address();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("loimi.kdl");
+    let state = dir.path().join("network-state.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "{}\nnetwork {{ state-path {:?} }}\nwan {{ interface \"wan0\"; address \"192.0.2.2/24\"; gateway \"192.0.2.1\"; ipv6 #true; }}\n",
+            config_text(&address, "127.0.0.1:9"),
+            state
+        ),
+    )
+    .unwrap();
+    let log = std::fs::File::create(dir.path().join("serve.log")).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_loimi"))
+        .args(["serve", "--start-lan", "--config"])
+        .arg(&config)
+        .env("RUST_LOG", "info")
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    let mut server = Server {
+        child,
+        address,
+        _dir: dir,
+        config,
+        state,
+        tls: false,
+        _lifecycle: lifecycle,
+    };
+    wait_ready(&mut server);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut last = Value::Null;
+    loop {
+        let (status, body) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+        assert_eq!(status, 200, "{body}");
+        last.clone_from(&body["supervision"]);
+        if last["waiting"] == false
+            && last["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|component| component["id"] == "ipv6")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "IPv6 without a LAN must not keep the data plane waiting: {last}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let ipv6 = last["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|component| component["id"] == "ipv6")
+        .unwrap();
+    assert_eq!(ipv6["state"], "degraded", "{last}");
+    assert!(
+        ipv6["reason"].as_str().unwrap_or_default().contains("LAN"),
+        "{last}"
+    );
 }
 
 #[test]

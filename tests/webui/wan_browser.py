@@ -154,7 +154,11 @@ def exercise(driver, url, restart, *, settings, httpd=None, live=False, bootstra
             assert "via 192.0.2.1 dev wan0" in route, route
             assert "dev candidate0" not in route, route
             wait.until(lambda d: d.find_element(By.XPATH, diagnostic).text == "configured")
-        # Keep an accepted request open in the old generation while the browser applies.
+        # Keep an accepted HTTP request open while the browser applies. The
+        # management listener/router is long-lived across data-plane
+        # generations, so applying must succeed without tearing the stalled
+        # request's connection down; closing it afterwards lets the old request
+        # drain without a retry.
         with socket.create_connection(("127.0.0.1", 8787), timeout=8) as stalled:
             stalled.sendall((
                 "POST /api/v1/wan/apply HTTP/1.1\r\n"
@@ -170,7 +174,6 @@ def exercise(driver, url, restart, *, settings, httpd=None, live=False, bootstra
                 click("在线应用")
                 assert "备用管理通道" in driver.switch_to.alert.text
                 driver.switch_to.alert.accept()
-                assert response.read(1) == b"", "old generation retained the stalled request"
         see("已在线应用并读回一致")
         running()
         saved = settings.read_bytes()

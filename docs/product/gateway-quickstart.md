@@ -115,7 +115,7 @@ bind-interfaces
 
 ## 数据面边界
 
-管理 API 可用不代表网关可用。实验主机上，可用 `serve --start-lan` 显式启动已配置的 LAN；部署方须准备接口、上游连接和必要权限。普通 `serve` 不自动启动 LAN，但通过管理 API `POST /api/v1/lan/start` 启动的切片会在进程收到 SIGINT/SIGTERM 时先释放转发与租约锁再退出。强制终止不保证清理。SIGINT 或 SIGTERM 正常退出时，`--start-lan` 模式会停止 LAN 并报告清理失败；强制终止不保证清理。基础验收还须验证客户端 DHCP、DNS、双向转发和重启恢复。历史版本边界见[发布记录](v0.3.0-release-record.md)。
+管理 API 可用不代表网关可用。实验主机上，可用 `serve --start-lan` 显式启动已配置的 LAN；部署方须准备接口、上游连接和必要权限。普通 `serve` 不自动启动 LAN，但通过管理 API `POST /api/v1/lan/start` 启动的切片会在进程收到 SIGINT/SIGTERM 时先释放转发与租约锁再退出；`serve --start-lan` 的 LAN 切片同样在 SIGINT/SIGTERM 时被停止并释放。正常 SIGINT/SIGTERM 路径快速清理并退出 0。**SIGTERM 收尾有界**：管理 HTTP drain 2s，等待 data-plane driver 约 12s（覆盖托管 pppd 自身 8s 停止界），清理中等待 LAN gate/事务释放与最终 `LanSurface::shutdown()` 每步约 2s，Tokio runtime 以 `shutdown_timeout` 约 2s 兜底。若清理未确认（LAN worker 仍占用 gate/事务、data-plane driver 未在宽限内完成，或最终 LAN 释放失败/超时），进程仍在界内退出但退出码为 1，stderr 输出 `status=failed`、`stage=serve`、`kind=stop_incomplete` 的失败信封并记 WARN 日志（含 shutdown requested 与未确认项）；它不误报为 `outcome_unknown`/`lifecycle_busy`，也不以 `restart_process` 作为进程退出出口。**阻塞生命周期 worker 仍不可取消，没有线程级取消、needs_recovery 隔离或 in-process 自愈**；超时后由 OS 在进程退出时关闭 fd 释放 `<lease_path>.lock` 的 lease flock，仍持有 gate 的 worker 不会被请求侧强行释放。强制终止（如 SIGKILL）不保证清理。`loimi.service`/`loimi-gateway.service` 的 `Restart=on-failure` 与 `RestartSec=5s` 意味着外部 SIGTERM 导致 exit 1 时 systemd 会在 5s 后重启；显式 `systemctl stop` 不触发该重启。基础验收还须验证客户端 DHCP、DNS、双向转发和重启恢复。历史版本边界见[发布记录](v0.3.0-release-record.md)。
 
 ## 静态 WAN 配置
 
@@ -175,7 +175,7 @@ loimi --config /etc/loimi/loimi.kdl lan status
 journalctl -u loimi-gateway -b
 ```
 
-验证客户端取址和解析后，可用 `systemctl enable loimi-gateway` 设置开机启动。仅选择一个服务开机启动。退出实验时执行 `systemctl disable --now loimi-gateway`，确认转发状态已恢复。需要恢复管理服务时执行 `systemctl start loimi`。
+验证客户端取址和解析后，可用 `systemctl enable loimi-gateway` 设置开机启动。仅选择一个服务开机启动。退出实验时执行 `systemctl disable --now loimi-gateway`，确认转发状态已恢复；落地检查 `journalctl -u loimi-gateway` 是否出现 `stage=serve`/`kind=stop_incomplete` 的未确认清理告警。需要恢复管理服务时执行 `systemctl start loimi`。两个单元均为 `Type=exec`、`Restart=on-failure`、`RestartSec=5s`、无 `TimeoutStopSec`：显式停止不会因退出码 1 重启；外部 SIGTERM 若使进程以 exit 1 结束（清理未确认），systemd 会在 5s 后重启并按当前配置再次尝试；仍无线程级取消，重启不等于已清理确认。
 
 ## 多线路和本地 DNS
 
@@ -215,7 +215,7 @@ uplink "backup" {
 
 在 WebUI 的“多线路配置”中，可分别填写 TCP 探测目标（IPv4 地址和端口，例如 `192.0.2.1:8080`）与连续失败次数（1–10）。两项同时留空即可关闭该线路的主动探测。可仅保存或在线应用。
 
-`serve --start-lan` 启动后可点击“在线应用”。先准备独立管理通道：切换可能中断连接。`POST /api/v1/wan/apply` 返回 202 仅表示受理；用 `GET /api/v1/wan/apply` 核对操作 ID 和结果。**保存与激活分离**：候选配置可以先保存，即使它的链路当前未就绪；激活时在有限窗口（约 15 秒）内重试观察候选静态链路，失败则恢复原配置。候选就绪后才持久化；启动失败或 45 秒内未就绪会尝试恢复原配置。`applied`、`rolled_back` 和 `rollback_failed` 分别表示应用成功、已恢复、无法确认恢复。`rollback_failed` 时不要重复提交同一改动：可调用 `POST /api/v1/wan/recover`（或 `loimi` 管理接口）重新监督当前已保存配置并恢复；恢复成功记为 `recovered`，恢复失败仍是 `rollback_failed`。`rollback_failed` 期间只拦 WAN 激活与其他竞争性网络写，登录、只读诊断、配置保存、代理管理与该恢复操作仍可用。管理面先于数据面启动：`/api/v1/status` 顶层 `supervision` 报告 `waiting` 与各组件状态（`ready|waiting|degraded|unavailable|needs_recovery`）；等待 WAN 就绪期间只有与网络 owner 竞争的写被拒绝（`wan_waiting`），管理面其余功能保持可用。
+`serve --start-lan` 启动后可点击“在线应用”。切换会重建数据面；管理监听器、认证与长期管理面不随 generation 替换重建，已有管理连接（包括滞留的请求）不会被断开。`POST /api/v1/wan/apply` 返回 202 仅表示受理；用 `GET /api/v1/wan/apply` 核对操作 ID 和结果。**保存与激活分离**：候选配置可以先保存，即使它的链路当前未就绪；激活时在有限窗口（约 15 秒）内重试观察候选静态链路，失败则恢复原配置。候选就绪后才持久化；启动失败或 45 秒内未就绪会尝试恢复原配置。`applied`、`rolled_back` 和 `rollback_failed` 分别表示应用成功、已恢复、无法确认恢复。`rollback_failed` 时不要重复提交同一改动：可调用 `POST /api/v1/wan/recover`（或 `loimi` 管理接口）重新监督当前已保存配置并恢复；恢复成功记为 `recovered`，恢复失败仍是 `rollback_failed`。`rollback_failed` 期间只拦 WAN 激活与其他竞争性网络写，登录、只读诊断、配置保存、代理管理与该恢复操作仍可用。管理面先于数据面启动：`/api/v1/status` 顶层 `supervision` 报告 `waiting` 与各组件状态（`ready|waiting|degraded|unavailable|needs_recovery`）；等待 WAN 就绪期间只有与网络 owner 竞争的写被拒绝（`wan_waiting`），管理面其余功能保持可用。
 
 在 `uplink` 中可设置稳定的 `maintenance-line 1` 和 `quota { sim 1; outlet 1; group 1; interface "wan0"; }`。先创建对应账本及限额；托管 PPP 必须显式指定物理计数接口。约每两秒采样，非逐包限速。硬限、维护窗口或相关账本不可用会排除绑定线路。按月换期或维护结束后还须符合链路健康条件。
 

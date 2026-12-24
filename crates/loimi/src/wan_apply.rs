@@ -1,4 +1,4 @@
-use super::{AppState, serve_data_plane, uplinks};
+use super::{AppState, DRIVER_GRACE, serve_data_plane, uplinks};
 use crate::{
     api::ApiError,
     wan_api::{self, LinkState, Pending, Update},
@@ -365,7 +365,21 @@ impl Generation {
 
     async fn stop(self) -> Result<(), Error> {
         drop(self.stop);
-        result(self.task.await)
+        let joined = tokio::time::timeout(DRIVER_GRACE, self.task).await;
+        match joined {
+            // A generation that already finished cleanup with a named
+            // `stop_incomplete` is the shutdown fact; only a generation that
+            // never returns inside the grace gets the timeout reason here.
+            Ok(outcome) => result(outcome),
+            Err(_) => Err(Error::new(
+                "wan_cleanup",
+                format!(
+                    "data-plane generation did not finish cleanup within {}s",
+                    DRIVER_GRACE.as_secs()
+                ),
+            )
+            .with_kind("stop_incomplete")),
+        }
     }
 
     async fn establish(&mut self) -> Result<(), &'static str> {

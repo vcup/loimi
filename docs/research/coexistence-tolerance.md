@@ -71,6 +71,15 @@ WebUI 中文：`default_external` → 「仅检测到外部默认路由；Loimi 
 - 不可证明的反向路径记录（另一命名空间化身、旧版本默认名、无化身记录、`policy="auto"`、不可读）不 adopt、不还原、不删除、不写 `rp_filter`；启动照常，状态 `strict=false`，原因头词 `source_validation_unreadable`，含 `restore_pending`、记录路径及其原因词。**活着的** foreign 记录（同命名空间另一 slice）仍拒绝写入且先于 override 判断。
 - 显式 `rp_filter` 下部分目标接口不存在时局部降级：其余目标照常 strict 并记录，缺失接口在状态中报告（`strict=false`、`source_validation_unreadable: missing …`）；**全部**目标缺失仍 fail-closed 拒绝（`source_validation_unknown_interface`，`已停用`、零写入）。`unconfigured`（policy on 无目标）不变。
 
+### LAN 生命周期与 SIGTERM 退出（2026-12-25 补充）
+
+- 原记录成文时“卡死只有重启/无信号处理”的边界已过时：HTTP `start`/`stop` 仍不可取消，`503 lan_outcome_unknown` 与 `409 lifecycle_busy` 的 `operator_action=restart_process` 仍是未答复 HTTP 调用的唯一出口；仍没有线程级取消、needs_recovery 隔离、in-process 自愈或新 recover 端点，持有 gate 的 worker 不会被请求侧强行释放。
+- 进程 SIGTERM 收尾现在有界：正常 SIGINT/SIGTERM 快速清理并 exit 0；`serve --start-lan` 与 `serve` + `POST /api/v1/lan/start` 的 LAN 切片在 SIGTERM 时会被释放。管理 HTTP drain 自身 2s；等待 data-plane driver 约 12s（覆盖 pppd 自身 8s 停止界）；generation 清理中等待 LAN lifecycle gate/事务释放及最终 `LanSurface::shutdown()` 每步约 2s；Tokio runtime 以 `shutdown_timeout`（约 2s）兜底。
+- 清理未确认（worker 仍占用 gate/事务、driver 未在宽限内完成或最终 LAN 释放失败/超时）时，进程在界内退出但退出码为 1，stderr 输出 `status=failed`、`stage=serve`、`kind=stop_incomplete` 的失败信封并记录 WARN 日志（含 shutdown requested 与未确认项）；不误报为 `outcome_unknown`/`lifecycle_busy`，不加 `restart_process`。超时后由 OS 关闭 fd 释放租约 flock；超时不表示 worker 已被取消或清理已确认。
+- 普通 `serve` 仍不自动启动 LAN；`packaging/loimi.service` 与 `packaging/loimi-gateway.service` 均存在（`Type=exec`、`Restart=on-failure`、`RestartSec=5s`、无 `TimeoutStopSec`）。显式停止不触发 on-failure 重启；外部 SIGTERM 导致退出码 1 时 unit 按 5s 重启。
+- 当前 WebUI 没有 `/lan` 只读视图或路由（v0.8.0 重构后旧 `/lan` 卡片与 shell 通知已移除）；管理 API/CLI 公布同一运维动作常量。
+- 新增真机/进程回归（`tests/product/backend.rs`，名称以最终实现为准）：生产二进制以无 writer 的 FIFO 作为 `lan.lease-path`，场景 A `serve` + `POST /api/v1/lan/start` 得 `503 lan_outcome_unknown` 后发 SIGTERM；场景 B `serve --start-lan` 启动阶段卡在租约加载时直接 SIGTERM；断言有界退出、未确认清理时非零退出并输出 `stage=serve`/`kind=stop_incomplete`、日志含警告、`<lease_path>.lock` 在进程退出后可被获取。正常 SIGTERM 用例仍 exit 0。未实测“杀掉卡死线程”。
+
 ## 验证
 
 - 核心单测：静态 WAN 外部/多默认、额外地址；DHCP 多默认/额外地址；PPP 外部默认；加权外部默认/同 metric/探测主机路由/偏好冲突；IPv6 外部 metric 42；代理不可用继续；源校验 override 不阻塞。

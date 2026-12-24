@@ -309,8 +309,26 @@ fn ledger(
     })
 }
 
-#[tokio::main]
-async fn run(cli: &Cli, text: bool) -> Result<Outcome, Error> {
+fn run(cli: &Cli, text: bool) -> Result<Outcome, Error> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| {
+            Error::new(
+                "runtime",
+                format!("cannot build the Tokio runtime: {error}"),
+            )
+        })?;
+    let result = runtime.block_on(run_async(cli, text));
+    // A wedged lifecycle worker never leaves Tokio's blocking pool, and
+    // `Runtime::drop` would wait for it forever. Wait only the bounded grace
+    // (already granted at the driver/HTTP layer) and let the process exit with
+    // its unconfirmed cleanup reported rather than hold SIGTERM open.
+    runtime.shutdown_timeout(api::RUNTIME_GRACE);
+    result
+}
+
+async fn run_async(cli: &Cli, text: bool) -> Result<Outcome, Error> {
     diagnostics(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .with(
             tracing_subscriber::fmt::layer()

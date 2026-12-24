@@ -431,7 +431,6 @@ fn runtime_settings_at(
     waiting: bool,
     baseline: Option<&Config>,
 ) -> Reply {
-    let multi = !active.uplinks.is_empty();
     let file = online_path(active);
     // Lock a stable inode across the read, compare and atomic replacement.
     let dir = if update.is_some() {
@@ -441,7 +440,7 @@ fn runtime_settings_at(
     };
     let mut desired = baseline.unwrap_or(active).clone();
     // Runtime projection includes the selected WAN alongside the full list.
-    if baseline.is_none() && multi {
+    if baseline.is_none() && !desired.uplinks.is_empty() {
         desired.wan = None;
     }
     load_override(&mut desired).map_err(|_| storage())?;
@@ -459,15 +458,18 @@ fn runtime_settings_at(
             .map_err(|_| storage())?;
         dir.sync_all().map_err(|_| storage())?;
     }
+    // Online apply can switch single <-> multi and persist that shape in the
+    // settings file; `state.wan` is only the startup baseline. Decide the
+    // response shape from the file-owned desired config, not the stale shape.
+    let multi = !desired.uplinks.is_empty();
     let restart_required = if multi {
         desired.uplinks != active.uplinks || desired.wan.is_some()
     } else {
         desired.wan != active.wan || !desired.uplinks.is_empty()
     };
-    // Every response below is readback: both the saved and the running config
-    // drop the write-only password. Restart detection above compares the full
-    // values, so a saved password change still asks for a restart.
-    let active = redacted_config(active);
+    // Every response below is readback: the saved uplinks and the running
+    // config drop the write-only password. Restart detection above compares
+    // the full values, so a saved password change still asks for a restart.
     let running = redacted_config(running);
     if multi {
         let desired = redacted_config(&desired);
@@ -475,16 +477,28 @@ fn runtime_settings_at(
             .uplinks
             .iter()
             .find(|link| !waiting && Some(&link.wan) == running.wan.as_ref());
-        // The persisted weights alone do not prove that the gateway owns any routes.
-        let enabled = weighted
+        // The persisted weights alone do not prove that the gateway owns any
+        // routes. The shared flags owner is allocated for every shape so an
+        // online apply can become weighted. A weighted configuration and an
+        // explicit test snapshot select from those flags; primary-backup has
+        // no selection in the flags (all rows are placeholder waiting rows) and
+        // must keep deriving selection from the running WAN instead.
+        let flags = weighted
             .map(|s| {
                 s.read()
                     .map_err(|_| ApiError::internal("uplink_status", "route snapshot unavailable"))
             })
             .transpose()?;
+        let weighted_mode = desired.uplinks.iter().any(|link| link.weight.is_some());
+        let enabled =
+            if weighted_mode || flags.as_ref().is_some_and(|v| v.iter().any(|l| l.selected)) {
+                flags
+            } else {
+                None
+            };
         let mut ids = Vec::new();
         let mut status = Vec::new();
-        for (index, link) in active.uplinks.iter().enumerate() {
+        for (index, link) in desired.uplinks.iter().enumerate() {
             let current = selected.is_some_and(|s| s.id == link.id);
             let state = enabled
                 .as_ref()
@@ -583,13 +597,19 @@ pub(crate) async fn put_config(
 }
 pub(crate) async fn status(State(state): State<AppState>) -> Reply {
     run(move || {
-        let mut wan = state.wan.wan.clone();
+        // Observe the WAN the current generation actually runs. After an
+        // online apply the file-owned `state.wan` is the baseline, while
+        // `active_config()` holds the newly selected uplink; reading the
+        // baseline here would report the old link's observation and make a
+        // successful apply look unverified.
+        let active = state.active_config();
+        let mut wan = active.wan.clone();
         if let Some(wan) = &mut wan {
             redact_wan(wan);
         }
         let mut reply = runtime_settings_at(
             &state.wan,
-            &state.active_config(),
+            &active,
             None,
             state.weighted_enabled.as_deref(),
             state.supervision.waiting(),
@@ -1293,5 +1313,64 @@ uplink "backup" {
         assert!(report["uplink_status"][1]["last_error"].is_null());
         // `ppptest-wan-api` is unique to this test, so the process-wide record
         // it leaves behind cannot affect any other assertion.
+    }
+
+    #[test]
+    fn online_apply_readback_uses_the_saved_shape_and_running_wan() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut base = Config::parse(
+            r#"schema 1
+management {
+    listen "127.0.0.1:8080"
+    token "01234567890123456789012345678901"
+}
+dns { upstream "192.0.2.1:53"; }
+wan { interface "wan0"; mode "static"; address "192.0.2.2/24"; gateway "192.0.2.1"; }
+"#,
+        )
+        .unwrap();
+        base.network.state_path = dir.path().join("ledger");
+        let links = json!([
+            {"id": "a", "priority": 1, "weight": 1,
+             "wan": {"interface": "wan0", "mode": "static", "address": "192.0.2.2/24", "gateway": "192.0.2.1"}},
+            {"id": "b", "priority": 2, "weight": 2,
+             "wan": {"interface": "wan1", "mode": "static", "address": "192.0.3.2/24", "gateway": "192.0.3.1"}},
+        ]);
+        // A single-WAN gateway receives a ToMulti online apply: the settings
+        // file now holds uplinks, while state.wan (the startup baseline) still
+        // describes the single WAN. Readback must follow the saved multi shape,
+        // otherwise it reports no `active_uplink` and the UI calls a successful
+        // apply unverified.
+        let expected = json!({"interface": "wan0", "mode": "static", "address": "192.0.2.2/24", "gateway": "192.0.2.1", "ipv6": false});
+        let pending = prepare(
+            &base,
+            serde_json::from_value(json!({"expected": expected, "uplinks": links})).unwrap(),
+        )
+        .unwrap();
+        pending.commit().unwrap();
+        let mut running = base.clone();
+        running.uplinks = serde_json::from_value(links).unwrap();
+        // Weighted generations leave the single WAN empty; selection is
+        // reported through the shared flags owner below.
+        running.wan = None;
+        let flags = std::sync::RwLock::new(vec![
+            LinkState {
+                selected: true,
+                reason: "active",
+            },
+            LinkState {
+                selected: false,
+                reason: "standby",
+            },
+        ]);
+        let reply = runtime_settings_at(&base, &running, None, Some(&flags), false, None)
+            .unwrap()
+            .0;
+        assert_eq!(reply["active_uplink_ids"], json!(["a"]));
+        assert_eq!(reply["uplink_status"][0]["reason"], "active");
+        assert_eq!(reply["uplink_status"][0]["selected"], true);
+        assert_eq!(reply["uplink_status"][1]["selected"], false);
+        assert!(reply["config"].is_null());
+        assert_eq!(reply["offline"], false);
     }
 }

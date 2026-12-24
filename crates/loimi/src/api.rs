@@ -18,6 +18,36 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
 
+/// How long a SIGINT/SIGTERM shutdown waits for one bounded teardown step:
+/// the LAN lifecycle gate / slice transaction to clear, a generation's
+/// LAN-and-WAN release, and the final `LanSurface::shutdown()`.
+///
+/// The lifecycle worker is **not** cancelled when this expires: it is a
+/// blocking thread inside `start`/`stop`, and no in-process mechanism can stop
+/// it. The bound only guarantees that the process ends, releasing the lease
+/// lock, and that the unconfirmed cleanup is logged and reported (nonzero exit)
+/// instead of holding SIGTERM open forever.
+pub const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long SIGTERM waits for the management HTTP server to finish draining.
+///
+/// Its own drain is 2s, then forced connection aborts are awaited with another
+/// `SHUTDOWN_GRACE`; this outer bound covers a connection task that still does
+/// not stop after that.
+const SERVING_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long SIGTERM waits for the whole data-plane driver. Long enough for a
+/// managed pppd to be stopped (its own bound is 8s) and for the LAN supervisor
+/// to report, but still bounded.
+const DRIVER_GRACE: std::time::Duration = std::time::Duration::from_secs(12);
+
+/// How long the process waits for Tokio's blocking pool to drain after the
+/// runtime future has returned.
+///
+/// A wedged lifecycle worker never leaves that pool; the runtime is shut down
+/// anyway and the OS closes its descriptors when the process exits.
+pub const RUNTIME_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
 #[path = "tcx.rs"]
 pub(crate) mod tcx;
 #[path = "wan_apply.rs"]
@@ -1894,7 +1924,14 @@ async fn serve_management(
             connections = connections.len(),
             "management HTTP drain deadline exceeded; closing old connections"
         );
-        connections.shutdown().await;
+        if time::timeout(SHUTDOWN_GRACE, connections.shutdown())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "management HTTP connection tasks did not stop after abort; dropping them"
+            );
+        }
     }
     Ok(())
 }
@@ -1906,6 +1943,96 @@ async fn stopped(mut stop: tokio::sync::watch::Receiver<bool>) {
 
 fn component_backoff(failures: u32) -> std::time::Duration {
     std::time::Duration::from_secs((1u64 << failures.min(4)).min(8))
+}
+
+/// Record that a shutdown step did not finish inside its bound.
+///
+/// The process still exits; the caller turns the list into a
+/// `stage=serve`/`kind=stop_incomplete` failure so an unconfirmed teardown is
+/// never reported as success.
+fn unconfirmed_cleanup(unconfirmed: &mut Vec<String>, reason: impl Into<String>) {
+    let reason = reason.into();
+    tracing::warn!(%reason, "SIGTERM teardown did not confirm cleanup");
+    unconfirmed.push(reason);
+}
+
+/// Wait at most `SHUTDOWN_GRACE` for an in-flight LAN lifecycle call to clear.
+///
+/// The HTTP handler that launched a wedged worker may have answered
+/// `outcome_unknown` long before the blocking thread left `start`/`stop`. That
+/// thread cannot be cancelled, and calling `LanSurface::shutdown()` while it
+/// still owns the transaction would block this cleanup on the same mutex. The
+/// bound therefore reports the unconfirmed state instead of joining it.
+async fn wait_for_lan_gate(lan: &LanSurface, context: &'static str) -> Result<(), Error> {
+    let gate = lan.gate();
+    if gate.in_flight().is_none() {
+        return Ok(());
+    }
+    let cleared = tokio::time::timeout(SHUTDOWN_GRACE, async {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            if gate.in_flight().is_none() {
+                return;
+            }
+        }
+    })
+    .await
+    .is_ok();
+    if !cleared {
+        return Err(Error::new(
+            "wan_cleanup",
+            format!(
+                "{context}: LAN lifecycle worker is still in flight; its cleanup is unconfirmed and the worker cannot be cancelled (the lease lock is released when the process exits)"
+            ),
+        )
+        .with_kind("stop_incomplete"));
+    }
+    Ok(())
+}
+
+/// Release this process's LAN slice and WAN session on the shutdown path.
+///
+/// The blocking call that releases the LAN slice and WAN is itself bounded: if
+/// it does not finish within `SHUTDOWN_GRACE`, dropping its `JoinHandle` returns
+/// the shutdown path to the runtime, which then waits only `RUNTIME_GRACE` in
+/// `shutdown_timeout`.
+async fn release_lan_and_wan(
+    lan: Arc<LanSurface>,
+    wan: Option<loimi_core::wan::WanSession>,
+    context: &'static str,
+) -> Result<(), Error> {
+    wait_for_lan_gate(&lan, context).await?;
+    let mut work = tokio::task::spawn_blocking(move || {
+        let lan_result = lan.shutdown();
+        let mut wan = wan;
+        let wan_result = wan.as_mut().map(|wan| wan.stop()).transpose();
+        match (lan_result, wan_result) {
+            (Err(lan), Err(wan)) => Err(Error::new("wan_cleanup", format!("{lan}; {wan}"))),
+            (Err(error), _) | (_, Err(error)) => Err(error),
+            _ => Ok(()),
+        }
+    });
+    match tokio::time::timeout(SHUTDOWN_GRACE, &mut work).await {
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Err(error))) => Err(Error::new(
+            "wan_cleanup",
+            format!("{context}: {error}"),
+        )
+        .with_kind("stop_incomplete")),
+        Ok(Err(error)) => Err(Error::new(
+            "wan_cleanup",
+            format!("{context}: cleanup worker failed: {error}"),
+        )
+        .with_kind("stop_incomplete")),
+        Err(_) => Err(Error::new(
+            "wan_cleanup",
+            format!(
+                "{context}: releasing the LAN slice and WAN did not finish within {}s (the lease lock is released when the process exits)",
+                SHUTDOWN_GRACE.as_secs(),
+            ),
+        )
+        .with_kind("stop_incomplete")),
+    }
 }
 
 /// Serve the management plane until SIGINT/SIGTERM.
@@ -1980,11 +2107,14 @@ pub async fn serve_with_lan(
     // shared owner for the whole process lifetime. The management plane reads
     // them while the background driver replaces generations, so a LAN start
     // failure or an uplink rollover never takes the listener down.
-    let weighted_enabled = weighted_config(&effective).then(|| {
-        Arc::new(std::sync::RwLock::new(initial_link_states(
-            &effective, waiting,
-        )))
-    });
+    // Allocate the shared selection owner for every shape: an online apply
+    // may switch a single-WAN gateway to multi-uplink while the management
+    // plane stays up, and that generation needs the same owner the startup
+    // weighted configuration would have received. A single-WAN row stays
+    // empty and unused until the multi planner fills it.
+    let weighted_enabled = Some(Arc::new(std::sync::RwLock::new(initial_link_states(
+        &effective, waiting,
+    ))));
     // Even without `--start-lan` the management API can start the LAN slice
     // (`POST /api/v1/lan/start`). SIGTERM must release that slice's forwarding
     // and lease lock before the process exits, or the next process finds an
@@ -2026,7 +2156,7 @@ pub async fn serve_with_lan(
     let driver = async {
         if !start_lan {
             stopped(stop_rx.clone()).await;
-            return;
+            return Ok::<(), Error>(());
         }
         let plane = async {
             if let Some(control) = control {
@@ -2036,9 +2166,10 @@ pub async fn serve_with_lan(
                     effective.clone(),
                     stop_rx.clone(),
                 )
-                .await;
+                .await
             } else {
                 stopped(stop_rx.clone()).await;
+                Ok::<(), Error>(())
             }
         };
         tokio::pin!(plane);
@@ -2046,41 +2177,110 @@ pub async fn serve_with_lan(
             let proxy = supervise_proxy(effective.clone(), api_state.clone(), stop_rx.clone());
             tokio::pin!(proxy);
             tokio::select! {
-                _ = &mut plane => {}
+                outcome = &mut plane => outcome,
                 _ = &mut proxy => {
                     // The proxy task only ends when it cannot run or during
                     // shutdown; the data plane must keep being supervised.
-                    (&mut plane).await;
+                    (&mut plane).await
                 }
             }
         } else {
-            plane.await;
+            plane.await
         }
     };
     tokio::pin!(driver);
 
-    let result = tokio::select! {
+    let mut unconfirmed: Vec<String> = Vec::new();
+    let mut terminal_error: Option<Error> = None;
+    tokio::select! {
         _ = &mut signal => {
-            // SIGINT/SIGTERM: the signal task already marked shutdown; both the
-            // serving loop and the data-plane driver wind down and release ownership
-            // before the process may exit.
-            let served = serving.await.map_err(|error| Error::new("serve", error.to_string()));
-            (&mut driver).await;
-            served
+            // SIGINT/SIGTERM: the signal task already marked shutdown; wind the
+            // serving loop and the data-plane driver down with independent
+            // bounds so a component that cannot finish cleanup cannot hold the
+            // process open forever. `release_lan_and_wan` below reports
+            // anything unconfirmed instead of waiting out the lifecycle worker.
+            let served = tokio::time::timeout(SERVING_GRACE, &mut serving);
+            let driven = tokio::time::timeout(DRIVER_GRACE, &mut driver);
+            let (served, driven) = tokio::join!(served, driven);
+            match driven {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => unconfirmed_cleanup(
+                    &mut unconfirmed,
+                    format!("data-plane driver cleanup failed: {error}"),
+                ),
+                Err(_) => unconfirmed_cleanup(
+                    &mut unconfirmed,
+                    format!(
+                        "data-plane driver did not finish cleanup within {}s",
+                        DRIVER_GRACE.as_secs(),
+                    ),
+                ),
+            }
+            match served {
+                Ok(outcome) => {
+                    if let Err(error) = outcome {
+                        terminal_error = Some(Error::new("serve", error.to_string()));
+                    }
+                }
+                Err(_) => {
+                    unconfirmed_cleanup(
+                        &mut unconfirmed,
+                        format!(
+                            "management HTTP server did not stop within {}s",
+                            SERVING_GRACE.as_secs(),
+                        ),
+                    );
+                }
+            }
         }
         outcome = &mut serving => {
             stop_tx.send_replace(true);
-            let _ = (&mut driver).await;
-            outcome.map_err(|error| Error::new("serve", error.to_string()))
+            match tokio::time::timeout(DRIVER_GRACE, &mut driver).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => unconfirmed_cleanup(
+                    &mut unconfirmed,
+                    format!("data-plane driver cleanup failed: {error}"),
+                ),
+                Err(_) => unconfirmed_cleanup(
+                    &mut unconfirmed,
+                    format!(
+                        "data-plane driver did not finish cleanup within {}s",
+                        DRIVER_GRACE.as_secs(),
+                    ),
+                ),
+            }
+            if let Err(error) = outcome {
+                terminal_error = Some(Error::new("serve", error.to_string()));
+            }
         }
-        _ = &mut driver => {
+        outcome = &mut driver => {
             // The driver owns component lifecycles and returns only after
             // shutdown or an unrecoverable supervisor failure; management stays
             // serving until an explicit stop.
+            if let Err(error) = &outcome {
+                unconfirmed_cleanup(
+                    &mut unconfirmed,
+                    format!("data-plane driver cleanup failed: {error}"),
+                );
+            }
             tracing::warn!("data-plane driver finished; management plane continues");
             stop_tx.send_replace(true);
-            stopped(stop_rx.clone()).await;
-            serving.await.map_err(|error| Error::new("serve", error.to_string()))
+            match tokio::time::timeout(SERVING_GRACE, &mut serving).await {
+                Ok(outcome) => {
+                    if let Err(error) = outcome {
+                        terminal_error = Some(Error::new("serve", error.to_string()));
+                    }
+                }
+                Err(_) => {
+                    unconfirmed_cleanup(
+                        &mut unconfirmed,
+                        format!(
+                            "management HTTP server did not stop within {}s",
+                            SERVING_GRACE.as_secs(),
+                        ),
+                    );
+                }
+            }
         }
     };
     signal.abort();
@@ -2091,10 +2291,36 @@ pub async fn serve_with_lan(
     // the next process to report as unconfirmed recovery debt. The driver
     // already stopped its own slice on the shutdown path; `shutdown` is
     // idempotent and keeps only a lease acquired by this instance.
-    if let Ok(surface) = api_state.lan_owner() {
-        let _ = tokio::task::spawn_blocking(move || surface.shutdown()).await;
+    if let Ok(surface) = api_state.lan_owner()
+        && let Err(error) = release_lan_and_wan(surface, None, "final LAN release").await
+    {
+        unconfirmed_cleanup(
+            &mut unconfirmed,
+            format!("final LAN release failed: {error}"),
+        );
     }
-    result
+    if let Some(error) = terminal_error {
+        if unconfirmed.is_empty() {
+            Err(error)
+        } else {
+            Err(Error::new(
+                "serve",
+                format!(
+                    "shutdown cleanup is unconfirmed: {}; serve error: {error} (the process is exiting; a wedged LAN worker cannot be cancelled)",
+                    unconfirmed.join("; "),
+                ),
+            )
+            .with_kind("stop_incomplete"))
+        }
+    } else if unconfirmed.is_empty() {
+        Ok(())
+    } else {
+        let message = format!(
+            "shutdown cleanup is unconfirmed: {} (the process is exiting; a wedged LAN worker cannot be cancelled)",
+            unconfirmed.join("; "),
+        );
+        Err(Error::new("serve", message).with_kind("stop_incomplete"))
+    }
 }
 
 /// Drive the single-WAN data plane behind a long-lived management plane.
@@ -2107,7 +2333,7 @@ async fn supervise_data_plane(
     state: AppState,
     effective: Config,
     stop: tokio::sync::watch::Receiver<bool>,
-) {
+) -> Result<(), Error> {
     let mut backoff = 0u32;
     loop {
         let outcome = wan_apply::supervise_shared(
@@ -2118,15 +2344,22 @@ async fn supervise_data_plane(
         )
         .await;
         match outcome {
-            Ok(()) => return,
+            Ok(()) => return Ok(()),
             Err(error) => {
+                if error.kind() == Some("stop_incomplete") {
+                    // A bounded teardown that could not confirm cleanup ends the
+                    // driver: restarting a generation during shutdown would hide
+                    // the unconfirmed state and this is not a retryable failure.
+                    tracing::warn!(stage = error.stage(), %error, "WAN supervisor shutdown cleanup is unconfirmed");
+                    return Err(error);
+                }
                 tracing::error!(stage = error.stage(), %error, "WAN supervisor exited; restarting");
                 state.supervision.set("wan", "degraded", error.to_string());
                 state.supervision.set_waiting(true);
                 backoff = backoff.saturating_add(1);
                 let mut stop = stop.clone();
                 tokio::select! {
-                    _ = stop.wait_for(|flag| *flag) => return,
+                    _ = stop.wait_for(|flag| *flag) => return Ok(()),
                     _ = tokio::time::sleep(component_backoff(backoff)) => {}
                 }
             }
@@ -2519,24 +2752,18 @@ async fn serve_access(
                 // POST /lan/start also establishes a live generation. SIGTERM
                 // must release its hooks even without --start-lan.
                 // HTTP has drained, but a timed-out lifecycle worker can outlive its
-                // request. Wait for it before issuing the final stop.
-                let gate = lan.gate();
-                while gate.in_flight().is_some() {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                }
-                tokio::task::spawn_blocking(move || {
-                    let lan_result = lan.shutdown();
-                    let wan_result = wan.as_mut().map(|wan| wan.stop()).transpose();
-                    match (lan_result, wan_result) {
-                        (Err(lan), Err(wan)) => Err(Error::new("wan_cleanup", format!("{lan}; {wan}"))),
-                        (Err(error), _) | (_, Err(error)) => Err(error),
-                        _ => Ok(()),
+                // request. Wait for it (bounded) before issuing the final stop.
+                let cleanup = release_lan_and_wan(lan, wan.take(), "generation cleanup").await;
+                match (withdrawal, cleanup) {
+                    (Err(first), Err(last)) => {
+                        return Err(Error::new("wan_cleanup", format!("{first}; {last}")))
                     }
-                })
-                .await
-                .map_err(|error| Error::new("lan_worker", error.to_string()))??;
+                    (first, last) => {
+                        first?;
+                        last?;
+                    }
+                }
             }
-            withdrawal?;
             result?;
             if !reload {
                 return Ok(());
@@ -2563,10 +2790,18 @@ async fn serve_access(
     }
     if let Some(worker) = worker {
         stop_tx.send_replace(true);
-        let stopped = worker
-            .await
-            .map_err(|e| Error::new("wan_dhcp", e.to_string()))
-            .and_then(|result| result);
+        let stopped = match tokio::time::timeout(SHUTDOWN_GRACE, worker).await {
+            Ok(joined) => joined
+                .map_err(|e| Error::new("wan_dhcp", e.to_string()))
+                .and_then(|result| result),
+            Err(_) => Err(Error::new(
+                "wan_dhcp",
+                format!(
+                    "DHCP worker did not stop within {}s",
+                    SHUTDOWN_GRACE.as_secs()
+                ),
+            )),
+        };
         if let Err(error) = stopped {
             return match result {
                 Err(first) => Err(Error::new("wan_cleanup", format!("{first}; {error}"))),
@@ -2611,6 +2846,13 @@ pub(crate) async fn serve_data_plane(
         {
             Ok(DataPlaneExit::Shutdown) => return Ok(()),
             Err(error) => {
+                if error.kind() == Some("stop_incomplete") {
+                    // A bounded shutdown cleanup that could not confirm what it
+                    // released is the shutdown outcome, not a generation to
+                    // retry: reach the caller unchanged so the process reports
+                    // it and exits nonzero.
+                    return Err(error);
+                }
                 failures = failures.saturating_add(1);
                 tracing::warn!(stage = error.stage(), %error, "data-plane generation failed; retrying");
                 state.supervision.set_waiting(true);
@@ -2853,6 +3095,11 @@ async fn data_plane_generation(
             } else {
                 loimi_core::proxy::runtime::gateway_ready();
                 wan_apply::ready();
+                // This generation now owns the running WAN. Publish it as the
+                // active configuration so `/api/v1/wan/status` observes the
+                // newly applied WAN instead of the startup baseline: the
+                // management plane is long-lived across generations.
+                state.publish_active(effective.clone());
                 state.supervision.set_waiting(false);
                 if effective.lan.enabled {
                     state.supervision.set("lan", "ready", "lan_running");
@@ -2923,24 +3170,21 @@ async fn data_plane_generation(
             }).transpose();
             {
                 // A timed-out lifecycle worker can outlive its request. Wait for
-                // it before issuing the final stop.
-                let gate = lan.gate();
-                while gate.in_flight().is_some() {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                }
-                tokio::task::spawn_blocking(move || {
-                    let lan_result = lan.shutdown();
-                    let wan_result = wan.as_mut().map(|wan| wan.stop()).transpose();
-                    match (lan_result, wan_result) {
-                        (Err(lan), Err(wan)) => Err(Error::new("wan_cleanup", format!("{lan}; {wan}"))),
-                        (Err(error), _) | (_, Err(error)) => Err(error),
-                        _ => Ok(()),
+                // it before issuing the final stop, but never forever: the
+                // worker cannot be cancelled and the HTTP handler already
+                // answered. Any unconfirmed step is returned as a failure so
+                // the shutdown path reports it instead of exiting zero.
+                let cleanup = release_lan_and_wan(lan, wan.take(), "generation cleanup").await;
+                match (withdrawal, cleanup) {
+                    (Err(first), Err(last)) => {
+                        return Err(Error::new("wan_cleanup", format!("{first}; {last}")))
                     }
-                })
-                .await
-                .map_err(|error| Error::new("lan_worker", error.to_string()))??;
+                    (first, last) => {
+                        first?;
+                        last?;
+                    }
+                }
             }
-            withdrawal?;
             if stopping {
                 return Ok(DataPlaneExit::Shutdown);
             }
@@ -2966,10 +3210,18 @@ async fn data_plane_generation(
     }
     if let Some(worker) = worker {
         stop_tx.send_replace(true);
-        let stopped = worker
-            .await
-            .map_err(|e| Error::new("wan_dhcp", e.to_string()))
-            .and_then(|result| result);
+        let stopped = match tokio::time::timeout(SHUTDOWN_GRACE, worker).await {
+            Ok(joined) => joined
+                .map_err(|e| Error::new("wan_dhcp", e.to_string()))
+                .and_then(|result| result),
+            Err(_) => Err(Error::new(
+                "wan_dhcp",
+                format!(
+                    "DHCP worker did not stop within {}s",
+                    SHUTDOWN_GRACE.as_secs()
+                ),
+            )),
+        };
         if let Err(error) = stopped {
             return match result {
                 Err(first) => Err(Error::new("wan_cleanup", format!("{first}; {error}"))),

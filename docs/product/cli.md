@@ -148,6 +148,8 @@ loimi proxy subscription refresh "test feed"
 
 成功退出 `0`。参数错误退出 `2`，用法写入 stderr。执行错误退出 `1`，stderr 含具名阶段和错误；使用 JSON 时可读 `stage`、`kind` 等字段。部分接口操作即使失败也会在 stdout 输出报告。证书错误、明文拒绝与未认证均以具名错误和非零退出报告，不打印令牌。
 
+常驻 `serve` 的退出码按清理是否确认区分：普通 SIGINT/SIGTERM 正常收尾仍退出 `0`；SIGTERM 收尾有界，若清理未能确认（LAN lifecycle worker 仍占用 gate/事务、data-plane driver 未在宽限内完成，或最终 LAN 释放失败/超时），进程仍在界内退出但退出码为 `1`，stderr 输出 `status=failed`、`stage=serve`、`kind=stop_incomplete` 的失败信封并记录 WARN 日志。这是进程退出路径的汇报，不是新的 HTTP kind：`stop_incomplete` 与 `serve` 已分别在本节的 kind 表与阶段表中；它不谎报为 `outcome_unknown`/`lifecycle_busy`，也不加 `operator_action=restart_process`（那是 HTTP 未答复调用的出口）。
+
 ### 错误分类与结构化事实
 
 CLI 不把网关的具名 `kind` 压成泛泛的 `request_failed`：网关发送的 `kind`（或没有 `kind` 时的 `outcome`）经一张数据表映射，表外的词才回退为 `request_failed`；未知 `stage` 回退为 `client_status`。当前保留的类别包括：
@@ -158,4 +160,4 @@ CLI 不把网关的具名 `kind` 压成泛泛的 `request_failed`：网关发送
 - 加权与路由：`preference_conflict`、`unavailable`、`bind_failed`、`route_unavailable`、`address_unavailable`；以及网络变更的 `irreversible_unconfirmed`、`self_lock`、`plan_not_found`、`plan_mismatch`、`revision_conflict`、`idempotency_conflict`、`precondition_failed`、`observe_unknown`；
 - 认证与引导：`invalid_credentials`、`totp_required`、`rate_limited`、`locked`、`csrf_failed` 等；以及代理、DNS、PPP 和系统阶段的具名类别。
 
-`kind` 之外，网关错误信封中的 `details` 标量（如 `status_path`、`retry`、`operator_action`、冲突版本）会以有界（400 字符）的 `key=value` 摘要附在 CLI 错误消息末尾；凭证形键名（`token`、`password`、`secret`、`credential`、`authorization`、`cookie`）、URL 与 `bearer` 内容被省略，嵌套对象/数组不展开，以免凭据藏在无名嵌套值里绕过键名检查。`stage`、`kind`、`status`、`operator_action` 等顶层字段单独输出。`kind` 与 `outcome` 都不在表内时仍是 `request_failed`，表示未分类失败而非已确认拒绝。
+`stage=serve` 是 `serve` 常驻服务的阶段，`kind=stop_incomplete` 在 SIGTERM 收尾未确认时出现在该阶段的失败信封中（见上节）；其他生命周期 kind 仍按上表保留。`kind` 之外，网关错误信封中的 `details` 标量（如 `status_path`、`retry`、`operator_action`、冲突版本）会以有界（400 字符）的 `key=value` 摘要附在 CLI 错误消息末尾；凭证形键名（`token`、`password`、`secret`、`credential`、`authorization`、`cookie`）、URL 与 `bearer` 内容被省略，嵌套对象/数组不展开，以免凭据藏在无名嵌套值里绕过键名检查。`stage`、`kind`、`status`、`operator_action` 等顶层字段单独输出。`kind` 与 `outcome` 都不在表内时仍是 `request_failed`，表示未分类失败而非已确认拒绝。

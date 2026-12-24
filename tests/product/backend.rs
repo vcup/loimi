@@ -4103,6 +4103,162 @@ fn a_wedged_lan_start_reports_an_unknown_outcome_and_never_asks_for_a_retry() {
     drop(server);
 }
 
+/// SIGTERM after a wedged `POST /api/v1/lan/start`.
+///
+/// The HTTP request already answered `503 lan_outcome_unknown` after its 10s
+/// bound, but the worker still owns the lifecycle gate and the slice
+/// transaction on the FIFO read. SIGTERM must not wait for that thread: the
+/// process exits in bounded time, releases the lease lock by closing its fds,
+/// and reports the unconfirmed cleanup as `stage=serve`/`kind=stop_incomplete`
+/// rather than zero or `outcome_unknown`.
+#[test]
+fn a_wedged_lan_start_does_not_hold_sigterm_open_and_reports_unconfirmed_cleanup() {
+    let mut server = spawn_wedged_lan_server();
+    wait_lan_ready(&mut server);
+    let (status, unknown) = http_bounded(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{}"),
+    )
+    .unwrap_or_else(|reason| panic!("a wedged start must still answer: {reason}"));
+    assert_eq!(status, 503, "{unknown}");
+    assert_eq!(unknown["stage"], "lan_outcome_unknown", "{unknown}");
+    wait_until_locked(&server);
+
+    let lock = lock_file_path(&server.lease_path);
+    sigterm(&mut server);
+    let exit = wait_for_sigterm_exit(&mut server, Duration::from_secs(15));
+    assert_eq!(
+        exit.code(),
+        Some(1),
+        "unconfirmed cleanup must not exit zero: {exit}\n{}",
+        serve_log(&server)
+    );
+    let log = serve_log(&server);
+    assert!(log.contains("shutdown requested"), "{log}");
+    assert!(
+        log.contains("SIGTERM teardown did not confirm cleanup"),
+        "{log}"
+    );
+    assert!(
+        log.contains("LAN lifecycle worker is still in flight"),
+        "{log}"
+    );
+    let envelope = process_failure_envelope(&log);
+    assert_eq!(envelope["schema_version"], 1, "{envelope}");
+    assert_eq!(envelope["status"], "failed", "{envelope}");
+    assert_eq!(envelope["stage"], "serve", "{envelope}");
+    assert_eq!(envelope["kind"], "stop_incomplete", "{envelope}");
+    assert!(
+        envelope.get("operator_action").is_none(),
+        "a process exit is not an unanswered HTTP call: {envelope}"
+    );
+    assert!(envelope.get("status_path").is_none(), "{envelope}");
+    let message = envelope["error"].as_str().unwrap_or_default();
+    assert!(message.contains("unconfirmed"), "{envelope}");
+    wait_until_unlocked(&lock);
+}
+
+/// SIGTERM while `serve --start-lan` is wedged in its first LAN start.
+///
+/// Here the data-plane driver itself owns the blocked `LanSurface::start`
+/// before management can answer anything about it. The driver bound must end
+/// the wait, the final release must not join the wedged transaction, and the
+/// process must still exit nonzero in bounded time with the lease lock free.
+#[test]
+fn a_wedged_start_lan_driver_does_not_hold_sigterm_open_and_reports_unconfirmed_cleanup() {
+    let mut server = spawn_wedged_lan_server_with_args(&["--start-lan"]);
+    wait_lan_ready(&mut server);
+    wait_until_locked(&server);
+    let lock = lock_file_path(&server.lease_path);
+
+    sigterm(&mut server);
+    let exit = wait_for_sigterm_exit(&mut server, Duration::from_secs(25));
+    assert_eq!(
+        exit.code(),
+        Some(1),
+        "unconfirmed cleanup must not exit zero: {exit}\n{}",
+        serve_log(&server)
+    );
+    let log = serve_log(&server);
+    assert!(log.contains("shutdown requested"), "{log}");
+    assert!(
+        log.contains("SIGTERM teardown did not confirm cleanup"),
+        "{log}"
+    );
+    assert!(
+        log.contains("did not finish cleanup within 12s"),
+        "the driver wait must be bounded by the documented grace: {log}"
+    );
+    assert!(log.contains("final LAN release failed"), "{log}");
+    let envelope = process_failure_envelope(&log);
+    assert_eq!(envelope["schema_version"], 1, "{envelope}");
+    assert_eq!(envelope["status"], "failed", "{envelope}");
+    assert_eq!(envelope["stage"], "serve", "{envelope}");
+    assert_eq!(envelope["kind"], "stop_incomplete", "{envelope}");
+    assert!(
+        envelope.get("operator_action").is_none(),
+        "a process exit is not an unanswered HTTP call: {envelope}"
+    );
+    wait_until_unlocked(&lock);
+}
+
+fn sigterm(server: &mut LanServer) {
+    assert!(
+        Command::new("kill")
+            .arg("-TERM")
+            .arg(server.child.id().to_string())
+            .status()
+            .unwrap()
+            .success(),
+        "kill -TERM failed"
+    );
+}
+
+fn wait_for_sigterm_exit(server: &mut LanServer, timeout: Duration) -> std::process::ExitStatus {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(exit) = server.child.try_wait().unwrap() {
+            return exit;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "serve did not exit after SIGTERM within {timeout:?}:\n{}",
+                serve_log(server)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn serve_log(server: &LanServer) -> String {
+    std::fs::read_to_string(server.dir.path().join("serve.log")).unwrap_or_default()
+}
+
+fn wait_until_locked(server: &LanServer) {
+    let lock = lock_file_path(&server.lease_path);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while lock_is_free(&lock) {
+        assert!(
+            Instant::now() < deadline,
+            "the wedged worker never took the lease lock ({}):\n{}",
+            lock.display(),
+            serve_log(server)
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn process_failure_envelope(log: &str) -> Value {
+    log.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|value| value["stage"] == "serve" && value.get("status").is_some())
+        .unwrap_or_else(|| panic!("no stage=serve failure envelope in log:\n{log}"))
+}
+
 /// A configured LAN slice whose lease file is a FIFO with no writer.
 ///
 /// `spawn_lan_server` writes the config; this variant makes the lease *path* a
@@ -4110,6 +4266,12 @@ fn a_wedged_lan_start_reports_an_unknown_outcome_and_never_asks_for_a_retry() {
 /// Nothing privileged happens before that point, so the test runs unprivileged
 /// on the host.
 fn spawn_wedged_lan_server() -> LanServer {
+    spawn_wedged_lan_server_with_args(&[])
+}
+
+/// The same FIFO wedge in `--start-lan` mode, where the driver reaches
+/// `LanSurface::start` before the management HTTP surface can answer.
+fn spawn_wedged_lan_server_with_args(args: &[&str]) -> LanServer {
     let lifecycle = lock_server_lifecycle();
     let address = free_address();
     let dir = tempfile::tempdir().unwrap();
@@ -4132,6 +4294,7 @@ fn spawn_wedged_lan_server() -> LanServer {
     let log = std::fs::File::create(dir.path().join("serve.log")).unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_loimi"))
         .arg("serve")
+        .args(args)
         .arg("--config")
         .arg(&config)
         .env("RUST_LOG", "info")

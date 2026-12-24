@@ -171,8 +171,21 @@ pub async fn serve(path: &Path) -> Result<(), Error> {
     };
     // Quickstart only ever serves an unmodified starter file: loopback, plain
     // HTTP. TLS and remote management are configured explicitly before `serve`.
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown)
-        .await
-        .map_err(|e| Error::new("bootstrap", e.to_string()))
+    // SIGINT/SIGTERM drains within the bounded shutdown grace; a connection
+    // task that never stops cannot hold the process open forever.
+    match tokio::time::timeout(
+        loimi::api::SHUTDOWN_GRACE,
+        axum::serve(listener, router).with_graceful_shutdown(shutdown),
+    )
+    .await
+    {
+        Ok(result) => result.map_err(|e| Error::new("bootstrap", e.to_string())),
+        Err(_) => {
+            tracing::warn!(
+                "quickstart HTTP server did not drain within {}s; closing connections",
+                loimi::api::SHUTDOWN_GRACE.as_secs()
+            );
+            Ok(())
+        }
+    }
 }

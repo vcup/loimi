@@ -1819,6 +1819,818 @@ const LAN_UPSTREAM: &str = "10.77.0.53";
 const LAN_NAMESPACE_ENV: &str = "LOIMI_LAN_PRODUCT_NAMESPACE";
 const LAN_LEASE_PORT: u16 = 67;
 
+/// Multi-uplink product tests need dummy WAN devices *and* a LAN interface
+/// inside the same namespace: the weighted supervisor withdraws its routes
+/// until the LAN slice it owns runs, and primary-backup reports an uplink as
+/// eligible only while its carrier is up. The wrapper supplies a WAN-only
+/// namespace; these tests add `lan0` from inside.
+fn run_multi_uplink_test_in_namespace(test: &str) {
+    run_wan_test_in_namespace(test);
+}
+
+/// Adds a dummy `lan0` with the LAN gateway address and brings it up. The
+/// server under test is started afterwards, so the LAN slice can bind its
+/// privileged ports and own forwarding like a real deployment.
+fn add_lan_interface() {
+    for args in [
+        vec!["link", "add", "lan0", "type", "dummy"],
+        vec!["link", "set", "lan0", "up"],
+        vec!["addr", "add", &format!("{LAN_GATEWAY}/24"), "dev", "lan0"],
+    ] {
+        let status = Command::new("ip").args(&args).status().unwrap();
+        assert!(status.success(), "ip {args:?} failed");
+    }
+}
+
+/// Weighted configuration with two static uplinks (weights 1 and 2) and an
+/// enabled LAN that the caller brings up after the server is running.
+fn weighted_config_text(
+    address: &str,
+    state: &std::path::Path,
+    dir: &std::path::Path,
+    lan_enabled: bool,
+) -> String {
+    let lan = if lan_enabled {
+        format!(
+            r#"lan {{
+    enabled #true
+    interface "lan0"
+    address "{LAN_GATEWAY}/24"
+    pool-start "10.77.0.100"
+    pool-end "10.77.0.120"
+    lease-path {:?}
+    forwarding-state-path {:?}
+    lease-seconds 600
+    offer-seconds 60
+    dns-listen "{LAN_GATEWAY}:53"
+    dns-upstream "192.0.2.1:53"
+    wan-interface "wan0"
+    wan-interface "wan1"
+    masquerade #false
+}}"#,
+            dir.join("leases.toml"),
+            dir.join("forwarding.toml")
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        r#"schema 1
+management {{
+    listen "{address}"
+    token "{TOKEN}"
+}}
+dns {{ upstream "192.0.2.1:53"; timeout-ms 500 }}
+network {{ state-path {:?} }}
+uplink "a" {{
+    priority 1
+    weight 1
+    wan {{ interface "wan0"; address "192.0.2.2/24"; gateway "192.0.2.1" }}
+}}
+uplink "b" {{
+    priority 2
+    weight 2
+    wan {{ interface "wan1"; address "192.0.3.2/24"; gateway "192.0.3.1" }}
+}}
+{lan}
+"#,
+        state
+    )
+}
+
+/// A weighted generation's management contract: the listener stays up while
+/// the supervisor waits for its LAN slice, `supervision.weighted` is present
+/// in the status JSON, and an operator LAN start recovers it through the API.
+#[test]
+fn weighted_lan_start_failure_keeps_management_reachable_and_recovers() {
+    if std::env::var_os(WAN_NAMESPACE_ENV).is_none() {
+        run_multi_uplink_test_in_namespace(
+            "weighted_lan_start_failure_keeps_management_reachable_and_recovers",
+        );
+        return;
+    }
+    let lifecycle = lock_server_lifecycle();
+    let address = free_address();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("loimi.kdl");
+    let state = dir.path().join("network-state.toml");
+    std::fs::write(
+        &config,
+        weighted_config_text(&address, &state, dir.path(), true),
+    )
+    .unwrap();
+    let log = std::fs::File::create(dir.path().join("serve.log")).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_loimi"))
+        .args(["serve", "--start-lan", "--config"])
+        .arg(&config)
+        .env("RUST_LOG", "info")
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    let mut server = Server {
+        child,
+        address,
+        _dir: dir,
+        config,
+        state,
+        tls: false,
+        _lifecycle: lifecycle,
+    };
+    wait_ready(&mut server);
+    // The LAN interface does not exist yet: LAN start fails, the weighted
+    // supervisor withdraws its routes and waits, and the management plane
+    // must stay answerable and truthful instead of exiting or blocking reads.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let (status, body) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+        assert_eq!(status, 200, "{body}");
+        let supervision = &body["supervision"];
+        assert_eq!(supervision["waiting"], true, "{supervision}");
+        let weighted = &supervision["weighted"];
+        assert_eq!(weighted["nat_unavailable"], true, "{weighted}");
+        assert_eq!(weighted["ipv6_unavailable"], false, "{weighted}");
+        assert_eq!(
+            weighted["multipath_hash_policy"], "not_applied",
+            "{weighted}"
+        );
+        assert_eq!(
+            weighted["multipath_hash_policy_degraded"], false,
+            "{weighted}"
+        );
+        let (wan_status, wan) = http(
+            &server.address,
+            "GET",
+            "/api/v1/wan/status",
+            Some(TOKEN),
+            None,
+        );
+        assert_eq!(wan_status, 200, "{wan}");
+        assert_eq!(wan["active_uplink_ids"], json!([]), "{wan}");
+        assert_eq!(wan["offline"], true, "{wan}");
+        assert_eq!(wan["read_only"], true, "{wan}");
+        // `starting` is the pre-generation row; once the weighted supervisor
+        // observes the failed LAN start, every row names the wait.
+        let rows: Vec<_> = (0..2)
+            .map(|index| wan["uplink_status"][index]["reason"].as_str().unwrap_or(""))
+            .collect();
+        assert!(
+            rows.iter()
+                .all(|reason| *reason == "waiting" || *reason == "starting"),
+            "unexpected weighted rows while the LAN is down: {wan}"
+        );
+        let settled = rows.iter().all(|reason| *reason == "waiting");
+        // No weighted default is installed while the LAN slice is down.
+        let routes = Command::new("ip")
+            .args(["-4", "route", "show", "default"])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&routes.stdout).trim().is_empty(),
+            "weighted routes must be withdrawn while waiting: {}",
+            String::from_utf8_lossy(&routes.stdout)
+        );
+        if supervision["waiting"] == false {
+            panic!("weighted supervisor cannot be ready without its LAN: {supervision}");
+        }
+        if settled || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (_, wan) = http(
+        &server.address,
+        "GET",
+        "/api/v1/wan/status",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(
+        wan["uplink_status"][0]["reason"], "waiting",
+        "the weighted supervisor never published its waiting rows: {wan}"
+    );
+    assert_eq!(wan["uplink_status"][1]["reason"], "waiting", "{wan}");
+    // The operator fixes the interface and starts the slice through the API:
+    // the waiting gate must not answer 503 for the lifecycle it is waiting on.
+    add_lan_interface();
+    let (status, lan) = http(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{}"),
+    );
+    assert_eq!(status, 200, "{lan}");
+    assert_eq!(lan["reason"], "lan_running", "{lan}");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let (status, body) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+        assert_eq!(status, 200, "{body}");
+        let supervision = &body["supervision"];
+        if supervision["waiting"] == false {
+            assert_eq!(
+                supervision["weighted"]["multipath_hash_policy"], "applied",
+                "{supervision}"
+            );
+            assert_eq!(supervision["components"][0]["id"], "wan", "{supervision}");
+            assert_eq!(
+                supervision["components"][0]["state"], "degraded",
+                "{supervision}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "weighted generation did not become ready after LAN start: {supervision}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (status, wan) = http(
+        &server.address,
+        "GET",
+        "/api/v1/wan/status",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 200, "{wan}");
+    assert_eq!(wan["active_uplink_ids"], json!(["a", "b"]), "{wan}");
+    assert_eq!(wan["offline"], false, "{wan}");
+    assert_eq!(wan["read_only"], false, "{wan}");
+    let routes = Command::new("ip")
+        .args(["-4", "route", "show", "default"])
+        .output()
+        .unwrap();
+    let routes = String::from_utf8_lossy(&routes.stdout);
+    assert!(
+        routes.contains("nexthop via 192.0.2.1 dev wan0 weight 1"),
+        "{routes}"
+    );
+    assert!(
+        routes.contains("nexthop via 192.0.3.1 dev wan1 weight 2"),
+        "{routes}"
+    );
+    // An operator stop withdraws the weighted routes and returns to waiting,
+    // without taking the management plane down.
+    let (status, lan) = http(
+        &server.address,
+        "POST",
+        "/api/v1/lan/stop",
+        Some(TOKEN),
+        Some("{}"),
+    );
+    assert_eq!(status, 200, "{lan}");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let (status, body) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+        assert_eq!(status, 200, "{body}");
+        let supervision = &body["supervision"];
+        if supervision["waiting"] == true {
+            assert_eq!(
+                supervision["weighted"]["multipath_hash_policy"], "not_applied",
+                "{supervision}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "weighted generation did not report waiting after LAN stop: {supervision}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let routes = Command::new("ip")
+        .args(["-4", "route", "show", "default"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&routes.stdout).trim().is_empty(),
+        "weighted routes must be withdrawn after LAN stop: {}",
+        String::from_utf8_lossy(&routes.stdout)
+    );
+    let hash = std::fs::read_to_string("/proc/sys/net/ipv4/fib_multipath_hash_policy").unwrap();
+    assert_eq!(
+        hash.trim(),
+        "0",
+        "the hash policy is restored on withdrawal"
+    );
+    // SIGTERM exits cleanly and leaves no weighted route behind.
+    assert!(
+        Command::new("kill")
+            .arg("-TERM")
+            .arg(server.child.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(exit) = server.child.try_wait().unwrap() {
+            assert!(exit.success(), "serve exited with {exit}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "SIGTERM shutdown timed out");
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let routes = Command::new("ip")
+        .args(["-4", "route", "show", "default"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&routes.stdout).trim().is_empty(),
+        "weighted routes survived shutdown: {}",
+        String::from_utf8_lossy(&routes.stdout)
+    );
+}
+
+/// A weighted configuration with `lan.enabled #false` has no slice to wait
+/// for: it installs its routes, reports `waiting=false` with
+/// `supervision.weighted`, and a manual LAN start still refuses by name.
+#[test]
+fn weighted_with_disabled_lan_reports_weighted_state_and_installs_routes() {
+    if std::env::var_os(WAN_NAMESPACE_ENV).is_none() {
+        run_multi_uplink_test_in_namespace(
+            "weighted_with_disabled_lan_reports_weighted_state_and_installs_routes",
+        );
+        return;
+    }
+    let lifecycle = lock_server_lifecycle();
+    let address = free_address();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("loimi.kdl");
+    let state = dir.path().join("network-state.toml");
+    std::fs::write(
+        &config,
+        weighted_config_text(&address, &state, dir.path(), false),
+    )
+    .unwrap();
+    let log = std::fs::File::create(dir.path().join("serve.log")).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_loimi"))
+        .args(["serve", "--start-lan", "--config"])
+        .arg(&config)
+        .env("RUST_LOG", "info")
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    let mut server = Server {
+        child,
+        address,
+        _dir: dir,
+        config,
+        state,
+        tls: false,
+        _lifecycle: lifecycle,
+    };
+    wait_ready(&mut server);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let (status, body) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+        assert_eq!(status, 200, "{body}");
+        let supervision = &body["supervision"];
+        // The weighted facts are present even before readiness; they are the
+        // deployment-shape gaps, not a per-generation failure.
+        let weighted = &supervision["weighted"];
+        assert_eq!(weighted["nat_unavailable"], false, "{weighted}");
+        assert_eq!(weighted["ipv6_unavailable"], false, "{weighted}");
+        assert_eq!(
+            weighted["multipath_hash_policy_degraded"], false,
+            "{weighted}"
+        );
+        if supervision["waiting"] == false {
+            assert_eq!(weighted["multipath_hash_policy"], "applied", "{weighted}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "weighted generation with disabled LAN stayed waiting: {supervision}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (status, wan) = http(
+        &server.address,
+        "GET",
+        "/api/v1/wan/status",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 200, "{wan}");
+    assert_eq!(wan["active_uplink_ids"], json!(["a", "b"]), "{wan}");
+    assert_eq!(wan["offline"], false, "{wan}");
+    let routes = Command::new("ip")
+        .args(["-4", "route", "show", "default"])
+        .output()
+        .unwrap();
+    let routes = String::from_utf8_lossy(&routes.stdout);
+    assert!(
+        routes.contains("nexthop via 192.0.2.1 dev wan0 weight 1"),
+        "{routes}"
+    );
+    assert!(
+        routes.contains("nexthop via 192.0.3.1 dev wan1 weight 2"),
+        "{routes}"
+    );
+    let hash = std::fs::read_to_string("/proc/sys/net/ipv4/fib_multipath_hash_policy").unwrap();
+    assert_eq!(
+        hash.trim(),
+        "1",
+        "weighted generation owns the L4 hash policy"
+    );
+    let (status, error) = http(
+        &server.address,
+        "POST",
+        "/api/v1/lan/start",
+        Some(TOKEN),
+        Some("{}"),
+    );
+    assert_eq!(status, 400, "{error}");
+    assert_eq!(error["kind"], "lan_disabled", "{error}");
+    assert!(
+        Command::new("kill")
+            .arg("-TERM")
+            .arg(server.child.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(exit) = server.child.try_wait().unwrap() {
+            assert!(exit.success(), "serve exited with {exit}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "SIGTERM shutdown timed out");
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let routes = Command::new("ip")
+        .args(["-4", "route", "show", "default"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&routes.stdout).trim().is_empty(),
+        "weighted routes survived shutdown: {}",
+        String::from_utf8_lossy(&routes.stdout)
+    );
+    let hash = std::fs::read_to_string("/proc/sys/net/ipv4/fib_multipath_hash_policy").unwrap();
+    assert_eq!(hash.trim(), "0", "the hash policy is restored on shutdown");
+}
+
+/// Primary-backup (two non-weighted uplinks): the management API reports the
+/// selected uplink while the same process fails over on carrier loss and
+/// returns to the preferred link when it comes back. No per-generation
+/// listener exists, so the management plane never moves.
+#[test]
+fn primary_backup_reports_selected_uplink_across_failover() {
+    if std::env::var_os(WAN_NAMESPACE_ENV).is_none() {
+        run_multi_uplink_test_in_namespace(
+            "primary_backup_reports_selected_uplink_across_failover",
+        );
+        return;
+    }
+    let lifecycle = lock_server_lifecycle();
+    let address = free_address();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("loimi.kdl");
+    let state = dir.path().join("network-state.toml");
+    std::fs::write(
+        &config,
+        format!(
+            r#"schema 1
+management {{
+    listen "{address}"
+    token "{TOKEN}"
+}}
+dns {{ upstream "192.0.2.1:53" }}
+network {{ state-path {:?} }}
+uplink "a" {{
+    priority 1
+    wan {{ interface "wan0"; address "192.0.2.2/24"; gateway "192.0.2.1" }}
+}}
+uplink "b" {{
+    priority 2
+    wan {{ interface "wan1"; address "192.0.3.2/24"; gateway "192.0.3.1" }}
+}}
+"#,
+            state
+        ),
+    )
+    .unwrap();
+    let log = std::fs::File::create(dir.path().join("serve.log")).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_loimi"))
+        .args(["serve", "--start-lan", "--config"])
+        .arg(&config)
+        .env("RUST_LOG", "info")
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    let mut server = Server {
+        child,
+        address,
+        _dir: dir,
+        config,
+        state,
+        tls: false,
+        _lifecycle: lifecycle,
+    };
+    wait_ready(&mut server);
+    // A primary-backup generation has no weighted facts to publish.
+    let (status, body) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+    assert_eq!(status, 200, "{body}");
+    assert!(body["supervision"]["weighted"].is_null(), "{body}");
+    let wait_for = |uplink: &str, deadline: Duration| {
+        let until = Instant::now() + deadline;
+        loop {
+            let (status, wan) = http(
+                &server.address,
+                "GET",
+                "/api/v1/wan/status",
+                Some(TOKEN),
+                None,
+            );
+            assert_eq!(status, 200, "{wan}");
+            if wan["active_uplink"] == uplink {
+                return wan;
+            }
+            assert!(
+                Instant::now() < until,
+                "expected active uplink {uplink}: {wan}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let wan = wait_for("a", Duration::from_secs(12));
+    assert_eq!(wan["active_uplink_ids"], json!(["a"]), "{wan}");
+    assert_eq!(wan["offline"], false, "{wan}");
+    assert_eq!(wan["read_only"], false, "{wan}");
+    assert_eq!(wan["active_uplink"], "a", "{wan}");
+    assert_eq!(wan["uplink_status"][0]["selected"], true, "{wan}");
+    assert_eq!(wan["uplink_status"][0]["reason"], "active", "{wan}");
+    assert_eq!(wan["uplink_status"][1]["selected"], false, "{wan}");
+    assert_eq!(wan["uplink_status"][1]["reason"], "standby", "{wan}");
+    let routes = Command::new("ip")
+        .args(["-4", "route", "show", "default"])
+        .output()
+        .unwrap();
+    let routes = String::from_utf8_lossy(&routes.stdout);
+    assert!(routes.contains("via 192.0.2.1 dev wan0"), "{routes}");
+    // Carrier loss on the preferred link moves the default and the reported
+    // selection to the backup without restarting the management listener.
+    assert!(
+        Command::new("ip")
+            .args(["link", "set", "wan0", "down"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let wan = wait_for("b", Duration::from_secs(12));
+    assert_eq!(wan["active_uplink_ids"], json!(["b"]), "{wan}");
+    assert_eq!(wan["offline"], false, "{wan}");
+    assert_eq!(wan["uplink_status"][0]["reason"], "standby", "{wan}");
+    assert_eq!(wan["uplink_status"][1]["reason"], "active", "{wan}");
+    let routes = Command::new("ip")
+        .args(["-4", "route", "show", "default"])
+        .output()
+        .unwrap();
+    let routes = String::from_utf8_lossy(&routes.stdout);
+    assert!(routes.contains("via 192.0.3.1 dev wan1"), "{routes}");
+    // Both links down: the process stays up, reports waiting and owns no default.
+    assert!(
+        Command::new("ip")
+            .args(["link", "set", "wan1", "down"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let (status, body) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+        assert_eq!(status, 200, "{body}");
+        if body["supervision"]["waiting"] == true {
+            assert_eq!(
+                body["supervision"]["components"][0]["state"], "waiting",
+                "{body}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "primary-backup did not report waiting: {body}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (status, wan) = http(
+        &server.address,
+        "GET",
+        "/api/v1/wan/status",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 200, "{wan}");
+    assert_eq!(wan["active_uplink"], Value::Null, "{wan}");
+    assert_eq!(wan["active_uplink_ids"], json!([]), "{wan}");
+    assert_eq!(wan["offline"], true, "{wan}");
+    assert_eq!(wan["read_only"], true, "{wan}");
+    let routes = Command::new("ip")
+        .args(["-4", "route", "show", "default"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&routes.stdout).trim().is_empty(),
+        "no default may remain while no uplink is eligible: {}",
+        String::from_utf8_lossy(&routes.stdout)
+    );
+    // The preferred link returns: the same process restores it.
+    assert!(
+        Command::new("ip")
+            .args(["link", "set", "wan0", "up"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let wan = wait_for("a", Duration::from_secs(12));
+    assert_eq!(wan["active_uplink_ids"], json!(["a"]), "{wan}");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let (status, body) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+        assert_eq!(status, 200, "{body}");
+        if body["supervision"]["waiting"] == false {
+            assert_eq!(
+                body["supervision"]["components"][0]["state"], "ready",
+                "{body}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "primary-backup stayed waiting: {body}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // SIGTERM releases the selected uplink's default and exits cleanly.
+    assert!(
+        Command::new("kill")
+            .arg("-TERM")
+            .arg(server.child.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(exit) = server.child.try_wait().unwrap() {
+            assert!(exit.success(), "serve exited with {exit}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "SIGTERM shutdown timed out");
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let routes = Command::new("ip")
+        .args(["-4", "route", "show", "default"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&routes.stdout).trim().is_empty(),
+        "primary-backup default survived shutdown: {}",
+        String::from_utf8_lossy(&routes.stdout)
+    );
+}
+
+/// Weighted DHCP links that have not leased yet are `awaiting_lease` and
+/// `waiting`: the management plane keeps answering, the status names each
+/// link's mode, and no weighted route or hash policy is claimed before a
+/// lease exists.
+#[test]
+fn weighted_dhcp_awaiting_lease_keeps_management_reachable() {
+    if std::env::var_os(WAN_NAMESPACE_ENV).is_none() {
+        run_multi_uplink_test_in_namespace(
+            "weighted_dhcp_awaiting_lease_keeps_management_reachable",
+        );
+        return;
+    }
+    let lifecycle = lock_server_lifecycle();
+    let address = free_address();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("loimi.kdl");
+    let state = dir.path().join("network-state.toml");
+    std::fs::write(
+        &config,
+        format!(
+            r#"schema 1
+management {{
+    listen "{address}"
+    token "{TOKEN}"
+}}
+dns {{ upstream "192.0.2.1:53"; timeout-ms 500 }}
+network {{ state-path {:?} }}
+uplink "a" {{
+    priority 1
+    weight 1
+    wan {{ interface "wan0"; mode "dhcp" }}
+}}
+uplink "b" {{
+    priority 2
+    weight 2
+    wan {{ interface "wan1"; mode "dhcp" }}
+}}
+"#,
+            state
+        ),
+    )
+    .unwrap();
+    let log = std::fs::File::create(dir.path().join("serve.log")).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_loimi"))
+        .args(["serve", "--start-lan", "--config"])
+        .arg(&config)
+        .env("RUST_LOG", "info")
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    let mut server = Server {
+        child,
+        address,
+        _dir: dir,
+        config,
+        state,
+        tls: false,
+        _lifecycle: lifecycle,
+    };
+    wait_ready(&mut server);
+    // No DHCP server is reachable in this namespace, so the generation stays
+    // in its LAN-only projection; it must not be mistaken for an offline
+    // LAN gateway or a failed start.
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let (status, body) = http(&server.address, "GET", "/api/v1/status", Some(TOKEN), None);
+        assert_eq!(status, 200, "{body}");
+        let supervision = &body["supervision"];
+        assert_eq!(supervision["waiting"], true, "{supervision}");
+        let weighted = &supervision["weighted"];
+        assert_eq!(
+            weighted["multipath_hash_policy"], "not_applied",
+            "{weighted}"
+        );
+        let (wan_status, wan) = http(
+            &server.address,
+            "GET",
+            "/api/v1/wan/status",
+            Some(TOKEN),
+            None,
+        );
+        assert_eq!(wan_status, 200, "{wan}");
+        assert_eq!(wan["active_uplink_ids"], json!([]), "{wan}");
+        assert_eq!(wan["offline"], true, "{wan}");
+        assert_eq!(wan["read_only"], true, "{wan}");
+        for index in 0..2 {
+            assert_eq!(
+                wan["uplink_status"][index]["reason"], "awaiting_lease",
+                "{wan}"
+            );
+            assert_eq!(wan["uplink_status"][index]["selected"], false, "{wan}");
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let routes = Command::new("ip")
+        .args(["-4", "route", "show", "default"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&routes.stdout).trim().is_empty(),
+        "no weighted route exists before a lease: {}",
+        String::from_utf8_lossy(&routes.stdout)
+    );
+    let hash = std::fs::read_to_string("/proc/sys/net/ipv4/fib_multipath_hash_policy").unwrap();
+    assert_eq!(hash.trim(), "0", "no hash policy is claimed before a lease");
+    // The management plane is still alive and its reads are not gated.
+    let (status, _) = http(
+        &server.address,
+        "GET",
+        "/api/v1/lan/status",
+        Some(TOKEN),
+        None,
+    );
+    assert_eq!(status, 200);
+    assert!(
+        Command::new("kill")
+            .arg("-TERM")
+            .arg(server.child.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(exit) = server.child.try_wait().unwrap() {
+            assert!(exit.success(), "serve exited with {exit}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "SIGTERM shutdown timed out");
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
 fn lan_namespace_available() -> bool {
     Command::new("unshare")
         .args(["-rn", "--", "true"])

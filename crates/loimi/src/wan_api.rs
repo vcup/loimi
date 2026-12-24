@@ -407,8 +407,25 @@ fn foreign_defaults(observation: &Value) -> u32 {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
 fn runtime_settings(
     active: &Config,
+    update: Option<Update>,
+    weighted: Option<&std::sync::RwLock<Vec<LinkState>>>,
+    waiting: bool,
+    baseline: Option<&Config>,
+) -> Reply {
+    runtime_settings_at(active, active, update, weighted, waiting, baseline)
+}
+
+/// Readback where `active` is the file-owned configuration (desired uplinks,
+/// restart comparison) and `running` is the configuration the current
+/// generation actually runs. Primary-backup publishes the selected WAN in
+/// `running.wan`; weighted generations leave it empty and report per-link
+/// selection through the shared flags.
+fn runtime_settings_at(
+    active: &Config,
+    running: &Config,
     update: Option<Update>,
     weighted: Option<&std::sync::RwLock<Vec<LinkState>>>,
     waiting: bool,
@@ -451,12 +468,13 @@ fn runtime_settings(
     // drop the write-only password. Restart detection above compares the full
     // values, so a saved password change still asks for a restart.
     let active = redacted_config(active);
+    let running = redacted_config(running);
     if multi {
         let desired = redacted_config(&desired);
-        let selected = active
+        let selected = running
             .uplinks
             .iter()
-            .find(|link| !waiting && Some(&link.wan) == active.wan.as_ref());
+            .find(|link| !waiting && Some(&link.wan) == running.wan.as_ref());
         // The persisted weights alone do not prove that the gateway owns any routes.
         let enabled = weighted
             .map(|s| {
@@ -510,7 +528,7 @@ fn runtime_settings(
             "uplink_status": status,
             "schema_version": 1, "config": desired.wan, "active": selected.map(|link| &link.wan),
             "restart_required": restart_required, "read_only": waiting,
-            "uplinks": desired.uplinks, "active_uplinks": active.uplinks,
+            "uplinks": desired.uplinks, "active_uplinks": running.uplinks,
             "active_uplink": selected.map(|link| &link.id),
             "active_uplink_ids": ids,
             "offline": ids.is_empty(),
@@ -518,7 +536,7 @@ fn runtime_settings(
     }
     let desired = redacted_config(&desired);
     Ok(Json(
-        json!({"schema_version":1,"config":desired.wan,"active":active.wan,"uplinks":desired.uplinks,"active_uplinks":[],"read_only":waiting,"restart_required":restart_required}),
+        json!({"schema_version":1,"config":desired.wan,"active":running.wan,"uplinks":desired.uplinks,"active_uplinks":[],"read_only":waiting,"restart_required":restart_required}),
     ))
 }
 
@@ -529,8 +547,9 @@ async fn run(work: impl FnOnce() -> Reply + Send + 'static) -> Reply {
 }
 pub(crate) async fn config(State(state): State<AppState>) -> Reply {
     run(move || {
-        runtime_settings(
+        runtime_settings_at(
             &state.wan,
+            &state.active_config(),
             None,
             state.weighted_enabled.as_deref(),
             state.supervision.waiting(),
@@ -546,8 +565,9 @@ pub(crate) async fn put_config(
     let Json(update) = body.map_err(|_| invalid())?;
     run(move || {
         let save = || {
-            runtime_settings(
+            runtime_settings_at(
                 &state.wan,
+                &state.active_config(),
                 Some(update),
                 state.weighted_enabled.as_deref(),
                 state.supervision.waiting(),
@@ -567,8 +587,9 @@ pub(crate) async fn status(State(state): State<AppState>) -> Reply {
         if let Some(wan) = &mut wan {
             redact_wan(wan);
         }
-        let mut reply = runtime_settings(
+        let mut reply = runtime_settings_at(
             &state.wan,
+            &state.active_config(),
             None,
             state.weighted_enabled.as_deref(),
             state.supervision.waiting(),

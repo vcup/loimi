@@ -1,4 +1,4 @@
-use super::{AppState, serve_access, serve_data_plane, uplinks};
+use super::{AppState, serve_data_plane, uplinks};
 use crate::{
     api::ApiError,
     wan_api::{self, LinkState, Pending, Update},
@@ -13,7 +13,6 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    net::TcpListener,
     sync::{Notify, oneshot},
     time,
 };
@@ -304,60 +303,10 @@ struct Generation {
 }
 
 impl Generation {
-    fn spawn(
-        listener: &std::net::TcpListener,
-        config: Config,
-        control: &Arc<Control>,
-        candidate: bool,
-    ) -> Result<Self, Error> {
-        let listener = TcpListener::from_std(listener.try_clone()?)?;
-        let (stop, stopped) = oneshot::channel();
-        let (publish, ready) = oneshot::channel();
-        let context = Context {
-            control: control.clone(),
-            readiness: Mutex::new(Readiness::Waiting),
-            candidate,
-            weighted_links: Mutex::new(None),
-        };
-        let task = tokio::spawn(CONTEXT.scope(context, async move {
-            let run = async {
-                let shutdown = async {
-                    let _ = stopped.await;
-                };
-                if config.uplinks.is_empty() {
-                    serve_access(listener, config, true, shutdown, None, &[]).await
-                } else {
-                    uplinks::supervise(listener, &config, shutdown).await
-                }
-            };
-            let report = async {
-                loop {
-                    if generation_ready().await {
-                        let _ = publish.send(());
-                        break;
-                    }
-                    time::sleep(if candidate {
-                        Duration::from_millis(200)
-                    } else {
-                        Duration::from_millis(25)
-                    })
-                    .await;
-                }
-            };
-            tokio::pin!(run);
-            tokio::select! {
-                biased;
-                result = &mut run => result,
-                _ = report => run.await,
-            }
-        }));
-        Ok(Self { stop, task, ready })
-    }
-
     /// Spawn one data-plane generation behind the long-lived management plane.
     /// The shared management state and LAN owner outlive the generation; it
-    /// only drives WAN/PPP/DHCP/IPv6 and reports readiness through the same
-    /// task-local context as the legacy path.
+    /// only drives WAN/PPP/DHCP/IPv6 and reports readiness through the shared
+    /// task-local context.
     fn spawn_shared(
         config: Config,
         state: AppState,
@@ -366,9 +315,16 @@ impl Generation {
     ) -> Result<Self, Error> {
         let (stop, stopped) = oneshot::channel();
         let (publish, ready) = oneshot::channel();
+        // Weighted generations publish their per-link selection into the
+        // shared flags owner; readiness reads that same snapshot. Primary-backup
+        // and single-WAN generations report `ready()`/`waiting()` themselves.
+        let weighted = state
+            .weighted_flags()
+            .filter(|_| config.uplinks.iter().any(|link| link.weight.is_some()));
+        let readiness = weighted.map_or(Readiness::Waiting, Readiness::Weighted);
         let context = Context {
             control: control.clone(),
-            readiness: Mutex::new(Readiness::Waiting),
+            readiness: Mutex::new(readiness),
             candidate,
             weighted_links: Mutex::new(None),
         };
@@ -376,7 +332,13 @@ impl Generation {
             let shutdown = async move {
                 let _ = stopped.await;
             };
-            let run = serve_data_plane(config, state, candidate, shutdown);
+            let run = async {
+                if config.uplinks.is_empty() {
+                    serve_data_plane(config, state, candidate, shutdown).await
+                } else {
+                    uplinks::serve_shared(state, &config, shutdown).await
+                }
+            };
             tokio::pin!(run);
             let report = async {
                 loop {
@@ -530,196 +492,10 @@ fn finish_shared(
     state.supervision.set("wan", lifecycle, reason);
 }
 
-/// Legacy generation supervisor that owns the listener (weighted uplinks and the
-/// pre-shared single-WAN path).
-pub(super) async fn supervise(
-    listener: TcpListener,
-    effective: Config,
-    shutdown: impl Future<Output = ()>,
-) -> Result<(), Error> {
-    let socket = listener.into_std()?;
-    let control = Arc::new(Control::new(effective.clone()));
-    let mut current = effective;
-    let mut generation = Some(Generation::spawn(
-        &socket,
-        current.clone(),
-        &control,
-        false,
-    )?);
-    tokio::pin!(shutdown);
-    loop {
-        let mut stop_now = false;
-        if let Some(running) = generation.as_mut() {
-            tokio::select! {
-                biased;
-                _ = &mut shutdown => stop_now = true,
-                outcome = &mut running.task => return result(outcome),
-                _ = control.changed.notified() => {}
-            }
-        } else {
-            tokio::select! {
-                biased;
-                _ = &mut shutdown => return Ok(()),
-                _ = control.changed.notified() => {}
-            }
-        }
-        if stop_now && let Some(running) = generation.take() {
-            return running.stop().await;
-        }
-        let pending = control.state.lock().unwrap().1.take();
-        let Some(pending) = pending else {
-            // `recover()` re-arms the current generation after a rollback
-            // failure; no candidate is pending in that case. Recovery is not
-            // a retry of the candidate: the saved configuration is the
-            // baseline again, and success is reported only after readiness.
-            if let Some(running) = generation.take()
-                && let Err(error) = running.stop().await
-            {
-                tracing::error!(
-                    stage = error.stage(),
-                    "current WAN cleanup failed during recovery"
-                );
-                control.finish(
-                    "rollback_failed",
-                    Some("current WAN cleanup failed during recovery; inspect the gateway"),
-                );
-                continue;
-            }
-            match Generation::spawn(&socket, current.clone(), &control, false) {
-                Ok(mut next) => {
-                    let ready = tokio::select! {
-                        biased;
-                        _ = &mut shutdown => return next.stop().await,
-                        ready = next.establish() => ready,
-                    };
-                    match ready {
-                        Ok(()) => {
-                            generation = Some(next);
-                            control.finish("recovered", None);
-                        }
-                        Err(reason) => {
-                            tracing::warn!(%reason, "WAN recovery did not reach readiness");
-                            let _ = next.stop().await;
-                            control.finish(
-                                "rollback_failed",
-                                Some("WAN recovery did not reach readiness; inspect the gateway"),
-                            );
-                        }
-                    }
-                }
-                Err(_) => {
-                    control.finish("rollback_failed", Some("could not restart current WAN"));
-                }
-            }
-            continue;
-        };
-        if let Some(running) = generation.take()
-            && let Err(error) = running.stop().await
-        {
-            tracing::error!(stage = error.stage(), "previous WAN cleanup failed");
-            drop(pending);
-            control.finish(
-                "rollback_failed",
-                Some("previous WAN cleanup failed; inspect the gateway before retrying"),
-            );
-            continue;
-        }
-        let candidate = pending.candidate.clone();
-        let (error, disk_restored) =
-            match Generation::spawn(&socket, candidate.clone(), &control, true) {
-                Err(error) => {
-                    tracing::warn!(stage = error.stage(), "cannot start candidate WAN");
-                    drop(pending);
-                    ("could not start candidate WAN", true)
-                }
-                Ok(mut next) => {
-                    let ready = tokio::select! {
-                        biased;
-                        _ = &mut shutdown => return next.stop().await,
-                        ready = next.establish() => ready,
-                    };
-                    let (error, disk_restored) = match ready {
-                        Ok(()) => match tokio::task::spawn_blocking(move || {
-                            // Activation checks the candidate link for a bounded
-                            // window before persisting it. Save never required
-                            // the link to be ready; a failure here rolls back.
-                            if let Err(reason) = verify_candidate_link_now(&pending.candidate) {
-                                return Err((reason, true));
-                            }
-                            pending.commit().map_err(|restored| {
-                                ("could not save active WAN configuration", restored)
-                            })
-                        })
-                        .await
-                        {
-                            Ok(Ok(())) => {
-                                current = candidate;
-                                generation = Some(next);
-                                control.finish("applied", None);
-                                continue;
-                            }
-                            Ok(Err(failed)) => failed,
-                            Err(_) => ("WAN storage outcome is unknown", false),
-                        },
-                        Err(error) => {
-                            drop(pending);
-                            (error, true)
-                        }
-                    };
-                    if let Err(cleanup) = next.stop().await {
-                        tracing::warn!(
-                            stage = cleanup.stage(),
-                            "candidate WAN stopped with an error"
-                        );
-                        if cleanup.stage() == "wan_cleanup"
-                            || cleanup.message().contains("rollback failed")
-                        {
-                            control.finish(
-                            "rollback_failed",
-                            Some(
-                                "candidate WAN cleanup failed; inspect the gateway before retrying",
-                            ),
-                        );
-                            continue;
-                        }
-                    }
-                    (error, disk_restored)
-                }
-            };
-        match Generation::spawn(&socket, current.clone(), &control, false) {
-            Ok(mut previous) => {
-                let restored = tokio::select! {
-                    biased;
-                    _ = &mut shutdown => return previous.stop().await,
-                    ready = previous.establish() => ready,
-                };
-                if restored.is_ok() {
-                    generation = Some(previous);
-                    if disk_restored {
-                        control.finish("rolled_back", Some(error));
-                    } else {
-                        control.finish(
-                            "rollback_failed",
-                            Some("previous WAN is active but saved configuration is uncertain"),
-                        );
-                    }
-                } else {
-                    let _ = previous.stop().await;
-                    control.finish("rollback_failed", Some("previous WAN did not become ready"));
-                }
-            }
-            Err(_) => {
-                control.finish("rollback_failed", Some("could not restart previous WAN"));
-            }
-        }
-    }
-}
-
 /// Supervise the single-WAN data plane behind the long-lived management plane.
 ///
-/// Same activation/verification/rollback/recovery loop as [`supervise`], but each
-/// generation is driven by [`serve_data_plane`] against shared management state
-/// instead of owning the listener. Operation outcomes are mirrored into
+/// Each generation is driven by [`serve_data_plane`] against shared management
+/// state instead of owning the listener. Operation outcomes are mirrored into
 /// `Supervision` so the management plane can report them.
 pub(super) async fn supervise_shared(
     control: Arc<Control>,

@@ -1,5 +1,5 @@
 use super::uplinks::live_policy::Snapshot;
-use super::{LanSurface, NetworkService, management_router};
+use super::{AppState, LanSurface, WeightedSupervision};
 use crate::wan_api::LinkState;
 use loimi_core::lan::LanStatus;
 use loimi_core::{Config, Error, active::Active, config::WanMode};
@@ -8,9 +8,9 @@ use std::{
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
-use tokio::{net::TcpListener, sync::oneshot};
+use tokio::sync::oneshot;
 
-pub(super) fn configured(config: &Config) -> bool {
+pub(in crate::api) fn configured(config: &Config) -> bool {
     config.uplinks.iter().any(|link| link.weight.is_some())
 }
 
@@ -466,7 +466,33 @@ fn supervise(
         };
         let mut ready = Some(ready);
         loop {
-            if watch.ready_or_start(&lan)
+            let running = watch.ready_or_start(&lan);
+            // The LAN-only generation has no WAN to negotiate; the management
+            // plane reports the LAN slice as its readiness and stops waiting
+            // as soon as the slice runs (or when the LAN is disabled, which is
+            // a deliberate deployment choice rather than a failure).
+            if published.wan_expected {
+                // A weighted DHCP/PPPoE generation starts as a LAN-only
+                // projection while its leases/sessions establish. The
+                // gateway is still waiting for WAN, not ready.
+                published.supervision.set_waiting(true);
+                published
+                    .supervision
+                    .set("wan", "waiting", "waiting for WAN readiness");
+            } else {
+                published.supervision.set_waiting(!running);
+            }
+            if lan.enabled() {
+                if running && !published.wan_expected {
+                    published.supervision.set("lan", "ready", "lan_running");
+                } else if !running {
+                    published
+                        .supervision
+                        .set("lan", "waiting", "LAN slice is not running");
+                }
+            }
+            if running
+                && !published.wan_expected
                 && let Some(sender) = ready.take()
                 && sender.send(Vec::new()).is_err()
             {
@@ -535,6 +561,24 @@ fn supervise(
                     .write()
                     .unwrap()
                     .fill(inactive(WAITING_REASON));
+                let degraded = active.degraded();
+                published.supervision.set_weighted(WeightedSupervision {
+                    nat_unavailable: degraded.nat_unavailable,
+                    ipv6_unavailable: degraded.ipv6_unavailable,
+                    multipath_hash_policy: active.multipath_hash_policy(),
+                    multipath_hash_policy_degraded: active.multipath_hash_policy_degraded(),
+                });
+                published.supervision.set_waiting(true);
+                published.supervision.set(
+                    "wan",
+                    "waiting",
+                    "weighted routes are withdrawn while the LAN is not running",
+                );
+                if lan.enabled() {
+                    published
+                        .supervision
+                        .set("lan", "waiting", "LAN slice is not running");
+                }
                 // The DNS request is retained: a resolver reload requires the
                 // LAN slice, and it is retried once the slice runs again.
                 match updates.recv_timeout(Duration::from_secs(1)) {
@@ -579,6 +623,57 @@ fn supervise(
                         };
                     }
                 }
+            }
+            // Weighted routing is the deployment's main service: the
+            // deployment-shape gaps (`nat_unavailable`, `ipv6_unavailable`) and
+            // the L4 hash-policy state are published beside the lifecycle
+            // instead of failing the generation. `waiting` clears once at
+            // least one weighted default is installed, even when degraded.
+            let degraded = active.degraded();
+            published.supervision.set_weighted(WeightedSupervision {
+                nat_unavailable: degraded.nat_unavailable,
+                ipv6_unavailable: degraded.ipv6_unavailable,
+                multipath_hash_policy: active.multipath_hash_policy(),
+                multipath_hash_policy_degraded: active.multipath_hash_policy_degraded(),
+            });
+            let selected = active.selected().len();
+            published.supervision.set_waiting(selected == 0);
+            if lan.enabled() {
+                published.supervision.set("lan", "ready", "lan_running");
+            }
+            if selected > 0 {
+                let mut gaps = Vec::new();
+                if degraded.nat_unavailable {
+                    gaps.push("nat_unavailable: LAN is forwarding-only");
+                }
+                if degraded.ipv6_unavailable {
+                    gaps.push("ipv6_unavailable: weighted IPv6 requires an enabled LAN");
+                }
+                if active.multipath_hash_policy_degraded() {
+                    gaps.push("multipath_hash_policy_degraded");
+                }
+                if gaps.is_empty() {
+                    published
+                        .supervision
+                        .set("wan", "ready", "weighted_routes_installed");
+                } else {
+                    published.supervision.set(
+                        "wan",
+                        "degraded",
+                        format!("weighted_routes_installed; {}", gaps.join("; ")),
+                    );
+                }
+            } else {
+                published
+                    .supervision
+                    .set("wan", "waiting", "no weighted uplink is selected yet");
+            }
+            if degraded.ipv6_unavailable {
+                published.supervision.set(
+                    "ipv6",
+                    "degraded",
+                    "weighted IPv6 prefix delegation requires an enabled LAN",
+                );
             }
             if let Some(sender) = ready.take()
                 && sender.send(enabled.clone()).is_err()
@@ -631,15 +726,19 @@ fn supervise(
     combine(result, active.cleanup())
 }
 
-pub(super) async fn serve(
-    listener: TcpListener,
+/// Drive one weighted generation against the shared management state.
+///
+/// The listener, authentication and router are built once by
+/// `serve_with_lan`; this generation only owns DHCP/PPP workers and the LAN
+/// slice, publishing its projected owners and readiness through `AppState`.
+pub(in crate::api) async fn serve(
+    state: &AppState,
     config: &Config,
     policy: tokio::sync::watch::Receiver<Snapshot>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), Error> {
-    let listener = listener.into_std()?;
     let (halt, halted) = oneshot::channel();
-    let runtime = dhcp::run(config, &listener, policy, halted);
+    let runtime = dhcp::run(state, config, policy, halted);
     tokio::pin!(runtime);
     tokio::select! {
         result = &mut runtime => return result,
@@ -716,7 +815,7 @@ fn weighted_offline_never_owns_forwarding() {
 }
 
 async fn serve_snapshot(
-    listener: &std::net::TcpListener,
+    state: &AppState,
     desired: &Config,
     config: &Config,
     leased: Vec<String>,
@@ -724,67 +823,56 @@ async fn serve_snapshot(
     policy: tokio::sync::watch::Receiver<Snapshot>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), Error> {
-    let listener = TcpListener::from_std(listener.try_clone()?)?;
     let lan = Arc::new(snapshot_lan(config)?);
-    let network = Arc::new(NetworkService::new(config)?);
     let slots = publication_slots(desired, config);
-    let mut flags: Vec<_> = desired
-        .uplinks
-        .iter()
-        .map(|link| {
-            inactive(match link.wan.mode {
-                WanMode::Dhcp => "awaiting_lease",
-                WanMode::Pppoe => "awaiting_session",
-                WanMode::Static => "unavailable",
+    let flags = state
+        .weighted_flags()
+        .unwrap_or_else(|| Arc::new(std::sync::RwLock::new(Vec::new())));
+    {
+        // The flags are shared across generations: reset every row to its
+        // pre-generation state so a vanished link never keeps a stale
+        // `selected` flag from the previous generation.
+        let mut guard = flags.write().unwrap();
+        *guard = desired
+            .uplinks
+            .iter()
+            .map(|link| {
+                inactive(match link.wan.mode {
+                    WanMode::Dhcp => "awaiting_lease",
+                    WanMode::Pppoe => "awaiting_session",
+                    WanMode::Static => "unavailable",
+                })
             })
-        })
-        .collect();
-    for &slot in &slots {
-        flags[slot] = inactive("starting");
+            .collect();
+        for &slot in &slots {
+            guard[slot] = inactive("starting");
+        }
     }
     let published = Published {
-        flags: Arc::new(std::sync::RwLock::new(flags)),
+        flags,
         slots,
+        supervision: state.supervision.clone(),
+        wan_expected: !desired.uplinks.is_empty(),
     };
-    let app = management_router(
-        config,
-        network,
-        lan.clone(),
-        false,
-        false,
-        &desired.uplinks,
-        Some(published.flags.clone()),
-    )
-    .map_err(|error| Error::new("api_router", error.message))?;
+    // The long-lived management plane reads these owners on every request:
+    // install the projected generation before its LAN watch starts driving the
+    // slice, and keep the previous owner only until this one takes over.
+    // The settings API reads the desired uplink list while `active.wan` is
+    // the single WAN this generation actually negotiated; weighted
+    // generations have no single WAN and keep the base shape.
+    state.publish_generation(desired.clone(), config, lan.clone());
+    let degraded = loimi_core::active::degraded(config);
+    state.supervision.set_weighted(WeightedSupervision {
+        nat_unavailable: degraded.nat_unavailable,
+        ipv6_unavailable: degraded.ipv6_unavailable,
+        multipath_hash_policy: "not_applied",
+        multipath_hash_policy_degraded: false,
+    });
+    state.supervision.set_waiting(true);
     super::wan_apply::weighted_snapshot(config);
-    let (halt, halted) = oneshot::channel::<()>();
-    let runtime = generation(config, leased, lan, published, dns, policy, async {
-        let _ = halted.await;
-    });
-    tokio::pin!(runtime);
-    let (drain, drained) = oneshot::channel();
-    let server = super::serve_management(listener, app, async {
-        let _ = drained.await;
-    });
-    let serving = async { server.await.map_err(Error::from) };
-    tokio::pin!(serving);
-
-    let result = tokio::select! {
-        result = &mut runtime => {
-            super::wan_apply::waiting();
-            let _ = drain.send(());
-            return combine(serving.await, result);
-        }
-        result = &mut serving => result,
-        _ = shutdown => {
-            super::wan_apply::waiting();
-            let _ = drain.send(());
-            serving.await
-        }
-    };
+    let result = generation(config, leased, lan, published, dns, policy, shutdown).await;
     super::wan_apply::waiting();
-    drop(halt);
-    combine(result, runtime.await)
+    result
 }
 
 #[path = "active_dhcp.rs"]
@@ -793,6 +881,11 @@ mod dhcp;
 struct Published {
     flags: Arc<std::sync::RwLock<Vec<LinkState>>>,
     slots: Vec<usize>,
+    supervision: super::Supervision,
+    /// Whether the desired configuration expects a WAN. A weighted generation
+    /// whose leases/sessions have not established yet runs a LAN-only
+    /// projection; that is waiting for WAN, not an offline LAN gateway.
+    wan_expected: bool,
 }
 
 fn publication_slots(desired: &Config, effective: &Config) -> Vec<usize> {

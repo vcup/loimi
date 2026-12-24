@@ -34,6 +34,18 @@ struct SupervisionComponent {
 struct SupervisionState {
     waiting: bool,
     components: Vec<SupervisionComponent>,
+    weighted: Option<WeightedSupervision>,
+}
+
+/// Weighted-mode deployment facts published beside the component lifecycle.
+/// `multipath_hash_policy` is `Active`'s own state word; the two `*_unavailable`
+/// flags are deployment-shape gaps that do not fail the weighted IPv4 gateway.
+#[derive(Clone, Debug)]
+pub(crate) struct WeightedSupervision {
+    pub nat_unavailable: bool,
+    pub ipv6_unavailable: bool,
+    pub multipath_hash_policy: &'static str,
+    pub multipath_hash_policy_degraded: bool,
 }
 
 /// Component-level lifecycle supervision shared by the management owner and
@@ -53,6 +65,7 @@ impl Supervision {
             inner: Arc::new(std::sync::Mutex::new(SupervisionState {
                 waiting,
                 components: Vec::new(),
+                weighted: None,
             })),
         }
     }
@@ -86,6 +99,10 @@ impl Supervision {
         });
     }
 
+    pub(crate) fn set_weighted(&self, weighted: WeightedSupervision) {
+        self.lock().weighted = Some(weighted);
+    }
+
     #[allow(dead_code)]
     pub(crate) fn clear(&self, id: &str) {
         self.lock().components.retain(|item| item.id != id);
@@ -93,14 +110,23 @@ impl Supervision {
 
     fn view(&self) -> Value {
         let state = self.lock();
-        json!({
+        let mut value = json!({
             "waiting": state.waiting,
             "components": state.components.iter().map(|component| json!({
                 "id": component.id,
                 "state": component.state,
                 "reason": component.reason,
             })).collect::<Vec<_>>(),
-        })
+        });
+        if let Some(weighted) = &state.weighted {
+            value["weighted"] = json!({
+                "nat_unavailable": weighted.nat_unavailable,
+                "ipv6_unavailable": weighted.ipv6_unavailable,
+                "multipath_hash_policy": weighted.multipath_hash_policy,
+                "multipath_hash_policy_degraded": weighted.multipath_hash_policy_degraded,
+            });
+        }
+        value
     }
 }
 
@@ -133,7 +159,6 @@ impl<T> SharedOwner<T> {
             .clone()
     }
 
-    #[allow(dead_code)]
     fn set(&self, value: Result<Arc<T>, String>) {
         *self
             .inner
@@ -169,6 +194,11 @@ pub struct AppState {
     pub(crate) weighted_enabled: Option<Arc<std::sync::RwLock<Vec<crate::wan_api::LinkState>>>>,
     pub(crate) supervision: Supervision,
     pub(crate) wan: Arc<Config>,
+    /// The configuration the current data-plane generation is actually
+    /// running. Weighted and primary-backup generations replace it (projected
+    /// uplinks, selected WAN) without rebuilding the management plane; the
+    /// static `wan` above keeps file-owned settings such as the TCX order.
+    active: SharedOwner<Config>,
     pub(crate) wan_apply: Option<Arc<wan_apply::Control>>,
     token: Arc<String>,
     /// The single administrator account, bootstrap token and sessions.
@@ -182,6 +212,48 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// The route-selection flags the management API publishes for multi-uplink
+    /// configurations. Weighted generations fill them from `Active`; the
+    /// primary-backup generation fills the selected/standby rows itself.
+    pub(crate) fn weighted_flags(
+        &self,
+    ) -> Option<Arc<std::sync::RwLock<Vec<crate::wan_api::LinkState>>>> {
+        self.weighted_enabled.clone()
+    }
+
+    pub(crate) fn active_config(&self) -> Arc<Config> {
+        self.active.get().unwrap_or_else(|_| self.wan.clone())
+    }
+
+    pub(crate) fn publish_active(&self, config: Config) {
+        self.active.set(Ok(Arc::new(config)));
+    }
+
+    /// Install the owners a new data-plane generation negotiated: the active
+    /// configuration, its LAN surface and the DNS/status services built from
+    /// the same effective configuration. Failure of a derived owner is named
+    /// on its own endpoint instead of taking the generation down.
+    pub(crate) fn publish_generation(
+        &self,
+        active: Config,
+        effective: &Config,
+        lan: Arc<LanSurface>,
+    ) {
+        self.publish_active(active);
+        crate::observability::attach_lan(lan.clone());
+        self.lan.set(Ok(lan));
+        self.dns.set(
+            DnsResolver::new(effective)
+                .map(Arc::new)
+                .map_err(|error| error.to_string()),
+        );
+        self.status.set(
+            StatusService::new(effective)
+                .map(Arc::new)
+                .map_err(|error| error.to_string()),
+        );
+    }
+
     pub(crate) fn network_owner(&self) -> Result<Arc<NetworkService>, ApiError> {
         self.network
             .get()
@@ -205,6 +277,45 @@ impl AppState {
             .get()
             .map_err(|reason| unavailable("status", "status", &reason))
     }
+}
+
+fn weighted_config(config: &Config) -> bool {
+    config.uplinks.iter().any(|link| link.weight.is_some())
+}
+
+/// The active-configuration shape the management API reports for a
+/// multi-uplink generation: the projected generation plus the desired uplink
+/// list. `active_uplinks` is the configured list; the per-link selection is
+/// published separately in the shared flags owner.
+fn published_active(base: &Config, effective: &Config) -> Config {
+    let mut active = base.clone();
+    active.wan = effective.wan.clone();
+    active
+}
+
+/// Initial `uplink_status` rows for a multi-uplink configuration before its
+/// first generation publishes anything. Weighted rows name the mode that has
+/// to establish; primary-backup rows are waiting or unmanaged until a link is
+/// selected.
+fn initial_link_states(config: &Config, waiting: bool) -> Vec<crate::wan_api::LinkState> {
+    config
+        .uplinks
+        .iter()
+        .map(|link| crate::wan_api::LinkState {
+            selected: false,
+            reason: if weighted_config(config) {
+                match link.wan.mode {
+                    loimi_core::config::WanMode::Dhcp => "awaiting_lease",
+                    loimi_core::config::WanMode::Pppoe => "awaiting_session",
+                    loimi_core::config::WanMode::Static => "unavailable",
+                }
+            } else if waiting {
+                "waiting"
+            } else {
+                "unmanaged"
+            },
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -637,10 +748,12 @@ fn build_state_inner(
         wan_apply::weighted(flags.clone());
     }
     let _ = waiting;
+    let active = SharedOwner::new(Ok(Arc::new(runtime.clone())));
     let state = AppState {
         weighted_enabled,
         supervision,
         wan: Arc::new(runtime),
+        active,
         wan_apply: control,
         token: Arc::new(config.management.token.clone()),
         auth: auth_store(config)?,
@@ -662,29 +775,6 @@ fn build_state_inner(
         crate::observability::attach_lan(surface);
     }
     Ok(state)
-}
-
-/// The 7-argument management router kept for the weighted uplink supervisor.
-fn management_router(
-    config: &Config,
-    network: Arc<NetworkService>,
-    lan: Arc<LanSurface>,
-    waiting: bool,
-    _managed_ppp: bool,
-    links: &[loimi_core::uplinks::Uplink],
-    weighted_enabled: Option<Arc<std::sync::RwLock<Vec<crate::wan_api::LinkState>>>>,
-) -> Result<Router, ApiError> {
-    let state = build_state_inner(
-        config,
-        Ok(network),
-        Ok(lan),
-        waiting,
-        links,
-        weighted_enabled,
-        wan_apply::control(),
-        Supervision::new(waiting),
-    )?;
-    Ok(routes_for(state))
 }
 
 fn routes_for(state: AppState) -> Router {
@@ -820,6 +910,12 @@ fn independent_of_data_plane(path: &str, method: &axum::http::Method) -> bool {
         || path.starts_with("/api/v1/governance/maintenance")
         || path.starts_with("/api/v1/operations")
         || path == "/api/v1/network/interfaces"
+        // LAN lifecycle is the operator's own owner decision, not a network
+        // write that races WAN activation: the weighted supervisor waits for
+        // this slice, and a LAN start failure must stay recoverable through
+        // the API while the management plane reports `waiting`.
+        || path == "/api/v1/lan/start"
+        || path == "/api/v1/lan/stop"
         || path.ends_with("/plan")
 }
 
@@ -1803,43 +1899,6 @@ async fn serve_management(
     Ok(())
 }
 
-async fn serve_waiting(
-    listener: tokio::net::TcpListener,
-    config: &Config,
-    links: &[loimi_core::uplinks::Uplink],
-    ready: impl Future<Output = Result<(), Error>>,
-    shutdown: impl Future<Output = ()>,
-) -> Result<bool, Error> {
-    wan_apply::waiting();
-    let app = management_router(
-        config,
-        Arc::new(NetworkService::new(config)?),
-        Arc::new(LanSurface::new(config)?),
-        true,
-        false,
-        links,
-        None,
-    )
-    .map_err(|e| Error::new("api_router", e.message))?;
-    let (drain, drained) = tokio::sync::oneshot::channel::<()>();
-    let serving = async move {
-        serve_management(listener, app, async {
-            let _ = drained.await;
-        })
-        .await
-        .map_err(|e| Error::new("serve", e.to_string()))
-    };
-    tokio::pin!(serving);
-    let outcome = tokio::select! {
-    result = &mut serving => return result.map(|_|false),
-    _ = shutdown => Ok(false),
-    result = ready => result.map(|_|true),
-    };
-    let _ = drain.send(());
-    serving.await?;
-    outcome
-}
-
 /// Resolve once shutdown was requested on the shared stop channel.
 async fn stopped(mut stop: tokio::sync::watch::Receiver<bool>) {
     let _ = stop.wait_for(|flag| *flag).await;
@@ -1852,12 +1911,12 @@ fn component_backoff(failures: u32) -> std::time::Duration {
 /// Serve the management plane until SIGINT/SIGTERM.
 ///
 /// The management listener, authentication and read-only diagnostics are served
-/// before any data-plane component is driven. For the single-WAN and offline-LAN
-/// gateway the management router is long-lived and a background driver owns
-/// WAN/LAN/PPP/IPv6/proxy lifecycle, reporting readiness through `Supervision`;
-/// only listener, TLS and authentication failures end the process. Weighted
-/// uplinks keep the existing supervisor, which owns the listener and its
-/// per-uplink routers.
+/// before any data-plane component is driven. The router is long-lived for
+/// every configuration: a background driver owns WAN/LAN/PPP/IPv6/proxy
+/// lifecycle (single-WAN, weighted and primary-backup alike) and reports
+/// readiness and uplink selection through `Supervision` and the shared
+/// owners in `AppState`; only listener, TLS and authentication failures end
+/// the process.
 pub async fn serve_with_lan(
     listener: tokio::net::TcpListener,
     config: &Config,
@@ -1899,19 +1958,6 @@ pub async fn serve_with_lan(
         }
     }
 
-    // Weighted uplinks have a per-generation listener and router; keep their
-    // existing supervisor. The transparent proxy retries in-process there.
-    if start_lan && !effective.uplinks.is_empty() {
-        let shutdown = async move {
-            tokio::select! {
-                _ = interrupt.recv() => {}
-                _ = terminate.recv() => {}
-            }
-            tracing::info!("shutdown requested");
-        };
-        return supervise_weighted(listener, effective, shutdown).await;
-    }
-
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut signal = {
         let stop = stop_tx.clone();
@@ -1930,26 +1976,48 @@ pub async fn serve_with_lan(
     // keeps the old read-only gateway open for network configuration.
     let waiting = start_lan;
     let control = start_lan.then(|| Arc::new(wan_apply::Control::new(effective.clone())));
+    // Weighted uplinks publish per-link route-selection flags through one
+    // shared owner for the whole process lifetime. The management plane reads
+    // them while the background driver replaces generations, so a LAN start
+    // failure or an uplink rollover never takes the listener down.
+    let weighted_enabled = weighted_config(&effective).then(|| {
+        Arc::new(std::sync::RwLock::new(initial_link_states(
+            &effective, waiting,
+        )))
+    });
     // Even without `--start-lan` the management API can start the LAN slice
     // (`POST /api/v1/lan/start`). SIGTERM must release that slice's forwarding
     // and lease lock before the process exits, or the next process finds an
     // owned baseline it cannot confirm and reports recovery debt.
     let network = NetworkService::new(&effective).map(Arc::new);
     let lan = LanSurface::new(&effective).map(Arc::new);
-    let exit_lan = lan.clone();
     let api_state = build_state_inner(
         &effective,
         network.map_err(|error| error.to_string()),
         lan.map_err(|error| error.to_string()),
         waiting,
         &[],
-        None,
+        weighted_enabled,
         control.clone(),
         Supervision::new(waiting),
     )
     .map_err(|error| Error::new("api_router", error.message))?;
     for (id, reason) in degraded {
         api_state.supervision.set(id, "degraded", reason);
+    }
+    if weighted_config(&effective) {
+        let facts = loimi_core::active::degraded(&effective);
+        api_state.supervision.set_weighted(WeightedSupervision {
+            nat_unavailable: facts.nat_unavailable,
+            ipv6_unavailable: facts.ipv6_unavailable,
+            multipath_hash_policy: "not_applied",
+            multipath_hash_policy_degraded: false,
+        });
+    }
+    if start_lan {
+        api_state
+            .supervision
+            .set("wan", "waiting", "waiting for WAN readiness");
     }
     let app = routes_for(api_state.clone());
     let serving = serve_management(listener, app, stopped(stop_rx.clone()));
@@ -2023,7 +2091,7 @@ pub async fn serve_with_lan(
     // the next process to report as unconfirmed recovery debt. The driver
     // already stopped its own slice on the shutdown path; `shutdown` is
     // idempotent and keeps only a lease acquired by this instance.
-    if let Ok(surface) = exit_lan {
+    if let Ok(surface) = api_state.lan_owner() {
         let _ = tokio::task::spawn_blocking(move || surface.shutdown()).await;
     }
     result
@@ -2134,70 +2202,6 @@ async fn supervise_proxy(
     }
 }
 
-/// Weighted uplinks: keep the per-generation listener supervisor and retry the
-/// transparent proxy in-process with bounded backoff.
-async fn supervise_weighted(
-    listener: tokio::net::TcpListener,
-    effective: Config,
-    shutdown: impl Future<Output = ()>,
-) -> Result<(), Error> {
-    let Some(cfg) = effective.proxy.clone() else {
-        return wan_apply::supervise(listener, effective, shutdown).await;
-    };
-    let Some(lan) = effective.lan.interface.clone() else {
-        tracing::warn!("config_proxy: transparent proxy requires LAN interface");
-        loimi_core::proxy::runtime::record_unavailable(
-            loimi_core::proxy::runtime::UnavailableReason::StartFailed,
-            "transparent proxy requires LAN interface".to_owned(),
-        );
-        return wan_apply::supervise(listener, effective, shutdown).await;
-    };
-    let gateway = wan_apply::supervise(listener, effective.clone(), shutdown);
-    tokio::pin!(gateway);
-    let mut failures = 0u32;
-    loop {
-        let mut proxy = match loimi_core::proxy::runtime::Runtime::start(
-            &lan,
-            &cfg,
-            &effective.network.state_path,
-        ) {
-            Ok(proxy) => proxy,
-            Err(error) => {
-                failures = failures.saturating_add(1);
-                tracing::warn!(%error, "transparent proxy unavailable; gateway continues");
-                loimi_core::proxy::runtime::record_unavailable(
-                    loimi_core::proxy::runtime::UnavailableReason::StartFailed,
-                    error.to_string(),
-                );
-                tokio::select! {
-                    result = &mut gateway => return result,
-                    _ = tokio::time::sleep(component_backoff(failures)) => continue,
-                }
-            }
-        };
-        failures = 0;
-        let outcome = tokio::select! {
-            result = &mut gateway => return result,
-            outcome = proxy.run() => outcome,
-        };
-        if let Err(error) = outcome {
-            tracing::warn!(%error, "transparent proxy stopped; retrying");
-            loimi_core::proxy::runtime::record_unavailable(
-                loimi_core::proxy::runtime::UnavailableReason::RuntimeFailed,
-                error.to_string(),
-            );
-        }
-        // Dropping the runtime releases capture/TCX state and the proxy's own
-        // routes; external rules and routes are preserved.
-        drop(proxy);
-        failures = failures.saturating_add(1);
-        tokio::select! {
-            result = &mut gateway => return result,
-            _ = tokio::time::sleep(component_backoff(failures)) => {}
-        }
-    }
-}
-
 /// Serve an already-built management router over TLS until `shutdown`.
 ///
 /// Used by the quickstart server, which does not enter `serve_with_lan`.
@@ -2242,7 +2246,8 @@ fn negotiated_dns_precedence() {
 }
 
 async fn serve_access(
-    listener: tokio::net::TcpListener,
+    state: &AppState,
+    base: &Config,
     mut effective: Config,
     start_lan: bool,
     shutdown: impl Future<Output = ()>,
@@ -2316,9 +2321,6 @@ async fn serve_access(
             loimi_core::dhcp_client::run(&interface, stop_rx, lease_tx).await
         }));
     }
-    let supervisor_listener = listener
-        .into_std()
-        .map_err(|e| Error::new("listen", e.to_string()))?;
     let baseline_dns = effective.dns.clone();
     let explicit_dns = links.iter().any(|link| {
         link.dns_upstreams.is_some()
@@ -2330,12 +2332,6 @@ async fn serve_access(
     let result = async {
         loop {
             effective.dns = baseline_dns.clone();
-            let listener = tokio::net::TcpListener::from_std(
-                supervisor_listener
-                    .try_clone()
-                    .map_err(|e| Error::new("listen", e.to_string()))?,
-            )
-            .map_err(|e| Error::new("listen", e.to_string()))?;
             let ppp_state = match &ppp_interface {
                 Some(interface) => ready_ppp(interface, ppp.as_mut())?,
                 None => None,
@@ -2350,6 +2346,13 @@ async fn serve_access(
             let active = lease_rx.borrow_and_update().clone();
             if (worker.is_some() && active.is_none()) || (ppp_interface.is_some() && ppp_state.is_none()) {
                 if let Some(progress)=progress {progress.waiting();}
+                // The management plane is already serving and stays up. While
+                // this generation waits for a lease or PPP session it reports
+                // `waiting` through the shared supervision state.
+                state.supervision.set_waiting(true);
+                state
+                    .supervision
+                    .set("wan", "waiting", "waiting for WAN readiness");
                 let ready = async {
                     if let Some(interface) = &ppp_interface {
                         loop {
@@ -2365,8 +2368,17 @@ async fn serve_access(
                         .map(|_| ())
                         .map_err(|_| Error::new("wan_dhcp", "client exited before lease"))
                 };
-                if !serve_waiting(listener, &effective, links,ready, &mut shutdown).await? {
-                    return Ok(());
+                let ready = async {
+                    tokio::pin!(ready);
+                    tokio::select! {
+                        _ = &mut shutdown => Err(Error::new("shutdown", "shutdown requested")),
+                        outcome = &mut ready => outcome,
+                    }
+                };
+                match ready.await {
+                    Ok(()) => {}
+                    Err(error) if error.stage() == "shutdown" => return Ok(()),
+                    Err(error) => return Err(error),
                 }
 
                 // Re-read readiness after HTTP drains. A lease can disappear during the transition.
@@ -2380,10 +2392,12 @@ async fn serve_access(
                 negotiated_dns(&mut effective.dns.upstreams, explicit_dns, &lease.dns);
             }
             let config = &effective;
-            let network = Arc::new(NetworkService::new(config)?);
             let lan = Arc::new(LanSurface::new(config)?);
-            let app = management_router(config, network, lan.clone(), false, ppp.is_some(),links,None)
-                .map_err(|error| Error::new("api_router", error.message))?;
+            // Install the LAN surface this generation drives (and the active
+            // configuration it negotiated) into the long-lived management
+            // state. `POST /api/v1/lan/start|stop` then act on the same owner
+            // whose forwarding the generation tears down.
+            state.publish_generation(published_active(base, config), config, lan.clone());
             let mut wan = None;
             let mut ppp_identity = None;
             let mut ppp_ipv6 = None;
@@ -2429,11 +2443,6 @@ async fn serve_access(
                 .await
                 .map_err(|error| Error::new("lan_worker", error.to_string()))??;
             }
-            let (drain, drained) = tokio::sync::oneshot::channel::<()>();
-            let serving = serve_management(listener, app, async {
-                let _ = drained.await;
-            });
-            tokio::pin!(serving);
             let mut reload = false;
             // Make the managed default visible only after LAN forwarding and ownct are ready.
             // A failed publish must follow the same rollback path as a serving failure.
@@ -2444,32 +2453,40 @@ async fn serve_access(
             let retry_publish = publish.is_err();
             if retry_publish {
                 wan_apply::waiting();
+                state.supervision.set_waiting(true);
+                state
+                    .supervision
+                    .set("wan", "degraded", "PPP route publication failed");
             } else {
                 loimi_core::proxy::runtime::gateway_ready();
                 wan_apply::ready();
+                state.supervision.set_waiting(false);
+                state.supervision.set("wan", "ready", "wan_running");
+                if config.lan.enabled {
+                    state.supervision.set("lan", "ready", "lan_running");
+                }
             }
             if let Some(progress)=progress {if retry_publish {progress.waiting()} else {progress.ready()}}
-            let result = if let Err(error) = publish {
+            let result: Result<(), Error> = if let Err(error) = publish {
                 tracing::warn!(%error, "PPP route publication failed; rechecking link");
                 reload = true;
                 Ok(())
             } else {
                 loop {
                     tokio::select! {
-                        result = &mut serving => break result,
-                        _ = &mut shutdown => { let _ = drain.send(()); break serving.await; },
+                        _ = &mut shutdown => break Ok(()),
                         changed = lease_rx.changed(), if active.is_some() => {
                             let next = lease_rx.borrow_and_update().clone();
                             if changed.is_ok() && active.as_ref().zip(next.as_ref()).is_some_and(|(a,b)| {
                                 (a.address,a.prefix,a.gateway,&a.dns) == (b.address,b.prefix,b.gateway,&b.dns)
                             }) { continue; }
                             reload = true;
-                            let _ = drain.send(()); break serving.await;
+                            break Ok(());
                         }
                         _ = tokio::time::sleep(std::time::Duration::from_millis(250)), if ppp_state.is_some() => {
                             if let (Some(interface), Some(previous)) = (&ppp_interface, &ppp_state) {
                                 let Some(state) = observe_ppp(interface).filter(|s| same_ppp_link(previous, s)) else {
-                                    reload = true; let _ = drain.send(()); break serving.await;
+                                    reload = true; break Ok(());
                                 };
                                 if let Some(lan) = &ppp_ipv6_lan {
                                     reconcile_ppp_ipv6(&effective, interface, lan, &state, ppp.as_ref(), &mut ppp_ipv6);
@@ -2481,7 +2498,7 @@ async fn serve_access(
                             }
                         }
                     }
-                }.map_err(|e|Error::new("serve",e.to_string()))
+                }
             };
             if let Some((_, mut service)) = ppp_ipv6.take()
                 && let Err(error) = service.stop()
@@ -2489,6 +2506,7 @@ async fn serve_access(
                 tracing::warn!(%error, "PPP IPv6 cleanup reported an error");
             }
             wan_apply::waiting();
+            state.supervision.set_waiting(true);
             let withdrawal = ppp.as_mut().map(|session| {
                 if let Err(error) = session.withdraw_route() {
                     // Stop the owned link before removing NAT if route withdrawal failed.
@@ -2506,13 +2524,11 @@ async fn serve_access(
                 while gate.in_flight().is_some() {
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
-                let supervised = !links.is_empty();
                 tokio::task::spawn_blocking(move || {
                     let lan_result = lan.shutdown();
                     let wan_result = wan.as_mut().map(|wan| wan.stop()).transpose();
                     match (lan_result, wan_result) {
                         (Err(lan), Err(wan)) => Err(Error::new("wan_cleanup", format!("{lan}; {wan}"))),
-                        (Err(error), _) | (_, Err(error)) if supervised => Err(Error::new("wan_cleanup",error.to_string())),
                         (Err(error), _) | (_, Err(error)) => Err(error),
                         _ => Ok(()),
                     }
@@ -2526,15 +2542,9 @@ async fn serve_access(
                 return Ok(());
             }
             if retry_publish {
-                let retry = async {
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    Ok(())
-                };
-                let retry_listener = tokio::net::TcpListener::from_std(
-                    supervisor_listener.try_clone().map_err(|e| Error::new("listen", e.to_string()))?,
-                ).map_err(|e| Error::new("listen", e.to_string()))?;
-                if !serve_waiting(retry_listener, config, links,retry, &mut shutdown).await? {
-                    return Ok(());
+                tokio::select! {
+                    _ = &mut shutdown => return Ok(()),
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
                 }
             }
         }
@@ -2577,7 +2587,7 @@ enum DataPlaneExit {
 /// LAN, PPP, DHCP, IPv6, WAN or proxy failures: every such failure is recorded
 /// in `Supervision` (and `wan_apply::waiting`) and retried with bounded
 /// backoff. Only an explicit shutdown ends the driver. Readiness is reported
-/// through the same task-local context the legacy supervisor uses, so
+/// through the same task-local context the WAN supervisor uses, so
 /// activation, verification and rollback keep their existing order: LAN
 /// forwarding and owned hooks first, then route publication, then readiness.
 pub(crate) async fn serve_data_plane(

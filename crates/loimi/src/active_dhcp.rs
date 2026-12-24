@@ -1,4 +1,4 @@
-use super::{Config, Error, Snapshot, combine, oneshot, serve_snapshot};
+use super::{AppState, Config, Error, Snapshot, combine, oneshot, serve_snapshot};
 use loimi_core::{
     config::WanMode,
     dhcp_client::{Lease, run_address_only},
@@ -133,8 +133,8 @@ fn dns_projection_requires_stable_routes() {
 }
 
 pub(super) async fn run(
+    state: &AppState,
     config: &Config,
-    listener: &std::net::TcpListener,
     policy: watch::Receiver<Snapshot>,
     mut halted: oneshot::Receiver<()>,
 ) -> Result<(), Error> {
@@ -184,7 +184,7 @@ pub(super) async fn run(
     if workers.is_empty() {
         let effective = project(config, &routes.borrow());
         let (_tx, dns) = watch::channel(None);
-        return serve_snapshot(listener, config, &effective, leased, dns, policy, async {
+        return serve_snapshot(state, config, &effective, leased, dns, policy, async {
             let _ = halted.await;
         })
         .await;
@@ -199,7 +199,7 @@ pub(super) async fn run(
         let (end, ended) = oneshot::channel::<()>();
         let (refresh, dns) = watch::channel(None);
         let running = serve_snapshot(
-            listener,
+            state,
             config,
             &effective,
             leased.clone(),

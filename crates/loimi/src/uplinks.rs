@@ -1,4 +1,4 @@
-use super::{serve_access, serve_waiting};
+use super::{AppState, serve_access};
 use loimi_core::{
     Config, Error,
     config::WanMode,
@@ -9,7 +9,7 @@ use std::{
     future::Future,
     time::{Duration, Instant},
 };
-use tokio::{net::TcpListener, sync::watch, time::sleep};
+use tokio::{sync::watch, time::sleep};
 
 #[path = "live_policy.rs"]
 pub(super) mod live_policy;
@@ -120,29 +120,33 @@ fn consecutive_failures_and_retry_limit() {
     assert_eq!(state.backoff().as_secs(), 30);
 }
 
-pub(super) async fn supervise(
-    listener: TcpListener,
+/// Drive one multi-uplink generation against the long-lived management state.
+///
+/// The management listener/router are built once by `serve_with_lan`; a
+/// generation only owns WAN/PPP/DHCP/LAN/NAT and publishes its selected uplink
+/// and readiness through `AppState`.
+pub(super) async fn serve_shared(
+    state: AppState,
     config: &Config,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), Error> {
     config.validate()?;
     live_policy::supervise(config, async |policy| {
         if super::active::configured(config) {
-            super::active::serve(listener, config, policy, shutdown).await
+            super::active::serve(&state, config, policy, shutdown).await
         } else {
-            serve_primary_backup(listener, config, policy, shutdown).await
+            serve_primary_backup(&state, config, policy, shutdown).await
         }
     })
     .await?
 }
 
 async fn serve_primary_backup(
-    listener: TcpListener,
+    state: &AppState,
     config: &Config,
     policy: watch::Receiver<live_policy::Snapshot>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), Error> {
-    let socket = listener.into_std()?;
     tokio::pin!(shutdown);
     let mut retry = HashMap::new();
     let mut health = HashMap::<String, Health>::new();
@@ -167,29 +171,49 @@ async fn serve_primary_backup(
             && eligible(link)
     };
     loop {
-        let listener = TcpListener::from_std(socket.try_clone()?)?;
         let preferred = |retry: &HashMap<String, Instant>| {
             select(&config.uplinks, |link| available(link, retry))
         };
         let Some(active) = preferred(&retry) else {
-            let ready = async {
-                while preferred(&retry).is_none() {
-                    sleep(Duration::from_millis(500)).await;
+            // No eligible uplink: the management plane keeps serving and
+            // reports waiting through the shared supervision state.
+            state.supervision.set_waiting(true);
+            state
+                .supervision
+                .set("wan", "waiting", "no eligible uplink");
+            if let Some(flags) = state.weighted_flags() {
+                for row in flags.write().unwrap().iter_mut() {
+                    row.selected = false;
+                    row.reason = "waiting";
                 }
-                Ok(())
-            };
-            if !serve_waiting(listener, config, &config.uplinks, ready, &mut shutdown).await? {
-                return Ok(());
+            }
+            tokio::select! {
+                _ = &mut shutdown => return Ok(()),
+                _ = async {
+                    while preferred(&retry).is_none() {
+                        sleep(Duration::from_millis(500)).await;
+                    }
+                } => {}
             }
             continue;
         };
         tracing::info!(uplink=%active.id,"activating uplink");
+        state.supervision.set_waiting(true);
+        state
+            .supervision
+            .set("wan", "waiting", format!("activating uplink {}", active.id));
+        if let Some(flags) = state.weighted_flags() {
+            for row in flags.write().unwrap().iter_mut() {
+                row.selected = false;
+                row.reason = "waiting";
+            }
+        }
         let (tx, rx) = watch::channel(Some(Instant::now() + Duration::from_secs(30)));
         let mut finished = false;
         let mut failed = false;
         let mut delay = Duration::from_secs(60);
-        let state = health.entry(active.id.clone()).or_default();
-        state.misses = 0;
+        let health = health.entry(active.id.clone()).or_default();
+        health.misses = 0;
         let mut next = Instant::now();
         let stop = async {
             loop {
@@ -203,7 +227,7 @@ async fn serve_primary_backup(
                     break;
                 }
                 if rx.borrow().is_some() {
-                    state.misses = 0;
+                    health.misses = 0;
                 } else if let Some(probe) = active.probe
                     && Instant::now() >= next
                 {
@@ -213,19 +237,19 @@ async fn serve_primary_backup(
                     };
                     next = Instant::now() + Duration::from_secs(2);
                     if rx.borrow().is_some() {
-                        state.misses = 0;
+                        health.misses = 0;
                         continue;
                     }
-                    state.observe(result.is_ok(), probe.failures);
+                    health.observe(result.is_ok(), probe.failures);
                     if let Err(error) = result {
-                        tracing::warn!(uplink=%active.id,%error,misses=state.misses,"uplink TCP probe failed");
+                        tracing::warn!(uplink=%active.id,%error,misses=health.misses,"uplink TCP probe failed");
                     }
                 }
                 let deadline = *rx.borrow();
                 let unhealthy = deadline.is_none()
                     && active
                         .probe
-                        .is_some_and(|probe| state.misses >= probe.failures);
+                        .is_some_and(|probe| health.misses >= probe.failures);
                 if (unhealthy || deadline.is_some_and(|deadline| Instant::now() >= deadline))
                     && config
                         .uplinks
@@ -233,7 +257,7 @@ async fn serve_primary_backup(
                         .any(|link| link != active && available(link, &retry))
                 {
                     if unhealthy {
-                        delay = state.backoff();
+                        delay = health.backoff();
                     }
                     failed = true;
                     break;
@@ -264,7 +288,8 @@ async fn serve_primary_backup(
         // Never cancel an owning future. Drain HTTP and release WAN/LAN
         // ownership before another access mode can publish its route.
         let result = serve_access(
-            listener,
+            state,
+            config,
             active.project(config),
             true,
             stop,

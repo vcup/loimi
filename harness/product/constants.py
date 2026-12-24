@@ -156,6 +156,20 @@ MCAST_LAN_ADDRESS = "239.255.42.43"                     # LAN plane (site-local 
 # without an external secret channel.  Length >= 32, ASCII, no whitespace.
 TOKEN = "loimi-product-vm-token-0123456789abcdef0123456789"
 
+# --- Management TLS fixture ---------------------------------------------------
+# Production refuses a non-loopback management listener without
+# `management.tls`: remote management is TLS-only.  The scene's gateway listens
+# on 0.0.0.0:8443, so the gateway image and the client image must agree on a
+# trust anchor and a verification name.  Both are synthetic test fixtures, never
+# product defaults: tls_fixture.py signs a certificate from fixed dev-only keys
+# with this server name and the gateway management address in its SAN, and the
+# client pins only that CA while verifying this name.
+MGMT_SERVER_NAME = "loimi-product.test"
+TLS_DIR = "/roles/tls"
+TLS_CA_FILE = f"{TLS_DIR}/ca.pem"
+TLS_CERT_FILE = f"{TLS_DIR}/server.pem"
+TLS_KEY_FILE = f"{TLS_DIR}/server.key"
+
 EXPECTED_LAN_PEER = GATEWAY_IP
 UPSTREAM_RETURN_ROUTE = None
 
@@ -177,6 +191,13 @@ schema 1
 management {{
     listen "0.0.0.0:{MGMT_PORT}"
     token "{TOKEN}"
+    state-dir "/run/loimi/management"
+    tls {{
+        cert-file "{TLS_CERT_FILE}"
+        key-file "{TLS_KEY_FILE}"
+        server-name "{MGMT_SERVER_NAME}"
+        ca-file "{TLS_CA_FILE}"
+    }}
 }}
 
 dns {{
@@ -356,8 +377,23 @@ def validate() -> None:
         raise AssertionError("fixture token must be >= 32 printable ASCII, no whitespace")
     if not 0 < MGMT_PORT < 65536 or not 0 < HTTP_PORT < 65536:
         raise AssertionError("ports out of range")
+    if MGMT_PORT == HTTP_PORT:
+        raise AssertionError("management and upstream HTTP ports must differ")
     if not 0 < CONTROL_PORT < 65536 or CONTROL_PORT in (MGMT_PORT, HTTP_PORT):
         raise AssertionError("control port must be valid and distinct")
+    # The management listener is non-loopback, so the baked configuration must
+    # carry `management.tls`; a missing block would make the product refuse to
+    # start (remote management is TLS-only).
+    if "listen \"0.0.0.0:" not in GATEWAY_CONFIG_KDL or "tls {" not in GATEWAY_CONFIG_KDL:
+        raise AssertionError("non-loopback management listener requires management.tls")
+    if any(token in GATEWAY_CONFIG_KDL for token in ("allow-remote",)):
+        raise AssertionError("allow-remote was removed; management.tls is the remote toggle")
+    for label, path in (("CA", TLS_CA_FILE), ("certificate", TLS_CERT_FILE),
+                        ("key", TLS_KEY_FILE)):
+        if not path.startswith(TLS_DIR + "/"):
+            raise AssertionError(f"management TLS {label} must live under {TLS_DIR}")
+    if not MGMT_SERVER_NAME or any(ch.isspace() for ch in MGMT_SERVER_NAME) or ":" in MGMT_SERVER_NAME:
+        raise AssertionError("management TLS server name must be a bare hostname")
     if DNS_PORT != 53:
         raise AssertionError("upstream DNS fixture must listen on 53")
     if DHCP_SERVER_PORT != 67 or DHCP_CLIENT_PORT != 68:

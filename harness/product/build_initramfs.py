@@ -81,6 +81,9 @@ def collect_sources(role):
                ROOT / "harness/vm/build_initramfs.py", ROOT / "harness/vm/init.c",
                ROOT / "harness/product/poweroff.c", ROOT / "harness/product/init.sh",
                ROOT / "harness/product/constants.py",
+               # Signs the synthetic management certificate both images trust;
+               # a change to the fixture must invalidate this image.
+               ROOT / "harness/product/tls_fixture.py",
                # The orchestrator defines the domains, mcast planes, receipts and
                # cleanup for this scene, so it is a runtime input of the run.
                ROOT / "harness/product/orchestrator.py",
@@ -149,6 +152,25 @@ def write_gateway_config(rootfs):
     (rootfs / "roles" / "loimi.kdl").write_text(constants.GATEWAY_CONFIG_KDL, encoding="utf-8")
 
 
+def bake_tls(rootfs, role):
+    """Install this role's management TLS fixture material under /roles/tls.
+
+    The gateway carries the server certificate and key (from the fixed
+    dev-only keys, signed for the gateway management IP); the client carries
+    only the CA that signs it. The gateway's config points at these paths, so
+    the client can verify the management listener without trusting anything
+    else. Nothing is baked for the upstream role: it never speaks management
+    TLS.
+    """
+    sys.path.insert(0, str(HARNESS))
+    import constants  # noqa: E402
+    import tls_fixture  # noqa: E402
+    if role == "upstream":
+        return
+    tls_fixture.materialize(rootfs / "roles" / "tls", role,
+                            constants.MGMT_SERVER_NAME, constants.GATEWAY_IP)
+
+
 def main(argv=None):
     run_id = os.environ.get("VERIFY_RUN_ID") or datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%S%f")
     parser = argparse.ArgumentParser(description=__doc__)
@@ -203,6 +225,10 @@ def main(argv=None):
         f'export LOIMI_UPSTREAM="{scene.UPSTREAM_IP}"',
         f'export LOIMI_TOKEN="{scene.TOKEN}"',
         f'export LOIMI_MGMT_PORT="{scene.MGMT_PORT}"',
+        # The client's management requests are HTTPS to the gateway's
+        # non-loopback listener, pinned to the baked fixture CA and name.
+        f'export LOIMI_TLS_CA="{scene.TLS_CA_FILE}"',
+        f'export LOIMI_TLS_SERVER_NAME="{scene.MGMT_SERVER_NAME}"',
         f'export LOIMI_HTTP_PORT="{scene.HTTP_PORT}"',
         f'export LOIMI_ZONE="{scene.UPSTREAM_ZONE}"',
         f'export LOIMI_ANSWER="{scene.DNS_ANSWER}"',
@@ -243,6 +269,11 @@ def main(argv=None):
         f'export LOIMI_GATEWAY_LAN="{scene.GATEWAY_LAN_IP}"',
         f'export LOIMI_LAN_PREFIXLEN="{scene.LAN_SUBNET.prefixlen}"',
         f'export LOIMI_CONTROL_PORT="{scene.CONTROL_PORT}"',
+        # The supervisor's health probe and the gateway's readiness wait speak
+        # HTTPS to the local management listener with the baked fixture cert.
+        f'export LOIMI_MGMT_PORT="{scene.MGMT_PORT}"',
+        f'export LOIMI_TLS_CA="{scene.TLS_CA_FILE}"',
+        f'export LOIMI_TLS_SERVER_NAME="{scene.MGMT_SERVER_NAME}"',
         # The gateway guest also needs the source-validation policy it is
         # supposed to have applied: `gateway.sh` reads the effective kernel value
         # back before the scene starts, so a slice that refused to start (or a
@@ -258,6 +289,12 @@ def main(argv=None):
     extras = [Path("/usr/bin/ip"), Path("/usr/bin/ping"), Path("/usr/bin/insmod"),
               Path("/usr/bin/modprobe")]
     copy_extras(rootfs, extras, builder)
+
+    # Management TLS fixture material: the gateway image serves the certificate
+    # and key, the client image trusts the signing CA. Both are baked from the
+    # same constants and fixed dev-only keys, so the two images cannot disagree
+    # on the trust anchor or verification name.
+    bake_tls(rootfs, args.role)
 
     # e1000 NIC module. It has no module dependencies (modinfo -F depends is
     # empty); virtio_net would additionally require net_failover, so e1000 is the

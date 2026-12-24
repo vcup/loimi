@@ -66,6 +66,9 @@ def required_scene_sources(role):
         "harness/product/build_initramfs.py",
         "harness/product/constants.py", "harness/product/init.sh",
         "harness/product/poweroff.c",
+        # Signs and bakes the synthetic management TLS fixture; a changed
+        # fixture must invalidate the image that serves or trusts it.
+        "harness/product/tls_fixture.py",
         # Runtime side of the scene: the orchestrator defines the domains, the
         # mcast planes, the receipts and the cleanup under test.
         "harness/product/orchestrator.py",

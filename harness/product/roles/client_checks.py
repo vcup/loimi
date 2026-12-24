@@ -33,6 +33,7 @@ Exit code: 0 = all checks passed, 1 = a check failed.
 import json
 import os
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -43,6 +44,14 @@ UPSTREAM = os.environ["LOIMI_UPSTREAM"]
 TOKEN = os.environ["LOIMI_TOKEN"]
 MGMT_PORT = int(os.environ["LOIMI_MGMT_PORT"])
 HTTP_PORT = int(os.environ["LOIMI_HTTP_PORT"])
+# Management TLS fixture: the gateway listens on a non-loopback address and
+# the product refuses that without `management.tls` (remote management is
+# TLS-only). Every management request below is HTTPS and verifies the baked
+# certificate against the fixture CA with the configured server name; there
+# is no plaintext path to MGMT_PORT. The upstream HTTP fixture on HTTP_PORT
+# stays plain HTTP and is never sent through `tls=True`.
+TLS_CA = os.environ["LOIMI_TLS_CA"]
+TLS_SERVER_NAME = os.environ["LOIMI_TLS_SERVER_NAME"]
 # Management-plane identities. The HTTP check compares the peer the upstream
 # fixture observes on the LAN path against the peer it observes when the same
 # request is pinned to the management NIC (which must be this client's own
@@ -103,11 +112,21 @@ SA_WINDOW = float(os.environ["LOIMI_SOURCE_VALIDATION_WINDOW"])
 FORGE_PORT = 8081
 
 
-def http(method: str, host: str, port: int, path: str, *, token: str | None, body: str | None = None):
+def http(method: str, host: str, port: int, path: str, *, token: str | None,
+         body: str | None = None, tls: bool = False):
+    """One HTTP/HTTPS request; `tls=True` verifies against the pinned fixture CA.
+
+    The gateway management listener is TLS-only, so a plaintext call to
+    MGMT_PORT is a defect rather than a fallback: it is refused here instead
+    of failing later as an opaque connection reset. The upstream fixture stays
+    plain HTTP and uses the default `tls=False`.
+    """
+    if port == MGMT_PORT and not tls:
+        raise RuntimeError("management API is TLS-only; use tls=True with the baked CA")
     payload = (body or "").encode()
     headers = [
         f"{method} {path} HTTP/1.1",
-        f"Host: {host}:{port}",
+        f"Host: {TLS_SERVER_NAME if tls else host}:{port}",
         "Connection: close",
     ]
     if token is not None:
@@ -116,7 +135,15 @@ def http(method: str, host: str, port: int, path: str, *, token: str | None, bod
         headers.append("Content-Type: application/json")
         headers.append(f"Content-Length: {len(payload)}")
     request = "\r\n".join(headers) + "\r\n\r\n" + (body or "")
-    with socket.create_connection((host, port), timeout=5.0) as conn:
+    raw_socket = socket.create_connection((host, port), timeout=5.0)
+    if tls:
+        context = ssl.create_default_context(cafile=TLS_CA)
+        context.check_hostname = True
+        context.verify_mode = ssl.CERT_REQUIRED
+        conn = context.wrap_socket(raw_socket, server_hostname=TLS_SERVER_NAME)
+    else:
+        conn = raw_socket
+    with conn:
         conn.settimeout(5.0)
         conn.sendall(request.encode())
         chunks = []
@@ -135,7 +162,8 @@ def http(method: str, host: str, port: int, path: str, *, token: str | None, bod
 def api(method: str, path: str, *, token: str | None = TOKEN, body: dict | None = None):
     """Call the gateway management API and return (status, parsed-JSON-or-None)."""
     status, raw = http(method, GATEWAY, MGMT_PORT, path, token=token,
-                       body=json.dumps(body) if body is not None else None)
+                       body=json.dumps(body) if body is not None else None,
+                       tls=True)
     try:
         parsed = json.loads(raw)
     except ValueError:
@@ -167,6 +195,45 @@ def gateway_control(command: str) -> str:
                 break
             chunks.append(chunk)
     return b"".join(chunks).decode("latin-1").strip()
+
+
+def management_tls_probes() -> dict:
+    """Prove the management port is TLS-only and verified, not merely TLS-capable.
+
+    Three facts are checked from the client guest without using the fixture
+    helper's happy path: a plaintext HTTP request must not receive an HTTP
+    response, a certificate for a different server name must be rejected, and
+    the verified CA + configured name must be the only accepted combination.
+    The management listener is non-loopback and production refuses it without
+    `management.tls`; these probes keep a future silent plaintext fallback or
+    verification downgrade from passing as scene evidence.
+    """
+    plaintext_http = False
+    try:
+        with socket.create_connection((GATEWAY, MGMT_PORT), timeout=3.0) as conn:
+            conn.settimeout(1.5)
+            conn.sendall(
+                f"GET /healthz HTTP/1.1\r\nHost: {GATEWAY}:{MGMT_PORT}\r\n"
+                "Connection: close\r\n\r\n".encode()
+            )
+            plaintext_http = conn.recv(64).startswith(b"HTTP/")
+    except OSError:
+        plaintext_http = False
+    context = ssl.create_default_context(cafile=TLS_CA)
+    wrong_name_rejected = False
+    try:
+        with socket.create_connection((GATEWAY, MGMT_PORT), timeout=3.0) as raw:
+            raw.settimeout(2.0)
+            with context.wrap_socket(raw, server_hostname="wrong." + TLS_SERVER_NAME):
+                pass
+    except ssl.SSLCertVerificationError:
+        wrong_name_rejected = True
+    except (OSError, ssl.SSLError):
+        # A transport failure is not proof that hostname verification rejected
+        # the certificate; leave it false so the check fails.
+        wrong_name_rejected = False
+    return {"plaintext_http": plaintext_http,
+            "wrong_name_rejected": wrong_name_rejected}
 
 
 # --- kernel / wire observation helpers --------------------------------------
@@ -598,16 +665,23 @@ def main() -> int:
           f"status={status} body={body}")
 
     # 2. loimi management API healthz is unauthenticated.
-    status, _ = http("GET", GATEWAY, MGMT_PORT, "/healthz", token=None)
-    check("API_HEALTHZ", status == 200, f"status={status}")
+    status, _ = http("GET", GATEWAY, MGMT_PORT, "/healthz", token=None, tls=True)
+    tls_probes = management_tls_probes()
+    print(f"LOIMI_MGMT_TLS_OBSERVATION=tls=true plaintext_http={tls_probes['plaintext_http']} "
+          f"wrong_name_rejected={tls_probes['wrong_name_rejected']} "
+          f"server_name={TLS_SERVER_NAME} ca={TLS_CA}", flush=True)
+    check("API_HEALTHZ",
+          status == 200 and not tls_probes["plaintext_http"]
+          and tls_probes["wrong_name_rejected"],
+          f"status={status} tls_probes={tls_probes}")
 
     # 3. management API rejects requests without a Bearer token.
-    status, body = http("GET", GATEWAY, MGMT_PORT, "/api/v1/status", token=None)
+    status, body = http("GET", GATEWAY, MGMT_PORT, "/api/v1/status", token=None, tls=True)
     check("API_STATUS_NOAUTH", status == 401, f"status={status}")
 
     # 4. authenticated status returns the service snapshot with the v0.1
     #    contract: schema_version, captured_at, source_revision, components.
-    status, body = http("GET", GATEWAY, MGMT_PORT, "/api/v1/status", token=TOKEN)
+    status, body = http("GET", GATEWAY, MGMT_PORT, "/api/v1/status", token=TOKEN, tls=True)
     doc = json.loads(body)
     component_ids = {item.get("id") for item in doc.get("components", [])}
     check("API_STATUS",
@@ -621,7 +695,7 @@ def main() -> int:
     #    each carrying the v0.1 fields id/kind/mtu. eth1 (the LAN NIC) carries the
     #    LAN address the slice needs; this is checked before the LAN slice starts,
     #    when it is a boot-time prerequisite rather than a service artifact.
-    status, body = http("GET", GATEWAY, MGMT_PORT, "/api/v1/network/interfaces", token=TOKEN)
+    status, body = http("GET", GATEWAY, MGMT_PORT, "/api/v1/network/interfaces", token=TOKEN, tls=True)
     inventory = json.loads(body)
     by_name = {item.get("name"): item for item in inventory.get("interfaces", [])}
     eth0 = by_name.get("eth0", {})
@@ -638,7 +712,7 @@ def main() -> int:
 
     # 6. DNS resolution through loimi (gateway forwards to the upstream fixture).
     status, body = http("POST", GATEWAY, MGMT_PORT, "/api/v1/dns/resolve",
-                        token=TOKEN, body=json.dumps({"name": ZONE, "record_type": "A"}))
+                        token=TOKEN, body=json.dumps({"name": ZONE, "record_type": "A"}), tls=True)
     doc = json.loads(body)
     answers = {answer.get("address") for answer in doc.get("answers", [])}
     check("API_RESOLVE",

@@ -63,9 +63,16 @@ until python3 /roles/wait_http.py 10.13.0.3:8080 /hello; do
     sleep 0.2
 done
 
-echo "client: waiting for gateway management API healthz"
+. /roles/client_env.sh
+
+# The gateway management listener is non-loopback (0.0.0.0:8443), and the
+# product refuses that without `management.tls`: remote management is
+# TLS-only.  Readiness therefore speaks HTTPS and verifies the gateway
+# certificate against the baked fixture CA with the configured server name.
+# There is no plaintext fallback for this port.
+echo "client: waiting for gateway management API healthz (HTTPS, pinned CA)"
 count=0
-until python3 /roles/wait_http.py 10.13.0.1:8443 /healthz; do
+until python3 /roles/wait_https.py "$LOIMI_GATEWAY:$LOIMI_MGMT_PORT" /healthz "$LOIMI_TLS_CA" "$LOIMI_TLS_SERVER_NAME"; do
     count=$((count + 1)); [ "$count" -gt 150 ] && { echo "client: gateway api never ready"; exit 1; }
     sleep 0.2
 done
@@ -76,5 +83,4 @@ done
 # `POST /api/v1/lan/start` could only time out — and a scene that "passed" DHCP
 # while the slice was stopped would be proving nothing.
 echo "client: running management API / HTTP / DHCP / DNS / NAT checks"
-. /roles/client_env.sh
 exec python3 /roles/client_checks.py

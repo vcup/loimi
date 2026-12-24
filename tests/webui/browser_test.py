@@ -550,6 +550,10 @@ class Gate:
         self.set_mode(None)
         self.go("/network/interfaces")
         self.wait_view("V-07", ("ready",))
+        # A full navigation starts with no interface selected; the write
+        # controls only exist after selecting one.
+        self.driver.find_element(By.CSS_SELECTOR, '.net-link[data-interface="if-eth0"]').click()
+        time.sleep(0.4)
         self.install_error_hook()
         # Conflict mode shows both revisions and no apply.
         self.set_mode("conflict")

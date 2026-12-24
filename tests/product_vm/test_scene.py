@@ -70,6 +70,140 @@ class ConstantsTests(unittest.TestCase):
         self.assertIn(f'upstream "{constants.UPSTREAM_IP}:53"', constants.GATEWAY_CONFIG_KDL)
         self.assertIn("state-path", constants.GATEWAY_CONFIG_KDL)
 
+    def test_gateway_config_enables_management_tls_for_remote_listen(self):
+        # Production refuses a non-loopback management listener without
+        # `management.tls`: remote management is TLS-only.  The scene's 0.0.0.0
+        # listener must therefore name the baked certificate, key, server name
+        # and client trust anchor; allow-remote was removed and must not return.
+        kdl = constants.GATEWAY_CONFIG_KDL
+        self.assertIn("tls {", kdl)
+        self.assertIn(f'cert-file "{constants.TLS_CERT_FILE}"', kdl)
+        self.assertIn(f'key-file "{constants.TLS_KEY_FILE}"', kdl)
+        self.assertIn(f'server-name "{constants.MGMT_SERVER_NAME}"', kdl)
+        self.assertIn(f'ca-file "{constants.TLS_CA_FILE}"', kdl)
+        self.assertNotIn("allow-remote", kdl)
+        # The three material paths live under the role TLS directory baked by
+        # the builder; a config naming some other path would not be present in
+        # the guest image.
+        for path in (constants.TLS_CA_FILE, constants.TLS_CERT_FILE,
+                     constants.TLS_KEY_FILE):
+            self.assertTrue(path.startswith(constants.TLS_DIR + "/"), path)
+
+    def test_management_tls_fixture_generates_usable_material(self):
+        # The gateway image signs the certificate from fixed dev-only keys and
+        # the client image trusts only that CA.  The certificate must verify
+        # against the CA, carry the configured name and the gateway address in
+        # its SAN, and be valid at the current time for the cross-VM client to
+        # verify it without any trust weakening.
+        import tempfile
+        sys.path.insert(0, str(HARNESS))
+        import tls_fixture
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dirs = Path(tmp)
+            tls_fixture.materialize(dirs / "gateway", "gateway",
+                                    constants.MGMT_SERVER_NAME,
+                                    constants.GATEWAY_IP)
+            tls_fixture.materialize(dirs / "client", "client",
+                                    constants.MGMT_SERVER_NAME,
+                                    constants.GATEWAY_IP)
+            self.assertEqual(sorted(p.name for p in (dirs / "gateway").iterdir()),
+                             ["ca.pem", "server.key", "server.pem"])
+            self.assertEqual(sorted(p.name for p in (dirs / "client").iterdir()),
+                             ["ca.pem"])
+            # The client's only trust anchor is the CA the gateway chain uses.
+            self.assertEqual((dirs / "gateway" / "ca.pem").read_bytes(),
+                             (dirs / "client" / "ca.pem").read_bytes())
+            result = subprocess.run(
+                ["openssl", "x509", "-in", str(dirs / "gateway" / "server.pem"),
+                 "-noout", "-subject", "-issuer", "-dates", "-ext", "subjectAltName"],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"CN={constants.MGMT_SERVER_NAME}", result.stdout)
+            self.assertIn(f"DNS:{constants.MGMT_SERVER_NAME}", result.stdout)
+            self.assertIn(f"IP Address:{constants.GATEWAY_IP}", result.stdout)
+            verify = subprocess.run(
+                ["openssl", "verify", "-CAfile", str(dirs / "gateway" / "ca.pem"),
+                 str(dirs / "gateway" / "server.pem")],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(verify.returncode, 0, verify.stderr)
+            # The key is private to the image; the CA is a CA certificate.
+            self.assertEqual((dirs / "gateway" / "server.key").stat().st_mode & 0o077, 0)
+
+    def test_management_tls_fixture_is_deterministic_for_both_images(self):
+        import tempfile
+        sys.path.insert(0, str(HARNESS))
+        import tls_fixture
+
+        with tempfile.TemporaryDirectory() as tmp:
+            one, two = Path(tmp) / "one", Path(tmp) / "two"
+            for target in (one, two):
+                tls_fixture.materialize(target, "gateway", constants.MGMT_SERVER_NAME,
+                                        constants.GATEWAY_IP)
+            for name in ("ca.pem", "server.pem", "server.key"):
+                self.assertEqual((one / name).read_bytes(), (two / name).read_bytes(), name)
+
+    def test_management_tls_verifies_like_the_client_guest(self):
+        # The client guest verifies the gateway with stdlib ssl: pinned CA,
+        # CERT_REQUIRED and check_hostname.  A complete chain (SKI/AKI on the
+        # CA and leaf) plus the configured SAN is what makes that succeed; the
+        # wrong server name and an untrusted CA must fail rather than pass.
+        import contextlib
+        import os
+        import socket
+        import ssl
+        import tempfile
+        import threading
+        sys.path.insert(0, str(HARNESS))
+        import tls_fixture
+
+        with tempfile.TemporaryDirectory() as tmp:
+            material = Path(tmp) / "tls"
+            tls_fixture.materialize(material, "gateway", constants.MGMT_SERVER_NAME,
+                                    constants.GATEWAY_IP)
+            server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server_context.load_cert_chain(str(material / "server.pem"),
+                                           str(material / "server.key"))
+            with socket.socket() as listener:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(2)
+                port = listener.getsockname()[1]
+
+                def serve():
+                    for _ in range(3):
+                        try:
+                            conn, _ = listener.accept()
+                        except OSError:
+                            return
+                        with conn:
+                            try:
+                                with server_context.wrap_socket(conn, server_side=True) as tls:
+                                    tls.recv(64)
+                                    tls.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                            except (OSError, ssl.SSLError):
+                                pass
+
+                thread = threading.Thread(target=serve, daemon=True)
+                thread.start()
+                client_context = ssl.create_default_context(cafile=str(material / "ca.pem"))
+                self.assertTrue(client_context.check_hostname)
+                self.assertEqual(client_context.verify_mode, ssl.CERT_REQUIRED)
+                with socket.create_connection(("127.0.0.1", port), timeout=2) as raw:
+                    with client_context.wrap_socket(raw, server_hostname=constants.MGMT_SERVER_NAME) as tls:
+                        tls.sendall(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+                        self.assertTrue(tls.recv(32).startswith(b"HTTP/1.1 200"))
+                with socket.create_connection(("127.0.0.1", port), timeout=2) as raw:
+                    with self.assertRaises(ssl.SSLCertVerificationError):
+                        with client_context.wrap_socket(raw, server_hostname="wrong-name.test"):
+                            pass
+                with socket.create_connection(("127.0.0.1", port), timeout=2) as raw:
+                    with self.assertRaises(ssl.SSLCertVerificationError):
+                        with ssl.create_default_context().wrap_socket(
+                                raw, server_hostname=constants.MGMT_SERVER_NAME):
+                            pass
+                thread.join(timeout=5)
+
     def test_gateway_config_enables_a_consistent_lan_slice(self):
         # The scene's whole claim rests on `lan` matching the constants the
         # client asserts against; a mismatch would make "the lease is in the
@@ -240,20 +374,148 @@ class BuilderUnitTests(unittest.TestCase):
         for env in ("LOIMI_GATEWAY", "LOIMI_UPSTREAM", "LOIMI_TOKEN",
                     "LOIMI_MGMT_PORT", "LOIMI_HTTP_PORT", "LOIMI_ZONE", "LOIMI_ANSWER",
                     "LOIMI_GATEWAY_LAN", "LOIMI_CLIENT_LAN", "LOIMI_LAN_PREFIXLEN",
-                    "LOIMI_CONTROL_PORT"):
+                    "LOIMI_CONTROL_PORT", "LOIMI_TLS_CA", "LOIMI_TLS_SERVER_NAME"):
             self.assertIn(f'os.environ["{env}"]', source)
 
     def test_gateway_supervisor_env_contract_is_wired(self):
         # The supervisor injects drift on eth1; its env keys come from the same
         # constants the builder bakes into gateway_env.sh.
         source = (HARNESS / "roles" / "gateway_supervisor.py").read_text(encoding="utf-8")
-        for env in ("LOIMI_GATEWAY_LAN", "LOIMI_LAN_PREFIXLEN", "LOIMI_CONTROL_PORT"):
+        for env in ("LOIMI_GATEWAY_LAN", "LOIMI_LAN_PREFIXLEN", "LOIMI_CONTROL_PORT",
+                    "LOIMI_MGMT_PORT", "LOIMI_TLS_CA", "LOIMI_TLS_SERVER_NAME"):
             self.assertIn(env, source)
         self.assertIn("DRIFT_IFACE = \"eth1\"", source)
         self.assertIn("handle_drift", source)
         # gateway.sh must source the baked env before starting the supervisor.
         gateway = (HARNESS / "roles" / "gateway.sh").read_text(encoding="utf-8")
         self.assertIn(". /roles/gateway_env.sh", gateway)
+
+    def test_builder_bakes_management_tls_material_for_gateway_and_client(self):
+        # The gateway image must carry the server cert/key and CA; the client
+        # image must carry only the CA that verifies it.  Both come from the
+        # same fixture so the two images cannot disagree on the anchor.
+        bake = getattr(builder, "bake_tls", None)
+        self.assertTrue(callable(bake), "build_initramfs.py must expose bake_tls")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bake(root / "gateway", "gateway")
+            bake(root / "client", "client")
+            bake(root / "upstream", "upstream")
+            gateway_tls = root / "gateway/roles/tls"
+            client_tls = root / "client/roles/tls"
+            self.assertEqual(sorted(p.name for p in gateway_tls.iterdir()),
+                             ["ca.pem", "server.key", "server.pem"])
+            self.assertEqual(sorted(p.name for p in client_tls.iterdir()),
+                             ["ca.pem"])
+            self.assertFalse((root / "upstream/roles/tls").exists())
+            self.assertEqual((gateway_tls / "ca.pem").read_bytes(),
+                             (client_tls / "ca.pem").read_bytes())
+            # Server name and address are the scene's, not a wildcard.
+            result = subprocess.run(
+                ["openssl", "x509", "-in", str(gateway_tls / "server.pem"),
+                 "-noout", "-ext", "subjectAltName"],
+                capture_output=True, text=True, check=False)
+            self.assertIn(f"DNS:{constants.MGMT_SERVER_NAME}", result.stdout)
+            self.assertIn(f"IP Address:{constants.GATEWAY_IP}", result.stdout)
+
+    def test_builder_bakes_management_tls_environment(self):
+        source = (HARNESS / "build_initramfs.py").read_text(encoding="utf-8")
+        for var in ("LOIMI_TLS_CA", "LOIMI_TLS_SERVER_NAME", "LOIMI_MGMT_PORT"):
+            self.assertIn(f"export {var}=", source)
+        self.assertIn("bake_tls(rootfs, args.role)", source)
+        self.assertIn('ROOT / "harness/product/tls_fixture.py"', source)
+
+    def test_builder_actually_bakes_tls_material_into_roles(self):
+        # The builder must call the fixture for the gateway and client roles
+        # (and not upstream), so the generated images contain /roles/tls.
+        source = (HARNESS / "build_initramfs.py").read_text(encoding="utf-8")
+        self.assertIn("bake_tls(rootfs, args.role)", source)
+        self.assertIn('if role == "upstream":', source)
+        self.assertIn('rootfs / "roles" / "tls"', source)
+
+    def test_management_ready_probes_are_https_only(self):
+        # The gateway management port is non-loopback and TLS-only.  Neither
+        # role's readiness wait (nor the supervisor's health probe) may use a
+        # plaintext HTTP helper or an unverified TLS context.
+        for name in ("gateway.sh", "client.sh"):
+            script = (HARNESS / "roles" / name).read_text(encoding="utf-8")
+            self.assertNotIn("wait_http.py 127.0.0.1:8443", script)
+            self.assertNotIn("wait_http.py 10.13.0.1:8443", script)
+            self.assertIn("wait_https.py", script)
+        supervisor = (HARNESS / "roles" / "gateway_supervisor.py").read_text(encoding="utf-8")
+        self.assertIn("ssl.create_default_context", supervisor)
+        self.assertIn("check_hostname = True", supervisor)
+        self.assertIn("CERT_REQUIRED", supervisor)
+        https = (HARNESS / "roles" / "wait_https.py").read_text(encoding="utf-8")
+        self.assertIn("create_default_context(cafile=ca_file)", https)
+        self.assertIn("check_hostname = True", https)
+        self.assertIn("CERT_REQUIRED", https)
+        # The plaintext helper refuses the management port rather than trying.
+        plain = (HARNESS / "roles" / "wait_http.py").read_text(encoding="utf-8")
+        self.assertIn('port == "8443"', plain)
+
+    def test_client_management_requests_are_https_with_pinned_ca(self):
+        source = (HARNESS / "roles" / "client_checks.py").read_text(encoding="utf-8")
+        self.assertIn("if port == MGMT_PORT and not tls:", source)
+        self.assertIn("ssl.create_default_context(cafile=TLS_CA)", source)
+        self.assertIn("server_hostname=TLS_SERVER_NAME", source)
+        self.assertIn("context.check_hostname = True", source)
+        self.assertIn("context.verify_mode = ssl.CERT_REQUIRED", source)
+        # Every management call must opt into TLS; the upstream fixture calls
+        # stay plain HTTP on 8080.
+        for line in source.splitlines():
+            if 'http("GET", UPSTREAM' in line or 'http("POST", UPSTREAM' in line:
+                self.assertNotIn("tls=True", line)
+        self.assertIn("tls=True", source)
+        # The client's readiness wait comes before its own API calls.
+        client = (HARNESS / "roles" / "client.sh").read_text(encoding="utf-8")
+        self.assertIn("wait_https.py \"$LOIMI_GATEWAY:$LOIMI_MGMT_PORT\"", client)
+        self.assertLess(client.index(". /roles/client_env.sh"),
+                        client.index("wait_https.py"))
+
+    def test_client_proves_management_is_tls_only_and_verifies_names(self):
+        source = (HARNESS / "roles" / "client_checks.py").read_text(encoding="utf-8")
+        self.assertIn("def management_tls_probes()", source)
+        self.assertIn("plaintext_http", source)
+        self.assertIn("wrong_name_rejected", source)
+        self.assertIn("ssl.SSLCertVerificationError", source)
+        self.assertIn('check("API_HEALTHZ"', source)
+        self.assertIn("not tls_probes[\"plaintext_http\"]", source)
+        self.assertIn("tls_probes[\"wrong_name_rejected\"]", source)
+        self.assertIn("LOIMI_MGMT_TLS_OBSERVATION=", source)
+
+    def test_management_tls_fixture_material_is_not_world_readable(self):
+        # The server key is a private file in the gateway image; clients get
+        # only the CA.  A world-readable key would turn the fixture into a
+        # credential leak even though it is dev-only.
+        source = (HARNESS / "tls_fixture.py").read_text(encoding="utf-8")
+        self.assertIn('directory.chmod(0o700)', source)
+        self.assertIn('path.chmod(0o600 if name.endswith(".key") else 0o644)', source)
+        self.assertIn('if role == "gateway":', source)
+        self.assertIn('chosen["server.pem"]', source)
+        self.assertIn('chosen["server.key"]', source)
+
+    def test_build_rejects_plaintext_management_listener(self):
+        # This is the regression guard for the round5 failure: the baked
+        # gateway config must never be a non-loopback listener without
+        # management.tls.  The validator is what fails the build, not a test
+        # assertion on a string, so mutate the KDL and re-validate.
+        import importlib.util
+        import tempfile
+        original = (HARNESS / "constants.py").read_text(encoding="utf-8")
+        self.assertIn('listen "0.0.0.0:{MGMT_PORT}"', original)
+        mutated = original.replace(
+            '    tls {{\n        cert-file "{TLS_CERT_FILE}"\n        key-file "{TLS_KEY_FILE}"\n        server-name "{MGMT_SERVER_NAME}"\n        ca-file "{TLS_CA_FILE}"\n    }}\n', "")
+        self.assertNotEqual(mutated, original)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "constants.py"
+            path.write_text(mutated, encoding="utf-8")
+            spec = importlib.util.spec_from_file_location("constants_plain", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            with self.assertRaises(AssertionError) as raised:
+                module.validate()
+            self.assertIn("management.tls", str(raised.exception))
 
     def test_builder_clears_stale_scratch_tree_so_run_ids_are_repeatable(self):
         # A successful build leaves artifacts/vm/product-initramfs-build/<stem>
@@ -310,6 +572,8 @@ class ClientCheckContractTests(unittest.TestCase):
         "LOIMI_UPSTREAM": constants.UPSTREAM_IP,
         "LOIMI_TOKEN": constants.TOKEN,
         "LOIMI_MGMT_PORT": str(constants.MGMT_PORT),
+        "LOIMI_TLS_CA": constants.TLS_CA_FILE,
+        "LOIMI_TLS_SERVER_NAME": constants.MGMT_SERVER_NAME,
         "LOIMI_HTTP_PORT": str(constants.HTTP_PORT),
         "LOIMI_ZONE": constants.UPSTREAM_ZONE,
         "LOIMI_ANSWER": constants.DNS_ANSWER,
@@ -1045,9 +1309,27 @@ class LeaseRestartStateTests(unittest.TestCase):
             self.assertFalse(self.checks.restart_clean(dict(self.stopped, nat=nat), "clean"))
 
     def test_restart_rejects_recovery_including_residual_nat(self):
-        for reason in ("nat_residual: ownct", "nat_drift", "nat_unreadable", "stop_incomplete"):
+        for reason in (
+            "nat_residual: forwarding_restore_pending; last=lan_disabled",
+            "nat_residual: source_validation_pending; last=lan_disabled",
+            "nat_residual: ownct", "nat_drift", "nat_unreadable", "stop_incomplete",
+        ):
             state = dict(self.stopped, state="需恢复", reason=reason)
             self.assertFalse(self.checks.restart_clean(state, "clean"))
+
+    def test_restart_rejects_a_fresh_process_that_still_owes_forwarding(self):
+        # Regression measured in the TLS scene round: when the gateway process
+        # exits without releasing an API-started LAN slice, the forwarding
+        # baseline survives on /run and the fresh process honestly reports
+        # `需恢复` + `nat_residual: forwarding_restore_pending`. That is not
+        # restart evidence, even though the lease book itself restores.
+        state = {"state": "需恢复",
+                 "reason": "nat_residual: forwarding_restore_pending; last=lan_disabled",
+                 "nat": {"owned": False}}
+        self.assertFalse(self.checks.restart_clean(state, "clean"))
+        self.assertIn("A graceful restart must release the old TC hooks and forwarding baseline",
+                      self.source)
+        self.assertIn('status.get("state") == "已停用"', self.source)
 
     def test_restart_records_which_word_it_observed(self):
         self.assertIn("LOIMI_LAN_RESTART_OBSERVATION=", self.source)

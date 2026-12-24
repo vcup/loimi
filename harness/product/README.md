@@ -41,7 +41,14 @@
   （TCP 8080，`GET /hello` 与 `GET /peer`），均为 stdlib-only Python。
 - **管理 API 验证**：client 经 Bearer token 调 `/healthz`、`/api/v1/status`、
   `/api/v1/network/interfaces`、`/api/v1/dns/resolve`，以及 v0.3 的
-  `/api/v1/lan/{status,leases,start,stop}`。
+  `/api/v1/lan/{status,leases,start,stop}`。**管理面远程即 TLS-only**：网关监听
+  `0.0.0.0:8443`，生产要求 `management.tls`（`allow-remote` 已移除）。场景由
+  `tls_fixture.py` 用固定 dev-only RSA 密钥在构建时签发合成证书（SAN
+  `loimi-product.test` + `10.13.0.1`，固定有效期 2025–2045）；gateway 镜像带
+  `ca.pem/server.pem/server.key`，client 镜像只带 `ca.pem`。所有管理请求（`wait_https.py`、
+  `gateway_supervisor.py` 的 healthz、`client_checks.py` 的 `http(..., tls=True)`）
+  都用该 CA 校验并检查 `server-name`，没有明文或跳过校验路径；上游 HTTP fixture
+  仍为 8080 明文。
 - **清理与证据**：每 domain 先写 receipt 再 `define/start`；`down` 核对
   `task/name/uri/domain_uuid` 后按 receipt 的 lifecycle 标志决定 `destroy` 与
   `undefine`，并删 receipt；串口标记写入 evidence。**部分创建的 receipt**
@@ -58,11 +65,13 @@
 | `poweroff.c` | 静态 `/init`：挂载 proc/sys/dev，`sh /init.sh`，打印 `LOIMI_VM_RESULT=<rc>`，`reboot(RB_POWER_OFF)`。 |
 | `init.sh` | 按内核命令行 `loimi.role=` 分发。 |
 | `roles/gateway.sh` | eth0 静态 + LAN eth1 `10.14.0.1/24` + 广播路由 fail-closed + 启动单文件网关 + supervisor + 本地 `/healthz` 就绪。 |
-| `roles/client.sh` | eth0 静态 + **eth1 只 up、无地址**（就地断言并打印 `LOIMI_CLIENT_LAN_ADDRESSLESS=True`）+ 等待 L2 就绪 + 调用 `client_checks.py`。 |
+| `roles/client.sh` | eth0 静态 + **eth1 只 up、无地址**（就地断言并打印 `LOIMI_CLIENT_LAN_ADDRESSLESS=True`）+ 等待 L2 就绪 + 用固定 CA/名称等待网关 HTTPS `/healthz` + 调用 `client_checks.py`。 |
 | `roles/client_checks.py` | 跨 VM 证据检查（L2、上游 HTTP、loimi 管理 API、LAN start/stop、DHCP 租约/账本、透明 DNS、**eBPF NAT 源地址改写**、**源地址校验三段观测**、进程重启后的租约恢复）。 |
 | `roles/dhcp_client.py` | **测试用**手写 DHCPv4 客户端（DISCOVER/OFFER/REQUEST/ACK + `ip` 装租约）；不是产品组件。 |
 | `roles/upstream.sh` | eth0 静态 + 确认无 LAN 回程 + 启动 DNS/HTTP/注入三个 fixture。 |
-| `roles/dns_server.py` / `http_server.py` / `wait_http.py` | 上游 fixture（DNS + HTTP，含 `/peer` 源地址观测）与就绪探测。 |
+| `roles/dns_server.py` / `http_server.py` / `wait_http.py` | 上游 fixture（DNS + HTTP，含 `/peer` 源地址观测）与**仅明文**就绪探测（拒绝 8443，管理面必须走 `wait_https.py`）。 |
+| `roles/wait_https.py` | 管理 API 的 HTTPS `/healthz` 就绪探测：固定 CA + 校验 `server-name`（SNI/hostname），无明文回退。 |
+| `tls_fixture.py` | 合成管理 TLS 夹具：固定 dev-only RSA 密钥 + 固定序列号/有效期/名称签发 CA 与服务器证书；无生产依赖。 |
 | `roles/forge_probe.py` | 源地址校验夹具，直接使用网关下一跳，不安装 LAN 路由。 |
 | `roles/gateway_supervisor.py` | **仅测试夹具**：按控制端口请求重启 loimi 进程（证明持久化恢复）；非生产路径。 |
 | `build_initramfs.py` | 按 `--role` 构建角色化 initramfs（复用 `harness/vm/build_initramfs.py`）。 |
@@ -100,7 +109,7 @@ LOIMI_PRODUCT_LAN_DHCP_BOOK=True           (client; 网关持久账本 bound 条
 LOIMI_PRODUCT_LAN_DNS_RESOLVE=True         (client; 向租约 resolver 10.14.0.1:53 真发 UDP 查询)
 LOIMI_PRODUCT_LAN_NAT_HTTP=True            (client; 上游 /peer 看到网关源地址)
 LOIMI_PRODUCT_LAN_SOURCE_VALIDATION=True   (client; 源校验三段：status strict=true + reason 是 source_validation_strict 词 + 上游伪造的 LAN 源包 0 到达 + 同数量控制包全部到达 + 窗口内合法 LAN HTTP 仍 200)
-LOIMI_PRODUCT_LAN_LEASE_RESTART=True       (client; 重启后先观测到 已停用/lan_disabled 或 需恢复/nat_residual:，再 start 得 restored>=1 且地址不变)
+LOIMI_PRODUCT_LAN_LEASE_RESTART=True       (client; 进程重启后先观测到 已停用/lan_disabled 且内核 TC 钩子 clean、nat.owned=false、book_opened=false，再 start 得 restored>=1 且地址不变。重启路径必须释放旧 TC 钩子与转发基线；`需恢复`/`nat_residual:` 不是重启证据，会判 False)
 LOIMI_PRODUCT_LAN_STOP_DENIES=True         (client; stop 后同一 DNS/HTTP 路径必须失败)
 LOIMI_PRODUCT_ALL_CHECKS_PASSED=True       (client)
 LOIMI_VM_RESULT=0                          (client-only)
@@ -172,6 +181,11 @@ client/upstream 不嵌入 `loimi` binary，因此不绑定 Rust 源——给它�
   它证明的是**网关 responder 与客户端状态机的互通**，不是"兼容所有客户端实现"。
 - **管理面仍是静态地址**：这是带外控制与证据通道，故意不走进 LAN 切片。因此本
   场景不能外推"管理面也由 loimi 供给"。
+- **管理 TLS 是合成夹具**：证书由 `tls_fixture.py` 用提交在仓库里的 dev-only 密钥在
+  initramfs 构建时签发，固定有效期 2025-01-01..2045-01-01 UTC；不是生产签发链、
+  不是 ACME/续期证明，也不覆盖证书轮换。产品代码的远程 TLS-only、外部证书与自签
+  生成由 `crates/loimi/src/tls.rs` 与 `tests/product/*` 覆盖；本场景只证明网关在
+  `0.0.0.0:8443` 上确实以 TLS 提供管理面，且跨 VM 客户端能用固定 CA 校验它。
 - **重启边界**：guest 无持久磁盘，`/run/loimi/leases.toml` 与 `state.toml` 都在
   tmpfs 上。场景中的“重启后租约恢复”是 **loimi 进程级重启**（由
   `gateway_supervisor.py` 夹具触发 SIGTERM + 重新 `loimi serve`），证明的是新进程

@@ -1930,8 +1930,13 @@ pub async fn serve_with_lan(
     // keeps the old read-only gateway open for network configuration.
     let waiting = start_lan;
     let control = start_lan.then(|| Arc::new(wan_apply::Control::new(effective.clone())));
+    // Even without `--start-lan` the management API can start the LAN slice
+    // (`POST /api/v1/lan/start`). SIGTERM must release that slice's forwarding
+    // and lease lock before the process exits, or the next process finds an
+    // owned baseline it cannot confirm and reports recovery debt.
     let network = NetworkService::new(&effective).map(Arc::new);
     let lan = LanSurface::new(&effective).map(Arc::new);
+    let exit_lan = lan.clone();
     let api_state = build_state_inner(
         &effective,
         network.map_err(|error| error.to_string()),
@@ -2011,6 +2016,16 @@ pub async fn serve_with_lan(
         }
     };
     signal.abort();
+    // Release a slice the operator started through the API before the
+    // process exits. This is a final teardown, not a lifecycle decision: a
+    // slice that was never started (or already stopped) is a no-op, and a
+    // running one must not leave its forwarding baseline and lease lock for
+    // the next process to report as unconfirmed recovery debt. The driver
+    // already stopped its own slice on the shutdown path; `shutdown` is
+    // idempotent and keeps only a lease acquired by this instance.
+    if let Ok(surface) = exit_lan {
+        let _ = tokio::task::spawn_blocking(move || surface.shutdown()).await;
+    }
     result
 }
 

@@ -94,9 +94,9 @@ mkdir -p /run/loimi
 python3 /roles/gateway_supervisor.py &
 sup_pid=$!
 
-echo "gateway: waiting for local management API healthz"
+echo "gateway: waiting for local management API healthz (HTTPS, pinned fixture CA)"
 count=0
-until python3 /roles/wait_http.py 127.0.0.1:8443 /healthz; do
+until python3 /roles/wait_https.py "127.0.0.1:$LOIMI_MGMT_PORT" /healthz "$LOIMI_TLS_CA" "$LOIMI_TLS_SERVER_NAME"; do
     count=$((count + 1)); [ "$count" -gt 150 ] && { echo "gateway: loimi healthz never ready"; exit 1; }
     sleep 0.2
 done

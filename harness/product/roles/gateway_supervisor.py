@@ -26,6 +26,7 @@ labelled). Uses only the Python standard library.
 import os
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -33,20 +34,37 @@ import time
 HOST = "0.0.0.0"
 PORT = int(os.environ.get("LOIMI_CONTROL_PORT", "8999"))
 HEALTHZ_PORT = int(os.environ.get("LOIMI_MGMT_PORT", "8443"))
+TLS_CA = os.environ.get("LOIMI_TLS_CA", "/roles/tls/ca.pem")
+TLS_SERVER_NAME = os.environ.get("LOIMI_TLS_SERVER_NAME", "loimi-product.test")
 LOIMI_CMD = ["loimi", "serve", "--config", "/roles/loimi.kdl"]
 DRIFT_IFACE = "eth1"
 DRIFT_ADDRESS = os.environ.get("LOIMI_GATEWAY_LAN", "10.14.0.1") + "/" + os.environ.get("LOIMI_LAN_PREFIXLEN", "24")
 
 
 def healthz_ready(timeout=30.0):
+    """Probe the TLS-only management listener with the baked fixture CA.
+
+    The listener is non-loopback (0.0.0.0:8443), so production refuses it
+    without `management.tls`. The readiness check therefore speaks HTTPS and
+    verifies the configured server name against the fixture CA; a plaintext
+    probe would only ever fail (or, worse, mask a broken TLS setup).
+    """
+    context = ssl.create_default_context(cafile=TLS_CA)
+    context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            with socket.create_connection(("127.0.0.1", HEALTHZ_PORT), timeout=0.5) as conn:
-                conn.sendall(b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-                if conn.recv(64).startswith(b"HTTP/"):
-                    return True
-        except OSError:
+            with socket.create_connection(("127.0.0.1", HEALTHZ_PORT), timeout=0.5) as raw:
+                raw.settimeout(0.5)
+                with context.wrap_socket(raw, server_hostname=TLS_SERVER_NAME) as conn:
+                    conn.sendall(
+                        f"GET /healthz HTTP/1.1\r\nHost: {TLS_SERVER_NAME}:{HEALTHZ_PORT}\r\n"
+                        "Connection: close\r\n\r\n".encode()
+                    )
+                    if conn.recv(64).startswith(b"HTTP/"):
+                        return True
+        except (OSError, ssl.SSLError):
             pass
         time.sleep(0.1)
     return False

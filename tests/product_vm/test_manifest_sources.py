@@ -62,6 +62,7 @@ def scene_inputs(root):
         "harness/vm/build_initramfs.py", "harness/vm/init.c",
         "harness/product/build_initramfs.py", "harness/product/constants.py",
         "harness/product/init.sh", "harness/product/poweroff.c",
+        "harness/product/tls_fixture.py",
         "harness/product/orchestrator.py",
     ]
     relative += [str(path.relative_to(root)) for path in
@@ -78,6 +79,7 @@ def build_worktree(root):
              "harness/vm/init.c", "harness/product/build_initramfs.py",
              "harness/product/constants.py", "harness/product/init.sh",
              "harness/product/poweroff.c", "harness/product/orchestrator.py",
+             "harness/product/tls_fixture.py",
              "crates/loimi-core/Cargo.toml", "crates/loimi-core/src/lib.rs",
              "crates/loimi-core/src/network_config.rs",
              "crates/loimi-core/src/network_config/linux.rs",

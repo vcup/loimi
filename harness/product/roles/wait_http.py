@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Wait until an HTTP endpoint answers 200 (with a bounded attempt budget).
+"""Wait until a plain HTTP fixture endpoint answers (bounded attempt budget).
 
-Used by the gateway role to wait for loimi's local /healthz without a retry
-loop in shell. Exits 0 on the first 2xx/3xx/4xx/5xx HTTP response; any
-connection failure returns nonzero so the caller's `until` loop retries.
+Used by the client role to wait for the upstream HTTP fixture on its plain
+8080 service. The gateway management API is TLS-only (non-loopback listen
+requires `management.tls`), so management readiness uses `wait_https.py`
+instead; never point this helper at port 8443.
+
+Exits 0 on the first HTTP status line; any connection failure returns nonzero
+so the caller's `until` loop retries.
 """
 import socket
 import sys
@@ -16,6 +20,10 @@ def main() -> int:
         return 2
     hostport, path = sys.argv[1], sys.argv[2]
     host, _, port = hostport.partition(":")
+    if port == "8443":
+        print("wait_http.py is plain HTTP only; management TLS is TLS-only",
+              file=sys.stderr)
+        return 2
     deadline = time.monotonic() + 5.0
     while True:
         try:

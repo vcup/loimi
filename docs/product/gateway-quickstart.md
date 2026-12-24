@@ -102,7 +102,7 @@ ExecStart=/usr/local/bin/loimi --config %d/loomi.kdl serve
 
 **TCX 顺序。** 在 `lan` 中设置 `tcx-order "last"`（默认）将 ownct 追加到已有程序之后，或设为 `"first"` 插到前面。此设置同时作用于 WAN ingress 和 egress，后续挂载仍可改变相对位置。需要观察原始报文的程序放在 ownct 前，需要观察转换结果的放在其后。ownct 返回 `TCX_NEXT` 继续执行。前序程序若直接返回 `TCX_PASS`、丢弃或重定向，ownct 可能收不到包。后序程序再改写地址或端口也可能破坏回程。在 WAN 页面按接口和方向查看实际挂载的程序。名称可能重复，可用程序 ID 和链接 ID 区分实例。拖动 Loimi 到两个实例之间或列表两端，其他程序保持原有顺序。若其他程序同时更改了链，请刷新后重新选择。拖动调整当前挂载，重新挂载后请复核实际顺序、双向计数及连通性。Loimi 只应移除自身链接。见[挂载逻辑](../../crates/loimi-core/src/ownct.rs)和[程序返回值](../../bpf/ownct/src/main.rs)。
 
-**dnsmasq。** Loimi 的 [LAN 服务](../../crates/loimi-core/src/lan/runtime.rs)同时启动 DHCPv4（UDP 67）和 DNS（`dns-listen` 的 UDP 与 TCP）。同一广播域只安排一个 DHCPv4 发租者。若 dnsmasq 只提供本机 DNS，可在其配置中使用以下设置，移除其他监听范围和 DHCP 地址池，让 Loimi 监听 LAN 网关地址的 53 端口。
+**dnsmasq。** Loimi 的 [LAN 服务](../../crates/loimi-core/src/lan/runtime.rs)同时启动 DHCPv4（UDP 67）和 DNS（`dns-listen` 的 UDP 与 TCP）。DHCP 与 DNS 是两个独立失败域：DNS 的 UDP/TCP 对绑定失败时，DHCP 与转发继续运行，`lan status` 的 `dns_bind_error` 给出失败角色与地址、DHCP OFFER/ACK 省略 DNS 选项（option 6），LAN 组件显示为 `降级`；DNS 恢复后重新 `lan start` 即恢复通告。DHCP 端口被占则整个 `start` 以可重试的 `已停用` + `bind_failed:` 失败且不写任何转发状态。同一广播域只安排一个 DHCPv4 发租者。若 dnsmasq 只提供本机 DNS，可在其配置中使用以下设置，移除其他监听范围和 DHCP 地址池，让 Loimi 监听 LAN 网关地址的 53 端口。
 
 ```ini
 listen-address=127.0.0.1
@@ -115,7 +115,7 @@ bind-interfaces
 
 ## 数据面边界
 
-管理 API 可用不代表网关可用。实验主机上，可用 `serve --start-lan` 显式启动已配置的 LAN；部署方须准备接口、上游连接和必要权限。普通 `serve` 不自动启动 LAN。SIGINT 或 SIGTERM 正常退出时，`--start-lan` 模式会停止 LAN 并报告清理失败；强制终止不保证清理。基础验收还须验证客户端 DHCP、DNS、双向转发和重启恢复。历史版本边界见[发布记录](v0.3.0-release-record.md)。
+管理 API 可用不代表网关可用。实验主机上，可用 `serve --start-lan` 显式启动已配置的 LAN；部署方须准备接口、上游连接和必要权限。普通 `serve` 不自动启动 LAN，但通过管理 API `POST /api/v1/lan/start` 启动的切片会在进程收到 SIGINT/SIGTERM 时先释放转发与租约锁再退出。强制终止不保证清理。SIGINT 或 SIGTERM 正常退出时，`--start-lan` 模式会停止 LAN 并报告清理失败；强制终止不保证清理。基础验收还须验证客户端 DHCP、DNS、双向转发和重启恢复。历史版本边界见[发布记录](v0.3.0-release-record.md)。
 
 ## 静态 WAN 配置
 

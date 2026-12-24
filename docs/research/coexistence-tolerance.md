@@ -10,6 +10,7 @@
 4. 仍拒绝的启动前提：配置语法/语义错误，静态 WAN 接口不存在/未 UP，同名 PPP 接口，LAN lease 锁与**活着的**外部所有权（`forwarding_foreign`/`source_validation_foreign`，即同命名空间另一 slice 的记录）、ownct 归属失败、NAT/ownct 能力失败，加权配置语义错误等。
    - **不可证明的旧记录不再阻断启动（P0-5）**：另一命名空间化身、旧版本默认名、无化身记录、pre-global 文件或不可读的记录不 adopt、不删除、不还原、不写 sysctl；启动照常进行，状态以 `restore_pending` + 记录路径 + 该记录的原因词报告。
    - **端口绑定失败不再是回收债务（P0-4）**：`start` 先 reserve 套接字再写 NAT/sysctl；端口被占记为可重试的 `已停用` + `bind_failed:`，不留下任何自有内核状态。只有 cleanup 无法确认（unbind/NAT 释放失败或仍持有自有基线）才进 `需恢复`。
+   - **DHCP 与 DNS 是独立失败域**：DNS 的 UDP/TCP 对绑定失败时 DHCP 与转发继续运行（`运行中`），状态带 `dns_bind_error`（角色、地址、错误），DHCP 回复省略 option 6，LAN 组件投影为 `降级`，observability 的 DNS 指标标为未观察；DNS 恢复后重新 `start` 即恢复通告。DHCP 绑定失败仍是整片可重试失败。
 
 ## 状态词（IPv4 WAN 观测：静态、DHCP、PPPoE）
 

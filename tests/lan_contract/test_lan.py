@@ -197,106 +197,276 @@ class LeaseBookTests(unittest.TestCase):
 
 
 class LifecycleTests(unittest.TestCase):
-    """`service.rs` §6: ordering, ownership by readback, and no false 已停用."""
+    """`service.rs` §6: ordering, failure domains, and the record protocol.
 
-    def started(self, before="0"):
-        return model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "absent", "nat": f"ok:{before}",
-            "bind": "ok", "cleanup": "ok"})
+    Every expectation is written from the contract in `crates/loimi-core/src/lan`
+    (`service.rs`, `backend.rs`, `forwarding.rs`, `runtime.rs`), not from the
+    model's tables.
+    """
 
-    def test_start_owns_nat_before_binding_and_reports_running(self):
+    def started(self, **overrides):
+        event = {"kind": "start", "load": "ok", "nat": "ok", "bind": "ok",
+                 "cleanup": "ok"}
+        event.update(overrides)
+        return model.lifecycle_step(model.lifecycle_initial(), event)
+
+    def stopped(self, **overrides):
+        event = {"kind": "stop", "unbind": "ok", "remove": "ok"}
+        event.update(overrides)
+        return model.lifecycle_step(self.started(), event)
+
+    # --- P0-4 ordering: sockets first, then NAT ----------------------------
+
+    def test_start_binds_the_sockets_before_it_applies_nat(self):
         state = self.started()
         self.assertEqual((state.phase, state.state_word, state.reason),
                          ("running", "运行中", "lan_running"))
-        self.assertEqual((state.nat, state.forwarding, state.bound, state.book),
-                         ("owned", "1", True, True))
+        self.assertEqual((state.forwarding, state.bound, state.book, state.lock),
+                         ("1", True, True, "ours"))
         self.assertEqual((state.applies, state.binds), (1, 1))
+        self.assertEqual((state.record_owner, state.baseline, state.owned),
+                         ("ours", "0", True))
+        self.assertEqual((state.nat, state.forwarding_claim),
+                         ("owned", "us"))
 
-    def test_a_bind_failure_rolls_back_nat_and_is_named(self):
-        state = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "absent", "nat": "ok:0",
-            "bind": "bind_failed", "cleanup": "ok"})
-        self.assertEqual((state.phase, state.state_word), ("needs_recovery", "需恢复"))
-        self.assertEqual(state.reason, "bind_failed_after_nat_rollback")
-        self.assertEqual((state.nat, state.forwarding, state.bound), ("absent", "0", False))
-        self.assertEqual(state.removes, 1, "the rollback deleted the owned table")
+    def test_a_bind_failure_owns_nothing_and_is_retryable(self):
+        # P0-4: the sockets are reserved before any NAT write, so a DHCP port
+        # collision is a fact about the host: no sysctl write, no record, no lease
+        # book, and the guard is dropped so a retry needs no repair.
+        state = self.started(bind="bind_failed")
+        self.assertEqual((state.phase, state.state_word, state.reason),
+                         ("stopped", "已停用", "bind_failed"))
+        self.assertEqual((state.applies, state.binds, state.bound, state.book),
+                         (0, 0, False, False))
+        self.assertEqual((state.record_owner, state.baseline, state.owned,
+                          state.forwarding),
+                         ("absent", None, False, "0"))
+        self.assertEqual(state.lock, "free", "a bind failure must not keep the guard")
+        self.assertEqual(state.refusals, 1)
 
-    def test_a_failed_cleanup_after_a_bind_failure_is_named_not_hidden(self):
-        state = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "absent", "nat": "ok:0",
-            "bind": "bind_failed", "cleanup": "fail"})
-        self.assertEqual(state.reason, "bind_failed_and_nat_cleanup_failed")
-        self.assertEqual((state.nat, state.forwarding), ("owned", "1"),
-                         "an unconfirmed rollback must not be reported as released")
-        self.assertEqual(state.state_word, "需恢复")
+    def test_a_corrupt_lease_file_stops_the_start_before_any_bind(self):
+        state = self.started(load="corrupt")
+        self.assertEqual((state.phase, state.state_word, state.reason),
+                         ("stopped", "已停用", "lease_corrupt"))
+        self.assertEqual((state.applies, state.binds, state.bound, state.book),
+                         (0, 0, False, False))
+        self.assertEqual((state.lock, state.record_owner, state.baseline),
+                         ("free", "absent", None))
+
+    def test_a_capability_gap_is_refused_before_any_write(self):
+        # A fact about the plan or host, decided while the phase is still Stopped:
+        # nothing bound, applied or recorded, and the guard goes with the attempt.
+        state = self.started(gap="nat_unavailable")
+        self.assertEqual((state.phase, state.state_word, state.reason),
+                         ("stopped", "已停用", "nat_unavailable"))
+        self.assertEqual((state.applies, state.binds, state.bound, state.book),
+                         (0, 0, False, False))
+        self.assertEqual((state.lock, state.refusals), ("free", 0))
 
     def test_a_disabled_slice_creates_and_binds_nothing(self):
-        state = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "disabled", "nat": "ok:0",
-            "bind": "ok", "cleanup": "ok"})
+        state = self.started(load="disabled")
         self.assertEqual(state, model.lifecycle_initial())
         self.assertEqual((state.state_word, state.reason), ("已停用", "lan_disabled"))
 
-    def test_a_corrupt_book_stops_the_start_before_nat_ownership(self):
-        state = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "corrupt", "nat": "ok:0",
-            "bind": "ok", "cleanup": "ok"})
-        self.assertEqual((state.applies, state.nat, state.bound), (0, "absent", False))
-        self.assertEqual(state.reason, "lease_corrupt")
-        self.assertEqual(state.state_word, "需恢复")
+    # --- P0-4 failure domains: DNS is its own ------------------------------
 
-    def test_a_foreign_table_is_refused_with_zero_mutation(self):
-        state = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "absent", "nat": "foreign",
-            "bind": "ok", "cleanup": "ok"})
-        self.assertEqual((state.nat, state.forwarding, state.bound), ("foreign", "0", False))
-        self.assertEqual((state.applies, state.removes), (0, 0))
-        self.assertEqual(state.reason, "nat_foreign_table")
+    def test_a_dns_bind_failure_keeps_the_slice_serving_without_a_resolver(self):
+        # The DHCP socket bound and serves; only the resolver pair did not. The
+        # word stays 运行中, the reason and the flag name the gap, and no recovery
+        # debt is created: the slice still owns forwarding and the book.
+        state = self.started(bind="dns_failed")
+        self.assertEqual((state.phase, state.state_word), ("running", "运行中"))
+        self.assertEqual(state.reason, "lan_running_dns_bind_failed")
+        self.assertEqual((state.dns, state.dns_error), ("failed", True))
+        self.assertEqual((state.bound, state.book, state.owned, state.forwarding),
+                         (True, True, True, "1"))
+        self.assertEqual(state.lock, "ours")
 
-    def test_a_readback_failure_is_rolled_back_before_it_is_reported(self):
-        for before in ("0", "1"):
-            with self.subTest(before=before):
-                state = model.lifecycle_step(model.lifecycle_initial(), {
-                    "kind": "start", "load": "absent", "nat": f"readback:{before}",
-                    "bind": "ok", "cleanup": "ok"})
-                self.assertEqual((state.nat, state.forwarding), ("absent", before),
-                                 "the value written by apply is the one rolled back")
-                self.assertEqual(state.state_word, "需恢复")
-                self.assertEqual(state.reason, "nat_readback")
+    def test_a_dns_bind_failure_is_cleared_by_stop(self):
+        state = model.lifecycle_step(self.started(bind="dns_failed"),
+                                     {"kind": "stop", "unbind": "ok",
+                                      "remove": "ok"})
+        self.assertEqual((state.phase, state.state_word), ("stopped", "已停用"))
+        self.assertEqual((state.dns, state.dns_error), ("none", False))
+        self.assertEqual(state.forwarding, "0", "the release still restores the baseline")
 
-    def test_stop_unbinds_then_releases_nat_and_restores_forwarding(self):
-        running = self.started(before="0")
+    def test_a_confirmed_cleanup_after_a_post_bind_failure_is_retryable(self):
+        # `nat.apply` failed after the sockets bound. The unwind is confirmed, so
+        # the slice returns to Stopped with the guard dropped and the baseline
+        # restored: the retry needs no repair.
+        for nat in ("readback", "activate"):
+            with self.subTest(nat=nat):
+                state = self.started(nat=nat)
+                self.assertEqual((state.phase, state.state_word),
+                                 ("stopped", "已停用"))
+                self.assertEqual(state.reason,
+                                 "nat_readback" if nat == "readback" else "nat_activate")
+                self.assertEqual((state.lock, state.record_owner, state.baseline,
+                                  state.owned, state.forwarding),
+                                 ("free", "absent", None, False, "0"))
+                self.assertEqual((state.applies, state.removes, state.unbinds),
+                                 (1, 1, 1))
+
+    def test_an_unconfirmed_cleanup_is_recovery_and_keeps_the_guard(self):
+        # The write may be live, so the record, baseline and guard are kept for the
+        # retry that reuses them; a second gateway must not adopt the residue.
+        state = self.started(nat="readback", cleanup="fail")
+        self.assertEqual((state.phase, state.state_word, state.reason),
+                         ("needs_recovery", "需恢复", "cleanup_unconfirmed"))
+        self.assertEqual((state.lock, state.record_owner, state.baseline, state.owned),
+                         ("ours", "ours", "0", True))
+        self.assertEqual((state.forwarding, state.applied), ("1", True))
+
+    # --- P0-5: the seven record forms --------------------------------------
+
+    def test_a_live_foreign_owner_refuses_the_start_with_zero_writes(self):
+        # The one record collision that still refuses. The sockets bound, so the
+        # start unwinds them; no sysctl, record or baseline is written, and the
+        # slice may not answer 已停用 over a namespace another slice owns.
+        initial = model.lifecycle_initial(record_owner="foreign", forwarding="1")
+        state = model.lifecycle_step(initial, {"kind": "start", "load": "ok",
+                                               "nat": "ok", "bind": "ok",
+                                               "cleanup": "ok"})
+        self.assertEqual(state.record_owner, "foreign")
+        self.assertEqual((state.forwarding, state.baseline, state.owned, state.applied),
+                         ("1", None, False, False))
+        self.assertEqual(state.phase, "stopped")
+        self.assertEqual(state.stored_reason, "forwarding_foreign")
+        self.assertEqual(state.state_word, "需恢复",
+                         "a stopped slice over a live foreign owner is recovery")
+        self.assertEqual(state.reason,
+                         "nat_residual: forwarding_foreign; last=forwarding_foreign")
+        self.assertEqual(state.lock, "free")
+        self.assertEqual(state.refusals, 1)
+
+    def test_an_unconfirmed_foreign_unwind_is_recovery_with_the_guard_kept(self):
+        initial = model.lifecycle_initial(record_owner="foreign", forwarding="1")
+        state = model.lifecycle_step(initial, {"kind": "start", "load": "ok",
+                                               "nat": "ok", "bind": "ok",
+                                               "cleanup": "fail"})
+        self.assertEqual((state.phase, state.reason, state.lock),
+                         ("needs_recovery", "cleanup_unconfirmed", "ours"))
+        self.assertEqual((state.record_owner, state.baseline), ("foreign", None))
+
+    def test_an_unprovable_record_does_not_block_the_start(self):
+        # Evidence, not ownership: the slice serves DHCP/DNS, owns nothing, writes
+        # nothing, and the observation reports the record as pending.
+        for record in model.UNPROVABLE_RECORDS:
+            with self.subTest(record=record):
+                initial = model.lifecycle_initial(record_owner=record, forwarding="1")
+                state = model.lifecycle_step(initial, {"kind": "start", "load": "ok",
+                                                       "nat": "ok", "bind": "ok",
+                                                       "cleanup": "ok"})
+                self.assertEqual((state.phase, state.state_word),
+                                 ("running", "运行中"))
+                self.assertEqual((state.record_owner, state.baseline, state.owned,
+                                  state.applied, state.forwarding),
+                                 (record, None, False, False, "1"))
+                self.assertEqual(state.nat, "pending")
+                self.assertEqual(state.bound and state.book, True)
+                self.assertEqual(state.lock, "ours")
+                self.assertEqual(state.refusals, 0, "an unprovable record is not a refusal")
+
+    def test_an_unprovable_record_does_not_make_a_stopped_slice_recovery(self):
+        for record in model.UNPROVABLE_RECORDS:
+            with self.subTest(record=record):
+                state = model.lifecycle_initial(record_owner=record)
+                self.assertEqual((state.phase, state.state_word),
+                                 ("stopped", "已停用"))
+                self.assertEqual(state.nat, "pending")
+                self.assertEqual(state.reason, "lan_disabled")
+                # A read reports the pending record and changes nothing.
+                observed = model.lifecycle_step(state, {"kind": "status"})
+                self.assertEqual((observed.state_word, observed.nat, observed.reason),
+                                 ("已停用", "pending", "lan_disabled"))
+                self.assertEqual(observed.record_owner, record)
+
+    def test_a_stop_leaves_an_unprovable_record_exactly_as_found(self):
+        for record in model.UNPROVABLE_RECORDS:
+            with self.subTest(record=record):
+                initial = model.lifecycle_initial(record_owner=record, forwarding="1")
+                state = model.lifecycle_step(initial, {"kind": "stop", "unbind": "ok",
+                                                       "remove": "ok"})
+                self.assertEqual((state.record_owner, state.baseline, state.forwarding),
+                                 (record, None, "1"))
+                self.assertEqual(state.state_word, "已停用")
+
+    def test_an_unreadable_sysctl_is_recovery_and_never_stopped(self):
+        initial = model.lifecycle_initial(sysctl_ok=False, forwarding="1")
+        self.assertEqual((initial.phase, initial.state_word), ("stopped", "需恢复"))
+        self.assertEqual(initial.nat, "unreadable")
+        self.assertEqual(initial.reason,
+                         "nat_residual: forwarding_unreadable; last=lan_disabled")
+        # A start whose pre-state cannot be read is refused. With no record of this
+        # slice's own there is no restore write to confirm, so the unwind can still
+        # land on Stopped; a record that owes a restore keeps the guard and the
+        # record, because an unreadable pre-state is not proof there is nothing to
+        # put back.
+        state = model.lifecycle_step(initial, {"kind": "start", "load": "ok",
+                                               "nat": "ok", "bind": "ok",
+                                               "cleanup": "ok"})
+        self.assertEqual((state.phase, state.state_word, state.lock),
+                         ("stopped", "需恢复", "free"))
+        self.assertEqual(state.stored_reason, "forwarding_unreadable")
+        owing = model.lifecycle_step(self.inherited(sysctl_ok=False),
+                                     {"kind": "start", "load": "ok",
+                                      "nat": "ok", "bind": "ok",
+                                      "cleanup": "ok"})
+        self.assertEqual((owing.phase, owing.state_word, owing.lock),
+                         ("needs_recovery", "需恢复", "ours"))
+        self.assertEqual((owing.record_owner, owing.baseline),
+                         ("ours", "0"), "the debt survives an unreadable pre-state")
+
+    # --- the release -------------------------------------------------------
+
+    def test_stop_unbinds_then_releases_and_restores_the_baseline(self):
+        running = self.started()
         stopped = model.lifecycle_step(running, {"kind": "stop", "unbind": "ok",
                                                  "remove": "ok"})
         self.assertEqual((stopped.phase, stopped.state_word, stopped.reason),
                          ("stopped", "已停用", "lan_stopped"))
-        self.assertEqual((stopped.bound, stopped.book, stopped.nat), (False, False, "absent"))
-        self.assertEqual(stopped.forwarding, "0", "the pre-apply value is restored")
+        self.assertEqual((stopped.bound, stopped.book, stopped.nat, stopped.owned),
+                         (False, False, "absent", False))
+        self.assertEqual((stopped.forwarding, stopped.baseline, stopped.record_owner),
+                         ("0", None, "absent"))
+        self.assertEqual((stopped.lock, stopped.removes, stopped.unbinds),
+                         ("free", 1, 1))
 
     def test_a_stop_incomplete_is_recovery_and_never_stopped(self):
         running = self.started()
-        for unbind, remove in (("ok", "readback"), ("stop_failed", "ok")):
+        for unbind, remove in (("ok", "fail"), ("stop_failed", "ok")):
             with self.subTest(unbind=unbind, remove=remove):
                 failed = model.lifecycle_step(running, {"kind": "stop",
                                                         "unbind": unbind,
                                                         "remove": remove})
-                self.assertEqual(failed.state_word, "需恢复")
+                self.assertEqual((failed.phase, failed.state_word),
+                                 ("needs_recovery", "需恢复"))
                 self.assertEqual(failed.reason, "lan_stop_incomplete")
+                self.assertEqual(failed.lock, "ours")
                 self.assertFalse(failed.bound)
 
+    def test_a_stop_with_a_failed_nat_release_keeps_the_record(self):
+        # The NAT half failed, so the restore never ran: the baseline and the record
+        # it names survive for the retry that can finish them.
+        failed = model.lifecycle_step(self.started(),
+                                      {"kind": "stop", "unbind": "ok",
+                                       "remove": "fail"})
+        self.assertEqual((failed.record_owner, failed.baseline, failed.forwarding),
+                         ("ours", "0", "1"))
+        self.assertEqual((failed.owned, failed.applied), (True, True))
+
     def test_repeated_stop_is_idempotent(self):
-        stopped = model.lifecycle_step(self.started(),
-                                       {"kind": "stop", "unbind": "ok", "remove": "ok"})
+        stopped = self.stopped()
         again = model.lifecycle_step(stopped, {"kind": "stop", "unbind": "ok",
                                                "remove": "ok"})
         self.assertEqual(again, stopped)
         self.assertEqual((again.unbinds, again.removes), (1, 1),
-                         "a redundant stop must not release NAT a second time")
+                         "a redundant stop must not release anything a second time")
 
-    def test_start_twice_is_refused_without_a_second_nat_apply(self):
+    def test_start_twice_is_refused_without_a_second_apply(self):
         running = self.started()
-        again = model.lifecycle_step(running, {"kind": "start", "load": "absent",
-                                               "nat": "ok:0", "bind": "ok",
+        again = model.lifecycle_step(running, {"kind": "start", "load": "ok",
+                                               "nat": "ok", "bind": "ok",
                                                "cleanup": "ok"})
         self.assertEqual(again.applies, 1, "NAT must not be applied a second time")
         self.assertEqual(again.binds, running.binds, "nothing is bound twice")
@@ -304,104 +474,95 @@ class LifecycleTests(unittest.TestCase):
                          "the refusal is counted, and only the counter moves")
         self.assertEqual(
             (again.phase, again.state_word, again.reason, again.nat, again.bound,
-             again.book, again.removes, again.unbinds),
+             again.book, again.removes, again.unbinds, again.lock),
             (running.phase, running.state_word, running.reason, running.nat,
-             running.bound, running.book, running.removes, running.unbinds))
+             running.bound, running.book, running.removes, running.unbinds,
+             running.lock))
+
+    # --- status ------------------------------------------------------------
 
     def test_status_is_read_only_and_names_drift(self):
         running = self.started()
-        observed = model.lifecycle_step(running, {"kind": "status", "observed": "owned"})
+        observed = model.lifecycle_step(running, {"kind": "status"})
         self.assertEqual(observed, state_replace(running, reads=running.reads + 1),
                          "status must change nothing except its own read counter")
-        drifted = model.lifecycle_step(running, {"kind": "status", "observed": "absent"})
+        drifted = model.lifecycle_step(
+            model.lifecycle_step(running,
+                                 {"kind": "external_forwarding", "value": "0"}),
+            {"kind": "status"})
         self.assertEqual((drifted.state_word, drifted.reason),
-                         ("需恢复", "nat_drift: absent"))
+                         ("需恢复", "nat_drift: nat_forwarding_drift"))
         self.assertEqual(drifted.phase, "running",
                          "status observes drift; it must not repair the phase")
-        self.assertEqual(drifted.reads, running.reads + 1)
+        self.assertEqual(drifted.forwarding_claim, "none",
+                         "the ownership claim dies with the value that justified it")
+
+    def test_status_of_an_unreadable_sysctl_on_a_running_slice_is_drift(self):
+        running = self.started()
+        unreadable = model.lifecycle_step(running, {"kind": "sysctl_unreadable"})
+        observed = model.lifecycle_step(unreadable, {"kind": "status"})
+        self.assertEqual((observed.state_word, observed.reason),
+                         ("需恢复", "nat_drift: forwarding_unreadable"))
+        self.assertEqual(observed.nat, "unreadable")
+
+    def test_status_of_an_unprovable_record_on_a_running_slice_stays_running(self):
+        # P0-5: a running slice whose record is unprovable owns no forwarding to
+        # have lost; the pending record is reported beside a 运行中 word.
+        running = model.lifecycle_step(
+            model.lifecycle_initial(record_owner="superseded"),
+            {"kind": "start", "load": "ok", "nat": "ok", "bind": "ok",
+             "cleanup": "ok"})
+        observed = model.lifecycle_step(running, {"kind": "status"})
+        self.assertEqual((observed.phase, observed.state_word),
+                         ("running", "运行中"))
+        self.assertEqual(observed.nat, "pending")
+        self.assertEqual(observed.record_owner, "superseded")
 
     def test_forwarding_alone_never_proves_ownership(self):
-        # `ip_forward` is 1 because something else enabled it; with no table the
+        # `ip_forward` is 1 because something else enabled it; with no record the
         # standing state is 已停用, not 需恢复.
-        state = run_lifecycle([{"kind": "status", "observed": "absent"}])
-        self.assertEqual(state.state_word, "已停用")
-
-    def test_an_external_forwarding_write_is_recorded_but_never_claimed(self):
-        # `ip_forward` is namespace-global: someone else may enable it at any time.
-        # Recording the value is honest; claiming it as ours is not, and a later
-        # `remove` that owns no table must not rewrite it either.
-        enabled = run_lifecycle([{"kind": "external_forwarding", "value": "1"}])
+        enabled = model.lifecycle_step(model.lifecycle_initial(),
+                                       {"kind": "external_forwarding", "value": "1"})
         self.assertEqual((enabled.forwarding, enabled.forwarding_claim),
                          ("1", "external"))
-        self.assertEqual(enabled.state_word, "已停用",
-                         "an external sysctl write is not a phase change")
+        self.assertEqual((enabled.state_word, enabled.reason),
+                         ("已停用", "lan_disabled"))
         removed = model.lifecycle_step(enabled, {"kind": "stop", "unbind": "ok",
                                                  "remove": "ok"})
         self.assertEqual(removed, enabled,
-                         "a stop with no owned table must write no sysctl at all")
+                         "a stop with no owned record must write no sysctl at all")
 
-    def test_a_remove_that_owns_no_table_never_rewrites_forwarding(self):
-        # Reaching 需恢复 with an external forwarding owner, then stopping: the
-        # sysctl belongs to whoever enabled it, so `remove` must not restore "0".
-        state = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "external_forwarding", "value": "1"})
-        state = model.lifecycle_step(state, {
-            "kind": "start", "load": "absent", "nat": "foreign",
-            "bind": "ok", "cleanup": "ok"})
-        self.assertEqual(state.nat, "foreign")
-        stopped = model.lifecycle_step(state, {"kind": "stop", "unbind": "ok",
-                                               "remove": "ok"})
-        self.assertEqual((stopped.forwarding, stopped.forwarding_claim),
-                         ("1", "external"),
-                         "restoring a value we never set would seize a foreign sysctl")
+    # --- durable baseline and inherited ownership --------------------------
 
-    # --- durable forwarding baseline and inherited ownership (B3/M7) --------
-    # `<lease_path>.forwarding` records the `ip_forward` value observed before the
-    # gateway's *first* write. It is durable, so it survives attempts and process
-    # death, and it is the only value a release may put back. Everything below is
-    # written from `nat.rs`'s module contract and `docs/product/v0.3.0-lan-design.md`
-    # §5, not from the model's tables.
+    def inherited(self, **overrides):
+        """The durable state a dead predecessor leaves behind."""
+        fields = {"record_owner": "ours", "baseline": "0", "forwarding": "1",
+                  "owned": True}
+        fields.update(overrides)
+        return model.lifecycle_initial(**fields)
 
-    def inherited(self, nat="owned", forwarding="1", baseline="0"):
-        """The durable state a dead predecessor leaves behind.
-
-        `nat=owned`/`forwarding=1` is a live masquerade table and an enabled sysctl
-        with no process holding them; `baseline="0"` is the record of what the
-        sysctl was before the gateway wrote it.
-        """
-        return model.lifecycle_initial(nat=nat, forwarding=forwarding,
-                                       baseline=baseline)
-
-    def test_a_stopped_slice_that_still_owns_its_table_is_recovery(self):
-        # B3: the phase is `Stopped` because no process is running, but the kernel
-        # still forwards through a table that is ours. 已停用 there would invite a
-        # second start on top of a live table.
+    def test_a_stopped_slice_that_still_owns_its_resource_is_recovery(self):
         state = self.inherited()
         self.assertEqual((state.phase, state.state_word), ("stopped", "需恢复"))
         self.assertEqual(state.nat, "owned")
         self.assertEqual(state.baseline, "0",
                          "the durable record survives the process that wrote it")
 
-    def test_an_inherited_table_is_released_by_the_stop_that_follows(self):
-        # The inherited slice has no socket and no book, but it does own the table, so
-        # its `stop` is a real release and not the idempotent no-op a stopped slice
-        # normally gets.
+    def test_an_inherited_resource_is_released_by_the_stop_that_follows(self):
         inherited = self.inherited()
         stopped = model.lifecycle_step(inherited, {"kind": "stop", "unbind": "ok",
                                                    "remove": "ok"})
         self.assertEqual((stopped.phase, stopped.state_word, stopped.reason),
                          ("stopped", "已停用", "lan_stopped"))
         self.assertEqual((stopped.nat, stopped.removes), ("absent", 1),
-                         "an inherited table must actually be deleted")
+                         "an inherited resource must actually be released")
         self.assertEqual(stopped.forwarding, "0",
                          "the recorded baseline is what goes back, not the observed 1")
         self.assertIsNone(stopped.baseline,
                           "the record ends with the ownership it described")
 
-    def test_an_incomplete_release_of_an_inherited_table_is_recovery(self):
-        # The same section as any stop: a delete that cannot be confirmed is 需恢复
-        # and keeps the guard, so another gateway cannot adopt what may still be ours.
-        for remove in ("readback", "foreign"):
+    def test_an_incomplete_release_of_an_inherited_resource_is_recovery(self):
+        for remove in ("fail",):
             with self.subTest(remove=remove):
                 state = model.lifecycle_step(
                     self.inherited(), {"kind": "stop", "unbind": "ok",
@@ -412,184 +573,76 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(state.baseline, "0",
                                  "an unconfirmed release keeps the record it still owes")
 
-    def test_a_restart_keeps_the_baseline_and_drops_every_process_claim(self):
-        # `restart` is the event that makes an inherited slice reachable from a
-        # running gateway instead of only from a test constructor.
-        running = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "absent", "nat": "ok:0", "bind": "ok",
-            "cleanup": "ok"})
+    def test_a_restart_keeps_the_durable_record_and_drops_every_process_claim(self):
+        running = self.started()
         self.assertEqual((running.phase, running.baseline, running.lock),
                          ("running", "0", "ours"))
-        restarted = model.lifecycle_step(running, {"kind": "restart", "nat": "owned",
-                                                   "forwarding": "1"})
+        restarted = model.lifecycle_step(running, {"kind": "restart", "record": "ours",
+                                                   "forwarding": "1",
+                                                   "sysctl_ok": True, "owned": True})
         self.assertEqual((restarted.phase, restarted.state_word),
                          ("stopped", "需恢复"),
-                         "the inherited table belongs to nobody running")
-        self.assertEqual((restarted.bound, restarted.book, restarted.lock),
-                         (False, False, "free"),
+                         "the inherited resource belongs to nobody running")
+        self.assertEqual((restarted.bound, restarted.book, restarted.lock,
+                          restarted.applies, restarted.binds),
+                         (False, False, "free", 0, 0),
                          "sockets, the book and the kernel-dropped flock do not survive")
         self.assertEqual(restarted.baseline, "0",
                          "the file is the one thing a restart keeps")
-        self.assertIsNone(restarted.forwarding_before,
-                          "the transient observation belongs to the dead process")
+        self.assertEqual(restarted.forwarding_claim, "external",
+                         "the dead process's claim does not survive it")
 
     def test_the_baseline_is_written_by_the_first_forwarding_write_only(self):
         # A retry observes the `1` the previous attempt left behind. Recording that
         # `1` would make the eventual release enable forwarding instead of restoring
         # what the lineage found -- so first write wins.
-        parked = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "absent", "nat": "ok:0",
-            "bind": "bind_failed", "cleanup": "fail"})
-        self.assertEqual((parked.nat, parked.baseline), ("owned", "0"),
-                         "the table survives the failed unwind, with its record")
-        retried = model.lifecycle_step(parked, {
-            "kind": "start", "load": "absent", "nat": "ok:1", "bind": "ok",
-            "cleanup": "ok"})
+        parked = self.started(nat="readback", cleanup="fail")
+        self.assertEqual((parked.baseline, parked.forwarding),
+                         ("0", "1"))
+        retried = model.lifecycle_step(parked, {"kind": "start", "load": "ok",
+                                                "nat": "ok", "bind": "ok",
+                                                "cleanup": "ok"})
         self.assertEqual(retried.phase, "running")
         self.assertEqual(retried.baseline, "0",
                          "the retry observed 1 but must not overwrite the record")
-        self.assertEqual(retried.forwarding_before, "1",
-                         "the transient observation is still recorded for this attempt")
+        self.assertEqual(retried.lock_acquires, parked.lock_acquires,
+                         "the retry reuses the parked guard")
         released = model.lifecycle_step(retried, {"kind": "stop", "unbind": "ok",
                                                   "remove": "ok"})
         self.assertEqual(released.forwarding, "0",
                          "the release restores the durable record, not the observed 1")
 
-    def test_a_rollback_restores_the_recorded_baseline_not_the_inherited_value(self):
-        # A retry whose apply rolls itself back must put back what the lineage found.
-        # Restoring the `1` it read at the top of the attempt leaves forwarding
-        # enabled with nobody remembering having enabled it.
-        parked = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "absent", "nat": "ok:0",
-            "bind": "bind_failed", "cleanup": "fail"})
-        for nat in ("readback:1", "command:0"):
-            with self.subTest(nat=nat):
-                rolled = model.lifecycle_step(parked, {
-                    "kind": "start", "load": "absent", "nat": nat, "bind": "ok",
-                    "cleanup": "ok"})
-                self.assertEqual(rolled.nat, "absent")
-                self.assertEqual(rolled.forwarding, "0",
-                                 "the baseline wins over the value this attempt read")
-                self.assertEqual(rolled.baseline, "0",
-                                 "a rolled-back apply does not delete the record")
+    def test_a_confirmed_unwind_restores_the_recorded_baseline(self):
+        # A retry whose apply fails and whose cleanup is confirmed must put back what
+        # the lineage found, not the `1` it read at the top of the attempt.
+        parked = self.started(nat="readback", cleanup="fail")
+        rolled = model.lifecycle_step(parked, {"kind": "start", "load": "ok",
+                                               "nat": "readback", "bind": "ok",
+                                               "cleanup": "ok"})
+        self.assertEqual(rolled.forwarding, "0",
+                         "the recorded baseline wins over the value this attempt read")
+        self.assertEqual((rolled.phase, rolled.baseline, rolled.record_owner),
+                         ("stopped", None, "absent"))
 
-    def test_a_beginning_without_a_record_writes_nothing_on_release(self):
-        # `baseline is None` is the provenance "this lineage never wrote `ip_forward`",
-        # so a release has nothing to put back and must not invent a `0`.
-        state = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "external_forwarding", "value": "1"})
-        state = model.lifecycle_step(state, {
-            "kind": "start", "load": "absent", "nat": "foreign", "bind": "ok",
-            "cleanup": "ok"})
-        stopped = model.lifecycle_step(state, {"kind": "stop", "unbind": "ok",
-                                               "remove": "ok"})
-        self.assertEqual((stopped.forwarding, stopped.forwarding_claim),
-                         ("1", "external"),
-                         "restoring a value we never set would seize a foreign sysctl")
-        self.assertIsNone(stopped.baseline)
-
-    def test_the_baseline_and_inherited_ownership_rules_are_reachable(self):
-        # A rule quantified over a state nobody reaches is dead vocabulary. Every
-        # premise this task added must have a reachable witness.
-        events, states = model.half_space(model.HALVES[1])
-        self.assertEqual({state.baseline for state in states},
-                         set(model.BASELINE_VALUES),
-                         "every baseline value, including the absent file, is reachable")
-        self.assertTrue(any(state.phase == "stopped" and state.nat == "owned"
-                            for state in states),
-                        "no reachable state models an inherited, unreleased table")
-        self.assertTrue(all(state.state_word == "需恢复" for state in states
-                            if state.phase == "stopped" and state.nat == "owned"),
-                        "an inherited table must never be reported 已停用")
-        self.assertTrue(any(state.phase == "stopped" and state.baseline is not None
-                            for state in states),
-                        "no stopped slice is modelled still owing a recorded baseline")
-        self.assertTrue(any(state.phase == "running" and state.nat == "owned"
-                            and state.baseline is not None for state in states),
-                        "no running slice is modelled recording the baseline it wrote")
-
-    def test_the_baseline_mutants_are_killed(self):
-        for mutant in ("baseline-overwritten-by-adoption",
-                       "baseline-restore-from-transient-observation",
-                       "baseline-kept-after-release",
-                       "baseline-released-without-table"):
-            with self.subTest(mutant=mutant):
-                report = killed(mutant)
-                self.assertEqual(report["status"], "passed", report)
-                self.assertGreater(report["models"][0]["mismatches"], 0,
-                                   "the mutant produced no differential mismatch")
-
-    def test_the_inherited_ownership_mutants_are_killed(self):
-        for mutant in ("restart-claims-stopped-while-owning",
-                       "stopped-owned-table-reported-stopped",
-                       "inherited-table-not-released-by-stop",
-                       "stopped-baseline-debt-reported-stopped",
-                       "inherited-baseline-not-released-by-stop"):
-            with self.subTest(mutant=mutant):
-                report = killed(mutant)
-                self.assertEqual(report["status"], "passed", report)
-
-    # --- M9: the durable record is a residue in its own right ---------------
-    # `<lease_path>.forwarding` can be pending while no table is visible: the table
-    # is gone (or foreign) but the `ip_forward` this lineage enabled is still on.
-    # `NatStatus` deliberately does not escalate that record -- it cannot tell a dead
-    # predecessor's debt from a live gateway's -- so the service layer decides, and
-    # the word is 需恢复 with the pending record named, never 已停用. Written from
-    # `service.rs`'s `forwarding_restore_pending` contract and design §5.3/§6.3, not
-    # from the model's tables.
-
-    def stopped_with_debt(self, nat="absent", forwarding="1", baseline="0"):
-        """A stopped slice whose table is gone but whose record is still pending."""
-        return model.lifecycle_initial(nat=nat, forwarding=forwarding,
-                                       baseline=baseline)
-
-    def test_a_stopped_slice_that_still_owes_a_baseline_is_recovery(self):
-        # The table's absence proves nothing about the sysctl: only the record says
-        # which value belongs back. Reporting 已停用 hides the debt until some later
-        # release happens to run, which is the M9 defect.
-        #
-        # The *word* is the same for every observation here, but the *reason* is not:
-        # when the table is absent only the record can speak, while a table that is
-        # present but not ours is an observation `NatStatus` already reported as
-        # 需恢复, and `service.rs::status` quotes that observation first while `last=`
-        # still carries the stored reason. Either way the slice leaves `已停用` and
-        # keeps owing the value -- the precedence names the debt, it never settles it.
-        for nat, forwarding in (("absent", "1"), ("absent", "0"),
-                                ("foreign", "1"), ("foreign", "0"),
-                                ("foreign:other", "1"), ("foreign:other", "0")):
-            with self.subTest(nat=nat, forwarding=forwarding):
-                state = self.stopped_with_debt(nat=nat, forwarding=forwarding)
-                self.assertEqual((state.phase, state.state_word),
-                                 ("stopped", "需恢复"))
-                expected = ("nat_residual: forwarding_restore_pending"
-                            if nat == "absent"
-                            else "nat_residual: nat_foreign_table_present")
-                self.assertEqual(state.reason, expected)
-                self.assertEqual(state.baseline, "0",
-                                 "the durable record survives the process that wrote it")
-
-    def test_a_pending_baseline_is_released_by_the_stop_that_follows(self):
-        # No table to delete, so the section is the sysctl half only: write the
-        # recorded value back and delete the record. `removes` therefore stays put --
-        # the counter describes table deletes, and inventing one would be a lie.
-        pending = self.stopped_with_debt(nat="absent", forwarding="1", baseline="0")
+    def test_a_pending_baseline_is_recovery_and_is_released_by_stop(self):
+        # The datapath is gone while the sysctl this lineage enabled may still be
+        # on: only the record says which value belongs back. 已停用 would hide it.
+        pending = model.lifecycle_initial(record_owner="ours", baseline="0",
+                                          forwarding="1", owned=False)
+        self.assertEqual((pending.phase, pending.state_word), ("stopped", "需恢复"))
+        self.assertEqual(pending.reason,
+                         "nat_residual: forwarding_restore_pending; last=lan_disabled")
         stopped = model.lifecycle_step(pending, {"kind": "stop", "unbind": "ok",
                                                  "remove": "ok"})
-        self.assertEqual((stopped.phase, stopped.state_word, stopped.reason),
-                         ("stopped", "已停用", "lan_stopped"))
-        self.assertEqual(stopped.forwarding, "0",
-                         "the recorded baseline is what goes back")
-        self.assertIsNone(stopped.baseline,
-                          "a confirmed release deletes the record it just restored")
-        self.assertEqual(stopped.removes, pending.removes,
-                         "no table was deleted, so no remove is invented")
+        self.assertEqual((stopped.phase, stopped.state_word), ("stopped", "已停用"))
+        self.assertEqual(stopped.forwarding, "0")
+        self.assertIsNone(stopped.baseline)
 
-    def test_a_pending_baseline_is_not_released_by_a_failing_stop(self):
-        # An unconfirmed release must not claim to have settled the debt: the record
-        # stays, and the slice stays 需恢复 so a later attempt can finish it.
-        pending = self.stopped_with_debt(nat="absent", forwarding="1", baseline="0")
+    def test_a_pending_baseline_survives_a_failing_stop(self):
+        pending = model.lifecycle_initial(record_owner="ours", baseline="0",
+                                          forwarding="1", owned=False)
         failed = model.lifecycle_step(pending, {"kind": "stop", "unbind": "ok",
-                                                "remove": "readback"})
+                                                "remove": "fail"})
         self.assertEqual((failed.phase, failed.state_word),
                          ("needs_recovery", "需恢复"))
         self.assertEqual(failed.baseline, "0",
@@ -597,114 +650,45 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(failed.forwarding, "1",
                          "nothing was written back, so the sysctl is untouched")
 
-    def test_status_names_a_pending_baseline_as_residue(self):
-        # `status` is read-only, so it cannot settle the debt -- but it must not
-        # report 已停用 over it either. That is the same rule as the inherited table,
-        # one layer quieter.
-        pending = self.stopped_with_debt(nat="absent", forwarding="1", baseline="0")
-        for observed in model.NAT_OBSERVATIONS:
-            with self.subTest(observed=observed):
-                state = model.lifecycle_step(pending, {"kind": "status",
-                                                       "observed": observed})
-                self.assertEqual(state.state_word, "需恢复")
-                self.assertEqual(state.baseline, pending.baseline,
-                                 "status observes; it never settles a debt")
-                self.assertEqual((state.bound, state.book, state.nat),
-                                 (pending.bound, pending.book, state.nat),
-                                 "status changes no claim")
-
-    def test_a_restart_into_a_pending_baseline_is_recovery(self):
-        # The frame that makes this reachable from a real lifecycle, not only from a
-        # constructor: a running gateway dies with its table already gone and its
-        # record still pending, and the fresh process must report recovery.
-        running = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "absent", "nat": "ok:0", "bind": "ok",
-            "cleanup": "ok"})
-        restarted = model.lifecycle_step(running, {"kind": "restart", "nat": "absent",
-                                                   "forwarding": "1"})
-        self.assertEqual((restarted.phase, restarted.state_word),
-                         ("stopped", "需恢复"),
-                         "a pending record is residue, whatever the table shows")
-        self.assertEqual(restarted.reason,
-                         "nat_residual: forwarding_restore_pending")
-        self.assertEqual(restarted.baseline, "0")
-
-    def test_the_baseline_debt_rule_is_reachable_and_never_reported_stopped(self):
-        # A rule over a state nobody reaches is dead vocabulary, and the pre-M9 model
-        # had exactly that hole: it could represent a pending record but never
-        # treated it as a residue.
+    def test_a_stopped_slice_never_reports_stopped_over_an_owed_baseline(self):
         events, states = model.half_space(model.HALVES[1])
         debt = [state for state in states
-                if state.phase == "stopped" and state.baseline is not None
-                and state.nat != "owned"]
+                if state.phase == "stopped" and state.record_owner == "ours"
+                and state.baseline is not None]
         self.assertTrue(debt, "no stopped slice is modelled still owing a baseline")
         self.assertTrue(all(state.state_word == "需恢复" for state in debt),
                         "a pending record must never be reported 已停用")
-        self.assertTrue(any(state.reason == "nat_residual: forwarding_restore_pending"
+        self.assertTrue(any(state.reason ==
+                            "nat_residual: forwarding_restore_pending; last=lan_disabled"
                             for state in states),
                         "the M9 reason must be reachable, not just declared")
-        # And the reverse direction: no 已停用 slice may owe a record.
         self.assertFalse([state for state in states
-                          if state.state_word == "已停用"
-                          and state.phase == "stopped" and state.baseline is not None])
-        # Every observation the debt-resolving `stop` must handle is reachable too:
-        # a table that is absent or someone else's, with either sysctl value. An
-        # unreadable observation is also a debt state -- the read failed, so the
-        # record is the only evidence left -- and it is covered by the unreadable
-        # rule, so it is checked separately rather than required in this set.
-        self.assertLessEqual({(nat, value) for nat in ("absent", "foreign")
-                              for value in ("0", "1")},
-                             {(state.nat, state.forwarding) for state in debt})
+                          if state.state_word == "已停用" and state.phase == "stopped"
+                          and state.baseline is not None])
+
+    # --- in-flight phases --------------------------------------------------
 
     def test_a_second_start_inside_the_in_flight_window_is_refused(self):
-        # `service.rs` holds `Starting` across the whole call, so a concurrent
-        # `start` returns `already_started` and touches nothing.
         begun = model.lifecycle_step(model.lifecycle_initial(),
-                                     {"kind": "start_begin", "load": "absent"})
+                                     {"kind": "start_begin", "load": "ok"})
         self.assertEqual((begun.phase, begun.state_word), ("starting", "需恢复"),
                          "Phase::state() maps Starting to 需恢复, never 已停用")
         self.assertEqual((begun.applies, begun.binds, begun.bound, begun.book),
                          (0, 0, False, False),
                          "the entry owns nothing yet")
-        # `start_finish` is *not* in this list: it is the same call continuing its
-        # own critical section, so it must be accepted while the phase is still
-        # `Starting`. Only genuinely separate calls are refused.
-        for event in ({"kind": "start", "load": "absent", "nat": "ok:0",
-                       "bind": "ok", "cleanup": "ok"},
-                      {"kind": "start_begin", "load": "absent"}):
+        for event in ({"kind": "start", "load": "ok", "nat": "ok", "bind": "ok",
+                       "cleanup": "ok"},
+                      {"kind": "start_begin", "load": "ok"}):
             with self.subTest(event=event["kind"]):
                 refused = model.lifecycle_step(begun, event)
                 self.assertEqual(refused.refusals, begun.refusals + 1, refused)
-                self.assertEqual(
-                    model.lifecycle_invariants(begun, event, refused), [],
-                    "a refused call has no effects to complain about")
-                for field in ("phase", "state_word", "reason", "nat", "bound", "book",
-                              "applies", "removes", "binds", "unbinds",
+                self.assertEqual(model.lifecycle_invariants(begun, event, refused), [],
+                                 "a refused call has no effects to complain about")
+                for field in ("phase", "state_word", "reason", "nat", "bound",
+                              "book", "applies", "removes", "binds", "unbinds",
                               "forwarding", "forwarding_claim"):
                     self.assertEqual(getattr(refused, field), getattr(begun, field),
                                      field)
-
-    def test_a_stop_during_starting_is_accepted_and_finishes_the_half_owned_call(self):
-        # `service.rs` matches phase exactly: `Running`, `NeedsRecovery` *and*
-        # `Starting` all move to `Stopping`. A `stop` arriving while a `start` is in
-        # flight therefore wins and releases what the half-finished start owns --
-        # refusing it would leave the resources owned by nobody.
-        begun = model.lifecycle_step(model.lifecycle_initial(),
-                                     {"kind": "start_begin", "load": "absent"})
-        stopped = model.lifecycle_step(begun, {"kind": "stop", "unbind": "ok",
-                                               "remove": "ok"})
-        self.assertEqual(stopped.refusals, begun.refusals,
-                         "an accepted stop is not a refusal")
-        self.assertEqual((stopped.phase, stopped.state_word, stopped.reason),
-                         ("stopped", "已停用", "lan_stopped"))
-        self.assertEqual((stopped.bound, stopped.book, stopped.nat),
-                         (False, False, "absent"))
-        # `start_finish` after that stop is refused: the phase is no longer Starting.
-        late = model.lifecycle_step(stopped, {
-            "kind": "start_finish", "load": "absent", "nat": "ok:0",
-            "bind": "ok", "cleanup": "ok"})
-        self.assertEqual(late.refusals, stopped.refusals + 1)
-        self.assertEqual(late.phase, "stopped")
 
     def test_a_second_stop_inside_the_in_flight_window_is_refused(self):
         stopping = model.lifecycle_step(self.started(), {"kind": "stop_begin"})
@@ -720,22 +704,25 @@ class LifecycleTests(unittest.TestCase):
                           stopping.removes),
                          "an in-flight stop owns the release; a second one must not")
 
-    # --- cross-process LeaseLock (`lock.rs`) ------------------------------
-    # One gateway serves one lease file: a second process (or a second service in
-    # this process) must be refused before anything is owned, and the guard must
-    # follow possession.
+    def test_a_start_that_arrives_while_stopping_is_refused(self):
+        stopping = model.lifecycle_step(self.started(), {"kind": "stop_begin"})
+        refused = model.lifecycle_step(stopping, {"kind": "start", "load": "ok",
+                                                  "nat": "ok", "bind": "ok",
+                                                  "cleanup": "ok"})
+        self.assertEqual(refused.refusals, stopping.refusals + 1)
+        self.assertEqual((refused.phase, refused.bound, refused.applies),
+                         ("stopping", stopping.bound, stopping.applies))
+
+    # --- cross-process LeaseLock (`lock.rs`) -------------------------------
 
     def test_a_second_owner_is_refused_with_zero_side_effects(self):
         holder = model.lifecycle_step(model.lifecycle_initial(),
                                       {"kind": "lock_holder_appears"})
         self.assertEqual(holder.lock, "other", "another description holds the flock")
-        # Every start payload is refused while the holder lives, whatever the
-        # rest of the attempt would have done.
-        for load, nat, bind, cleanup in ((("absent"), "ok:0", "ok", "ok"),
-                                         ("absent", "ok:0", "bind_failed", "ok"),
-                                         ("absent", "foreign", "ok", "ok"),
-                                         ("corrupt", "ok:0", "ok", "ok")):
-            with self.subTest(load=load, nat=nat, bind=bind):
+        for load, nat, bind, cleanup in (("ok", "ok", "ok", "ok"),
+                                         ("ok", "ok", "bind_failed", "ok"),
+                                         ("corrupt", "ok", "ok", "ok")):
+            with self.subTest(load=load, bind=bind):
                 item = {"kind": "start", "load": load, "nat": nat, "bind": bind,
                         "cleanup": cleanup}
                 refused = model.lifecycle_step(holder, item)
@@ -743,32 +730,28 @@ class LifecycleTests(unittest.TestCase):
                 self.assertTrue(refused.lock_refused, "the refusal must be named")
                 self.assertEqual(refused.lock, "other",
                                  "the refused attempt must not seize the guard")
-                # Nothing was read, applied, bound or written.
                 for field in ("nat", "forwarding", "forwarding_claim", "applies",
                               "binds", "bound", "book", "removes"):
                     self.assertEqual(getattr(refused, field),
                                      getattr(holder, field), field)
                 self.assertEqual(refused.state_word, "已停用",
                                  "a refusal is not a failure of this slice")
+                self.assertEqual(refused.stored_reason, "lan_already_running")
 
     def test_the_slice_can_start_once_the_holder_exits(self):
-        # The kernel drops the lock when the descriptor closes, so an exited or
-        # killed gateway leaves no stale lock behind.
         holder = model.lifecycle_step(model.lifecycle_initial(),
                                       {"kind": "lock_holder_appears"})
         freed = model.lifecycle_step(holder, {"kind": "lock_holder_exits"})
         self.assertEqual(freed.lock, "free")
-        started = model.lifecycle_step(freed, {
-            "kind": "start", "load": "absent", "nat": "ok:0",
-            "bind": "ok", "cleanup": "ok"})
+        started = model.lifecycle_step(freed, {"kind": "start", "load": "ok",
+                                               "nat": "ok", "bind": "ok",
+                                               "cleanup": "ok"})
         self.assertEqual(started.state_word, "运行中")
         self.assertEqual(started.lock, "ours")
 
     def test_an_unopenable_lock_file_is_not_a_competing_gateway(self):
-        # `lease_lock` (cannot create/open the file) is named separately from
-        # `lan_already_running`, and it also owns nothing.
         refused = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "absent", "nat": "ok:0", "bind": "ok",
+            "kind": "start", "load": "ok", "nat": "ok", "bind": "ok",
             "cleanup": "ok", "acquire": "unopenable"})
         self.assertEqual(refused.lock_refusals, 1)
         self.assertEqual(refused.phase, "stopped")
@@ -784,53 +767,35 @@ class LifecycleTests(unittest.TestCase):
                                                    "remove": "ok"})
         self.assertEqual((confirmed.phase, confirmed.lock), ("stopped", "free"),
                          "a confirmed stop hands the slice over")
-        # A stop that could not confirm its NAT release keeps the guard: another
-        # gateway must not adopt-and-delete a table this one may still own.
-        for remove in ("readback", "foreign"):
-            with self.subTest(remove=remove):
-                incomplete = model.lifecycle_step(
-                    running, {"kind": "stop", "unbind": "ok", "remove": remove})
-                self.assertEqual(incomplete.phase, "needs_recovery")
-                self.assertEqual(incomplete.lock, "ours",
-                                 "an unconfirmed release keeps the guard")
-                self.assertEqual(incomplete.nat, "owned")
+        incomplete = model.lifecycle_step(running, {"kind": "stop", "unbind": "ok",
+                                                    "remove": "fail"})
+        self.assertEqual(incomplete.phase, "needs_recovery")
+        self.assertEqual(incomplete.lock, "ours",
+                         "an unconfirmed release keeps the guard")
+        self.assertEqual(incomplete.nat, "owned")
 
     def test_a_failed_start_that_unwound_everything_releases_the_lock(self):
-        # A bind failure whose NAT rollback succeeded owns nothing, so the next
-        # gateway must be able to start immediately instead of seeing a stale lock.
-        unwound = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "absent", "nat": "ok:0",
-            "bind": "bind_failed", "cleanup": "ok"})
-        self.assertEqual(unwound.phase, "needs_recovery")
-        self.assertEqual(unwound.lock, "free")
-        # The complementary case: a rollback that could not be confirmed still
-        # owns a table, so the guard is kept.
-        retained = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "absent", "nat": "ok:0",
-            "bind": "bind_failed", "cleanup": "fail"})
+        unwound = self.started(bind="bind_failed")
+        self.assertEqual((unwound.phase, unwound.lock), ("stopped", "free"))
+        retained = self.started(nat="readback", cleanup="fail")
         self.assertEqual((retained.nat, retained.lock), ("owned", "ours"))
 
     def test_a_parked_guard_is_reused_by_the_retry_not_refused(self):
-        # A service that could not confirm its unwind holds the guard itself. Its
-        # own retry must reuse that guard rather than be refused as a second owner
-        # of its own lease file.
-        parked = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "absent", "nat": "ok:0",
-            "bind": "bind_failed", "cleanup": "fail"})
+        parked = self.started(nat="readback", cleanup="fail")
         self.assertEqual((parked.lock, parked.phase), ("ours", "needs_recovery"))
-        retried = model.lifecycle_step(parked, {
-            "kind": "start", "load": "absent", "nat": "ok:0",
-            "bind": "bind_failed", "cleanup": "ok"})
+        retried = model.lifecycle_step(parked, {"kind": "start", "load": "ok",
+                                                "nat": "readback", "bind": "ok",
+                                                "cleanup": "ok"})
         self.assertEqual(retried.lock_refusals, parked.lock_refusals,
                          "the retry must not be refused by its own guard")
         self.assertEqual(retried.applies, parked.applies + 1,
                          "the retry reached the apply instead of being locked out")
+        self.assertEqual(retried.lock_acquires, parked.lock_acquires,
+                         "the parked guard is reused, not acquired again")
         self.assertEqual(retried.lock, "free",
                          "this time the unwind was confirmed, so the guard goes")
 
     def test_the_lock_invariants_and_states_are_reachable(self):
-        # Each declared lock owner and each new rule must have a reachable witness,
-        # or the "one gateway per lease file" contract would be vacuously true.
         events, states = model.half_space(model.HALVES[1])
         self.assertEqual({state.lock for state in states}, set(model.LOCK_OWNERS))
         self.assertTrue(any(state.lock_refusals for state in states))
@@ -852,285 +817,109 @@ class LifecycleTests(unittest.TestCase):
             with self.subTest(mutant=mutant):
                 report = killed(mutant)
                 self.assertEqual(report["status"], "passed", report)
+                self.assertGreater(report["models"][0]["mismatches"], 0,
+                                   "the mutant produced no differential mismatch")
 
-    # --- cross-slice table ownership: the CIDR identity ----------------------
-    # One `ip loimi` table is shared by every gateway on the host, so "the table
-    # has our chain layout" is not ownership: the owner identity is the
-    # `loimi-lan:<lan_cidr>` comment the table carries (design §5.1, §9 item 7, and
-    # `nat.rs`'s `apply`/`remove` refusals). A second gateway with a different
-    # `lease_path` therefore has a different CIDR, and its table looks structurally
-    # like ours while belonging to someone else. These tests are written from
-    # `NatController::apply`/`remove` and the design table, not from the model.
+    # --- the P0-4/P0-5 rule groups -----------------------------------------
 
-    def other_slice(self, nat="foreign:other", forwarding="1", baseline=None):
-        """A table the *other* CIDR owns, as this stopped slice observes it."""
-        return model.lifecycle_initial(nat=nat, forwarding=forwarding,
-                                       baseline=baseline)
-
-    def test_a_foreign_cidr_table_is_refused_with_zero_mutation(self):
-        # `apply` refuses a table whose identity is not this plan's CIDR with the
-        # same zero-side-effect guarantee as an operator's table: no apply, no
-        # delete, no `ip_forward` write, no baseline recorded.
-        for nat in model.FOREIGN_TABLES:
-            with self.subTest(nat=nat):
-                state = model.lifecycle_step(model.lifecycle_initial(), {
-                    "kind": "start", "load": "absent", "nat": nat,
-                    "bind": "ok", "cleanup": "ok"})
-                self.assertEqual((state.applies, state.removes, state.binds),
-                                 (0, 0, 0),
-                                 "a foreign identity is never adopted or deleted")
-                self.assertEqual((state.bound, state.book), (False, False))
-                self.assertEqual(state.nat, nat,
-                                 "the observation is reported, not overwritten")
-                self.assertEqual(state.reason, "nat_foreign_table")
-                self.assertEqual(state.state_word, "需恢复")
-                self.assertIsNone(state.baseline,
-                                  "a refused apply must not record a pre-state")
-
-    def test_a_foreign_cidr_table_never_leaves_forwarding_claimed(self):
-        # Seeing another slice's table also ends this slice's claim over the sysctl:
-        # a claim of `us` cannot outlive the table that justified it, and the value
-        # is only recorded as someone else's.
-        enabled = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "external_forwarding", "value": "1"})
-        self.assertEqual((enabled.forwarding, enabled.forwarding_claim),
-                         ("1", "external"))
-        refused = model.lifecycle_step(enabled, {
-            "kind": "start", "load": "absent", "nat": "foreign:other",
-            "bind": "ok", "cleanup": "ok"})
-        self.assertEqual(refused.forwarding_claim, "external")
-        self.assertEqual(refused.forwarding, "1",
-                         "a refusal writes no sysctl value")
-
-    def test_a_stop_over_a_foreign_table_deletes_nothing(self):
-        # `NatController::remove` refuses to delete a table whose identity is not
-        # this plan's CIDR, confirmed or not. Deleting it would end the *other*
-        # gateway's masquerading while that gateway still reports 运行中.
-        for phase in ("stopped", "needs_recovery"):
-            for nat in model.FOREIGN_TABLES:
-                for remove in model.NAT_REMOVES:
-                    with self.subTest(phase=phase, nat=nat, remove=remove):
-                        state = model.lifecycle_initial(nat=nat, forwarding="1")
-                        if phase == "needs_recovery":
-                            state = state_replace(state, phase="needs_recovery",
-                                                  reason="lan_stop_incomplete")
-                        after = model.lifecycle_step(state, {
-                            "kind": "stop", "unbind": "ok", "remove": remove})
-                        self.assertEqual(after.removes, state.removes,
-                                         "a table we do not own is never removed")
-                        self.assertEqual(after.nat, nat,
-                                         "the foreign table is still the observation")
-
-    def test_a_stop_over_a_foreign_table_never_deletes_it(self):
-        # The strongest form of "zero side effects" a reviewer can check: quantify
-        # over *every* reachable state and *both* identities, and require that no
-        # `remove` outcome ever deletes the table or overwrites the observation. The
-        # one write that may happen is the restore of a record *this lineage wrote*
-        # -- never a value it merely observed -- so the baseline is the precondition.
-        for nat in model.FOREIGN_TABLES:
-            events, states = model.half_space(model.HALVES[1])
-            observed = 0
-            stops = [item for item in events if item["kind"] in ("stop", "stop_finish")]
-            for state in states:
-                if state.nat != nat:
-                    continue
-                for item in stops:
-                    observed += 1
-                    after = model.lifecycle_step(state, item)
-                    self.assertEqual(after.removes, state.removes,
-                                     (state, item, "a foreign table was deleted"))
-                    self.assertEqual(after.nat, state.nat,
-                                     (state, item, "the observation was rewritten"))
-                    if after.forwarding != state.forwarding:
-                        self.assertIsNotNone(
-                            state.baseline,
-                            (state, item, "a sysctl was written with no record owed"))
-            self.assertGreater(observed, 1000,
-                               f"{nat} stop pairs were never reached")
-
-    def test_a_stop_takes_a_foreign_table_out_of_stopped_without_deleting_it(self):
-        # The inherited-ownership exception is keyed off what the slice still owes:
-        # a foreign table is a residue `stop` must *answer*, but the answer is a
-        # refusal, not a delete -- and the slice may not settle on 已停用 over it.
-        for nat in model.FOREIGN_TABLES:
-            with self.subTest(nat=nat):
-                state = self.other_slice(nat=nat)
-                self.assertEqual(state.state_word, "需恢复")
-                stopped = model.lifecycle_step(state, {
-                    "kind": "stop", "unbind": "ok", "remove": "ok"})
-                self.assertEqual(stopped.removes, state.removes,
-                                 "no delete happened, so no remove is invented")
-                self.assertEqual(stopped.nat, nat)
-                self.assertEqual(stopped.state_word, "需恢复",
-                                 "a stopped slice may not answer 已停用 over a "
-                                 "table it does not own")
-                self.assertEqual(stopped.reason,
-                                 "nat_residual: nat_foreign_table_present")
-
-    def test_a_foreign_table_outranks_a_pending_record_in_the_reason(self):
-        # `service.rs::status` matches the observation that is itself 需恢复 first, so
-        # when a foreign table and a pending record coincide the reason names the
-        # table the read just saw and `last=` still carries the stored reason
-        # (`a_stopped_slice_with_a_foreign_table_and_a_baseline_names_the_table_not_the_record`).
-        # The record alone still keeps the slice out of 已停用 -- that is the next
-        # test -- so the precedence decides the *reason*, never the word.
-        for nat in model.FOREIGN_TABLES:
-            with self.subTest(nat=nat):
-                state = model.lifecycle_initial(nat=nat, forwarding="1",
-                                                baseline="0")
-                self.assertEqual(state.state_word, "需恢复")
-                self.assertEqual(state.reason,
-                                 "nat_residual: nat_foreign_table_present")
-                self.assertEqual(state.baseline, "0",
-                                 "the record is still owed, whichever name wins")
-                observed = model.lifecycle_step(state, {"kind": "status",
-                                                        "observed": nat})
-                self.assertEqual(observed.reason,
-                                 "nat_residual: nat_foreign_table_present")
-                self.assertEqual(observed.baseline, "0",
-                                 "a read never settles the record")
-
-    def test_a_stopped_slice_never_reports_stopped_over_a_foreign_table(self):
-        # `NatStatus` uses 需恢复 for a foreign `ip loimi` because it cannot prove a
-        # rule it did not write is absent, and the service layer keeps that word
-        # under `Stopped` rather than collapsing it. Both identities are covered.
-        events, states = model.half_space(model.HALVES[1])
-        self.assertEqual({state.nat for state in states},
-                         set(model.NAT_OBSERVATIONS),
-                         "every table observation, including both foreign "
-                         "identities, is reachable")
-        witnesses = [state for state in states
-                     if state.phase == "stopped" and state.nat in model.FOREIGN_TABLES]
-        self.assertTrue(witnesses,
-                        "no stopped slice is modelled observing a foreign table")
-        self.assertTrue(all(state.state_word == "需恢复" for state in witnesses),
-                        "a foreign table is never reported 已停用")
-        self.assertFalse([state for state in states
-                          if state.state_word == "已停用"
-                          and state.nat in model.FOREIGN_TABLES],
-                         "no reachable 已停用 slice observes a foreign table")
-
-    def test_the_cross_slice_ownership_mutants_are_killed(self):
-        for mutant in ("foreign-cidr-adopted", "cross-slice-stop-deletes-table",
-                       "stopped-foreign-table-reported-stopped"):
+    def test_the_ordering_and_failure_domain_mutants_are_killed(self):
+        for mutant in ("nat-before-bind", "bind-failure-keeps-lock",
+                       "bind-failure-owns-state", "bind-failure-enters-recovery",
+                       "corrupt-book-enters-recovery",
+                       "confirmed-cleanup-reported-recovery",
+                       "unconfirmed-cleanup-reported-stopped",
+                       "failure-reported-running", "unreadable-reported-clean"):
             with self.subTest(mutant=mutant):
                 report = killed(mutant)
                 self.assertEqual(report["status"], "passed", report)
                 self.assertGreater(report["models"][0]["mismatches"], 0,
                                    "the mutant produced no differential mismatch")
 
-    def test_the_foreign_identities_are_one_refusal_with_two_provenances(self):
-        # The vocabulary is deliberately two values and not one: "no identity of
-        # ours" and "another slice's CIDR" are different facts a reader may need to
-        # tell apart, but they must produce the *same* refusal. Equality here means
-        # a future edit cannot quietly give one of them a different treatment.
-        base = model.lifecycle_initial()
-        payload = {"kind": "start", "load": "absent", "bind": "ok", "cleanup": "ok"}
-        refusals = [model.lifecycle_step(base, {**payload, "nat": nat})
-                    for nat in model.FOREIGN_TABLES]
-        # Equal in every respect that decides what the slice *does*: the same
-        # zero-mutation refusal, the same recovery word, the same reason. The
-        # observation field is the one place they legitimately differ.
-        def decided(state):
-            return (state.phase, state.state_word, state.reason, state.applies,
-                    state.binds, state.removes, state.bound, state.book,
-                    state.forwarding, state.baseline, state.lock)
-        self.assertEqual(decided(refusals[0]), decided(refusals[1]),
-                         "both foreign identities are the same refusal")
-        # ... while the observation itself stays distinct, so a status or a log can
-        # say which of the two it saw instead of flattening them.
-        self.assertEqual([state.nat for state in refusals],
-                         list(model.FOREIGN_TABLES))
-
-    # --- the lease dimension of the same identity (v0.3.0 B5) ------------------
-    # The CIDR dimension cannot see two slices that serve *one* subnet from two
-    # lease files: the masquerade rule in the sibling's table names exactly this
-    # plan's `lan_cidr`, so a rule-shape test believes the table is ours. A slice is
-    # a lease file -- the cross-process lock is keyed by one -- so the identity
-    # carries the lease file too, as a stable digest. These tests are written from
-    # `nat.rs`'s `owner_comment`/`lease_digest`/`foreign_reason` and the design
-    # table, not from the model.
-
-    def same_cidr_slice(self, forwarding="1", baseline=None):
-        """A table another lease file's slice owns, on *this* slice's subnet."""
-        return model.lifecycle_initial(nat=model.SAME_CIDR_FOREIGN,
-                                       forwarding=forwarding, baseline=baseline)
-
-    def test_a_same_cidr_siblings_table_is_refused_with_zero_mutation(self):
-        # The same zero-side-effect refusal as the other two provenances. The
-        # difference is only in what would have adopted it: a rule-shape test, since
-        # the sibling's rule is textually identical to the one this plan wants.
-        state = model.lifecycle_step(model.lifecycle_initial(), {
-            "kind": "start", "load": "absent",
-            "nat": model.SAME_CIDR_FOREIGN, "bind": "ok", "cleanup": "ok"})
-        self.assertEqual((state.applies, state.removes, state.binds), (0, 0, 0),
-                         "a same-CIDR sibling's table is never adopted or deleted")
-        self.assertEqual((state.bound, state.book), (False, False))
-        self.assertEqual(state.nat, model.SAME_CIDR_FOREIGN,
-                         "the observation is reported, not overwritten")
-        self.assertEqual(state.reason, "nat_foreign_table")
-        self.assertEqual(state.state_word, "需恢复")
-        self.assertIsNone(state.baseline,
-                          "a refused apply must not record a pre-state")
-
-    def test_a_stop_over_a_same_cidr_siblings_table_deletes_nothing(self):
-        # Quantified over every reachable state and every remove outcome, exactly as
-        # the other two identities are. The lease dimension is checked on its own
-        # because the CIDR rule above cannot see it: `foreign:lease` is a *third*
-        # value, so a model that collapsed the two would pass there and fail here.
-        for phase in ("stopped", "needs_recovery"):
-            for remove in model.NAT_REMOVES:
-                with self.subTest(phase=phase, remove=remove):
-                    state = model.lifecycle_initial(
-                        nat=model.SAME_CIDR_FOREIGN, forwarding="1")
-                    if phase == "needs_recovery":
-                        state = state_replace(state, phase="needs_recovery",
-                                              reason="lan_stop_incomplete")
-                    after = model.lifecycle_step(state, {
-                        "kind": "stop", "unbind": "ok", "remove": remove})
-                    self.assertEqual(after.removes, state.removes,
-                                     "a table we do not own is never removed")
-                    self.assertEqual(after.nat, state.nat,
-                                     "the observation was rewritten")
-                    self.assertNotEqual(after.state_word, "已停用",
-                                        "a same-CIDR sibling's table is a residue")
-
-    def test_a_same_cidr_sibling_never_leaves_the_slice_stopped(self):
-        # 已停用 would read as "nothing of Loimi is here", while a live same-subnet
-        # gateway is forwarding through that table. Every reachable state that
-        # observes it must be 需恢复, whichever phase it is in.
-        events, states = model.half_space(model.HALVES[1])
-        witnesses = [state for state in states
-                     if state.phase == "stopped"
-                     and state.nat == model.SAME_CIDR_FOREIGN]
-        self.assertTrue(witnesses,
-                        "no stopped slice is modelled observing a same-CIDR sibling")
-        self.assertTrue(all(state.state_word == "需恢复" for state in witnesses),
-                        "a same-CIDR sibling is never reported 已停用")
-        self.assertFalse([state for state in states
-                          if state.state_word == "已停用"
-                          and state.nat == model.SAME_CIDR_FOREIGN],
-                         "no reachable 已停用 slice observes a same-CIDR sibling")
-
-    def test_the_lease_dimension_is_a_distinct_observation(self):
-        # The model must not flatten the three foreign identities into one value: if
-        # it did, the lease dimension could not be killed *as itself* and the tests
-        # above would pass for the wrong reason.
-        events, states = model.half_space(model.HALVES[1])
-        self.assertEqual({state.nat for state in states},
-                         set(model.NAT_OBSERVATIONS))
-        self.assertIn(model.SAME_CIDR_FOREIGN, model.FOREIGN_TABLES)
-        self.assertEqual(len(set(model.FOREIGN_TABLES)), len(model.FOREIGN_TABLES),
-                         "the foreign identities must stay distinct values")
-
-    def test_the_same_cidr_ownership_mutants_are_killed(self):
-        for mutant in ("foreign-lease-adopted", "same-cidr-stop-deletes-table",
-                       "same-cidr-sibling-reported-stopped"):
+    def test_the_record_mutants_are_killed(self):
+        for mutant in ("foreign-record-adopted", "foreign-start-proceeds",
+                       "unprovable-record-blocks-start", "unprovable-record-adopted",
+                       "unprovable-record-reported-recovery",
+                       "unprovable-record-deleted-by-stop",
+                       "foreign-record-deleted-by-stop",
+                       "stop-rewrites-unowned-forwarding"):
             with self.subTest(mutant=mutant):
                 report = killed(mutant)
                 self.assertEqual(report["status"], "passed", report)
                 self.assertGreater(report["models"][0]["mismatches"], 0,
                                    "the mutant produced no differential mismatch")
+
+    def test_the_baseline_and_inherited_ownership_mutants_are_killed(self):
+        for mutant in ("baseline-overwritten-by-adoption",
+                       "baseline-restore-from-transient-observation",
+                       "baseline-kept-after-release",
+                       "restart-claims-stopped-while-owning",
+                       "stopped-owned-baseline-reported-stopped",
+                       "stopped-foreign-reported-stopped",
+                       "stop-claims-stopped-while-owning",
+                       "stop-skips-nat-release", "stop-duplicate-effects"):
+            with self.subTest(mutant=mutant):
+                report = killed(mutant)
+                self.assertEqual(report["status"], "passed", report)
+                self.assertGreater(report["models"][0]["mismatches"], 0,
+                                   "the mutant produced no differential mismatch")
+
+    def test_the_phase_and_status_mutants_are_killed(self):
+        for mutant in ("start-twice-second-apply",
+                       "in-flight-start-during", "in-flight-stop-during",
+                       "in-flight-reported-running", "status-writes-phase",
+                       "status-claims-running-on-disabled",
+                       "external-forwarding-claimed"):
+            with self.subTest(mutant=mutant):
+                report = killed(mutant)
+                self.assertEqual(report["status"], "passed", report)
+                self.assertGreater(report["models"][0]["mismatches"], 0,
+                                   "the mutant produced no differential mismatch")
+
+    def test_the_baseline_and_inherited_ownership_rules_are_reachable(self):
+        events, states = model.half_space(model.HALVES[1])
+        self.assertEqual({state.baseline for state in states},
+                         set(model.BASELINE_VALUES),
+                         "every baseline value, including the absent record, is reachable")
+        self.assertTrue(any(state.phase == "stopped" and state.owned
+                            for state in states),
+                        "no reachable state models an inherited, unreleased resource")
+        self.assertTrue(all(state.state_word == "需恢复" for state in states
+                            if state.phase == "stopped" and state.owned),
+                        "an inherited resource must never be reported 已停用")
+        self.assertTrue(any(state.phase == "stopped" and state.baseline is not None
+                            for state in states),
+                        "no stopped slice is modelled still owing a recorded baseline")
+        self.assertTrue(any(state.phase == "running" and state.owned
+                            and state.baseline is not None for state in states),
+                        "no running slice is modelled recording the baseline it wrote")
+
+    def test_the_record_forms_and_observations_are_all_reachable(self):
+        events, states = model.half_space(model.HALVES[1])
+        self.assertEqual({state.record_owner for state in states},
+                         set(model.RECORD_OWNERS),
+                         "every record form must be reachable")
+        self.assertEqual({state.nat for state in states},
+                         {"owned", "absent", "unreadable", "foreign", "pending"},
+                         "every observation word must be reachable")
+        self.assertTrue(any(state.phase == "running" and state.nat == "pending"
+                            for state in states),
+                        "no running slice is modelled over an unprovable record")
+        self.assertTrue(any(state.phase == "stopped" and state.nat == "foreign"
+                            for state in states),
+                        "no stopped slice is modelled over a live foreign owner")
+
+    def test_the_in_flight_phases_and_claims_are_all_reachable(self):
+        events, states = model.half_space(model.HALVES[1])
+        self.assertEqual({state.phase for state in states},
+                         set(model.INTERNAL_PHASES))
+        self.assertEqual({state.forwarding_claim for state in states},
+                         {"none", "us", "external"})
+        self.assertTrue(any(state.refusals for state in states),
+                        "no reachable state records a refused call")
+        self.assertEqual({state.state_word for state in states}, set(model.STATES),
+                         "status words stay inside the closed §R3 set")
+        self.assertEqual({state.sysctl_ok for state in states}, {True, False},
+                         "both a readable and an unreadable sysctl are reachable")
 
     def test_the_lease_identity_is_a_stable_construction(self):
         identity = (ROOT / "crates" / "loimi-core" / "src" / "lan" / "identity.rs")
@@ -1144,19 +933,6 @@ class LifecycleTests(unittest.TestCase):
         modules = (ROOT / "crates" / "loimi-core" / "src" / "lan" / "mod.rs").read_text(
             encoding="utf-8")
         self.assertIn("lease_digest", modules)
-
-    def test_the_in_flight_phases_and_claims_are_all_reachable(self):
-        # A declared phase or claim that no reachable state carries would make the
-        # concurrency and ownership rules vacuously true.
-        events, states = model.half_space(model.HALVES[1])
-        self.assertEqual({state.phase for state in states},
-                         set(model.INTERNAL_PHASES))
-        self.assertEqual({state.forwarding_claim for state in states},
-                         {"none", "us", "external"})
-        self.assertTrue(any(state.refusals for state in states),
-                        "no reachable state records a refused call")
-        self.assertEqual({state.state_word for state in states}, set(model.STATES),
-                         "status words stay inside the closed §R3 set")
 
 
 class DhcpFrameTests(unittest.TestCase):
@@ -1736,46 +1512,54 @@ class ForwardingOwnershipTests(unittest.TestCase):
     lease file, so two slices are two writers of one resource and the lease lock cannot
     order them. The record therefore carries the owner's identity, and this half checks
     the protocol exhaustively: who may claim it, that a retry never overwrites the
-    recorded pre-state, that a release restores and ends it, and that every non-owner is
-    refused *by name* with the record untouched.
-
-    It is a separate half on purpose: the lifecycle half asks what a slice does with the
-    answer, and carrying the record's five-value domain into that product multiplied its
-    matrix by five owners without one distinguishable transition.
+    recorded pre-state, that a release restores and ends it, and that every non-owner
+    is either refused by name (a live foreign owner) or reported as evidence (the four
+    unprovable forms).
     """
 
     def half(self):
         return next(item for item in model.HALVES
                     if item.name == "forwarding_owner")
 
-    def test_every_owner_form_is_reachable(self):
-        # A refusal rule over an owner form no state carries is vacuously true, which is
-        # how a "handled" branch stays dead. The `reopen` event is what makes the three
-        # non-owner forms reachable, exactly as a real fresh process discovers them.
+    def test_every_observed_form_is_reachable(self):
+        # A rule over a form no state carries is vacuously true, which is how a
+        # "handled" branch stays dead. The `reopen` event is what makes the non-owner
+        # forms reachable, exactly as a real fresh process discovers them.
         events, states = model.half_space(self.half())
-        self.assertEqual({state.owner for state in states}, set(model.OWNERS),
-                         "every owner form must be reachable")
-        self.assertTrue(any(state.owner != "ours" for state in states))
+        self.assertEqual({model._observe_form(state) for state in states},
+                         set(model.OBSERVED_FORMS),
+                         "every observed form must be reachable")
+        self.assertEqual({state.record for state in states}, set(model.OWNERS))
 
-    def test_a_non_owner_is_refused_by_name_and_never_mutates(self):
-        # One refusal per form, and the *word* differs because the operator's next step
-        # does: another slice's record is a live owner's, an unreadable one is a
-        # pre-state nobody can read, and a pre-global file is a form this build refuses
-        # to adopt. All three leave the record exactly as they found it.
-        for owner, word in model.REFUSAL_WORDS.items():
-            with self.subTest(owner=owner):
-                state = model.ownership_initial(owner=owner)
-                for kind in ("reserve", "write", "release", "status"):
+    def test_a_non_owner_is_never_mutated_and_names_its_form(self):
+        # Every non-owner form leaves the record exactly as found and names itself.
+        # The live foreign owner refuses; the four unprovable forms are reported
+        # pending instead -- a refusal there would be a different contract.
+        for form, word in model.REFUSAL_WORDS.items():
+            record = "ours" if form == "foreign_namespace" else form
+            netns = "incarnation" if form == "foreign_namespace" else "ours"
+            with self.subTest(form=form):
+                state = model.ownership_initial(record=record, netns=netns)
+                for kind in model.OWNERSHIP_VERBS:
                     after = model.ownership_step(state, {"kind": kind, "observe": "1"})
-                    self.assertEqual(after.refusal, word, f"{kind} on a {owner} record")
+                    self.assertEqual(after.reason, word, f"{kind} on a {form} record")
                     self.assertEqual(
-                        (after.baseline, after.applied, after.owner),
-                        (state.baseline, state.applied, state.owner),
+                        (after.baseline, after.applied, after.record),
+                        (state.baseline, state.applied, state.record),
                         f"{kind} mutated a record this slice does not own")
+                    self.assertEqual(after.mutation, "none",
+                                     f"{kind} mutated a {form} record")
+                    if form == "foreign":
+                        expected = {"status": "foreign", "release": "left"}.get(
+                            kind, "refused")
+                        self.assertEqual(after.verdict, expected, f"{kind} on foreign")
+                    else:
+                        expected = {"status": "debt" if form == "superseded"
+                                    else "pending",
+                                    "release": "left"}.get(kind, "pending")
+                        self.assertEqual(after.verdict, expected, f"{kind} on {form}")
 
     def test_the_first_observation_wins_over_a_retry(self):
-        # The defect the record exists for: a retry observes the `1` its predecessor
-        # wrote, and recording *that* turns the debt into "leave forwarding on".
         state = model.ownership_initial(baseline="0", applied=True)
         retried = model.ownership_step(state, {"kind": "reserve", "observe": "1"})
         self.assertEqual(retried.baseline, "0",
@@ -1785,8 +1569,10 @@ class ForwardingOwnershipTests(unittest.TestCase):
         state = model.ownership_initial(baseline="0", applied=True)
         released = model.ownership_step(state, {"kind": "release", "observe": "1"})
         self.assertIsNone(released.baseline, "the record must end with the release")
+        self.assertEqual(released.record, "absent")
         self.assertEqual(released.mutation, "restored",
                          "an applied record owes a restore, not a bare delete")
+        self.assertEqual(released.forwarding, "0")
         # A reserved-but-unwritten record owes nothing: there was no write to undo, so
         # the record is dropped rather than "restored" to its own value.
         unwritten = model.ownership_initial(baseline="0", applied=False)
@@ -1795,20 +1581,19 @@ class ForwardingOwnershipTests(unittest.TestCase):
             "cleared")
 
     def test_a_write_without_a_recorded_pre_state_is_refused(self):
-        # Writing the sysctl before reserving it would be a claim about a value nobody
-        # observed -- the exact ordering `reserve` -> `write` exists to enforce.
-        state = model.ownership_initial(baseline=None, applied=False)
+        state = model.ownership_initial(record="absent", baseline=None, applied=False)
         after = model.ownership_step(state, {"kind": "write", "observe": "0"})
         self.assertEqual(after.mutation, "none")
-        self.assertNotEqual(after.verdict, "proceed")
+        self.assertEqual(after.verdict, "refused")
+        self.assertEqual(after.reason, model.NO_BASELINE)
 
     def test_the_record_survives_a_crash_and_the_next_process_takes_over(self):
-        # Ownership is durable: the file outlives the process, so a successor of the
-        # *same* slice finds the pre-state and finishes the debt.
         state = model.ownership_initial(baseline="0", applied=True)
         crashed = model.ownership_step(state, {"kind": "crash"})
-        self.assertEqual((crashed.owner, crashed.baseline, crashed.applied),
-                         (state.owner, state.baseline, state.applied),
+        self.assertEqual((crashed.record, crashed.baseline, crashed.applied,
+                          crashed.forwarding),
+                         (state.record, state.baseline, state.applied,
+                          state.forwarding),
                          "a crash must not lose the recorded pre-state")
         retried = model.ownership_step(crashed, {"kind": "reserve", "observe": "1"})
         self.assertEqual(retried.baseline, "0",
@@ -1816,7 +1601,9 @@ class ForwardingOwnershipTests(unittest.TestCase):
 
     def test_the_ownership_mutants_are_killed(self):
         for mutant in ("owner-identity-ignored", "foreign-record-adopted",
-                       "baseline-overwritten-by-retry", "release-keeps-record"):
+                       "baseline-overwritten-by-retry", "release-keeps-record",
+                       "unprovable-record-adopted", "unprovable-record-deleted",
+                       "unprovable-record-refused-by-status"):
             with self.subTest(mutant=mutant):
                 report = killed(mutant)
                 self.assertEqual(report["status"], "passed", report)
@@ -1828,40 +1615,34 @@ class ForwardingOwnershipTests(unittest.TestCase):
 
         `/run` is not namespaced, so a record keyed by a path is shared by every
         namespace that can reach it. Two things follow, and both are checked here:
-        a record from another namespace is a refusal with zero mutation, and the
-        word is not `forwarding_foreign` -- the operator's next step differs.
+        a record from another namespace is never mutated, and the word is not
+        `forwarding_foreign` -- the operator's next step differs.
         """
         events, states = model.half_space(self.half())
-        # Every namespace form is reachable, or the rules over them are vacuous.
         self.assertEqual({state.netns for state in states}, set(model.NAMESPACES),
                          "every namespace form must be reachable")
-        # The refusal is its own word, and it is not the sibling-slice one.
         self.assertNotEqual(model.FOREIGN_NAMESPACE, model.FOREIGN_FORWARDING)
-        self.assertNotIn(model.FOREIGN_NAMESPACE, model.REFUSAL_WORDS.values())
         for netns in ("other", "boot"):
             with self.subTest(netns=netns):
                 state = model.ownership_initial(netns=netns)
                 for kind in model.OWNERSHIP_VERBS:
                     after = model.ownership_step(state, {"kind": kind, "observe": "1"})
-                    self.assertEqual(after.refusal, model.FOREIGN_NAMESPACE,
+                    self.assertEqual(after.reason, model.FOREIGN_NAMESPACE,
                                      f"{kind} on a {netns} record")
                     self.assertEqual(
-                        (after.baseline, after.applied, after.owner, after.netns),
-                        (state.baseline, state.applied, state.owner, state.netns),
+                        (after.baseline, after.applied, after.record, after.netns),
+                        (state.baseline, state.applied, state.record, state.netns),
                         f"{kind} mutated a record from another namespace")
                     self.assertEqual(after.mutation, "none")
         # The ordering that makes the word right: a record that is *both* another
         # slice's and another namespace's reports the namespace, because that is the
         # dimension the operator must fix first.
-        both = model.ownership_initial(owner="foreign", netns="other")
+        both = model.ownership_initial(record="foreign", netns="other")
         after = model.ownership_step(both, {"kind": "reserve", "observe": "1"})
-        self.assertEqual(after.refusal, model.FOREIGN_NAMESPACE,
+        self.assertEqual(after.reason, model.FOREIGN_NAMESPACE,
                          "the namespace is compared before the owner")
 
     def test_the_namespace_mutant_is_killed_with_a_witness(self):
-        # The defect itself: a build that compares only `owner` adopts the other
-        # namespace's pre-state, and that is what a second namespace's `stop` would
-        # then write into a namespace whose `ip_forward` was something else.
         report = killed("foreign-namespace-adopted")
         self.assertEqual(report["status"], "passed", report)
         self.assertGreater(report["models"][0]["mismatches"], 0)
@@ -1874,22 +1655,14 @@ class ForwardingOwnershipTests(unittest.TestCase):
 
         B7 keyed the record by `(inode, boot)` and B8 measured the counter-example:
         two successive `unshare -Urn` invocations on this host both report inode
-        `4026532924` while their `SO_NETNS_COOKIE` values differ. `/run` outlives the
-        namespace, so the record the dead incarnation left behind names the *live*
-        one's inode and boot -- which is why the form is the one that defeated B7.
-
-        Three things follow and all three are checked here: the form is reachable (or
-        the rules over it are vacuous), every verb on it is a refusal with zero
-        mutation, and the word is the same `forwarding_foreign_namespace` the other
-        two forms produce -- the operator's next step is "this file is not ours",
-        whichever of the three dimensions differs.
+        `4026532924` while their `SO_NETNS_COOKIE` values differ. The record the dead
+        incarnation left behind names the *live* one's inode and boot -- which is why
+        the form is the one that defeated B7.
         """
         events, states = model.half_space(self.half())
         self.assertEqual({state.netns for state in states}, set(model.NAMESPACES),
                          "every namespace form must be reachable, including B8's")
         self.assertIn("incarnation", model.NAMESPACES)
-        # The declared table says the inode *is* reused: without that, the dimension
-        # would be decorative and `a`/`b` would prove everything there is to prove.
         pair = model.config_reincarnated_pair()
         self.assertEqual(pair, [("a", "c")],
                          "the declared namespaces must contain one reused inode")
@@ -1900,17 +1673,14 @@ class ForwardingOwnershipTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 state = model.ownership_initial(netns="incarnation")
                 after = model.ownership_step(state, {"kind": kind, "observe": "1"})
-                self.assertEqual(after.refusal, model.FOREIGN_NAMESPACE)
+                self.assertEqual(after.reason, model.FOREIGN_NAMESPACE)
                 self.assertEqual(
-                    (after.baseline, after.applied, after.owner, after.netns),
-                    (state.baseline, state.applied, state.owner, state.netns),
+                    (after.baseline, after.applied, after.record, after.netns),
+                    (state.baseline, state.applied, state.record, state.netns),
                     f"{kind} adopted a record from another incarnation of this inode")
                 self.assertEqual(after.mutation, "none")
 
     def test_the_incarnation_mutant_is_killed_with_its_own_invariant(self):
-        # The defect itself: a build that compares the inode and the boot -- B7's
-        # pair -- adopts the dead incarnation's pre-state, and its `stop` writes that
-        # value into a namespace whose operator had `ip_forward` something else.
         report = killed("reused-inode-adopted")
         self.assertEqual(report["status"], "passed", report)
         self.assertGreater(report["models"][0]["mismatches"], 0)
@@ -1920,19 +1690,20 @@ class ForwardingOwnershipTests(unittest.TestCase):
                   for item in report["models"][0]["counterexamples"]}
         self.assertIn("model_matches_independent_oracle", caught)
         # The gate stops at the mutant's first witness, so the *new* rule is pinned on
-        # its own successor as well — the same shape the B6 and B7 rules are pinned
+        # its own successor as well -- the same shape the B6 and B7 rules are pinned
         # with. Nothing in the differential is consulted there.
         state = model.ownership_initial(netns="incarnation")
         item = {"kind": "reserve", "observe": "1"}
         mutated = model.ownership_step(state, item,
                                        mutants=("reused-inode-adopted",))
         self.assertEqual(mutated.writes, 1, "the mutant did adopt the record")
-        self.assertIn("a_reused_inode_is_not_this_namespace",
-                      model.ownership_invariants(state, item, mutated))
-        # The honest executor provokes neither on the same pair.
+        self.assertEqual(mutated.reason, "none")
+        self.assertIn("the_namespace_is_checked_before_the_owner",
+                      model.ownership_invariants(state, item, mutated),
+                      "the rule fires on the form the call met")
         honest = model.ownership_step(state, item)
         self.assertEqual(model.ownership_invariants(state, item, honest), [])
-        self.assertEqual(honest.refusal, model.FOREIGN_NAMESPACE)
+        self.assertEqual(honest.reason, model.FOREIGN_NAMESPACE)
         self.assertEqual(honest.writes, 0)
 
     def test_a_superseded_record_is_a_debt_not_an_absence(self):
@@ -1941,42 +1712,33 @@ class ForwardingOwnershipTests(unittest.TestCase):
         B7 wrote `forwarding-<inode>.toml`; B8 writes `forwarding-<inode>-<cookie>.toml`.
         The old file is therefore not merely unreadable -- this build never opens it, so
         its own derived name reads as "no record" while the baseline the old file
-        carries is still the value on the sysctl. The measured harm is the one this form
-        exists for: the operator deletes the stale file, `baseline = 1` never reaches a
-        restore, and forwarding stays on with no record of why.
-
-        Four things follow and all four are checked: the form is reachable, every verb on
-        it refuses with zero mutation, a read reports a **debt** rather than an absence,
-        and the word is the incarnation one -- the classification decision, because what
-        is wrong with the file is exactly that it names no incarnation this build can
-        place.
+        carries is still the value on the sysctl.
         """
         events, states = model.half_space(self.half())
-        self.assertIn("superseded", {state.owner for state in states},
+        self.assertIn("superseded", {state.record for state in states},
                       "the form must be reachable or the rules over it are vacuous")
         for kind in model.OWNERSHIP_VERBS:
             with self.subTest(kind=kind):
-                state = model.ownership_initial(owner="superseded")
+                state = model.ownership_initial(record="superseded")
                 after = model.ownership_step(state, {"kind": kind, "observe": "1"})
                 self.assertEqual(after.mutation, "none",
                                  f"{kind} mutated an earlier build's record")
                 self.assertEqual(
-                    (after.baseline, after.applied, after.owner),
-                    (state.baseline, state.applied, state.owner),
+                    (after.baseline, after.applied, after.record),
+                    (state.baseline, state.applied, state.record),
                     f"{kind} adopted an earlier build's record")
                 if kind == "status":
                     # The read is where the defect is quietest: answering `absent` here
                     # is what tells an operator nothing is there while a `1` the
                     # previous build wrote is still on the sysctl.
                     self.assertEqual(after.verdict, "debt")
+                    self.assertEqual(after.reason, model.NO_NAMESPACE)
                 else:
-                    self.assertEqual(after.verdict, "refused")
-                    self.assertEqual(after.refusal, model.NO_NAMESPACE)
+                    self.assertEqual(after.verdict, "left" if kind == "release"
+                                     else "pending")
+                    self.assertEqual(after.reason, model.NO_NAMESPACE)
 
     def test_the_superseded_mutant_is_killed_with_its_own_invariant(self):
-        # The defect itself: the pre-fix build treats the form as absent, so it starts
-        # over what it observes, records the previous build's `1` as its own baseline,
-        # and its release restores `1`. Forwarding stays on and no record says why.
         report = killed("superseded-record-treated-as-absent")
         self.assertEqual(report["status"], "passed", report)
         self.assertGreater(report["models"][0]["mismatches"], 0)
@@ -1985,34 +1747,30 @@ class ForwardingOwnershipTests(unittest.TestCase):
         caught = {item["invariant"]
                   for item in report["models"][0]["counterexamples"]}
         self.assertIn("model_matches_independent_oracle", caught)
-        # The gate stops at the mutant's first witness, so the *new* rules are pinned on
-        # their own successor as well -- the same shape the B6/B7/B8 rules are pinned
-        # with, and nothing in the differential is consulted there.
-        state = model.ownership_initial(owner="superseded")
+        state = model.ownership_initial(record="superseded")
         reserve = {"kind": "reserve", "observe": "1"}
-        mutated = model.ownership_step(state, reserve,
-                                       mutants=("superseded-record-treated-as-absent",))
-        self.assertEqual(mutated.mutation, "reserved", "the mutant did adopt it")
+        mutated = model.ownership_step(
+            state, reserve, mutants=("superseded-record-treated-as-absent",))
+        self.assertEqual(mutated.mutation, "written", "the mutant did adopt it")
         self.assertIn("a_superseded_record_is_never_adopted",
                       model.ownership_invariants(state, reserve, mutated))
         read = {"kind": "status", "observe": "1"}
-        misread = model.ownership_step(state, read,
-                                       mutants=("superseded-record-treated-as-absent",))
-        self.assertEqual(misread.verdict, "absent", "the mutant did misread it")
+        misread = model.ownership_step(
+            state, read, mutants=("superseded-record-treated-as-absent",))
+        self.assertEqual(misread.verdict, "proceed", "the mutant did misread it")
         self.assertIn("a_superseded_record_is_a_debt_not_an_absence",
                       model.ownership_invariants(state, read, misread))
-        # The honest executor provokes neither on the same pairs.
         honest = model.ownership_step(state, reserve)
         self.assertEqual(model.ownership_invariants(state, reserve, honest), [])
         self.assertEqual(honest.mutation, "none")
-        self.assertEqual(honest.refusal, model.NO_NAMESPACE)
+        self.assertEqual(honest.reason, model.NO_NAMESPACE)
         honest_read = model.ownership_step(state, read)
         self.assertEqual(model.ownership_invariants(state, read, honest_read), [])
         self.assertEqual(honest_read.verdict, "debt")
 
     def test_the_superseded_word_is_the_incarnation_word_not_a_new_one(self):
-        # The classification decision, stated where it can be checked: the sixth owner
-        # form reuses `forwarding_state_no_namespace` instead of declaring a fifth
+        # The classification decision, stated where it can be checked: the form
+        # reuses `forwarding_state_no_namespace` instead of declaring a fifth
         # namespace word. That reuse is what gives the refusal its `409` +
         # `delete_stale_record` row in `refusal::RECORD_REFUSALS` rather than the
         # generic `500`; a fifth word would need a fifth row saying the same thing, and
@@ -2023,58 +1781,47 @@ class ForwardingOwnershipTests(unittest.TestCase):
                             "the two differ in what the operator must do: one is a "
                             "readable record from a namespace this build is not in, "
                             "the other a file this build never opens")
-        # ... and it is mapped into the lifecycle's vocabulary, so a stopped slice that
-        # meets one is 需恢复 rather than 已停用.
-        self.assertEqual(model.REFUSAL_OUTCOMES[model.NO_NAMESPACE], "需恢复")
+        # ... and it is mapped into the lifecycle's vocabulary as pending evidence,
+        # not as a refusal: P0-5 made the unprovable forms non-blocking.
+        self.assertEqual(model.REFUSAL_OUTCOMES[model.NO_NAMESPACE],
+                         model.PENDING_OUTCOME)
 
-    def test_the_two_halves_are_closed_over_one_refusal_vocabulary(self):
-        # The closure contract the split must keep. Every refusal word this half can
-        # produce is a value the lifecycle half's vocabulary contains, so a refusal
-        # cannot be invented here that the caller has no word for...
+    def test_the_two_halves_are_closed_over_one_vocabulary(self):
+        # The closure contract the split must keep. Every word this half can produce
+        # is a value the lifecycle half's vocabulary contains, so a word cannot be
+        # invented here that the caller has no vocabulary for.
         events, states = model.half_space(self.half())
-        produced = {state.refusal for state in states} - {"none"}
+        produced = {state.reason for state in states} - {"none"}
         for state in states:
             for item in events:
-                produced.add(model.ownership_oracle(state, item).refusal)
+                produced.add(model.ownership_oracle(state, item).reason)
         produced.discard("none")
-        # B7 added a fourth way of not owning the record -- a *readable* record from
-        # another network namespace -- so the closure is now a relation rather than an
-        # equality: every refusal word maps into the lifecycle's vocabulary, and the
-        # map is declared (`REFUSAL_OUTCOMES`) instead of implied.
-        self.assertEqual(produced, set(model.REFUSAL_WORDS.values())
-                         | {model.FOREIGN_NAMESPACE})
+        # `forwarding_state` is the protocol refusal for a write with no recorded
+        # pre-state: `start` reserves the baseline first, so it never reaches the
+        # lifecycle's vocabulary and is not part of the closure relation.
+        self.assertIn(model.NO_BASELINE, produced)
+        produced.discard(model.NO_BASELINE)
+        self.assertEqual(produced, set(model.REFUSAL_WORDS.values()),
+                         "every word this half produces must be a declared one")
         self.assertEqual(set(model.REFUSAL_OUTCOMES), produced,
-                         "every refusal word this half produces must be mapped")
-        self.assertEqual(model.REFUSAL_OUTCOMES[model.FOREIGN_NAMESPACE],
+                         "every word this half produces must be mapped")
+        self.assertEqual(model.REFUSAL_OUTCOMES[model.FOREIGN_FORWARDING],
                          model.FOREIGN_FORWARDING,
-                         "a cross-namespace record is the same abstract outcome: no "
-                         "ownership here, so `start` refuses with zero mutation")
+                         "a live foreign owner is the refusal the lifecycle carries")
         for word, outcome in model.REFUSAL_OUTCOMES.items():
             with self.subTest(word=word):
-                self.assertIn(outcome, model.STATES + (model.FOREIGN_FORWARDING,),
+                self.assertIn(outcome, model.STATES + (model.FOREIGN_FORWARDING,
+                                                       model.PENDING_OUTCOME),
                               f"{word} maps outside the lifecycle vocabulary")
-        self.assertIn(model.FOREIGN_FORWARDING, model.NAT_APPLIES)
-        self.assertIn(model.FOREIGN_FORWARDING, model.NAT_OBSERVATIONS)
-        # ... and the lifecycle's *abstract* value can only come from a non-owner: the
-        # ownership half never produces it for `ours`, which is what makes "a refusal
-        # means someone else owns the record" a fact rather than a naming convention.
+        self.assertIn(model.FOREIGN_FORWARDING, model.RECORD_WORDS.values())
+        self.assertIn(model.PENDING_OUTCOME, model.OBSERVATION_REASONS)
+        # ... and the lifecycle's abstract refusal can only come from a live foreign
+        # owner: no other form produces `forwarding_foreign`.
         self.assertEqual(model.REFUSAL_WORDS["foreign"], model.FOREIGN_FORWARDING)
-        self.assertNotIn("foreign", model.OWNERS[:1])
-        # B9: the sixth owner form reuses the *incarnation* word rather than adding a
-        # sixth one, and that is the classification decision, not an abbreviation. What
-        # is wrong with an earlier build's default record is exactly that it names no
-        # incarnation this build can place, and reusing the word is what gives the
-        # refusal its `409` + `delete_stale_record` row in `refusal::RECORD_REFUSALS`
-        # instead of the generic `500`.
-        self.assertEqual(model.REFUSAL_WORDS["superseded"], model.NO_NAMESPACE)
-        self.assertNotEqual(model.REFUSAL_WORDS["superseded"],
-                            model.FOREIGN_NAMESPACE,
-                            "the two differ in what the operator must do: one is a "
-                            "readable record from a namespace this build is not in, "
-                            "the other a file this build never opens")
-        ours = model.ownership_initial(owner="ours")
+        self.assertNotIn("foreign", model.UNPROVABLE_RECORDS)
+        ours = model.ownership_initial(record="ours")
         for item in events:
-            self.assertNotEqual(model.ownership_oracle(ours, item).refusal,
+            self.assertNotEqual(model.ownership_oracle(ours, item).reason,
                                 model.FOREIGN_FORWARDING,
                                 "an owner never reports forwarding_foreign")
 
@@ -2414,32 +2161,29 @@ class AnsweringTheTestReviewTests(unittest.TestCase):
                         "B6 exists because the relative spelling's files diverge")
 
     def test_the_running_forwarding_divergence_from_nat_rs_is_gone(self):
-        # §4.3: `NatController::status`'s `(Some(_), _)` arm reports
-        # 需恢复/nat_table_present_without_forwarding for "our table + `ip_forward`
-        # off", and `service.rs` re-words it to 需恢复/`nat_drift: …`. The model used
-        # to answer 运行中/`lan_running` for the same observation. The pair is
-        # reachable (106 states in the current space), so this is a witness, not a
+        # §4.3: `NatController::status` reports 需恢复/nat_forwarding_drift for "our
+        # record + `ip_forward` off", and `service.rs` re-words it to
+        # 需恢复/`nat_drift: …`. The model used to answer 运行中/`lan_running` for the
+        # same observation. The pair is reachable, so this is a witness, not a
         # hypothetical: build the state from a start and an external write.
         state = run_lifecycle([
-            {"kind": "start", "load": "absent", "nat": "ok:0", "bind": "ok",
+            {"kind": "start", "load": "ok", "nat": "ok", "bind": "ok",
              "cleanup": "ok"},
             {"kind": "external_forwarding", "value": "0"},
         ])
-        self.assertEqual((state.phase, state.nat, state.forwarding),
-                         ("running", "owned", "0"))
-        observed = model.lifecycle_step(
-            state, {"kind": "status", "observed": "owned"})
+        self.assertEqual((state.phase, state.owned, state.forwarding),
+                         ("running", True, "0"))
+        observed = model.lifecycle_step(state, {"kind": "status"})
         self.assertEqual(observed.state_word, "需恢复",
                          "a running slice whose forwarding is off is not 运行中")
-        self.assertEqual(observed.reason,
-                         "nat_drift: nat_table_present_without_forwarding")
+        self.assertEqual(observed.reason, "nat_drift: nat_forwarding_drift")
         self.assertEqual(observed.forwarding_claim, "none",
                          "the ownership claim dies with the value that justified it")
         self.assertEqual(model.lifecycle_oracle(
-            state, {"kind": "status", "observed": "owned"}), observed,
+            state, {"kind": "status"}), observed,
             "the oracle states the same rule")
         self.assertEqual(model.lifecycle_invariants(
-            state, {"kind": "status", "observed": "owned"}, observed), [])
+            state, {"kind": "status"}, observed), [])
 
     def test_the_divergence_invariant_fires_without_the_differential(self):
         # With both executors reverted to the pre-fix shape the differential is blind
@@ -2451,19 +2195,20 @@ class AnsweringTheTestReviewTests(unittest.TestCase):
         honest_invariants = half.check
 
         def reverted_step(state, item, mutants=()):
-            if item["kind"] == "status" and state.phase == "running"                     and item["observed"] == "owned":
+            if item["kind"] == "status" and state.phase == "running" \
+                    and state.owned and state.forwarding == "0":
                 return model._evolve(
                     state, reads=state.reads + 1, nat="owned", state_word="运行中",
                     reason="lan_running",
-                    forwarding_claim=model._observed_claim("owned", state.forwarding))
+                    forwarding_claim=model._claim(state.forwarding))
             return honest_step(state, item, mutants=mutants)
 
-        before = state = run_lifecycle([
-            {"kind": "start", "load": "absent", "nat": "ok:0", "bind": "ok",
+        before = run_lifecycle([
+            {"kind": "start", "load": "ok", "nat": "ok", "bind": "ok",
              "cleanup": "ok"},
             {"kind": "external_forwarding", "value": "0"},
         ])
-        item = {"kind": "status", "observed": "owned"}
+        item = {"kind": "status"}
         reverted = reverted_step(before, item)
         self.assertEqual(reverted.state_word, "运行中", "the pre-fix answer")
         self.assertIn("running_without_enabled_forwarding_is_recovery",
@@ -2472,7 +2217,7 @@ class AnsweringTheTestReviewTests(unittest.TestCase):
         self.assertEqual(honest_invariants(before, item, honest_step(before, item)), [])
         self.assertTrue(honest_oracle(before, item) != reverted)
         self.assertIs(half.oracle, honest_oracle)
-        del state
+
 
 class DifferentialTests(unittest.TestCase):
     def test_every_contract_mutant_is_detected_with_a_replayable_counterexample(self):
@@ -2561,13 +2306,17 @@ class DifferentialTests(unittest.TestCase):
         self.assertEqual({state.state_word for state in lifecycle_states},
                          set(model.STATES), "status words are the closed §R3 set")
         self.assertEqual({state.nat for state in lifecycle_states},
-                         set(model.NAT_OBSERVATIONS),
-                         "every table observation is reachable, including both "
-                         "foreign identities")
+                         {"owned", "absent", "unreadable", "foreign", "pending"},
+                         "every observation word is reachable")
+        self.assertEqual({state.record_owner for state in lifecycle_states},
+                         set(model.RECORD_OWNERS),
+                         "every record form is reachable")
         self.assertEqual({state.forwarding for state in lifecycle_states}, {"0", "1"})
+        self.assertEqual({state.sysctl_ok for state in lifecycle_states}, {True, False},
+                         "both a readable and an unreadable sysctl are reachable")
 
     def test_registry(self):
-        self.assertEqual(len(model.MUTANTS), 88)
+        self.assertEqual(len(model.MUTANTS), 90)
         self.assertEqual(len(set(model.MUTANTS)), len(model.MUTANTS),
                          "the registry must not repeat a mutant")
         # Every declared mutant must be reachable from some half, or
@@ -2614,13 +2363,16 @@ class DifferentialTests(unittest.TestCase):
         self.assertEqual(measured, declared,
                          "the registry's declared pair set moved")
         self.assertEqual(len(measured), len(model.MUTANTS))
-        # 71,693,569 mutant/pair evaluations are declared before the early stop
+        # 78,419,642 mutant/pair evaluations are declared before the early stop
         # exists; the number is the registry's, not the implementation's, so it
         # must not move. The six halves declare, in `HALVES` order:
-        #   lease_book   4,611,266
-        #   lifecycle   62,790,700   (B5's lease dimension grew the state set
-        #                            16,381 -> 19,225 -> 23,170, and every lifecycle seam
-        #                            is `states x seam`, so this dominates the total)
+        #   lease_book   4,611,266   (the P0-5 lease-restore isolation is not yet
+        #                            modelled: see README's remaining-outside scope)
+        #   lifecycle   69,510,940   (22,642 states x 187 payloads; the P0-4/P0-5
+        #                            rebaseline added the DNS failure domain, the
+        #                            capability gap, the seven record forms and the
+        #                            external record/sysctl seams, and every lifecycle
+        #                            seam is `states x seam`, so this dominates)
         #   dhcp_wire       14,801
         #   dhcp_request 4,268,664   (20 seams the Table 4 product multiplies)
         #   config_gate        696   (29 states x 8 accepted-plan events, three times;
@@ -2628,15 +2380,13 @@ class DifferentialTests(unittest.TestCase):
         #                            B8's third declared namespace -- the second
         #                            incarnation of a reused inode -- to 696, because both
         #                            the state set and the accepted-plan seam grew)
-        #   forwarding_owner  7442   (122 states x 29 verb/reopen events, plus the
-        #                            sixth mutant's seam; B7's namespace dimension grew
-        #                            it from 1,512, B8's incarnation member to 5,292, and
-        #                            B9's sixth owner form -- an earlier build's default
-        #                            record -- to 7,442: one more `reopen` payload per
-        #                            namespace, and the seventh mutant's seam)
+        #   forwarding_owner 13,275  (177 states x 33 verb/reopen events, plus the
+        #                            new P0-5 seams; the seven observed forms --
+        #                            including `foreign_namespace` -- and the unprovable
+        #                            records' pending verdicts grew the seam from 7,442)
         # The per-half figures are recomputed from the registry on every run, so a
         # half that grows without this comment following fails the sum below.
-        self.assertEqual(sum(measured.values()), 71693569)
+        self.assertEqual(sum(measured.values()), 78419642)
         # The comment above is a claim about five numbers; assert it, so the table
         # cannot drift from the registry while the total stays right by coincidence.
         per_half = {}
@@ -2645,9 +2395,9 @@ class DifferentialTests(unittest.TestCase):
                 per_half[half["model"]] = per_half.get(half["model"], 0) \
                     + half["declared_pairs"]
         self.assertEqual(per_half, {
-            "lease_book": 4611266, "lifecycle": 62790700, "dhcp_wire": 14801,
+            "lease_book": 4611266, "lifecycle": 69510940, "dhcp_wire": 14801,
             "dhcp_request": 4268664, "config_gate": 696,
-            "forwarding_owner": 7442})
+            "forwarding_owner": 13275})
         # The work actually executed is small because each mutant stops at its first
         # witness -- and every mutant must still have executed at least one pair, or
         # "killed" would be a claim about a seam nobody reached.

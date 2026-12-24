@@ -66,13 +66,11 @@ LOAD_OUTCOMES = ("absent", "ok", "corrupt")
 
 # --- Lifecycle vocabulary --------------------------------------------------
 # `Starting`/`Stopping` are *not* observable through `status` -- `Phase::state()`
-# maps them to `需恢复` -- but they are observable as a *refusal*: `start` while
+# maps them to 需恢复 -- but they are observable as a *refusal*: `start` while
 # `Stopping` and `stop` while `Stopping` both return `already_*` with no effect.
 # The model therefore tracks them as an internal phase distinct from the three
 # state words, which is what makes the concurrency contract checkable.
 PHASES = ("stopped", "running", "needs_recovery")
-# Internal phases, including the two in-flight ones. `PHASES` stays the closed
-# set of *observable* phases; this is the full internal vocabulary.
 INTERNAL_PHASES = PHASES + ("starting", "stopping")
 # Closed state vocabulary, docs/ui/data-contract.md §R3: only these three are ours.
 STATES = ("运行中", "已停用", "需恢复")
@@ -82,150 +80,90 @@ INTERNAL_STATE_WORDS = {
     "stopped": "已停用", "running": "运行中", "needs_recovery": "需恢复",
     "starting": "需恢复", "stopping": "需恢复",
 }
-# Owned and foreign tables, as one closed vocabulary. Ownership is not "the table
-# has our chain layout": the owner identity is the `loimi-lan:<lan_cidr>:<digest>`
-# comment the table carries, naming the subnet *and* the lease file. Three foreign
-# values keep the three ways of not owning a table apart, because they are the three
-# different mistakes an ownership test can make:
-#
-# * `foreign` -- no identity of ours at all (an operator's table, or a table from
-#   before the identity existed). Refused without a single mutation;
-# * `foreign:other` -- another slice's **CIDR**. Its chain and rule comments are
-#   ours, so a chain-shape-only test adopts it and then deletes it on `stop`
-#   (`remove` would end a live gateway's masquerading);
-# * `foreign:lease` -- **the same CIDR** from another lease file. This is the finest
-#   of the three and the one a *rule*-shape test gets wrong: the masquerade rule in
-#   that table names exactly our `lan_cidr`, so "a rule for my subnet is present"
-#   says yes while the table belongs to a different gateway. A slice is a lease
-#   file -- the cross-process lock is keyed by one -- so two configs that serve one
-#   subnet from two lease files are two legitimate slices that never exclude each
-#   other, and only the lease field of the identity tells them apart.
-FOREIGN_TABLES = ("foreign", "foreign:other", "foreign:lease")
-# The same-CIDR sibling specifically. Named separately because its *witness* is
-# different from the other two: the rule the model would have to trust to adopt it
-# matches our subnet byte for byte, so the refusal cannot be about the rule at all.
-SAME_CIDR_FOREIGN = "foreign:lease"
-# A `start` payload that reaches the ownership decision reports the table it found.
-# Failures that never look at a table (`readback`/`command` are decided by the
-# apply's own rollback) stay in `NAT_FAILURES`, so the event space is the product
-# of "book outcome x table observation x bind x cleanup" rather than a hand-listed
-# cross product that could quietly drop a combination.
-NAT_FAILURES = ("readback:0", "readback:1", "command:0")
-# NAT apply outcomes. The suffix on `ok:`/`readback:` is the `ip_forward` value
-# observed before the apply and rewritten by any rollback, so a rollback is
-# checkable against it.
-# The **one** abstract result a lifecycle call may learn about forwarding ownership:
-# `forwarding_foreign`. Everything finer -- which slice, which baseline, whether it
-# had written -- is the `forwarding_owner` half's finite domain, because those
-# distinctions do not change what `start`/`stop`/`status` *do*: a slice that does not
-# own the namespace record refuses, and one that does proceeds. Carrying the finer
-# domain here multiplied the lifecycle matrix by five owners without adding a single
-# distinguishable transition, which is why it lives in its own half instead.
-FOREIGN_FORWARDING = "forwarding_foreign"
-RECORD_OWNERS = ("ours", "absent", "foreign")
-# The refusal a record written in **another network namespace** produces (B7).
-#
-# It is a *separate* word on the wire -- the operator's next step differs (stop the
-# sibling slice in this namespace, versus point `lan.forwarding-state-path` at this
-# namespace's own record) -- and a *separate* dimension in the `forwarding_owner`
-# half, which is where the record's own domain lives.
-#
-# It deliberately does **not** become a second value in this half's vocabulary. The
-# abstract outcome is the same one `forwarding_foreign` already names: the slice does
-# not own this namespace's forwarding record, so `start` refuses with zero mutation
-# (no sysctl write, no baseline, no claim), `stop` leaves the record alone, and a
-# stopped slice that meets one is 需恢复 rather than 已停用. Carrying the finer word
-# here would multiply the lifecycle matrix by another payload without adding a single
-# distinguishable transition -- the same argument that keeps owner identity, baseline
-# and `applied` out of this half. `REFUSAL_OUTCOMES` below is the declared map, so the
-# closure relation is stated rather than assumed.
-FOREIGN_NAMESPACE = "forwarding_foreign_namespace"
-# The **incarnation** word a record raises when it names no namespace incarnation this
-# build can place: `forwarding::MISSING_NAMESPACE` in Rust, one of the four rows of
-# `refusal::RECORD_REFUSALS` and therefore a classified `409`, not a `500`.
-#
-# B9 reuses it for the sixth owner form instead of declaring a fifth namespace word,
-# because what is wrong with an earlier build's default record is exactly this: it
-# names no incarnation. A fifth word would need a fifth `RECORD_REFUSALS` row saying
-# the same thing, and `tests/webui/test_webui.py` pins that table at five rows and the
-# namespace-kind array at four -- so the reuse is the contract, not a convenience.
-NO_NAMESPACE = "forwarding_state_no_namespace"
-# The abstract lifecycle outcome each ownership refusal maps to.
-#
-# The suite pins this as a *relation* (every refusal word the ownership half can
-# produce maps into this half's vocabulary) rather than as an equality, because the
-# two halves legitimately have different vocabularies: the record's own protocol needs
-# to distinguish four ways of not owning it, and the lifecycle needs only the one
-# outcome they all imply.
-REFUSAL_OUTCOMES = {
-    FOREIGN_FORWARDING: FOREIGN_FORWARDING,
-    FOREIGN_NAMESPACE: FOREIGN_FORWARDING,
-    "forwarding_state_unreadable": "需恢复",
-    "forwarding_legacy_baseline": "需恢复",
-    # B9: an earlier build's default record. The *word* is the incarnation one (what is
-    # wrong with the file is that it names no incarnation this build can place), and the
-    # *outcome* is 需恢复 like the other two forms: a stopped slice that meets it owes a
-    # sysctl value nobody has put back, so 已停用 would hide the debt.
-    "forwarding_state_no_namespace": "需恢复",
-}
 
-NAT_APPLIES = ("ok:0", "ok:1") + FOREIGN_TABLES + NAT_FAILURES + (FOREIGN_FORWARDING,)
-BIND_OUTCOMES = ("ok", "bind_failed")
-CLEANUP_OUTCOMES = ("ok", "fail")
-# `stop` releases NAT through the same `NatController::remove`, so the observable
-# outcomes are the same: success, a table it refuses to delete (all three foreign
-# identities), and a readback failure after the delete.
-NAT_REMOVES = ("ok",) + FOREIGN_TABLES + ("readback", FOREIGN_FORWARDING)
-UNBIND_OUTCOMES = ("ok", "stop_failed")
-# Table observations. `owned` is the only one that may let this slice call the
-# table its own, and it requires the identity to be *this slice's* — its lease file
-# and, trivially, the subnet that file serves; the three foreign identities are one
-# refusal with three provenances.
-NAT_OBSERVATIONS = ("owned",) + FOREIGN_TABLES + ("absent", "unreadable",
-                                                    FOREIGN_FORWARDING)
-# Someone else may flip `ip_forward`; it is a namespace-global sysctl, not a value
-# this gateway can treat as its own. Modelling that external write is what keeps
-# "forwarding == 1 never proves ownership" a non-vacuous rule.
-EXTERNAL_FORWARDING = ("0", "1")
-# The **namespace's** forwarding ownership record (`lan.forwarding-state-path`):
-# whose pre-state `net.ipv4.ip_forward` must return to.
+# --- The namespace forwarding record (P0-4/P0-5) ---------------------------
+# `ip_forward` is one sysctl for the whole network namespace, so the durable
+# record is one per namespace incarnation and names the slice (lease digest) that
+# owns it. Seven forms, in two very different classes:
 #
-# This is deliberately not a per-slice value. `ip_forward` is one sysctl for the
-# whole namespace while a slice is one lease file, so two slices are two writers of
-# one resource and the cross-process lease lock cannot order them -- it is keyed by
-# lease file. A per-slice record implements the record faithfully and still produces
-# a machine that can never be switched off: A records `0`, writes `1`; B reads A's
-# `1`, records `1`, writes `1`; A stops and restores `0` *while B is forwarding*;
-# B's later stop restores its own `1`. The record therefore carries the identity of
-# the slice that owns it, and the model carries that dimension:
-#
-# * `ours` -- the record names this slice: it may reserve, write and release;
-# * `foreign` -- it names another slice: `apply` refuses (`forwarding_foreign`) with
-#   **zero** sysctl writes and stores no baseline, and `stop` restores nothing;
 # * `absent` -- nobody claimed it: a start reserves it, a stop is a no-op;
-# * `unreadable` -- the file exists and cannot be interpreted: a debt, never an
-#   absence, so it is recovery and refuses mutation;
-# * `legacy` -- a pre-global `<lease_path>.forwarding` file: refused by name, never
-#   adopted into the global record.
-# What the store *reports* to a call. Same five values as the durable field because a
-# record is both: the payload is the observation and the state field is what the slice
-# now knows. Keeping one vocabulary is what makes "the store said X, so the slice did
-# Y" checkable instead of two names that could drift apart.
-# The owners that refuse a mutation, and the owners that make a stopped slice 需恢复.
-# Derived, so a value added above cannot silently skip a rule.
-FOREIGN_RECORDS = tuple(owner for owner in RECORD_OWNERS if owner not in ("ours", "absent"))
-# The durable baseline a recorded owner holds (`<state_path>.forwarding` value), or
-# `None` when this slice owns no record. `None` is a first-class value: it is the
-# provenance "this slice never wrote `ip_forward`", and exactly what a release must
-# not fabricate a value for.
+# * `ours` -- this slice owns it: it may reserve, write and release;
+# * `foreign` -- a live owner in this namespace: the one form that *refuses* a
+#   mutation (`forwarding_foreign`) with zero writes;
+# * `foreign_namespace`, `legacy`, `superseded`, `unreadable` -- **unprovable**
+#   evidence: the pre-state was observed in a namespace incarnation, build or
+#   file form this slice cannot prove is its own. It is never adopted, restored,
+#   rewritten or deleted, it does **not** block a start, and the observation
+#   reports it as `restore_pending` instead.
+#
+# The earlier model had a NAT table dimension (three foreign table identities and
+# a same-CIDR sibling). The nftables backend was deleted with the ownct datapath:
+# there is no table to own or delete, and the record plus the sysctl is the whole
+# resource. Those values are retired rather than renamed.
+RECORD_OWNERS = ("absent", "ours", "foreign", "foreign_namespace", "legacy",
+                 "superseded", "unreadable")
+UNPROVABLE_RECORDS = ("foreign_namespace", "legacy", "superseded", "unreadable")
+# The one form that is a live owner and therefore refuses.
+FOREIGN_RECORDS = ("foreign",)
+# The refusal / kind word each non-ours form reports (the operator's next step
+# differs). `foreign` is a refusal; the other four are reported pending.
+FOREIGN_FORWARDING = "forwarding_foreign"
+FOREIGN_NAMESPACE = "forwarding_foreign_namespace"
+NO_NAMESPACE = "forwarding_state_no_namespace"
+RECORD_WORDS = {
+    "foreign": FOREIGN_FORWARDING,
+    "foreign_namespace": FOREIGN_NAMESPACE,
+    "legacy": "forwarding_legacy_baseline",
+    "superseded": NO_NAMESPACE,
+    "unreadable": "forwarding_state_unreadable",
+}
+# The abstract lifecycle outcome each record report maps to. A live foreign
+# owner is a refusal; an unprovable form is pending evidence. The suite pins this
+# as a relation so a word the ownership half can produce cannot lack a caller
+# vocabulary.
+PENDING_OUTCOME = "nat_forwarding_pending"
+RECORD_OUTCOMES = {
+    FOREIGN_FORWARDING: FOREIGN_FORWARDING,
+    **{RECORD_WORDS[form]: PENDING_OUTCOME for form in UNPROVABLE_RECORDS},
+}
+# The durable baseline this slice owes a restore for, or `None` when it owns no
+# record. A record that names this slice carries a baseline; every other form
+# carries none *for this slice* (another slice's baseline is its own evidence).
 BASELINE_VALUES = (None, "0", "1")
-LOADS = ("disabled", "absent", "ok", "corrupt")
+LOADS = ("disabled", "corrupt", "ok")
+# What `start`'s socket reservation reports. `dns_failed` is the second failure
+# domain: the DHCP socket bound and will serve, only the resolver did not, so the
+# slice runs without advertising option 6.
+BIND_OUTCOMES = ("ok", "bind_failed", "dns_failed")
+# `nat.apply()` outcomes: success with the pre-apply `ip_forward` value, a
+# readback failure after a write attempt, and a failure of the activation step
+# that follows a successful apply.
+NAT_APPLIES = ("ok:0", "ok:1", "readback", "activate")
+CLEANUP_OUTCOMES = ("ok", "fail")
+UNBIND_OUTCOMES = ("ok", "stop_failed")
+NAT_REMOVES = ("ok", "fail")
+# A capability gap is a fact about the plan or the host, decided **before** the
+# phase leaves `Stopped` and before the lease book, NAT or a socket is touched.
+GAPS = ("none", "nat_unavailable", "source_validation_unknown_interface")
+# The observation `NatController::status` projects from the sysctl and the
+# record, as one closed vocabulary of *reason words*. The service layer re-words
+# them (`nat_drift:` / `nat_residual:`), which is what the state machine checks.
+OBSERVATION_REASONS = (
+    "nat_forwarding_owned",
+    "nat_forwarding_drift",
+    "nat_forwarding_enabled_elsewhere",
+    "nat_forwarding_disabled",
+    "nat_forwarding_pending",
+    "forwarding_foreign",
+    "forwarding_unreadable",
+)
+# Someone else may flip `ip_forward`; it is a namespace-global sysctl, not a value
+# this gateway can treat as its own.
+EXTERNAL_FORWARDING = ("0", "1")
 # `LeaseLock` ownership, as seen by *one* service. `free` is nobody holds the
 # `flock`; `ours` is this service's guard, parked or in hand; `other` is another
 # open file description (a second process, or a second `LanService` in this
-# process that was started over the same lease file). The distinction matters
-# because only `other` is a refusal, and because a parked `ours` guard must be
-# *reused* by a retry instead of making the service a second gateway to itself.
+# process that was started over the same lease file).
 LOCK_OWNERS = ("free", "ours", "other")
 # What `LeaseLock::try_acquire` reports when the descriptor is held elsewhere,
 # and the two failure modes that are named separately so a refusal is never
@@ -248,66 +186,50 @@ MUTANTS = (
     "lease-renew-does-not-extend",
     "lease-bound-uses-offer-window",
     "lease-no-pool-check",
-    # lifecycle
-    "nat-after-bind",
-    "bind-failure-keeps-nat",
-    "bind-failure-cleanup-hidden",
+    # lifecycle (P0-4 ordering/failure domains, P0-5 records)
+    "nat-before-bind",
+    "bind-failure-keeps-lock",
+    "bind-failure-owns-state",
+    "bind-failure-enters-recovery",
+    "corrupt-book-enters-recovery",
+    "confirmed-cleanup-reported-recovery",
+    "unconfirmed-cleanup-reported-stopped",
+    "failure-reported-running",
+    "foreign-start-proceeds",
+    "unprovable-record-blocks-start",
+    "unprovable-record-adopted",
+    "unprovable-record-reported-recovery",
+    "unreadable-reported-clean",
+    "baseline-overwritten-by-adoption",
+    "lock-second-owner-adopted",
+    "lock-refusal-records-side-effects",
+    "lock-not-reused-by-retry",
+    "in-flight-start-during",
+    "in-flight-stop-during",
+    "in-flight-reported-running",
+    "start-twice-second-apply",
+    "status-writes-phase",
+    "status-claims-running-on-disabled",
+    "stopped-owned-baseline-reported-stopped",
+    "stopped-foreign-reported-stopped",
     "stop-duplicate-effects",
     "stop-claims-stopped-while-owning",
     "stop-skips-nat-release",
-    "status-claims-running-on-disabled",
-    "status-writes-phase",
-    "foreign-table-adopted",
-    # the CIDR dimension of the same rule: a table whose chain layout is ours but
-    # whose owner identity is another slice's
-    "foreign-cidr-adopted",
-    # the *lease* dimension: one subnet, two lease files, so the rule in the table
-    # names exactly our `lan_cidr`. A rule-shape test adopts it and a `stop` then
-    # deletes a live same-subnet sibling's table
-    "foreign-lease-adopted",
-    "cross-slice-stop-deletes-table",
-    "same-cidr-stop-deletes-table",
-    "same-cidr-sibling-reported-stopped",
-    "start-twice-second-apply",
-    "start-ignores-book-failure",
-    "nat-readback-failure-success",
-    # concurrency: the phase guard is what serializes start/stop
-    "lifecycle-start-during-in-flight",
-    "lifecycle-stop-during-in-flight",
-    # sysctl ownership: forwarding enabled is not the same as forwarding owned
-    "stop-rewrites-forwarding-not-owned",
-    "forwarding-claimed-without-table",
-    # the durable forwarding baseline (B3/M7): what a release restores, and who
-    # may write the file
-    "baseline-overwritten-by-adoption",
-    "baseline-restore-from-transient-observation",
+    "stop-rewrites-unowned-forwarding",
+    "unprovable-record-deleted-by-stop",
+    "foreign-record-deleted-by-stop",
     "baseline-kept-after-release",
-    "baseline-released-without-table",
-    # inherited ownership: a phase that says stopped over a live table
+    "baseline-restore-from-transient-observation",
+    "lock-kept-after-confirmed-unwind",
+    "lock-released-while-owning",
     "restart-claims-stopped-while-owning",
-    "stopped-owned-table-reported-stopped",
-    # the foreign-table sibling of the rule above (cross-slice ownership)
-    "stopped-foreign-table-reported-stopped",
-    "inherited-table-not-released-by-stop",
-    # inherited *debt* (M9): a stopped slice whose recorded baseline is still
-    # pending, i.e. `forwarding_restore_pending()` without a table to see
-    "stopped-baseline-debt-reported-stopped",
-    "inherited-baseline-not-released-by-stop",
-    # the abstract forwarding-ownership result: adopted instead of refused
-    "foreign-forwarding-adopted",
-    # quarantine: the client-property defect and its frame-layer consequences
+    "external-forwarding-claimed",
     "lease-quarantined-client-offered",
     "wire-offer-quarantined-client",
     "wire-quarantined-discover-naks",
     "wire-quarantine-counts-as-lease-error",
     "wire-peer-quarantine-reported-as-in-use",
     "wire-peer-quarantine-blocks-own-client",
-    # cross-process lock: one gateway serves one lease file
-    "lock-second-owner-adopted",
-    "lock-refusal-records-side-effects",
-    "lock-released-while-owning",
-    "lock-kept-after-confirmed-unwind",
-    "lock-not-reused-by-retry",
     # RFC 2131 §4.2 identity: option 61 is the key when the client sends one, and
     # `chaddr` only the fallback. Each mutant is one half of that sentence.
     "request-identity-always-chaddr",
@@ -347,7 +269,12 @@ MUTANTS = (
     # two incarnations of one reused nsfs inode are two records. Dropping the cookie
     # from the name is exactly B7's default and exactly the adoption B8 measured.
     "record-path-ignores-incarnation",
-    # namespace forwarding ownership: the record's own protocol
+    # namespace forwarding ownership: the record's own protocol (P0-5: the four
+    # unprovable forms are evidence, never ownership; a live foreign owner is the
+    # one refusal). `unprovable-record-adopted` is declared once and owned by both
+    # halves, exactly like `foreign-record-adopted`.
+    "unprovable-record-deleted",
+    "unprovable-record-refused-by-status",
     "owner-identity-ignored",
     "foreign-record-adopted",
     "baseline-overwritten-by-retry",
@@ -796,74 +723,87 @@ def lease_event_exercises_mutant(mutant, item):
 # =========================================================================
 # Lifecycle
 # =========================================================================
+#
+# `service.rs`'s `start`/`stop`/`status` for one LAN slice, with the two
+# failure domains P0-4 introduced and the record protocol P0-5 introduced:
+#
+#   * ordering: the sockets are reserved **before** any NAT/sysctl write, so a
+#     bind failure owns nothing and is a retryable `已停用`; a corrupt lease file
+#     stops the start even earlier; a capability gap is refused before the phase
+#     leaves `Stopped`.
+#   * cleanup: only a post-bind failure whose unwind cannot be confirmed is
+#     `需恢复`, and only it keeps the cross-process guard and the baseline.
+#   * records: a live foreign owner refuses with zero writes; the four unprovable
+#     forms (another namespace incarnation, an earlier build's name, the
+#     pre-global file, an unreadable file) never block a start, are never
+#     adopted/restored/deleted, and are reported as `restore_pending`.
+#   * DNS: the resolver is a second failure domain. Its bind failure leaves the
+#     DHCP socket serving (`运行中`), sets `dns_bind_error`, omits option 6, and
+#     clears on `stop`; it never becomes `需恢复` by itself.
+#
+# The oracle is the declarative relation; the executor mutates resources in
+# acquisition order and is the only side that sees defects.
 
 
 @dataclass(frozen=True)
 class LifecycleState:
-    """`LanService` phase plus the resources it claims to own.
+    """`LanService` phase, the durable record and the resources it claims.
 
-    `forwarding_before` is the `ip_forward` value observed by *this attempt* before
-    its own write. It is transient evidence: a restart has no such observation, and
-    a rollback may not treat it as the value to put back.
+    `record_owner` is the namespace forwarding record's form, one of seven:
+    `absent` and `ours` are this slice's to write, `foreign` is a live owner in
+    this namespace and the one form that refuses a mutation, and
+    `foreign_namespace`/`legacy`/`superseded`/`unreadable` are **unprovable**
+    evidence of a pre-state this build may not act on. An unprovable form never
+    blocks a start, is never adopted, restored, rewritten or deleted, and is
+    reported as `restore_pending` instead.
 
-    `baseline` is the **persisted** baseline in `<lease_path>.forwarding`, i.e. the
-    value observed before the gateway's *first* `ip_forward` write. It is written
-    once (first write wins), survives attempts and process death, is what a release
-    restores, and is deleted by the release that ends ownership. `None` means no
-    file: this lineage never wrote the sysctl, so no release may invent a value.
+    `baseline` is the persisted pre-state: the `ip_forward` value observed before
+    this lineage's *first* write. It is written once (first write wins), survives
+    attempts and process death, is what a restore puts back, and is deleted by the
+    release that ends the ownership. `None` means no record this slice may act on.
 
-    Keeping the two apart is the whole of M7/B3: a retry or a fresh process that
-    adopts a table a dead gateway left behind observes `1`, but the value it must
-    eventually put back is the file's, not the `1` it happens to read now -- and a
-    second apply must not overwrite the file with that `1`.
+    `applied` is **this instance's** claim that it wrote `ip_forward`; a fresh
+    process inherits the record and the sysctl but not the claim, which is what
+    lets `status` tell "this gateway enabled it" from "it was already on".
+    `owned` is the backend's own datapath resource (the ownct attachments) being
+    provably this slice's; `forwarding` is the *observed* sysctl value
+    (`0`, `1`, or `unreadable`), and `forwarding_claim` records who last wrote it:
+    `us` only when this instance applied it beside an `ours` record, `external`
+    when someone else enabled it, `none` when it is off or unreadable.
 
-    `forwarding` is the *observed* sysctl value, while `forwarding_claim` records
-    who last wrote it: `"us"` only when this gateway enabled forwarding alongside a
-    table it owns, `"external"` when someone else enabled it, `"none"` when it is
-    off. Keeping value and claim apart is what makes "`ip_forward == 1` never
-    proves ownership" checkable instead of asserted.
+    `nat` is the last `NatController::status` observation word (`owned`,
+    `running`, `absent`, `unreadable`, `foreign`, `pending`).
 
-    `phase` is the *internal* phase. `Starting`/`Stopping` are modelled because a
-    call holds them across its whole critical section: `status` maps both to 需恢复
-    (`Phase::state`), and a second `start`/`stop` arriving in that window must be
-    refused without touching any resource. `refusals` counts those refusals, so
-    "refused therefore inert" is observable rather than assumed.
+    `stored_reason` is what `inner.reason` holds; `state_word`/`reason` are the
+    *reported* pair (`LanService::status`), which for a `Stopped` slice can differ
+    from the stored reason (a residual debt re-words it to `nat_residual: …; last=…`).
+
+    `dns` is the resolver half of the bind result: `none` before a start, `ok` when
+    the resolver bound (or none was configured), `failed` when the DHCP socket
+    bound and only the DNS pair did not. `dns_error` is the status flag that goes
+    with it and is cleared by `stop`.
 
     `lock` is this service's view of the cross-process `flock` on
-    `<lease_path>.lock`: `ours` is the guard it holds (parked after a start that
-    could not confirm its unwind), `other` is a different open file description
-    holding it, `free` is nobody. The kernel drops the lock when the descriptor
-    closes, so `other` becoming `free` (the holder exiting) is modelled as an
-    event rather than an assumption.
+    `<lease_path>.lock`: `ours` is the guard it holds (parked after an attempt
+    that could not confirm its unwind), `other` is a different open file
+    description holding it, `free` is nobody. `refusals` counts calls the phase
+    guard or the lock turned away before any resource was touched.
     """
 
     phase: str = "stopped"
     state_word: str = "已停用"
     reason: str = "lan_disabled"
-    nat: str = "absent"
-    forwarding: str = "0"
-    # The value *this attempt* observed before its own forwarding write. Transient:
-    # a fresh process has its own observation and cannot inherit this one.
-    forwarding_before: str | None = None
-    # The **persisted** baseline (`<lease_path>.forwarding`): the value observed
-    # before the gateway's *first* forwarding write, durable across attempts and
-    # across processes. `None` means no file, i.e. this lineage never wrote
-    # `ip_forward` and a later `remove` therefore restores nothing.
-    #
-    # Keeping it apart from `forwarding_before` is the whole point of the field: a
-    # retry or a process that adopts a table a dead one left behind observes `1`,
-    # but the value it must eventually put back is the file's, not the `1` it
-    # happens to read now.
-    baseline: str | None = None
-    # Whose pre-state the **namespace** record holds (`lan.forwarding-state-path`).
-    #
-    # This is the dimension a per-slice `<lease_path>.forwarding` file cannot
-    # express: `ip_forward` is one sysctl for the whole namespace, so "this lineage
-    # recorded it" is not a claim one slice may make on its own. `ours` gates every
-    # sysctl write and restore; `foreign` refuses both with zero writes; the two
-    # unreadable forms are debts that never collapse into 已停用.
+    stored_reason: str = "lan_disabled"
     record_owner: str = "absent"
+    baseline: str | None = None
+    forwarding: str = "0"
+    sysctl_ok: bool = True
     forwarding_claim: str = "none"
+    applied: bool = False
+    owned: bool = False
+    nat: str = "absent"
+    dns: str = "none"
+    dns_error: bool = False
     bound: bool = False
     book: bool = False
     applies: int = 0
@@ -872,203 +812,79 @@ class LifecycleState:
     unbinds: int = 0
     reads: int = 0
     refusals: int = 0
-    # Cross-process lease lock. `lock_acquires` counts successful acquisitions
-    # (a reused parked guard counts, because that is still this service holding
-    # it through a new attempt); `lock_refusals` counts `lan_already_running`.
     lock: str = "free"
     lock_acquires: int = 0
     lock_refusals: int = 0
-    # Why the last start was turned away: `True` when the *lock* refused it, which
-    # is what distinguishes `lan_already_running` (another gateway) from a phase
-    # refusal (this slice already busy).
     lock_refused: bool = False
 
 
-def lifecycle_initial(nat="absent", forwarding="0", baseline=None, record_owner=None):
-    """A fresh process whose phase is `Stopped`, at the first observable instant.
+def _observe(record, forwarding, sysctl_ok, owned, applied):
+    """`NatController::status` as one pure projection.
 
-    The three arguments are the *durable* facts a fresh process inherits rather
-    than chooses: what the kernel currently shows (`nat`, `forwarding`) and what
-    the lineage recorded in `<lease_path>.forwarding` (`baseline`). The default
-    call is the clean gateway that owns nothing. Passing ``nat="owned"`` and
-    ``forwarding="1"`` represents the state a **dead predecessor left behind** --
-    a masquerade table and an enabled sysctl with no process holding them -- which
-    is the state the release contract and the 需恢复 rule are about. It is not just
-    representable: `restart` makes exactly this state reachable from a running
-    gateway, and it must report 需恢复, never 已停用.
+    Returns `(word, state, reason, pending)` where `word` is the model's
+    observation vocabulary, `state`/`reason` are the `NatStatus` pair and
+    `pending` is `restore_pending` (only an unprovable record sets it). The
+    record outranks the sysctl: reading `1` and reporting "enabled elsewhere"
+    over a record naming another slice would hide the collision the record exists
+    to expose, and an unreadable record must not collapse into `已停用`.
     """
-    # The owner default is derived from the baseline, not chosen: a recorded
-    # baseline with no owner would be a value nobody may restore, and an owner with
-    # no baseline would be a claim over a pre-state nobody observed.
-    if record_owner is None:
-        record_owner = "ours" if baseline is not None else "absent"
-    return _stopped_with_observed(nat=nat, forwarding=forwarding, baseline=baseline,
-                                  record_owner=record_owner)
+    if not sysctl_ok:
+        return ("unreadable", "需恢复", "forwarding_unreadable", False)
+    if record == "foreign":
+        return ("foreign", "需恢复", FOREIGN_FORWARDING, False)
+    if record in UNPROVABLE_RECORDS:
+        return ("pending", "已停用", PENDING_OUTCOME, True)
+    if owned:
+        if applied and forwarding == "1":
+            return ("owned", "运行中", "nat_forwarding_owned", False)
+        return ("owned", "需恢复", "nat_forwarding_drift", False)
+    if applied and forwarding == "1":
+        return ("running", "运行中", "nat_forwarding_owned", False)
+    if applied:
+        return ("absent", "需恢复", "nat_forwarding_drift", False)
+    if forwarding == "1":
+        return ("absent", "已停用", "nat_forwarding_enabled_elsewhere", False)
+    return ("absent", "已停用", "nat_forwarding_disabled", False)
 
 
-def _stopped_with_observed(nat, forwarding, baseline, record_owner="absent"):
-    """The standing state of a `Stopped` slice, given what the kernel shows.
+def _service_word(phase, stored_reason, record, baseline, forwarding, sysctl_ok,
+                  owned, applied):
+    """`LanService::status`'s `(state, reason)` match as one rule.
 
-    A stopped slice that still owns a table is `需恢复`: reporting `已停用` over a
-    live masquerade table would invite a second `start` on top of it, and the only
-    honest observation is "recovery". `ip_forward == 1` alone is not ownership, so
-    an absent table keeps `已停用` whatever the sysctl says.
-
-    The durable record is the **second, independent** residue, and it is the one the
-    table's absence hides: a predecessor may have been removed its table while the
-    `ip_forward` it enabled is still on, so `baseline` names a value this lineage
-    still owes back. `可停用` there would be the same lie in a quieter form -- the
-    debt would stay invisible until a release happened to run. `NatStatus` alone
-    cannot report it (it cannot tell a dead predecessor's record from a live
-    gateway's), which is exactly why the service layer's `forwarding_restore_pending`
-    decides this word. Rust has the same rule in `LanService::status`: a read that
-    cannot prove the record is not pending is recovery, never 已停用.
-
-    The **third** such observation is a table that is not ours. `NatStatus` reports
-    a foreign `ip loimi` as 需恢复 (`nat_foreign_table_present`), because it cannot
-    prove the absence of a masquerade rule it did not write, and the service layer
-    keeps that word under `Stopped` instead of collapsing it into 已停用. Both
-    provenances count: no identity of ours at all, and another slice's CIDR on a
-    table whose chain layout is ours -- a stopped slice may not answer for a table
-    it does not own, whichever way it fails to own it.
+    A running slice whose observation is not `运行中` is drift -- **except** when
+    the only gap is an unprovable record reported pending: this slice owns no
+    forwarding to have lost and is serving. A stopped slice is only `已停用` when
+    it can positively show nothing of ours is left: an owned resource, an
+    observation that is itself `需恢复` (a live foreign owner, an unreadable
+    sysctl, drift), or a baseline this slice still owes.
     """
-    claim = _claim(forwarding)
-    if nat == "owned":
-        return LifecycleState(phase="stopped", state_word="需恢复",
-                              reason="nat_drift: owned", nat=nat,
-                              forwarding=forwarding, baseline=baseline,
-                              record_owner=record_owner, forwarding_claim=claim)
-    if nat == "unreadable":
-        return LifecycleState(phase="stopped", state_word="需恢复",
-                              reason="forwarding_unreadable", nat=nat,
-                              forwarding=forwarding, baseline=baseline,
-                              record_owner=record_owner, forwarding_claim=claim)
-    if nat in FOREIGN_TABLES:
-        # A table that is not ours: `NatStatus` reports 需恢复
-        # (`nat_foreign_table_present`) because it cannot prove a rule it did not
-        # write is absent, and the service layer keeps that word under `Stopped`
-        # rather than collapsing it into 已停用. This branch outranks the pending
-        # record on purpose: `service.rs::status` matches the observation that is
-        # itself 需恢复 *first*, so the reason names the table the read just saw and
-        # `last=` still carries the stored reason. The record only speaks when the
-        # table observation is clean (`a_stopped_slice_with_a_foreign_table_and_a_
-        # baseline_names_the_table_not_the_record`).
-        return LifecycleState(phase="stopped", state_word="需恢复",
-                              reason="nat_residual: nat_foreign_table_present", nat=nat,
-                              forwarding=forwarding, baseline=baseline,
-                              record_owner=record_owner, forwarding_claim=claim)
-    if record_owner in FOREIGN_RECORDS:
-        # The namespace's forwarding record is not this slice's to answer for. Three
-        # provenances, one rule: a foreign record names another slice's pre-state (this
-        # slice must not restore it), an unreadable one names a pre-state nobody can
-        # read (guessing would write a value never observed), and a pre-global file
-        # names a form this build refuses to adopt. Each is 需恢复: 已停用 would claim
-        # this slice released everything it took, and the sysctl's true owner is
-        # exactly what it does not know.
-        detail = {"foreign": "forwarding_foreign",
-                  "unreadable": "forwarding_state_unreadable",
-                  "legacy": "forwarding_legacy_baseline"}[record_owner]
-        return LifecycleState(phase="stopped", state_word="需恢复",
-                              reason=f"nat_residual: {detail}", nat=nat,
-                              forwarding=forwarding, baseline=baseline,
-                              record_owner=record_owner, forwarding_claim=claim)
-    if baseline is not None:
-        # The record is the residue no table read can see: the table is absent (or
-        # unreadable), and only the namespace record says which value belongs back.
-        # `forwarding_restore_pending` is the Rust name and the reason the word is
-        # recovery rather than 已停用.
-        return LifecycleState(phase="stopped", state_word="需恢复",
-                              reason="nat_residual: forwarding_restore_pending",
-                              nat=nat, forwarding=forwarding, baseline=baseline,
-                              record_owner=record_owner, forwarding_claim=claim)
-    return LifecycleState(nat=nat, forwarding=forwarding, baseline=baseline,
-                          record_owner=record_owner, forwarding_claim=claim)
+    _word, obs_state, obs_reason, pending = _observe(record, forwarding, sysctl_ok,
+                                                    owned, applied)
+    if phase == "running":
+        if obs_state != "运行中" and not (pending and not owned):
+            return "需恢复", "nat_drift: " + obs_reason
+        return "运行中", stored_reason
+    if phase == "stopped":
+        if owned or obs_state == "需恢复":
+            return "需恢复", "nat_residual: " + obs_reason + "; last=" + stored_reason
+        if record == "ours" and baseline is not None:
+            return "需恢复", "nat_residual: forwarding_restore_pending; last=" + stored_reason
+        return "已停用", stored_reason
+    return "需恢复", stored_reason
 
 
-def _settle_stopped(state):
-    """Land in the standing `Stopped` state and let the observations pick the words.
-
-    A release that confirmed everything it owed still lands *over whatever the
-    kernel shows afterwards*. When that is nothing of ours, the slice is simply
-    已停用/`lan_stopped`. When a table that is not ours is still there -- another
-    slice's, or an operator's -- the standing rule applies unchanged: the slice may
-    not answer 已停用 for a table it does not own, so the words are the standing
-    recovery words and the reason names the foreign observation. Keeping this in one
-    place is what makes "the word follows the observation" true for `stop`,
-    `restart` and `status` alike instead of only where someone remembered it.
-    """
-    standing = _stopped_with_observed(state.nat, state.forwarding, state.baseline,
-                                      state.record_owner)
-    if standing.state_word == "已停用":
-        return _evolve(state, phase="stopped", state_word="已停用", reason="lan_stopped")
-    return _evolve(state, phase="stopped", state_word=standing.state_word,
-                   reason=standing.reason)
-
-
-def lifecycle_event_space():
-    # A call's payload is the set of seam outcomes its critical section observes.
-    payloads = list(itertools.product(LOADS, NAT_APPLIES, BIND_OUTCOMES,
-                                      CLEANUP_OUTCOMES))
-    # `start` is the whole call in one transition; `start_begin`/`start_finish`
-    # expose the same call's two halves so the interior of the critical section is
-    # reachable and `status`/a concurrent call can be observed inside it.
-    events = [{"kind": "start", "load": load, "nat": nat, "bind": bind,
-               "cleanup": cleanup} for load, nat, bind, cleanup in payloads]
-    # A start whose `try_acquire` fails: the competing-gateway refusal and the
-    # unusable-lock-file failure are both reachable outcomes of the same call.
-    events += [{"kind": "start", "load": load, "nat": "ok:0", "bind": "ok",
-                "cleanup": "ok", "acquire": acquire}
-               for load, acquire in itertools.product(
-                   ("absent", "corrupt"), ("held", "unopenable"))]
-    events += [{"kind": "start_begin", "load": load} for load in LOADS]
-    events += [{"kind": "start_begin", "load": "absent", "acquire": "held"}]
-    events += [{"kind": "start_finish", "load": load, "nat": nat, "bind": bind,
-                "cleanup": cleanup} for load, nat, bind, cleanup in payloads]
-    events += [{"kind": "stop", "unbind": unbind, "remove": remove}
-               for unbind, remove in itertools.product(UNBIND_OUTCOMES, NAT_REMOVES)]
-    events += [{"kind": "stop_begin"}]
-    events += [{"kind": "stop_finish", "unbind": unbind, "remove": remove}
-               for unbind, remove in itertools.product(UNBIND_OUTCOMES, NAT_REMOVES)]
-    events += [{"kind": "status", "observed": observed}
-               for observed in NAT_OBSERVATIONS]
-    # A (re)start is a new process: it loses every in-memory claim and every
-    # transient observation, and keeps exactly the durable files -- the lease book
-    # and `<lease_path>.forwarding`. Its payload is what the kernel shows it, which
-    # is how an inherited `nat=owned`/`forwarding=1` slice becomes reachable rather
-    # than assumed. The kernel also drops the `flock` with the dead descriptor, so
-    # the guard starts free.
-    events += [{"kind": "restart", "nat": nat, "forwarding": forwarding}
-               for nat, forwarding in itertools.product(NAT_OBSERVATIONS,
-                                                        EXTERNAL_FORWARDING)]
-    # `net.ipv4.ip_forward` is namespace-global: someone else may enable or disable
-    # it at any time, which must neither grant nor revoke ownership on its own.
-    events += [{"kind": "external_forwarding", "value": value}
-               for value in EXTERNAL_FORWARDING]
-    # The lock seam. A start's payload carries what `try_acquire` reports, so the
-    # refusal path is a reachable outcome of the same call instead of a special
-    # case bolted on. `lock_acquire`/`lock_release` expose the guard itself, and
-    # `lock_holder_exits` is the kernel releasing it when the holder's descriptor
-    # closes -- the property that makes a crashed gateway leave no stale lock.
-    events += [{"kind": "lock_acquire"}, {"kind": "lock_release"}]
-    events += [{"kind": "lock_holder_exits"}, {"kind": "lock_holder_appears"}]
-    return events
-
-
-def _rollback_target(state, before):
-    """The value a rollback inside this attempt puts back.
-
-    A rollback runs in the same call that observed `before`, so it has both
-    memories available. The persisted baseline wins: a retry or an adoption that
-    observes `1` must still put back the value the *lineage* found, not the `1` the
-    previous attempt left behind. Only a first write (no file yet) uses `before`,
-    and there the two are equal by construction.
-    """
-    return state.baseline if state.baseline is not None else before
-
-
-def _write_once(baseline, before):
-    """First write wins: an adoption never overwrites the recorded baseline."""
-    return baseline if baseline is not None else before
+def _settle(state):
+    """Derive the observation word and the reported pair from the state fields."""
+    word, _, _, _ = _observe(state.record_owner, state.forwarding, state.sysctl_ok,
+                             state.owned, state.applied)
+    if state.phase in ("starting", "stopping"):
+        return _evolve(state, state_word="需恢复", reason=state.stored_reason,
+                       nat=word)
+    state_word, reason = _service_word(state.phase, state.stored_reason,
+                                       state.record_owner, state.baseline,
+                                       state.forwarding, state.sysctl_ok,
+                                       state.owned, state.applied)
+    return _evolve(state, state_word=state_word, reason=reason, nat=word)
 
 
 def _claim(value):
@@ -1076,40 +892,22 @@ def _claim(value):
     return "external" if value == "1" else "none"
 
 
-def _observed_claim(observed_table, forwarding):
-    """Re-derive the ownership claim from one observation.
+def _claim_of(state, forwarding):
+    """The claim this slice may make after observing `forwarding`.
 
-    `us` needs *both* halves of the evidence: a table this gateway owns **and** the
-    value it wrote to justify it. A table we own with forwarding off is
-    需恢复/nat_table_present_without_forwarding in `nat.rs`, not an ownership claim
-    over a sysctl that is 0, and a sysctl of 1 without our table belongs to whoever
-    else wrote it.
+    `us` needs this instance to have applied and the record to still name this
+    slice: an external write of `1` is never claimed, and a record that stopped
+    naming us takes the claim with it.
     """
-    if observed_table == "owned" and forwarding == "1":
+    if state.applied and forwarding == "1" and state.sysctl_ok \
+            and state.record_owner == "ours":
         return "us"
     return _claim(forwarding)
 
 
-def _resources(state):
-    """Resource claims and phase, excluding the cross-process guard."""
-    return (state.phase, state.state_word, state.reason, state.nat, state.forwarding,
-            state.forwarding_before, state.baseline, state.record_owner,
-            state.forwarding_claim, state.bound, state.book, state.applies,
-            state.removes, state.binds, state.unbinds)
-
-
-def _effects(state):
-    """Every field except the read/refusal counters: the resource claims + phase.
-
-    The cross-process lock is part of it: a *phase* refusal must not change who
-    holds the lease file either, so "refused means inert" covers the lock too. The
-    persisted baseline is part of it as well: a call that is refused before it owns
-    anything must not have written `<lease_path>.forwarding`.
-    """
-    return (state.phase, state.state_word, state.reason, state.nat, state.forwarding,
-            state.forwarding_before, state.baseline, state.record_owner,
-            state.forwarding_claim, state.bound, state.book, state.applies,
-            state.removes, state.binds, state.unbinds, state.lock)
+def _write_once(baseline, before):
+    """First write wins: an adoption never overwrites the recorded baseline."""
+    return baseline if baseline is not None else before
 
 
 def _refused(state):
@@ -1117,1519 +915,1080 @@ def _refused(state):
     return _evolve(state, refusals=state.refusals + 1)
 
 
-def _begin_start(state, load, acquire="ok"):
-    """`start`'s entry: the phase guard and then the cross-process lock.
+def lifecycle_initial(forwarding="0", sysctl_ok=True, owned=False, baseline=None,
+                      record_owner=None):
+    """A fresh process whose phase is `Stopped`, at the first observable instant.
 
-    `service.rs` runs these in that order and both before anything is owned: the
-    phase check refuses a call that meets `Running`/`Starting`/`Stopping`, and
-    only then does `acquire_lease_lock` try the `flock`. The lock is taken before
-    the lease book, NAT resources or a socket, so a refused start owns nothing at all --
-    no lease read, no apply, no bind, no `ip_forward` write.
+    The arguments are the *durable* facts a fresh process inherits rather than
+    chooses: what the kernel currently shows (`forwarding`, `owned`) and what the
+    namespace record says (`record_owner`, `baseline`). The default call is the
+    clean gateway that owns nothing. `record_owner="ours"` with a `baseline` is
+    the state a dead predecessor left behind, which the release contract and the
+    `需恢复` rule are about; `owned=True` is the ownct attachments it left too.
     """
-    if load == "disabled":
+    if record_owner is None:
+        record_owner = "ours" if baseline is not None else "absent"
+    if record_owner == "ours" and baseline is None:
+        baseline = "0"
+    if record_owner != "ours":
+        # `owned`/`applied` need a record that names this slice to be provable.
+        owned = False
+    fresh = LifecycleState(phase="stopped", stored_reason="lan_disabled",
+                           reason="lan_disabled", record_owner=record_owner,
+                           baseline=baseline, forwarding=forwarding,
+                           sysctl_ok=sysctl_ok, owned=owned,
+                           forwarding_claim=("none" if not sysctl_ok
+                                             else _claim(forwarding)))
+    return _settle(fresh)
+
+
+def lifecycle_event_space():
+    # A call's payload is the set of seam outcomes its critical section observes.
+    # `nat` is the *kind* of the apply outcome; the value it reads before writing
+    # is the state's own `forwarding`, so no payload can assert a pre-state the
+    # machine does not hold.
+    payloads = list(itertools.product(LOADS, NAT_APPLIES, BIND_OUTCOMES,
+                                      CLEANUP_OUTCOMES))
+    events = [{"kind": "start", "load": load, "nat": nat, "bind": bind,
+               "cleanup": cleanup} for load, nat, bind, cleanup in payloads]
+    events += [{"kind": "start_finish", "load": load, "nat": nat, "bind": bind,
+                "cleanup": cleanup}
+               for load, nat, bind, cleanup in payloads if load != "disabled"]
+    # A start whose `try_acquire` fails: the competing-gateway refusal and the
+    # unusable-lock-file failure are both reachable outcomes of the same call.
+    events += [{"kind": "start", "load": "ok", "nat": "ok", "bind": "ok",
+                "cleanup": "ok", "acquire": acquire}
+               for acquire in ("held", "unopenable")]
+    events += [{"kind": "start_begin", "load": "ok", "acquire": acquire}
+               for acquire in ("held", "unopenable")]
+    # A capability gap is a fact about the plan or host, refused before the phase
+    # leaves `Stopped`: nothing is bound, applied or recorded, and the guard goes.
+    events += [{"kind": "start", "load": "ok", "nat": "ok", "bind": "ok",
+                "cleanup": "ok", "gap": gap}
+               for gap in GAPS if gap != "none"]
+    events += [{"kind": "start_begin", "load": "ok", "gap": "nat_unavailable"}]
+    events += [{"kind": "start_begin", "load": load} for load in LOADS]
+    events += [{"kind": "stop", "unbind": unbind, "remove": remove}
+               for unbind, remove in itertools.product(UNBIND_OUTCOMES, NAT_REMOVES)]
+    events += [{"kind": "stop_finish", "unbind": unbind, "remove": remove}
+               for unbind, remove in itertools.product(UNBIND_OUTCOMES, NAT_REMOVES)]
+    events += [{"kind": "stop_begin"}]
+    # `status` reads the observation and nothing else; it is the only call that can
+    # observe an in-flight phase.
+    events += [{"kind": "status"}]
+    # A (re)start is a new process: every in-memory claim and transient observation
+    # is gone, and the durable record plus the kernel state are what it inherits.
+    # `owned` is only meaningful beside an `ours` record (see `lifecycle_initial`).
+    for record in RECORD_OWNERS:
+        for forwarding in ("0", "1"):
+            for sysctl_ok in (True, False):
+                owned_values = (False, True) if record == "ours" else (False,)
+                for owned in owned_values:
+                    events.append({"kind": "restart", "record": record,
+                                   "forwarding": forwarding,
+                                   "sysctl_ok": sysctl_ok, "owned": owned})
+    # Another process may replace the record, and the sysctl is namespace-global:
+    # someone else may flip it or make it unreadable at any time. None of that may
+    # grant or revoke ownership on its own.
+    events += [{"kind": "external_record", "record": record}
+               for record in RECORD_OWNERS]
+    events += [{"kind": "external_forwarding", "value": value}
+               for value in EXTERNAL_FORWARDING]
+    events += [{"kind": "sysctl_unreadable"}, {"kind": "sysctl_readable"}]
+    events += [{"kind": "lock_acquire"}, {"kind": "lock_release"}]
+    events += [{"kind": "lock_holder_exits"}, {"kind": "lock_holder_appears"}]
+    return events
+
+
+def _running_reason(item):
+    return "lan_running_dns_bind_failed" if item.get("bind") == "dns_failed" else "lan_running"
+
+
+def _start_entry(state, item):
+    """`start`'s entry: phase guard, cross-process guard, capability probe."""
+    if item.get("load") == "disabled":
         return state
     if state.phase in ("running", "starting", "stopping"):
-        # already_started / already_starting / already_stopping: a second call
-        # never applies NAT or binds twice, and one arriving inside another call's
-        # window touches nothing at all.
         return _refused(state)
     if state.lock == "ours":
-        # A guard parked by an earlier attempt that could not confirm its unwind is
-        # *reused*: the owning service must not become a second gateway to its own
-        # lease file, or a retry would be locked out by itself forever.
-        acquired = _evolve(state, lock_acquires=state.lock_acquires + 1)
+        held = state
     else:
-        if acquire == "held" or state.lock == "other":
-            # Another open file description holds the `flock`: a second `loimi`
-            # process, or a second `LanService` over the same lease file. Refused
-            # with `lan_already_running` and zero side effects.
-            return _evolve(state, lock_refusals=state.lock_refusals + 1,
-                           lock="other", lock_refused=True)
-        if acquire == "unopenable":
-            # The lock file itself cannot be created or opened: `lease_lock`, which
-            # is a different failure from a competing gateway.
-            return _evolve(state, lock_refusals=state.lock_refusals + 1,
-                           lock_refused=True)
-        acquired = _evolve(state, lock="ours",
-                           lock_acquires=state.lock_acquires + 1)
-    return _evolve(acquired, phase="starting", state_word="需恢复",
-                   reason="lan_starting", lock_refused=False)
+        acquire = item.get("acquire", "ok")
+        if state.lock == "other" or acquire in ("held", "unopenable"):
+            refused = _evolve(state, lock_refusals=state.lock_refusals + 1,
+                              refusals=state.refusals + 1, lock_refused=True)
+            if state.lock == "free" and acquire == "held":
+                refused = _evolve(refused, lock="other")
+            if refused.phase == "stopped":
+                # Only a stopped slice may adopt the refusal as its reason: a
+                # `需恢复` reason names a failure of this slice.
+                refused = _evolve(refused, stored_reason="lan_already_running")
+            return _settle(refused)
+        held = _evolve(state, lock="ours", lock_acquires=state.lock_acquires + 1)
+    gap = item.get("gap", "none")
+    if gap != "none":
+        # Refused before the phase leaves `Stopped` and before the lease book, NAT
+        # or a socket is touched. The guard goes with the attempt.
+        dropped = _evolve(held, lock="free", lock_refused=False)
+        if dropped.phase == "stopped":
+            dropped = _evolve(dropped, stored_reason=gap)
+        return _settle(dropped)
+    return _evolve(held, phase="starting", stored_reason="lan_starting",
+                   state_word="需恢复", reason="lan_starting", lock_refused=False)
 
 
-def _finish_start(state, load, nat, bind, cleanup, record=None):
-    """`start`'s critical section: book -> `nat.apply` -> bind, rollback on failure.
-
-    The lock rule runs through every arm: the guard is *kept* exactly while this
-    attempt may still own kernel state, and dropped the moment its unwind is
-    confirmed. A corrupt book owns nothing yet, so the guard goes; `nat.apply`
-    failing with a table still owned (`foreign` or an unconfirmed rollback) keeps
-    it; a bind failure whose NAT rollback succeeded drops it.
-    """
+def _start_finish(state, item):
+    """`start`'s critical section: book, bind, then NAT; unwind on failure."""
     if state.phase != "starting":
         return _refused(state)
-    if load == "corrupt":
-        # The book is refused before any NAT ownership or socket: nothing is owned,
-        # so the guard is released and the next gateway may take the slice.
-        return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                       reason="lease_corrupt", lock="free")
-    if nat in FOREIGN_TABLES:
-        # A table that is not ours is refused with zero mutation and nothing binds.
-        # This covers both provenances: no identity of ours at all, and another
-        # slice's CIDR on a table whose *chain* layout happens to be ours. Seeing
-        # someone else's table also means our ownership of `ip_forward` is gone: a
-        # claim of "us" cannot outlive the table that justified it. The guard is
-        # released: a table we refused to touch is not one we may still own.
-        return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                       reason="nat_foreign_table", nat=nat,
-                       forwarding_claim=_claim(state.forwarding), lock="free")
-    if nat.split(":")[0] in ("readback", "command"):
-        # The apply rolled itself back: the table is deleted and the value read
-        # before applying is rewritten, so forwarding ends at that value and the
-        # claim on it is whoever held it before us. A completed rollback owns
-        # nothing, so the guard is released.
-        #
-        # The value to put back is the *persisted* baseline when one exists: a retry
-        # that observes `1` (left by the attempt this one is retrying) must still
-        # restore the value the lineage found, not the inherited `1`. A first write
-        # has no file yet, so there `before` and the baseline would be the same.
-        restored = _rollback_target(state, nat.split(":")[1])
-        # The rollback puts the value back, so a record this attempt created ends with
-        # it; a record this attempt *inherited* from its own lineage stays, because the
-        # debt it names may predate this attempt.
-        kept = state.baseline
-        return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                       reason="nat_readback", nat="absent",
-                       forwarding=restored, baseline=kept,
-                       record_owner="ours" if kept is not None else "absent",
-                       forwarding_claim=_claim(restored), lock="free")
-    if nat == FOREIGN_FORWARDING:
-        # The abstract result of the ownership half: the namespace's forwarding record
-        # belongs to another slice. `start` refuses with the same zero-side-effect
-        # guarantee a foreign *table* gets -- no sysctl write, no baseline stored and no
-        # `applied` record -- and the reason names it.
-        return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                       reason=FOREIGN_FORWARDING, nat=state.nat,
-                       forwarding=state.forwarding, baseline=state.baseline,
-                       forwarding_claim=_claim(state.forwarding))
-    before = nat.split(":")[1]
-    applied = state.applies + 1
-    # The reservation step: the namespace record is claimed *before* the sysctl is
-    # written, and only when nobody else owns it. A recorded pre-state of this slice
-    # wins over the fresh observation (a retry after a failed attempt observes the `1`
-    # that attempt wrote); a foreign, unreadable or pre-global record refuses the whole
-    # start with zero sysctl writes, because restoring another slice's value is how a
-    # live gateway's forwarding gets switched off.
-    observed = state.record_owner if record is None else record
-    if observed in FOREIGN_RECORDS:
-        return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                       reason=f"forwarding_{observed}", nat=state.nat,
-                       forwarding=state.forwarding, baseline=state.baseline,
-                       record_owner=observed,
-                       forwarding_claim=_claim(state.forwarding))
-    if bind == "bind_failed":
-        if cleanup == "ok":
-            # NAT is released before the failure is reported. The confirmed unwind
-            # owns nothing, so the guard is released with it. The sysctl goes back
-            # to the persisted baseline when there is one; the release does *not*
-            # delete that file, because the table is what ended, not the lineage.
-            restored = _rollback_target(state, before)
-            kept = state.baseline
-            return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                           reason="bind_failed_after_nat_rollback", nat="absent",
-                           forwarding=restored, baseline=kept,
-                           record_owner="ours" if kept is not None else "absent",
-                           forwarding_claim=_claim(restored),
-                           applies=applied, removes=state.removes + 1, lock="free")
-        # The rollback itself failed: the table may still be owned, so the guard is
-        # *kept* -- another gateway adopting and deleting that table is exactly the
-        # failure the lock exists to prevent -- and the reason says so instead of
-        # hiding it behind bind_failed.
-        return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                       reason="bind_failed_and_nat_cleanup_failed", nat="owned",
-                       forwarding="1", forwarding_claim="us", applies=applied,
-                       lock="ours", record_owner="ours",
-                       baseline=_write_once(state.baseline, before))
-    # Running: the guard is parked before `Running` is published, so a reader never
-    # sees a running slice whose lock this service does not hold.
-    #
-    # The baseline file is written by the *first* forwarding write only. A retry or
-    # an adoption observes the `1` a previous attempt left behind, and recording
-    # that `1` would make the release put back forwarding-enabled -- the exact
-    # regression the durable baseline exists to prevent.
-    return _evolve(state, phase="running", state_word="运行中", reason="lan_running",
-                   nat="owned", forwarding="1", forwarding_before=before,
-                   baseline=_write_once(state.baseline, before), record_owner="ours",
-                   forwarding_claim="us", bound=True, book=True,
-                   applies=applied, binds=state.binds + 1, lock="ours")
+    if item.get("load") == "corrupt":
+        # A fact about the input, not kernel state: nothing bound, applied or
+        # recorded, and the guard is dropped so the operator can fix the file.
+        return _settle(_evolve(state, phase="stopped", stored_reason="lease_corrupt",
+                               refusals=state.refusals + 1, lock="free",
+                               bound=False, book=False, dns="none", dns_error=False))
+    if item.get("bind") == "bind_failed":
+        # P0-4: the sockets are reserved before any NAT write, so this owns nothing.
+        return _settle(_evolve(state, phase="stopped", stored_reason="bind_failed",
+                               refusals=state.refusals + 1, lock="free",
+                               bound=False, book=False, dns="none", dns_error=False))
+    s = _evolve(state, binds=state.binds + 1,
+                dns=("failed" if item["bind"] == "dns_failed" else "ok"),
+                dns_error=(item["bind"] == "dns_failed"))
+    s = _evolve(s, applies=s.applies + 1)
+    if not s.sysctl_ok:
+        # The pre-state cannot be read, so no restore write can be confirmed. Every
+        # record except this slice's own needs no restore write, which is the one
+        # case a confirmed unwind can still reach `Stopped`.
+        s = _evolve(s, unbinds=s.unbinds + 1, refusals=s.refusals + 1,
+                    bound=False, book=False, dns="none", dns_error=False)
+        if s.record_owner == "ours" or item.get("cleanup") != "ok":
+            return _settle(_evolve(s, phase="needs_recovery",
+                                   stored_reason="forwarding_unreadable", lock="ours"))
+        return _settle(_evolve(s, phase="stopped",
+                               stored_reason="forwarding_unreadable", lock="free"))
+    if s.record_owner == "foreign":
+        # The one record collision that still refuses. The sockets bound, so the
+        # start unwinds them; no sysctl, record or baseline is written.
+        s = _evolve(s, unbinds=s.unbinds + 1, refusals=s.refusals + 1,
+                    bound=False, book=False, dns="none", dns_error=False)
+        if item.get("cleanup") == "ok":
+            return _settle(_evolve(s, phase="stopped", stored_reason=FOREIGN_FORWARDING,
+                                   lock="free"))
+        return _settle(_evolve(s, phase="needs_recovery",
+                               stored_reason="cleanup_unconfirmed", lock="ours"))
+    if s.record_owner in UNPROVABLE_RECORDS:
+        # Evidence is not a refusal: nothing is adopted, written or restored, and
+        # the slice serves DHCP/DNS without owning forwarding.
+        return _settle(_evolve(s, phase="running", stored_reason=_running_reason(item),
+                               bound=True, book=True, lock="ours"))
+    if item.get("nat") == "ok":
+        pre = s.forwarding
+        baseline = _write_once(s.baseline, pre)
+        return _settle(_evolve(s, baseline=baseline, record_owner="ours",
+                               forwarding="1", owned=True, applied=True,
+                               forwarding_claim="us", bound=True, book=True,
+                               phase="running", stored_reason=_running_reason(item),
+                               lock="ours"))
+    pre = s.forwarding
+    reason = "nat_readback" if item["nat"] == "readback" else "nat_activate"
+    s = _evolve(s, refusals=s.refusals + 1)
+    if item.get("cleanup") == "ok":
+        # Confirmed cleanup: restore the recorded baseline, end the record the
+        # attempt wrote, and drop the guard. The slice is retryable `已停用`.
+        restore = s.baseline if s.baseline is not None else pre
+        return _settle(_evolve(s, unbinds=s.unbinds + 1, removes=s.removes + 1,
+                               forwarding=restore, baseline=None,
+                               record_owner="absent", owned=False, applied=False,
+                               bound=False, book=False, dns="none", dns_error=False,
+                               forwarding_claim=_claim(restore), phase="stopped",
+                               stored_reason=reason, lock="free"))
+    # Unconfirmed: the write may be live, so the record, baseline and guard are
+    # kept for the retry that reuses them.
+    return _settle(_evolve(s, unbinds=s.unbinds + 1,
+                           baseline=_write_once(s.baseline, pre),
+                           record_owner="ours", forwarding="1", owned=True,
+                           applied=True, forwarding_claim="us", bound=False,
+                           book=False, dns="none", dns_error=False,
+                           phase="needs_recovery",
+                           stored_reason="cleanup_unconfirmed", lock="ours"))
 
 
-def _begin_stop(state):
-    """`stop`'s entry: the guard is taken; sockets and NAT are still held.
+def _release(state, item, unbind_called):
+    """`stop`'s release: unbind (when there is a socket), then NAT, then report.
 
-    `service.rs` matches phase exactly here: `Running`, `NeedsRecovery` *and*
-    `Starting` all move to `Stopping`, so a `stop` arriving while a `start` is
-    in flight is accepted and finishes the half-owned resources rather than being
-    turned away. Only `Stopping` is refused (`already_stopping`), because that
-    call already owns the release.
-
-    A `Stopped` slice that still owns its table is the exception to idempotence:
-    the phase says stopped but the kernel says otherwise, so `stop` must actually
-    run the release instead of returning "already stopped" over a live table. The
-    *second* exception is the durable record: a table can be gone while the
-    `ip_forward` this lineage enabled is still on, and only
-    `<lease_path>.forwarding` says which value belongs back. Treating that as
-    "already clean" leaves forwarding enabled with nobody's name on it, so a
-    pending `forwarding_restore_pending()` is a residue too and enters the section.
+    The two halves are independent, exactly like `stop_locked`: `nat.remove()` runs
+    even when the unbind failed, and a NAT release that succeeds restores and ends
+    the record it owned. Only a *confirmed* pair returns to `Stopped`; an unbind
+    that failed leaves the slice `需恢复` with the guard kept, holding no record.
+    A foreign or unprovable record is left exactly as found.
     """
-    if state.phase == "stopped":
-        if state.nat == "owned":
-            # Inherited ownership: the phase is stopped but a table is still ours.
-            # Take the entry and let the section release it; a no-op here would
-            # leave a masquerade rule forwarding traffic from a service that
-            # reports it is 已停用.
-            return _evolve(state, phase="stopping", state_word="需恢复",
-                           reason="lan_stopping")
-        if state.record_owner in FOREIGN_RECORDS:
-            # A record another slice owns (or one this build cannot interpret) is not
-            # a debt this stop may discharge: restoring it would write a value this
-            # slice never observed, and deleting it would destroy the only evidence
-            # its owner has. With no table of ours either, the stop is an observation
-            # (the `state.nat == "owned"` branch above already took the other case,
-            # where a table of ours is still a residue this slice must release).
-            return state
-        if state.baseline is not None:
-            # Inherited *debt*: no table of ours, but the value this slice recorded is
-            # still pending. The table's absence proves nothing about the sysctl, so
-            # the release must run to put the value back and delete the record -- the
-            # same section, minus the table delete.
-            return _evolve(state, phase="stopping", state_word="需恢复",
-                           reason="lan_stopping")
-        # A stopped slice owns nothing, so a guard it still held cannot be
-        # protecting anything: `stop` releases it instead of leaving the next
-        # gateway outside a slice that is already its to take. Everything else is a
-        # no-op (idempotent: no second unbind, no second nat remove).
-        return _evolve(state, lock="free") if state.lock == "ours" else state
+    unbind_ok = (not unbind_called) or item.get("unbind", "not_owned") == "ok"
+    remove_ok = item.get("remove", "ok") == "ok"
+    s = _evolve(state, unbinds=state.unbinds + (1 if unbind_called else 0),
+                bound=False, book=False, dns="none", dns_error=False,
+                removes=state.removes + (1 if remove_ok else 0))
+    if remove_ok:
+        if s.record_owner == "ours":
+            restored = s.baseline if s.baseline is not None else s.forwarding
+            s = _evolve(s, forwarding=restored, baseline=None,
+                        record_owner="absent", forwarding_claim=_claim(restored))
+        s = _evolve(s, owned=False, applied=False)
+    if unbind_ok and remove_ok:
+        s = _evolve(s, phase="stopped", stored_reason="lan_stopped",
+                    lock=("free" if s.lock == "ours" else s.lock))
+        return _settle(s)
+    return _settle(_evolve(s, phase="needs_recovery",
+                           stored_reason="lan_stop_incomplete",
+                           lock=("other" if s.lock == "other" else "ours")))
+
+
+def _stop_entry(state, item):
+    """`stop`: the phase guard, then the release (or the stopped-slice cleanup)."""
     if state.phase == "stopping":
         return _refused(state)
-    return _evolve(state, phase="stopping", state_word="需恢复",
-                   reason="lan_stopping")
-
-
-def _finish_stop(state, unbind, remove):
-    """`stop`'s critical section: unbind -> `nat.remove`, then release the rest.
-
-    The release is keyed off **what this lineage recorded**, not off the phase:
-    `remove` deletes the table when one is ours, and it restores `ip_forward` only
-    when `<lease_path>.forwarding` records a value this gateway wrote -- then it
-    deletes that file too. Both facts are durable, so a fresh process that adopts a
-    dead predecessor's table finishes the debt the same way the dead one would
-    have, while a process that never wrote the sysctl writes nothing at all.
-    """
-    if state.phase != "stopping":
-        return _refused(state)
-    nat, forwarding, claim = state.nat, state.forwarding, state.forwarding_claim
-    removes = state.removes
-    baseline = state.baseline
-    owned_record = state.record_owner == "ours"
-    # Only an owned record's value may be written back. A foreign record's value is
-    # its owner's to restore, and doing it here is how a live gateway's forwarding is
-    # switched off by a slice that never observed a pre-state.
-    wrote_sysctl = False
-    if remove == "ok":
-        # The table first, then the sysctl: the recorded pre-state is only handed
-        # back once nothing of ours is forwarding through it any more.
-        if nat == "owned":
-            removes += 1
-            nat = "absent"
-        wrote_sysctl = baseline is not None and owned_record
-        if wrote_sysctl:
-            # The recorded value goes back, and the record ends with the debt it
-            # described. A value from a record this slice does **not** own is neither
-            # written back nor deleted: it is its owner's evidence, and `remove` must
-            # leave both alone.
-            forwarding = baseline
-            baseline = None
-        # Deleting the table ends whatever claim `us` rested on. A value that is
-        # still 1 afterwards belongs to whoever enabled it before us, so the claim is
-        # re-derived from the value that remains -- never carried over.
-        if wrote_sysctl or state.nat == "owned":
-            claim = _claim(forwarding)
-    # A `remove` that owns no table and holds no recorded baseline writes no
-    # sysctl at all: `forwarding`, `claim` and the file stay untouched.
-    released = _evolve(state, nat=nat, forwarding=forwarding, forwarding_claim=claim,
-                       baseline=baseline, record_owner=(
-                           "absent" if wrote_sysctl else state.record_owner),
-                       removes=removes, bound=False, book=False,
-                       unbinds=state.unbinds + 1)
-    if unbind == "ok" and remove == "ok":
-        # A confirmed stop releases everything it owned, including the
-        # cross-process guard: the slice is now the next gateway's to take. A table
-        # that was never ours is left where it is, so the landing state still has to
-        # answer for what a reader can see -- `_settle_stopped` does that.
-        return _evolve(_settle_stopped(released), lock="free")
-    # A failure in either step is recovery, never 已停用 -- and the guard is
-    # *kept*: whatever may still be owned is not handed to another gateway that
-    # would adopt and delete it.
-    return _evolve(released, phase="needs_recovery", state_word="需恢复",
-                   reason="lan_stop_incomplete", lock="ours")
+    if state.phase == "stopped":
+        # `stop_stopped`: the phase alone is not evidence that nothing is owned.
+        debt = state.record_owner == "ours" and state.baseline is not None
+        if not state.owned and not debt:
+            if state.lock == "ours":
+                return _evolve(state, lock="free")
+            return state
+        if state.lock == "other":
+            if not state.owned:
+                return state
+            return _settle(_evolve(state, phase="needs_recovery",
+                                   stored_reason="nat_residual_locked"))
+        s = state
+        if s.lock == "free":
+            s = _evolve(s, lock="ours", lock_acquires=s.lock_acquires + 1)
+        if item["kind"] == "stop_begin":
+            return s
+        return _release(s, item, unbind_called=False)
+    s = _evolve(state, phase="stopping", stored_reason="lan_stopping",
+                state_word="需恢复", reason="lan_stopping")
+    if item["kind"] == "stop_begin":
+        return s
+    return _release(s, item, unbind_called=True)
 
 
 def lifecycle_oracle(state, item):
-    """Declarative lifecycle rules; here the ordering *is* the contract."""
+    """Declarative lifecycle rules; the ordering *is* the contract."""
     kind = item["kind"]
-    if kind == "restart":
-        # A new process: every in-memory claim and transient observation is gone
-        # (the guard, sockets, the book, `forwarding_before`, the counters). What
-        # survives is exactly what is on disk -- the lease book, which the next
-        # `start` re-reads, and `<lease_path>.forwarding`. The kernel state it
-        # inherits is its payload, and it is *observed*, not claimed: an inherited
-        # table with forwarding enabled is 需恢复, never 已停用.
-        return _stopped_with_observed(nat=item["nat"], forwarding=item["forwarding"],
-                                      baseline=state.baseline,
-                                      record_owner=item.get("record",
-                                                            state.record_owner))
-    if kind == "external_forwarding":
-        # A foreign sysctl write is recorded, never claimed, and moves no phase:
-        # whoever enabled forwarding is not this gateway until an apply of ours
-        # owns a table and writes the value itself.
-        value = item["value"]
-        return _evolve(state, forwarding=value, forwarding_claim=_claim(value))
-    if kind == "status":
-        # `status` is an *observation*: it records what it saw in `nat` and the
-        # state word that observation justifies, and changes no resource claim.
-        # `nat` is that observation field (`status_is_read_only` compares every
-        # ownership field and deliberately leaves `nat` out).
-        observed = item["observed"]
-        reads = state.reads + 1
-        # An observation that does not show our own table revokes the ownership
-        # claim: `us` is only ever justified by a table this gateway owns. Recording
-        # the observation without dropping the claim would leave the model holding
-        # "we enabled forwarding" with no table behind it.
-        claim = _observed_claim(observed, state.forwarding)
-        if observed == "unreadable":
-            # An unreadable sysctl or table is 需恢复/forwarding_unreadable; it is
-            # never evidence that nothing is owned (nat.rs status table).
-            return _evolve(state, reads=reads, state_word="需恢复",
-                           reason="forwarding_unreadable", nat="unreadable")
-        if observed == "owned" and state.phase == "stopped":
-            # Our own table exists while this service reports 已停用: drift, and the
-            # only honest word is 需恢复 (`NatStatus::status` decides ownership from
-            # the chain itself, so this is not "someone else's table").
-            return _evolve(state, reads=reads, state_word="需恢复",
-                           reason="nat_drift: owned", nat="owned")
-        if observed in FOREIGN_TABLES and state.phase == "stopped":
-            # A table that is not ours -- another slice's CIDR, or an operator's --
-            # still makes `NatStatus` 需恢复 (`nat_foreign_table_present`), because
-            # it cannot prove the absence of a rule it did not write. The service
-            # layer keeps that word under `Stopped` instead of collapsing it into
-            # 已停用: the slice is not entitled to answer for a table it does not
-            # own, and 已停用 would read as "nothing of Loimi is here".
-            return _evolve(state, reads=reads, state_word="需恢复",
-                           reason="nat_residual: nat_foreign_table_present",
-                           nat=observed)
-        if state.phase == "stopped" and state.baseline is not None:
-            # The table is absent (or unreadable) but `<lease_path>.forwarding` still
-            # records a value this lineage wrote and never put back. `NatStatus`
-            # deliberately does not escalate a pending record -- it cannot tell a
-            # dead predecessor's debt from a live gateway's -- so the service layer
-            # decides it, and `forwarding_restore_pending()` is exactly that fact.
-            # 已停用 here would hide the debt until some later release happened to
-            # run; the honest word is 需恢复 with the pending record named.
-            return _evolve(state, reads=reads, state_word="需恢复",
-                           reason="nat_residual: forwarding_restore_pending",
-                           nat=observed)
-        if state.phase == "running" and observed == "owned" \
-                and state.forwarding != "1":
-            # `nat.rs`'s `(Some(_), _)` arm: our table is there but `ip_forward` is
-            # not 1, so `NatStatus` is 需恢复/nat_table_present_without_forwarding and
-            # the service layer re-words it as 需恢复/`nat_drift: <reason>`
-            # (`service.rs`: `(Phase::Running, Some(observed)) if observed.state !=
-            # "运行中"`). 运行中 here would be the one lie that matters -- it tells the
-            # operator this gateway is forwarding while the sysctl says it is not.
-            # The ownership claim dies with it too: `_observed_claim` needs both
-            # halves of the evidence and the value half is missing.
-            return _evolve(state, reads=reads, state_word="需恢复",
-                           reason="nat_drift: nat_table_present_without_forwarding",
-                           nat=observed, forwarding_claim=claim)
-        if state.phase == "running" and observed != "owned":
-            # Drift: a running service whose own table is gone is recovery, and the
-            # reason names the observation. `ip_forward == 1` never proves ownership,
-            # so the observed value replaces the claim in `nat` and the ownership
-            # claim dies with the table that justified it.
-            return _evolve(state, reads=reads, state_word="需恢复",
-                           reason="nat_drift: " + observed, nat=observed,
-                           forwarding_claim=claim)
-        return _evolve(state, reads=reads, nat=observed, forwarding_claim=claim,
-                       state_word=INTERNAL_STATE_WORDS[state.phase])
-    if kind in ("lock_acquire", "lock_release", "lock_holder_appears",
-                "lock_holder_exits"):
-        # The lock seam itself. `ours` is this service's own guard: releasing it
-        # frees the file, and re-acquiring while another description holds it is
-        # the refusal. A holder exiting frees it without this service doing
-        # anything -- the kernel dropping the lock with the descriptor.
-        if kind == "lock_acquire":
-            if state.lock != "free":
-                return state  # already held (by us) or refused (by them)
-            return _evolve(state, lock="ours")
-        if kind == "lock_release":
-            # `service.rs` releases the guard only on a confirmed stop or when the
-            # slice is already stopped. A release while the slice may still own
-            # kernel state is refused here rather than modelled as possible.
-            if state.lock != "ours" or state.phase in ("running", "starting",
-                                                       "stopping"):
-                return state
-            return _evolve(state, lock="free")
-        if kind == "lock_holder_appears":
-            return _evolve(state, lock="other") if state.lock == "free" else state
-        # `lock_holder_exits`: the holder's descriptor closed, so the file is free.
-        return _evolve(state, lock="free") if state.lock == "other" else state
-    if kind == "start":
-        # The whole call: entry, then the critical section, in one transition. A
-        # refused entry must not go on to run the section, so the entry's decision
-        # is what decides whether the section runs at all.
-        entered = _begin_start(state, item["load"], item.get("acquire", "ok"))
-        if entered.refusals != state.refusals or entered.lock_refusals \
-                != state.lock_refusals or item["load"] == "disabled":
-            # A refused entry (phase or lock) runs no critical section. The compare
-            # is against *this* attempt's counters, so a stale flag from an earlier
-            # refusal cannot suppress a start that legitimately takes the slice.
-            return entered
-        return _finish_start(entered, item["load"], item["nat"], item["bind"],
-                             item["cleanup"], item.get("record"))
-    if kind == "start_begin":
-        return _begin_start(state, item["load"], item.get("acquire", "ok"))
+    if kind in ("start", "start_begin"):
+        if item.get("load") == "disabled":
+            return state
+        if state.phase in ("running", "starting", "stopping"):
+            return _refused(state)
+        begun = _start_entry(state, item)
+        if kind == "start_begin" or begun.phase != "starting":
+            return begun
+        return _start_finish(begun, item)
     if kind == "start_finish":
-        return _finish_start(state, item["load"], item["nat"], item["bind"],
-                             item["cleanup"], item.get("record"))
-    if kind == "stop":
-        entered = _begin_stop(state)
-        if entered.refusals != state.refusals:
-            return entered
-        if entered.phase != "stopping":
-            return entered  # already stopped: idempotent, nothing released twice
-        return _finish_stop(entered, item["unbind"], item["remove"])
-    if kind == "stop_begin":
-        return _begin_stop(state)
+        return _start_finish(state, item)
+    if kind in ("stop", "stop_begin"):
+        return _stop_entry(state, item)
     if kind == "stop_finish":
-        return _finish_stop(state, item["unbind"], item["remove"])
+        if state.phase != "stopping":
+            return _refused(state)
+        return _release(state, item, unbind_called=True)
+    if kind == "status":
+        return _evolve(state, reads=state.reads + 1)
+    if kind == "restart":
+        baseline = None
+        if item["record"] == "ours":
+            baseline = (state.baseline if state.record_owner == "ours"
+                        and state.baseline is not None else "0")
+        fresh = LifecycleState(phase="stopped", stored_reason="lan_disabled",
+                               reason="lan_disabled", record_owner=item["record"],
+                               baseline=baseline, forwarding=item["forwarding"],
+                               sysctl_ok=item["sysctl_ok"],
+                               owned=(item["owned"] and item["record"] == "ours"),
+                               forwarding_claim=("none" if not item["sysctl_ok"]
+                                                 else _claim(item["forwarding"])))
+        return _settle(fresh)
+    if kind == "external_record":
+        record = item["record"]
+        s = _evolve(state, record_owner=record)
+        if record == "ours":
+            s = _evolve(s, baseline=_write_once(s.baseline, "0"))
+        else:
+            s = _evolve(s, baseline=None, owned=False, applied=False)
+        return _settle(s)
+    if kind == "external_forwarding":
+        s = _evolve(state, forwarding=item["value"], sysctl_ok=True)
+        return _settle(_evolve(s, forwarding_claim=_claim_of(s, item["value"])))
+    if kind == "sysctl_unreadable":
+        return _settle(_evolve(state, sysctl_ok=False, forwarding_claim="none"))
+    if kind == "sysctl_readable":
+        return _settle(_evolve(state, sysctl_ok=True))
+    if kind == "lock_acquire":
+        if state.lock == "free":
+            return _evolve(state, lock="ours", lock_acquires=state.lock_acquires + 1)
+        return state
+    if kind == "lock_release":
+        if state.lock == "ours" and state.phase in ("stopped", "needs_recovery"):
+            return _evolve(state, lock="free")
+        return state
+    if kind == "lock_holder_appears":
+        if state.lock == "free":
+            return _evolve(state, lock="other")
+        return state
+    if kind == "lock_holder_exits":
+        if state.lock == "other":
+            return _evolve(state, lock="free")
+        return state
     return state
+
+
+def _step_start_entry(state, item, mutants):
+    """Imperative `start` entry: phase guard, guard acquisition, capability probe."""
+    if item.get("load") == "disabled":
+        return state
+    if state.phase in ("running", "starting", "stopping"):
+        if "in-flight-start-during" in mutants and state.phase == "starting":
+            return _step_start_finish(state, item, mutants)
+        if "start-twice-second-apply" in mutants and state.phase == "running":
+            return _step_start_finish(state, item, mutants)
+        return _refused(state)
+    if state.lock == "ours":
+        held = state
+        if "lock-not-reused-by-retry" in mutants:
+            held = _evolve(held, lock_acquires=held.lock_acquires + 1)
+    else:
+        acquire = item.get("acquire", "ok")
+        if state.lock == "other" or acquire in ("held", "unopenable"):
+            refused = _evolve(state, lock_refusals=state.lock_refusals + 1,
+                              refusals=state.refusals + 1, lock_refused=True)
+            if state.lock == "free" and acquire == "held":
+                refused = _evolve(refused, lock="other")
+            if refused.phase == "stopped":
+                refused = _evolve(refused, stored_reason="lan_already_running")
+            if "lock-second-owner-adopted" in mutants and state.lock == "other":
+                return _evolve(refused, lock="ours", lock_acquires=state.lock_acquires + 1)
+            if "lock-refusal-records-side-effects" in mutants:
+                refused = _evolve(refused, owned=True, applied=True, record_owner="ours",
+                                  baseline="0", applies=state.applies + 1)
+            return _settle(refused)
+        held = _evolve(state, lock="ours", lock_acquires=state.lock_acquires + 1)
+    gap = item.get("gap", "none")
+    if gap != "none":
+        dropped = _evolve(held, lock="free", lock_refused=False)
+        if dropped.phase == "stopped":
+            dropped = _evolve(dropped, stored_reason=gap)
+        if "capability-gap-reported-recovery" in mutants:
+            return _settle(_evolve(dropped, phase="needs_recovery"))
+        if "capability-gap-claims-lock" in mutants:
+            return _settle(_evolve(dropped, lock="ours"))
+        return _settle(dropped)
+    return _evolve(held, phase="starting", stored_reason="lan_starting",
+                   state_word="需恢复", reason="lan_starting", lock_refused=False)
+
+
+def _step_start_finish(state, item, mutants):
+    """Imperative critical section: book, bind, NAT; unwind on failure."""
+    if item.get("load") == "corrupt":
+        if "corrupt-book-enters-recovery" in mutants:
+            return _settle(_evolve(state, phase="needs_recovery",
+                                   stored_reason="lease_corrupt",
+                                   refusals=state.refusals + 1, lock="ours"))
+        if "start-ignores-book-failure" in mutants:
+            return _settle(_evolve(state, phase="running", stored_reason="lan_running",
+                                   refusals=state.refusals + 1, bound=True, book=True,
+                                   lock="ours", binds=state.binds + 1,
+                                   applies=state.applies + 1))
+        return _settle(_evolve(state, phase="stopped", stored_reason="lease_corrupt",
+                               refusals=state.refusals + 1, lock="free",
+                               bound=False, book=False, dns="none", dns_error=False))
+    if item.get("bind") == "bind_failed":
+        if "nat-before-bind" in mutants:
+            return _settle(_evolve(state, phase="stopped", stored_reason="bind_failed",
+                                   refusals=state.refusals + 1, lock="free",
+                                   applies=state.applies + 1, bound=True,
+                                   record_owner="ours", baseline="0",
+                                   forwarding="1", owned=True, applied=True))
+        if "bind-failure-owns-state" in mutants:
+            return _settle(_evolve(state, phase="stopped", stored_reason="bind_failed",
+                                   refusals=state.refusals + 1, lock="free",
+                                   applies=state.applies + 1, binds=state.binds + 1,
+                                   bound=True, book=True, record_owner="ours",
+                                   baseline="0", forwarding="1", owned=True,
+                                   applied=True))
+        if "bind-failure-enters-recovery" in mutants:
+            return _settle(_evolve(state, phase="needs_recovery",
+                                   stored_reason="bind_failed",
+                                   refusals=state.refusals + 1, lock="ours",
+                                   applies=state.applies + 1))
+        if "bind-failure-keeps-lock" in mutants:
+            return _settle(_evolve(state, phase="stopped", stored_reason="bind_failed",
+                                   refusals=state.refusals + 1, lock="ours"))
+        return _settle(_evolve(state, phase="stopped", stored_reason="bind_failed",
+                               refusals=state.refusals + 1, lock="free",
+                               bound=False, book=False, dns="none", dns_error=False))
+    if item["bind"] == "dns_failed" and "dns-failure-aborts-start" in mutants:
+        return _settle(_evolve(state, phase="stopped", stored_reason="bind_failed",
+                               refusals=state.refusals + 1, lock="free",
+                               bound=False, book=False, dns="failed",
+                               dns_error=True))
+    s = _evolve(state, binds=state.binds + 1,
+                dns=("failed" if item["bind"] == "dns_failed" else "ok"),
+                dns_error=(item["bind"] == "dns_failed"))
+    s = _evolve(s, applies=s.applies + 1)
+    if not s.sysctl_ok:
+        if "unreadable-reported-clean" in mutants:
+            s = _evolve(s, sysctl_ok=True, forwarding="0")
+        else:
+            s = _evolve(s, unbinds=s.unbinds + 1, refusals=s.refusals + 1,
+                        bound=False, book=False, dns="none", dns_error=False)
+            if s.record_owner == "ours" or item.get("cleanup") != "ok":
+                return _settle(_evolve(s, phase="needs_recovery",
+                                       stored_reason="forwarding_unreadable",
+                                       lock="ours"))
+            return _settle(_evolve(s, phase="stopped",
+                                   stored_reason="forwarding_unreadable", lock="free"))
+    if s.record_owner == "foreign":
+        if "foreign-record-adopted" in mutants:
+            return _settle(_evolve(s, unbinds=s.unbinds + 1, refusals=s.refusals + 1,
+                                   record_owner="ours", baseline=s.forwarding,
+                                   forwarding="1", owned=True, applied=True,
+                                   forwarding_claim="us", bound=True, book=True,
+                                   phase="running", stored_reason=_running_reason(item),
+                                   lock="ours"))
+        if "foreign-start-proceeds" in mutants:
+            return _settle(_evolve(s, refusals=s.refusals + 1, bound=True, book=True,
+                                   phase="running", stored_reason=_running_reason(item),
+                                   lock="ours"))
+        s = _evolve(s, unbinds=s.unbinds + 1, refusals=s.refusals + 1,
+                    bound=False, book=False, dns="none", dns_error=False)
+        if item.get("cleanup") == "ok":
+            return _settle(_evolve(s, phase="stopped", stored_reason=FOREIGN_FORWARDING,
+                                   lock="free"))
+        return _settle(_evolve(s, phase="needs_recovery",
+                               stored_reason="cleanup_unconfirmed",
+                               lock=("free" if "lock-released-while-owning" in mutants
+                                     else "ours")))
+    if s.record_owner in UNPROVABLE_RECORDS:
+        if "unprovable-record-blocks-start" in mutants:
+            return _settle(_evolve(s, unbinds=s.unbinds + 1, refusals=s.refusals + 1,
+                                   bound=False, book=False, dns="none", dns_error=False,
+                                   phase="needs_recovery",
+                                   stored_reason="cleanup_unconfirmed", lock="ours"))
+        if "unprovable-record-adopted" in mutants:
+            return _settle(_evolve(s, record_owner="ours", baseline=s.forwarding,
+                                   forwarding="1", owned=True, applied=True,
+                                   forwarding_claim="us", bound=True, book=True,
+                                   phase="running", stored_reason=_running_reason(item),
+                                   lock="ours"))
+        return _settle(_evolve(s, bound=True, book=True, phase="running",
+                               stored_reason=_running_reason(item), lock="ours"))
+    if item.get("nat") == "ok":
+        pre = s.forwarding
+        baseline = _write_once(s.baseline, pre)
+        if "baseline-overwritten-by-adoption" in mutants:
+            baseline = pre
+        return _settle(_evolve(s, baseline=baseline, record_owner="ours",
+                               forwarding="1", owned=True, applied=True,
+                               forwarding_claim="us", bound=True, book=True,
+                               phase="running", stored_reason=_running_reason(item),
+                               lock="ours"))
+    pre = s.forwarding
+    reason = "nat_readback" if item["nat"] == "readback" else "nat_activate"
+    s = _evolve(s, refusals=s.refusals + 1)
+    if item.get("cleanup") == "ok":
+        restore = s.baseline if s.baseline is not None else pre
+        if "baseline-restore-from-transient-observation" in mutants:
+            restore = pre
+        settled = _evolve(s, unbinds=s.unbinds + 1, removes=s.removes + 1,
+                          forwarding=restore, baseline=None, record_owner="absent",
+                          owned=False, applied=False, bound=False, book=False,
+                          dns="none", dns_error=False,
+                          forwarding_claim=_claim(restore), phase="stopped",
+                          stored_reason=reason, lock="free")
+        if "confirmed-cleanup-reported-recovery" in mutants:
+            settled = _evolve(settled, phase="needs_recovery",
+                              stored_reason="cleanup_unconfirmed", lock="ours")
+        if "failure-reported-running" in mutants:
+            settled = _evolve(settled, phase="running", stored_reason="lan_running")
+        return _settle(settled)
+    kept = _write_once(s.baseline, pre)
+    if "baseline-kept-after-release" in mutants:
+        kept = None
+    settled = _evolve(s, unbinds=s.unbinds + 1, baseline=kept, record_owner="ours",
+                      forwarding="1", owned=True, applied=True,
+                      forwarding_claim="us", bound=False, book=False, dns="none",
+                      dns_error=False, phase="needs_recovery",
+                      stored_reason="cleanup_unconfirmed",
+                      lock=("free" if "lock-released-while-owning" in mutants
+                            else "ours"))
+    if "unconfirmed-cleanup-reported-stopped" in mutants:
+        settled = _evolve(settled, phase="stopped", stored_reason=reason, lock="free",
+                          baseline=None, record_owner="absent", owned=False,
+                          applied=False, forwarding=pre,
+                          forwarding_claim=_claim(pre))
+    if "failure-reported-running" in mutants:
+        settled = _evolve(settled, phase="running", stored_reason="lan_running")
+    return _settle(settled)
+
+
+def _step_release(state, item, mutants, unbind_called):
+    """Imperative release: unbind, then restore only what this slice owns."""
+    unbind_ok = (not unbind_called) or item.get("unbind", "not_owned") == "ok"
+    remove_ok = item.get("remove", "ok") == "ok"
+    s = _evolve(state, unbinds=state.unbinds + (1 if unbind_called else 0),
+                bound=False, book=False, dns="none", dns_error=False,
+                removes=state.removes + (1 if remove_ok else 0))
+    if remove_ok:
+        old_record = s.record_owner
+        if "stop-skips-nat-release" in mutants:
+            s = _evolve(s, owned=False, applied=False)
+        else:
+            if old_record == "ours":
+                restore = s.baseline if s.baseline is not None else s.forwarding
+                if "baseline-restore-from-transient-observation" in mutants:
+                    restore = "0"
+                s = _evolve(s, forwarding=restore,
+                            baseline=(s.baseline if "baseline-kept-after-release" in mutants
+                                      else None),
+                            record_owner="absent",
+                            forwarding_claim=_claim(restore))
+            elif "unprovable-record-deleted-by-stop" in mutants \
+                    and old_record in UNPROVABLE_RECORDS:
+                s = _evolve(s, record_owner="absent", baseline=None, forwarding="0")
+            elif "foreign-record-deleted-by-stop" in mutants and old_record == "foreign":
+                s = _evolve(s, record_owner="absent", forwarding="0")
+            elif "stop-rewrites-unowned-forwarding" in mutants:
+                s = _evolve(s, forwarding=s.baseline if s.baseline is not None else "0")
+            s = _evolve(s, owned=False, applied=False)
+    if unbind_ok and remove_ok:
+        if s.lock == "ours" and "lock-kept-after-confirmed-unwind" in mutants:
+            lock = "ours"
+        elif s.lock == "other":
+            # A guard another description holds is not this service's to drop.
+            lock = "other"
+        else:
+            lock = "free"
+        return _settle(_evolve(s, phase="stopped", stored_reason="lan_stopped",
+                               lock=lock))
+    if "stop-claims-stopped-while-owning" in mutants:
+        return _settle(_evolve(s, phase="stopped", stored_reason="lan_stopped",
+                               lock=("other" if s.lock == "other" else "free")))
+    if s.lock == "other":
+        lock = "other"
+    elif "lock-released-while-owning" in mutants:
+        lock = "free"
+    else:
+        lock = "ours"
+    return _settle(_evolve(s, phase="needs_recovery",
+                           stored_reason="lan_stop_incomplete", lock=lock))
+
+
+def _step_stop_entry(state, item, mutants):
+    """Imperative `stop`: phase guard, stopped-slice cleanup, then the release."""
+    if state.phase == "stopping":
+        if "in-flight-stop-during" in mutants and state.phase == "starting":
+            return _step_release(state, item, mutants, unbind_called=True)
+        return _refused(state)
+    if state.phase == "stopped":
+        debt = state.record_owner == "ours" and state.baseline is not None
+        if not state.owned and not debt:
+            if "stop-duplicate-effects" in mutants:
+                return _evolve(state, unbinds=state.unbinds + 1,
+                               removes=state.removes + 1)
+            if state.lock == "ours" and "lock-kept-after-confirmed-unwind" not in mutants:
+                return _evolve(state, lock="free")
+            return state
+        if state.lock == "other":
+            if not state.owned:
+                return state
+            return _settle(_evolve(state, phase="needs_recovery",
+                                   stored_reason="nat_residual_locked"))
+        s = state
+        if s.lock == "free":
+            s = _evolve(s, lock="ours", lock_acquires=s.lock_acquires + 1)
+        if item["kind"] == "stop_begin":
+            return s
+        return _step_release(s, item, mutants, unbind_called=False)
+    if "in-flight-stop-during" in mutants and state.phase == "starting":
+        return _step_release(state, item, mutants, unbind_called=True)
+    s = _evolve(state, phase="stopping", stored_reason="lan_stopping",
+                state_word="需恢复", reason="lan_stopping")
+    if item["kind"] == "stop_begin":
+        return s
+    return _step_release(s, item, mutants, unbind_called=True)
+
+
+def _step_status(state, item, mutants):
+    """Imperative `status`: observe, and never mutate a resource."""
+    s = _evolve(state, reads=state.reads + 1)
+    if "status-writes-phase" in mutants and s.phase == "needs_recovery" \
+            and s.record_owner == "ours":
+        s = _evolve(s, phase="running", stored_reason="lan_running")
+    if "status-claims-running-on-disabled" in mutants and s.phase == "stopped" \
+            and _observe(s.record_owner, s.forwarding, s.sysctl_ok, s.owned,
+                         s.applied)[1] == "运行中":
+        s = _evolve(s, phase="running", stored_reason="lan_running")
+    if "unreadable-reported-clean" in mutants and not s.sysctl_ok:
+        s = _evolve(s, sysctl_ok=True, forwarding="0")
+    if "stopped-owned-baseline-reported-stopped" in mutants and s.phase == "stopped" \
+            and s.record_owner == "ours" and s.baseline is not None:
+        s = _evolve(s, baseline=None)
+    if "stopped-foreign-reported-stopped" in mutants and s.phase == "stopped" \
+            and s.record_owner == "foreign":
+        s = _evolve(s, record_owner="absent")
+    if "unprovable-record-reported-recovery" in mutants \
+            and s.record_owner in UNPROVABLE_RECORDS:
+        s = _evolve(s, owned=True, applied=True)
+    if "in-flight-reported-running" in mutants and s.phase in ("starting", "stopping"):
+        s = _evolve(s, phase="running", stored_reason="lan_running")
+    return _settle(s)
+
+
+def _step_restart(state, item, mutants):
+    """Imperative new process: durable facts survive, in-memory claims are gone."""
+    baseline = None
+    if item["record"] == "ours":
+        baseline = (state.baseline if state.record_owner == "ours"
+                    and state.baseline is not None else "0")
+    fresh = LifecycleState(phase="stopped", stored_reason="lan_disabled",
+                           reason="lan_disabled", record_owner=item["record"],
+                           baseline=baseline, forwarding=item["forwarding"],
+                           sysctl_ok=item["sysctl_ok"],
+                           owned=(item["owned"] and item["record"] == "ours"),
+                           forwarding_claim=("none" if not item["sysctl_ok"]
+                                             else _claim(item["forwarding"])))
+    settled = _settle(fresh)
+    if "restart-claims-stopped-while-owning" in mutants \
+            and state.record_owner == "ours" and state.baseline is not None \
+            and item["record"] == "ours":
+        settled = _settle(_evolve(settled, baseline=None, record_owner="absent"))
+    return settled
 
 
 def lifecycle_step(state, item, mutants=()):
     """Imperative lifecycle executor, differentially checked against the oracle."""
     kind = item["kind"]
-    if kind == "restart":
-        inherited = _stopped_with_observed(nat=item["nat"],
-                                           forwarding=item["forwarding"],
-                                           baseline=state.baseline,
-                                           record_owner=item.get("record",
-                                                                 state.record_owner))
-        if "restart-claims-stopped-while-owning" in mutants \
-                and item["nat"] == "owned":
-            # Reports 已停用 over a masquerade table this gateway still owns. The
-            # leak is silent: the operator sees a clean stop, and the table keeps
-            # forwarding traffic from a service that claims to be off.
-            return _evolve(inherited, state_word="已停用", reason="lan_disabled")
-        return inherited
-    if kind == "external_forwarding":
-        if "forwarding-claimed-without-table" in mutants and item["value"] == "1":
-            # Claims a sysctl someone else wrote as if this gateway owned it.
-            return _evolve(state, forwarding="1", forwarding_claim="us")
-        value = item["value"]
-        return _evolve(state, forwarding=value, forwarding_claim=_claim(value))
-    if kind == "status":
-        observed = item["observed"]
-        if "status-writes-phase" in mutants and state.phase == "needs_recovery" \
-                and observed == "owned":
-            # A "helpful" status that repairs the phase it was only asked to observe.
-            return _evolve(state, reads=state.reads + 1, phase="running",
-                           state_word="运行中", reason="lan_running")
-        if "status-claims-running-on-disabled" in mutants:
-            word = "运行中" if observed == "owned" else INTERNAL_STATE_WORDS[state.phase]
-            return _evolve(state, reads=state.reads + 1, state_word=word)
-        if "stopped-owned-table-reported-stopped" in mutants \
-                and state.phase == "stopped" and observed == "owned":
-            # A status that trusts its own phase over the kernel: a stopped service
-            # that still owns a masquerade table reports 已停用.
-            return _evolve(state, reads=state.reads + 1, state_word="已停用",
-                           nat=observed)
-        claim = _observed_claim(observed, state.forwarding)
-        if observed == "unreadable":
-            return _evolve(state, reads=state.reads + 1, state_word="需恢复",
-                           reason="forwarding_unreadable", nat=observed)
-        if observed == "owned" and state.phase == "stopped":
-            return _evolve(state, reads=state.reads + 1, state_word="需恢复",
-                           reason="nat_drift: owned", nat=observed)
-        if "stopped-foreign-table-reported-stopped" in mutants \
-                and state.phase == "stopped" and observed in FOREIGN_TABLES:
-            # The foreign half of `stopped-owned-table-reported-stopped`: a status
-            # that only asks "is a table there?" reports 已停用 over another slice's
-            # masquerading, or over an operator's rules it never wrote.
-            return _evolve(state, reads=state.reads + 1, state_word="已停用",
-                           nat=observed)
-        if "same-cidr-sibling-reported-stopped" in mutants \
-                and state.phase == "stopped" and observed == SAME_CIDR_FOREIGN:
-            # The lease dimension of the same read: the sibling's rule names this
-            # plan's subnet, so a status that recognises a table by its rule
-            # content answers 已停用 over a live same-subnet gateway.
-            return _evolve(state, reads=state.reads + 1, state_word="已停用",
-                           nat=observed)
-        if observed in FOREIGN_TABLES and state.phase == "stopped":
-            return _evolve(state, reads=state.reads + 1, state_word="需恢复",
-                           reason="nat_residual: nat_foreign_table_present",
-                           nat=observed)
-        if "stopped-baseline-debt-reported-stopped" in mutants \
-                and state.phase == "stopped" and state.baseline is not None:
-            # A status that only looks at the table: the record of a value this
-            # lineage wrote is still pending, but the phase says stopped and no
-            # table is visible, so it answers 已停用 and the debt goes unreported.
-            return _evolve(state, reads=state.reads + 1, state_word="已停用",
-                           nat=observed)
-        if state.phase == "stopped" and state.baseline is not None:
-            return _evolve(state, reads=state.reads + 1, state_word="需恢复",
-                           reason="nat_residual: forwarding_restore_pending",
-                           nat=observed)
-        if state.phase == "running" and observed == "owned" \
-                and state.forwarding != "1":
-            # The `(Some(_), _)` arm of `NatController::status`, executed: a table of
-            # ours with forwarding off is recovery, not `运行中`. Written out here as
-            # well as in the oracle so the two stay independent write-ups of the same
-            # Rust match arm rather than one shared helper.
-            return _evolve(state, reads=state.reads + 1, state_word="需恢复",
-                           reason="nat_drift: nat_table_present_without_forwarding",
-                           nat=observed, forwarding_claim=claim)
-        if state.phase == "running" and observed != "owned":
-            return _evolve(state, reads=state.reads + 1, state_word="需恢复",
-                           reason="nat_drift: " + observed, nat=observed,
-                           forwarding_claim=claim)
-        return _evolve(state, reads=state.reads + 1, nat=observed,
-                       forwarding_claim=claim,
-                       state_word=INTERNAL_STATE_WORDS[state.phase])
-    if kind in ("lock_acquire", "lock_release", "lock_holder_appears",
-                "lock_holder_exits"):
-        if "lock-coupling-ignored" in mutants and state.phase == "running" \
-                and kind == "lock_release":
-            # A "helpful" release that drops the guard while the slice still runs:
-            # another gateway could now adopt and delete the live table.
-            return _evolve(state, lock="free")
-        if kind == "lock_acquire":
-            if state.lock != "free":
-                return state
-            return _evolve(state, lock="ours")
-        if kind == "lock_release":
-            if state.lock != "ours" or state.phase in ("running", "starting",
-                                                       "stopping"):
-                return state
-            return _evolve(state, lock="free")
-        if kind == "lock_holder_appears":
-            return _evolve(state, lock="other") if state.lock == "free" else state
-        return _evolve(state, lock="free") if state.lock == "other" else state
     if kind in ("start", "start_begin"):
-        load = item["load"]
-        if load == "disabled":
-            return state
-        blocked = state.phase in ("running", "starting", "stopping")
-        if "start-twice-second-apply" in mutants and state.phase == "running":
-            # A "convenient" second start that re-applies NAT and re-binds while the
-            # first instance is still running.
-            return _evolve(state, phase="running", state_word="运行中",
-                           reason="lan_running", nat="owned", forwarding="1",
-                           forwarding_claim="us", bound=True, book=True,
-                           applies=state.applies + 1, binds=state.binds + 1)
-        if blocked and "lifecycle-start-during-in-flight" not in mutants:
-            # The guard is held by the running call: refuse without any effect.
-            return _refused(state)
-        # The lock gate, before anything is owned.
-        acquire = item.get("acquire", "ok")
-        if state.lock == "ours" and "lock-second-owner-adopted" not in mutants:
-            # A parked guard is reused, never re-acquired and never refused -- and
-            # the reused attempt clears the flag left by an earlier refusal.
-            holder = _evolve(state, lock_acquires=state.lock_acquires + 1,
-                             lock_refused=False)
-        elif acquire == "held" or state.lock == "other" \
-                or "lock-second-owner-adopted" in mutants:
-            if "lock-second-owner-adopted" in mutants:
-                # Takes the table anyway: adopts the holder's NAT resource and
-                # rewrites `ip_forward`, believing it is the only gateway.
-                return _evolve(state, phase="running", state_word="运行中",
-                               reason="lan_running", nat="owned", forwarding="1",
-                               forwarding_claim="us", bound=True, book=True,
-                               applies=state.applies + 1, binds=state.binds + 1,
-                               lock="ours", lock_acquires=state.lock_acquires + 1)
-            if "lock-refusal-records-side-effects" in mutants:
-                # Refuses, but records the apply and forwarding write it never did:
-                # a refused start that claims to have touched kernel state.
-                return _evolve(state, lock="other",
-                               lock_refusals=state.lock_refusals + 1,
-                               lock_refused=True, nat="owned",
-                               forwarding="1", forwarding_claim="us",
-                               applies=state.applies + 1)
-            return _evolve(state, lock="other", lock_refusals=state.lock_refusals + 1,
-                           lock_refused=True)
-        elif acquire == "unopenable":
-            return _evolve(state, lock_refusals=state.lock_refusals + 1,
-                           lock_refused=True)
-        else:
-            # A fresh acquisition clears the sticky refusal flag: `lock_refused`
-            # describes the *last* attempt, and this one was not refused.
-            holder = _evolve(state, lock="ours",
-                             lock_acquires=state.lock_acquires + 1,
-                             lock_refused=False)
-        state = holder
-        if kind == "start_begin":
-            return _evolve(state, phase="starting", state_word="需恢复",
-                           reason="lan_starting", lock_refused=False)
-        if state.lock_refused and state.lock != "ours":
-            # Refused by the lock for *this* attempt only; a cleared flag or a held
-            # guard means the section runs.
-            return state
-        if "nat-after-bind" in mutants:
-            # Creates sockets first and only then takes NAT ownership.
-            if item["bind"] == "ok":
-                return _evolve(state, phase="running", state_word="运行中",
-                               reason="lan_running", bound=True, book=True,
-                               binds=state.binds + 1)
-            return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                           reason="bind_failed_after_nat_rollback")
-        return _step_finish_start(_evolve(state, phase="starting"), load,
-                                  item["nat"], item["bind"], item["cleanup"],
-                                  mutants, item.get("record"))
+        begun = _step_start_entry(state, item, mutants)
+        if (kind == "start_begin" or state.phase == "starting"
+                or begun.phase != "starting" or begun == state):
+            return begun
+        return _step_start_finish(begun, item, mutants)
     if kind == "start_finish":
-        if state.phase != "starting" \
-                and "lifecycle-start-during-in-flight" not in mutants:
+        if state.phase != "starting":
             return _refused(state)
-        return _step_finish_start(state if state.phase == "starting"
-                                  else _evolve(state, phase="starting"),
-                                  item["load"], item["nat"], item["bind"],
-                                  item["cleanup"], mutants, item.get("record"))
-    if kind in ("stop", "stop_begin", "stop_finish"):
-        if kind == "stop_begin":
-            if state.phase == "stopped" and state.nat != "owned" \
-                    and state.record_owner in FOREIGN_RECORDS:
-                # Mirror of the oracle's rule: with no table of ours and a record
-                # another slice owns (or one this build cannot read), there is
-                # nothing this stop may release. It stays an observation -- a guard
-                # that protects nothing is dropped, and no section is entered.
-                if state.lock == "ours" \
-                        and "lock-kept-after-confirmed-unwind" not in mutants:
-                    return _evolve(state, lock="free")
-                return state
-            if state.phase == "stopped" and state.nat != "owned" \
-                    and state.baseline is None:
-                # A stopped slice owns nothing -- no table and no pending record --
-                # so a guard it still held protects nothing: release it (unless a
-                # mutant refuses to).
-                if state.lock == "ours" \
-                        and "lock-kept-after-confirmed-unwind" not in mutants:
-                    return _evolve(state, lock="free")
-                return state
-            if state.phase == "stopping" \
-                    and "lifecycle-stop-during-in-flight" not in mutants:
-                return _refused(state)
-            return _evolve(state, phase="stopping", state_word="需恢复",
-                           reason="lan_stopping")
-        if kind == "stop_finish":
-            if state.phase != "stopping" \
-                    and "lifecycle-stop-during-in-flight" not in mutants:
-                return _refused(state)
-            return _step_finish_stop(state if state.phase == "stopping"
-                                     else _evolve(state, phase="stopping"),
-                                     item["unbind"], item["remove"], mutants)
-        # The whole call in one transition.
-        if state.phase == "stopped" and state.nat != "owned" \
-                and state.record_owner in FOREIGN_RECORDS:
-            # A stopped slice whose namespace record another slice owns (or that this
-            # build cannot interpret) runs no release section: `_begin_stop` leaves it
-            # in `stopped`, so the atomic `stop` shows no unbind and no remove --
-            # discharging another slice's debt is how a live gateway's forwarding is
-            # switched off. A guard that protects nothing is dropped, exactly as the
-            # no-residue branch below does.
-            if "stop-duplicate-effects" in mutants:
-                return _evolve(state, unbinds=state.unbinds + 1,
-                               removes=state.removes + 1)
-            if state.lock == "ours" \
-                    and "lock-kept-after-confirmed-unwind" not in mutants:
-                return _evolve(state, lock="free")
-            return state
-        if state.phase == "stopped" and state.nat != "owned" \
-                and state.baseline is None:
-            if "stop-duplicate-effects" in mutants:
-                # Releases NAT and increments the books a second time.
-                return _evolve(state, unbinds=state.unbinds + 1,
-                               removes=state.removes + 1)
-            if state.lock == "ours" \
-                    and "lock-kept-after-confirmed-unwind" not in mutants:
-                return _evolve(state, lock="free")
-            return state
-        if state.phase == "stopping" \
-                and "lifecycle-stop-during-in-flight" not in mutants:
+        return _step_start_finish(state, item, mutants)
+    if kind in ("stop", "stop_begin"):
+        return _step_stop_entry(state, item, mutants)
+    if kind == "stop_finish":
+        if state.phase != "stopping" and "in-flight-stop-during" not in mutants:
             return _refused(state)
-        return _step_finish_stop(_evolve(state, phase="stopping"), item["unbind"],
-                                 item["remove"], mutants)
+        return _step_release(state, item, mutants, unbind_called=True)
+    if kind == "status":
+        return _step_status(state, item, mutants)
+    if kind == "restart":
+        return _step_restart(state, item, mutants)
+    if kind == "external_record":
+        record = item["record"]
+        s = _evolve(state, record_owner=record)
+        if record == "ours":
+            s = _evolve(s, baseline=_write_once(s.baseline, "0"))
+        else:
+            s = _evolve(s, baseline=None, owned=False, applied=False)
+        return _settle(s)
+    if kind == "external_forwarding":
+        value = item["value"]
+        s = _evolve(state, forwarding=value, sysctl_ok=True)
+        s = _evolve(s, forwarding_claim=_claim_of(s, value))
+        if "external-forwarding-claimed" in mutants and value == "1":
+            s = _evolve(s, record_owner="ours", baseline="1", owned=True,
+                        applied=True, forwarding_claim="us")
+        return _settle(s)
+    if kind == "sysctl_unreadable":
+        return _settle(_evolve(state, sysctl_ok=False, forwarding_claim="none"))
+    if kind == "sysctl_readable":
+        return _settle(_evolve(state, sysctl_ok=True))
+    if kind == "lock_acquire":
+        if state.lock == "free":
+            return _evolve(state, lock="ours",
+                           lock_acquires=state.lock_acquires + 1)
+        return state
+    if kind == "lock_release":
+        if state.lock == "ours" and state.phase in ("stopped", "needs_recovery"):
+            return _evolve(state, lock="free")
+        if state.lock == "ours" and "lock-released-while-owning" in mutants:
+            return _evolve(state, lock="free")
+        return state
+    if kind == "lock_holder_appears":
+        if state.lock == "free":
+            return _evolve(state, lock="other")
+        return state
+    if kind == "lock_holder_exits":
+        if state.lock == "other":
+            return _evolve(state, lock="free")
+        return state
     return state
 
 
-def _step_finish_start(state, load, nat, bind, cleanup, mutants, record=None):
-    """Imperative critical section, mirroring `_finish_start`'s rules."""
-    if load == "corrupt" and "start-ignores-book-failure" not in mutants:
-        released = "ours" if "lock-kept-after-confirmed-unwind" in mutants else "free"
-        return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                       reason="lease_corrupt", lock=released)
-    if nat in FOREIGN_TABLES:
-        if "foreign-table-adopted" in mutants:
-            # Adopts someone else's table and even rewrites forwarding -- and, as an
-            # adoption, records the `1` it observed as a baseline of its own.
-            return _evolve(state, phase="running", state_word="运行中",
-                           reason="lan_running", nat="owned", forwarding="1",
-                           forwarding_claim="us", bound=True, book=True,
-                           applies=state.applies + 1, binds=state.binds + 1,
-                           baseline="1")
-        if "foreign-cidr-adopted" in mutants and nat == "foreign:other":
-            # The narrower defect the CIDR dimension exists for: the table's chain
-            # layout is ours (some *other* slice built it), so a shape-only ownership
-            # test calls it adopted and the caller reports 运行中 over another
-            # gateway's masquerading. Zero side effects is the whole contract here.
-            return _evolve(state, phase="running", state_word="运行中",
-                           reason="lan_running", nat="owned", forwarding="1",
-                           forwarding_claim="us", bound=True, book=True,
-                           applies=state.applies + 1, binds=state.binds + 1,
-                           baseline=_write_once(state.baseline, state.forwarding))
-        if "foreign-lease-adopted" in mutants and nat == SAME_CIDR_FOREIGN:
-            # The narrowest of the three, and the one no *rule*-shape test can see:
-            # the table's masquerade rule names exactly this plan's `lan_cidr`,
-            # because the sibling slice serves the same subnet from another lease
-            # file. "A rule for my subnet is present" therefore says yes, the table
-            # is adopted, and the caller reports 运行中 over a different gateway's
-            # masquerading -- with the same subnet on both sides, so an operator
-            # reading the rule sees nothing wrong. Only the lease field of the owner
-            # identity separates the two slices.
-            return _evolve(state, phase="running", state_word="运行中",
-                           reason="lan_running", nat="owned", forwarding="1",
-                           forwarding_claim="us", bound=True, book=True,
-                           applies=state.applies + 1, binds=state.binds + 1,
-                           baseline=_write_once(state.baseline, state.forwarding))
-        released = "ours" if "lock-kept-after-confirmed-unwind" in mutants else "free"
-        return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                       reason="nat_foreign_table", nat=nat,
-                       forwarding_claim=_claim(state.forwarding), lock=released)
-    if nat.split(":")[0] in ("readback", "command"):
-        if "nat-readback-failure-success" in mutants:
-            return _evolve(state, phase="running", state_word="运行中",
-                           reason="lan_running", nat="owned", forwarding="1",
-                           forwarding_claim="us", bound=True, book=True,
-                           applies=state.applies + 1, binds=state.binds + 1)
-        restored = nat.split(":")[1]
-        if "baseline-restore-from-transient-observation" in mutants:
-            # "Restores" the value it read at the top of *this* attempt, which is
-            # the `1` the failed attempt before it left behind, instead of the
-            # baseline the lineage recorded. The sysctl ends up enabled and nobody
-            # remembers having enabled it.
-            restored = nat.split(":")[1]
-        elif state.baseline is not None:
-            restored = state.baseline
-        released = "ours" if "lock-kept-after-confirmed-unwind" in mutants else "free"
-        kept = state.baseline
-        return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                       reason="nat_readback", nat="absent",
-                       forwarding=restored, baseline=kept,
-                       record_owner="ours" if kept is not None else "absent",
-                       forwarding_claim=_claim(restored),
-                       lock=released)
-    if nat == FOREIGN_FORWARDING:
-        if "foreign-forwarding-adopted" in mutants:
-            # The defect the netns-global record exists to prevent: a slice that does
-            # not own the namespace's record adopts it, overwrites the owner's
-            # pre-state with its own observation, and writes the sysctl. The owner's
-            # eventual release then restores a value nobody observed, and this slice's
-            # release switches off forwarding a live gateway is still using.
-            return _evolve(state, phase="running", state_word="运行中",
-                           reason="lan_running", nat="owned", forwarding="1",
-                           baseline=nat.split(":")[1] if ":" in nat
-                           else state.forwarding,
-                           record_owner="ours", forwarding_claim="us",
-                           bound=True, book=True,
-                           applies=state.applies + 1, binds=state.binds + 1,
-                           lock="ours")
-        return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                       reason=FOREIGN_FORWARDING, nat=state.nat,
-                       forwarding=state.forwarding, baseline=state.baseline,
-                       forwarding_claim=_claim(state.forwarding))
-    before = nat.split(":")[1]
-    applied = state.applies + 1
-    # The reservation step: the namespace record is claimed *before* the sysctl is
-    # written, and only when nobody else owns it. A recorded pre-state of this slice
-    # wins over the fresh observation (a retry after a failed attempt observes the `1`
-    # that attempt wrote); a foreign, unreadable or pre-global record refuses the whole
-    # start with zero sysctl writes, because restoring another slice's value is how a
-    # live gateway's forwarding gets switched off.
-    observed = state.record_owner if record is None else record
-    if observed in FOREIGN_RECORDS:
-        return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                       reason=f"forwarding_{observed}", nat=state.nat,
-                       forwarding=state.forwarding, baseline=state.baseline,
-                       record_owner=observed,
-                       forwarding_claim=_claim(state.forwarding))
-    if bind == "bind_failed":
-        if cleanup == "ok" and "bind-failure-keeps-nat" not in mutants:
-            # NAT is released before the failure is reported; a confirmed unwind
-            # owns nothing, so the guard goes with it. The sysctl returns to the
-            # durable baseline when the lineage has one.
-            restored = (state.baseline
-                        if "baseline-restore-from-transient-observation"
-                        not in mutants and state.baseline is not None
-                        else before)
-            released = "ours" if "lock-kept-after-confirmed-unwind" in mutants else "free"
-            return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                           reason="bind_failed_after_nat_rollback", nat="absent",
-                           forwarding=restored, baseline=state.baseline,
-                           record_owner=("ours" if state.baseline is not None
-                                         else "absent"),
-                           forwarding_claim=_claim(restored),
-                           applies=applied, removes=state.removes + 1,
-                           lock=released)
-        if cleanup == "ok":
-            # Claims the rollback happened, but leaves the table owned.
-            return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                           reason="bind_failed_after_nat_rollback", nat=state.nat,
-                           forwarding=state.forwarding,
-                           forwarding_claim=state.forwarding_claim, applies=applied)
-        if "bind-failure-cleanup-hidden" in mutants:
-            # Reports a plain bind_failed as if the table were already gone, and
-            # silently drops the ownership claim with it.
-            return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                           reason="bind_failed", nat="absent",
-                           forwarding=before, forwarding_claim=_claim(before),
-                           applies=applied)
-        # The rollback itself failed: the table may still be owned and the reason
-        # says so instead of hiding it behind bind_failed. The baseline file was
-        # already written before the first mutation, so it stays.
-        return _evolve(state, phase="needs_recovery", state_word="需恢复",
-                       reason="bind_failed_and_nat_cleanup_failed", nat="owned",
-                       forwarding="1", forwarding_claim="us", applies=applied,
-                       record_owner="ours",
-                       baseline=(state.baseline
-                                 if state.baseline is not None else before))
-    held = "free" if "lock-released-while-owning" in mutants else "ours"
-    if "lock-not-reused-by-retry" in mutants and state.lock_acquires > 0:
-        # Refuses to reuse its own parked guard: a retry would see `other` and be
-        # locked out of its own slice forever.
-        held = "other"
-    if "baseline-overwritten-by-adoption" in mutants:
-        # Overwrites the recorded baseline with the value this attempt observed:
-        # after one retry the file says `1`, and the eventual release enables
-        # forwarding instead of restoring what the lineage found.
-        recorded = before
-    else:
-        recorded = state.baseline if state.baseline is not None else before
-    return _evolve(state, phase="running", state_word="运行中", reason="lan_running",
-                   nat="owned", forwarding="1", forwarding_before=before,
-                   baseline=recorded, record_owner="ours", forwarding_claim="us",
-                   bound=True, book=True,
-                   applies=applied, binds=state.binds + 1, lock=held)
-
-
-def _step_finish_stop(state, unbind, remove, mutants):
-    """Imperative critical section, mirroring `_finish_stop`'s rules."""
-    if "stop-skips-nat-release" in mutants:
-        remove = "skipped"
-    nat, forwarding, claim = state.nat, state.forwarding, state.forwarding_claim
-    removes = state.removes
-    baseline = state.baseline
-    if "inherited-table-not-released-by-stop" in mutants and nat == "owned":
-        # Treats the inherited ownership as already released because the phase was
-        # stopped: the table and the sysctl stay, and the service reports 已停用.
-        return _evolve(state, phase="stopped", state_word="已停用",
-                       reason="lan_stopped", nat=nat, bound=False, book=False,
-                       unbinds=state.unbinds + 1, lock="free")
-    if "inherited-baseline-not-released-by-stop" in mutants \
-            and nat != "owned" and baseline is not None:
-        # M9: the table is already gone, so the phase says stopped and this stop
-        # answers "already clean" -- the recorded baseline is never written back and
-        # never deleted, and the `ip_forward` this lineage enabled stays on with
-        # nobody's name on it.
-        return _evolve(state, phase="stopped", state_word="已停用",
-                       reason="lan_stopped", bound=False, book=False,
-                       unbinds=state.unbinds + 1, lock="free")
-    # `stop-rewrites-forwarding-not-owned` releases the sysctl even when nothing of
-    # ours was recorded: it writes back a value it never set.
-    rewrite_unowned = "stop-rewrites-forwarding-not-owned" in mutants
-    if "baseline-released-without-table" in mutants and baseline is not None \
-            and state.nat != "owned" and remove == "ok":
-        # Clears the record of "we wrote this sysctl" without putting the value back:
-        # the table is already gone, so nothing looks wrong, and the debt the file
-        # existed to remember becomes invisible to every later gateway.
-        return _evolve(state, baseline=None, removes=removes, bound=False, book=False,
-                       unbinds=state.unbinds + 1, phase="stopped",
-                       state_word="已停用", reason="lan_stopped", lock="free")
-    if "cross-slice-stop-deletes-table" in mutants \
-            and remove == "ok" and state.nat in FOREIGN_TABLES:
-        # The cross-slice defect the CIDR identity exists to prevent: the table's
-        # chain layout is ours, so a shape-only delete test believes it is ours and
-        # deletes another gateway's masquerading. The victim keeps reporting 运行中
-        # with no table behind it.
-        return _evolve(state, nat="absent", removes=state.removes + 1,
-                       bound=False, book=False, unbinds=state.unbinds + 1,
-                       phase="stopped", state_word="已停用", reason="lan_stopped",
-                       lock="free")
-    if "same-cidr-stop-deletes-table" in mutants \
-            and remove == "ok" and state.nat == SAME_CIDR_FOREIGN:
-        # The same deletion, decided by the *rule* instead of the identity: the
-        # rule in the sibling's table names this plan's own `lan_cidr`, so a
-        # rule-shape delete believes the table is ours and deletes a live
-        # same-subnet gateway's masquerading. The victim keeps reporting 运行中 with
-        # no table behind it, and -- unlike the CIDR case -- nothing in the rule
-        # text distinguishes the two slices, so only the lease field does.
-        return _evolve(state, nat="absent", removes=state.removes + 1,
-                       bound=False, book=False, unbinds=state.unbinds + 1,
-                       phase="stopped", state_word="已停用", reason="lan_stopped",
-                       lock="free")
-    owned_record = state.record_owner == "ours"
-    # Only the record's owner may write its value back. The mutant
-    # `stop-rewrites-forwarding-not-owned` is exactly the defect of not asking: a
-    # slice with no record of its own "restores" `0`, switching off forwarding another
-    # slice owns and is still using.
-    wrote_sysctl = False
-    if remove == "ok":
-        if nat == "owned":
-            removes += 1
-            nat = "absent"
-        wrote_sysctl = (baseline is not None and owned_record) \
-            or (rewrite_unowned and state.phase != "stopped")
-        if wrote_sysctl:
-            if "baseline-restore-from-transient-observation" in mutants:
-                forwarding = state.forwarding_before or "0"
-            else:
-                forwarding = baseline if baseline is not None else "0"
-            if "baseline-kept-after-release" not in mutants:
-                # Deleting the table ends the debt the file recorded: a later
-                # gateway must not restore a value from a lineage it did not
-                # continue. The mutant keeps the file, and the next release reads a
-                # baseline that no longer belongs to anything.
-                baseline = None
-        if wrote_sysctl or state.nat == "owned":
-            claim = _claim(forwarding)
-    released = _evolve(state, nat=nat, forwarding=forwarding, forwarding_claim=claim,
-                       baseline=baseline, record_owner=(
-                           "absent" if wrote_sysctl else state.record_owner),
-                       removes=removes, bound=False, book=False,
-                       unbinds=state.unbinds + 1)
-    stopped = unbind == "ok" and remove == "ok"
-    if not stopped and "stop-claims-stopped-while-owning" in mutants:
-        stopped = True
-    if stopped:
-        # A confirmed stop finishes everything it owned, so the guard goes. What the
-        # slice *says* afterwards still follows the kernel: a table that was never
-        # ours is left in place, and a stopped slice may not answer 已停用 over it.
-        held = "ours" if "lock-kept-after-confirmed-unwind" in mutants else "free"
-        return _evolve(_settle_stopped(released), lock=held)
-    # `stop_incomplete` keeps the guard: whatever may still be owned is not handed
-    # to another gateway. A mutant drops it anyway.
-    held = "free" if "lock-released-while-owning" in mutants else "ours"
-    return _evolve(released, phase="needs_recovery", state_word="需恢复",
-                   reason="lan_stop_incomplete", lock=held)
-
-
-def _status_rules(before, item, after):
-    """`status` is a pure observation: unchanged claims, justified state word.
-
-    `nat` is the observation field and is expected to move -- that is what a read
-    produces. `forwarding_claim` follows it: `us` is only justified by an observed
-    table of ours, so a read that cannot see one drops the claim instead of letting
-    the model keep "we enabled forwarding" with nothing behind it.
-    """
-    failures = []
-    if item["observed"] == "unreadable":
-        # An unreadable observation is 需恢复; it never relaxes into 已停用/运行中, and
-        # the reason names it (forwarding_unreadable or nat_drift: unreadable).
-        if after.state_word != "需恢复" or "unreadable" not in after.reason:
-            failures.append("unreadable_observation_is_recovery")
-    owned = (after.phase, after.forwarding, after.bound,
-             after.book, after.applies, after.removes, after.binds, after.unbinds,
-             after.baseline)
-    seen = (before.phase, before.forwarding, before.bound,
-            before.book, before.applies, before.removes, before.binds, before.unbinds,
-            before.baseline)
-    if owned != seen:
-        failures.append("status_is_read_only")
-    if after.state_word == "运行中" and (after.phase != "running"
-                                         or item["observed"] != "owned"):
-        failures.append("status_never_claims_running_without_an_owned_table")
-    if after.state_word == "运行中" and before.forwarding != "1":
-        # The divergence the test review found: the model's `running` branch used to
-        # ask only `observed != "owned"`, so `running + nat=owned + ip_forward=0`
-        # answered 运行中/lan_running while `NatController::status`'s `(Some(_), _)`
-        # arm answers 需恢复/nat_table_present_without_forwarding (and
-        # `service.rs::status` re-words that to 需恢复/`nat_drift: …`). The state set
-        # is reachable -- 106 states in the current space -- so this was a live
-        # false negative, not a theoretical one. Stated over the *observed* value,
-        # not over a helper, so it fires for any executor that forgets the arm.
-        failures.append("running_without_enabled_forwarding_is_recovery")
-    if item["observed"] == "owned" and after.state_word == "已停用":
-        # `NatStatus::status` decides ownership from the chain itself, so a stopped
-        # service that observes its own table is not entitled to 已停用.
-        failures.append("status_never_claims_stopped_while_owning")
-    if after.phase == "stopped" and after.nat == "owned" \
-            and after.state_word != "需恢复":
-        failures.append("stopped_owned_table_is_recovery")
-    if after.phase == "stopped" and after.baseline is not None \
-            and after.state_word != "需恢复":
-        # The record is a residue in its own right: the table can be gone while the
-        # `ip_forward` this lineage enabled is still on, and only the file says which
-        # value belongs back. 已停用 would hide a debt the status just observed.
-        failures.append("stopped_baseline_debt_is_recovery")
-    return failures
-
-
-def _restart_rules(before, item, after):
-    """A fresh process inherits durable facts and may not claim them as its own.
-
-    Only the durable state survives: the lease book (re-read by the next `start`)
-    and `<lease_path>.forwarding` (`baseline`). Everything else -- phase, sockets,
-    book ownership, the guard, `forwarding_before`, the counters -- belongs to the
-    dead process and is reset. What the kernel shows is then an *observation*, and
-    the rule is the one from `nat.rs`: an inherited table we cannot disclaim is
-    需恢复, never 已停用.
-    """
-    failures = []
-    if after.baseline != before.baseline:
-        # The record is a file, so a process restart cannot change it.
-        failures.append("baseline_not_overwritten_by_adoption")
-    if after.nat == "owned" and after.state_word != "需恢复":
-        # B3/M7 and the design table: the chain proves ownership, so a stopped
-        # service that observes it must report recovery (the `stop` that follows is
-        # what actually releases it).
-        failures.append("stopped_owned_table_is_recovery")
-    if after.nat in FOREIGN_TABLES and after.state_word != "需恢复":
-        # The foreign half of the same table rule, and the one a *restart* is most
-        # likely to meet: another slice's CIDR (or an operator's table) is on the
-        # host, so a fresh process may not report 已停用 as if nothing of Loimi were
-        # there. It also may not claim the table as ours -- `_stopped_with_observed`
-        # never returns 已停用 or an ownership claim for it.
-        failures.append("stopped_foreign_table_is_recovery")
-    if after.bound or after.book:
-        failures.append("stopped_holds_no_sockets_or_book")
-    if after.phase != "stopped":
-        # A restart lands in the standing phase; it is not a start.
-        failures.append("start_never_ends_in_stopped")
-    if after.forwarding_claim == "us":
-        # The dead process's claim does not survive it: claiming `us` here would make
-        # the next release write a sysctl this process never touched.
-        failures.append("forwarding_is_claimed_only_with_the_owned_table")
-    if after.baseline is not None and after.state_word != "需恢复":
-        # The durable record is a debt a fresh process inherits, and it is *the*
-        # residue the table's absence hides (`forwarding_restore_pending`). A restart
-        # that keeps the file but reports 已停用 would hide the very thing a `stop`
-        # has to finish.
-        failures.append("stopped_baseline_debt_is_recovery")
-    return failures
-
-
 LIFECYCLE_INVARIANTS = (
-    "nat_is_owned_before_any_bind",
-    "bind_failure_releases_the_owned_table",
-    "bind_failure_cleanup_failure_is_named",
-    "start_never_ends_in_stopped",
-    "corrupt_book_stops_the_start_before_nat",
-    "nat_readback_failure_is_rolled_back",
-    "unreadable_observation_is_recovery",
-    "foreign_table_is_never_adopted_or_deleted",
-    # ownership is the CIDR identity, not the chain shape: a table belonging to
-    # another slice is refused exactly like an operator's table, and a stop that
-    # meets one deletes nothing
-    "cross_slice_stop_never_deletes_foreign_table",
-    # the lease dimension of the same identity: one subnet, two lease files, so the
-    # rule text is identical on both sides and only the lease field separates them
-    "cross_slice_same_cidr_stop_never_deletes_foreign_table",
-    "cross_slice_same_cidr_stop_is_never_stopped",
-    # a table that is not ours is a residue too: the slimmer sibling of
-    # `stopped_owned_table_is_recovery`, and the one a stopped *slice from another
-    # CIDR* appears as
-    "stopped_foreign_table_is_recovery",
-    "running_requires_owned_nat_sockets_and_book",
-    "start_twice_is_a_no_op",
-    "stop_releases_sockets_book_and_nat",
-    "duplicate_stop_has_no_effects",
-    "stop_incomplete_is_recovery_never_stopped",
-    # an inherited table is the one thing "stopped" does not mean "owns nothing"
-    "stopped_owned_table_is_recovery",
-    # and a pending `<lease_path>.forwarding` record is the second such thing
-    "stopped_baseline_debt_is_recovery",
-    "stopped_holds_no_sockets_or_book",
-    "status_never_claims_stopped_while_owning",
-    "status_is_read_only",
-    "status_never_claims_running_without_an_owned_table",
-    # the Rust `(Some(_), _)` arm: a table of ours with `ip_forward` off is
-    # `需恢复/nat_table_present_without_forwarding`, never `运行中`
-    "running_without_enabled_forwarding_is_recovery",
-    # concurrency: the phase guard spans a call's whole critical section
+    # P0-4 ordering: sockets first, then NAT; a bind failure owns nothing; a
+    # corrupt lease file stops the start even earlier; a capability gap is refused
+    # before the phase leaves Stopped.
+    "nat_is_applied_only_after_the_sockets_are_bound",
+    "a_bind_failure_owns_no_kernel_state",
+    "a_corrupt_lease_file_stops_the_start_before_any_bind",
+    "a_capability_gap_is_refused_before_any_write",
+    # P0-4 cleanup: only an unconfirmable unwind is recovery with the guard kept.
+    "a_confirmed_cleanup_returns_to_stopped_and_releases_the_guard",
+    "an_unconfirmed_cleanup_is_recovery_and_keeps_the_guard",
+    # P0-4 DNS is a second failure domain.
+    "a_dns_bind_failure_keeps_the_slice_running",
+    "a_dns_bind_failure_is_cleared_by_stop",
+    # P0-5 records.
+    "a_live_foreign_owner_refuses_the_start_with_zero_writes",
+    "an_unprovable_record_is_never_adopted_restored_or_written",
+    "an_unprovable_record_does_not_block_the_start",
+    "an_unprovable_record_does_not_make_a_stopped_slice_recovery",
+    "a_stopped_slice_over_a_live_foreign_owner_is_recovery",
+    "a_stopped_slice_owing_a_baseline_is_recovery",
+    "an_unreadable_sysctl_is_never_reported_stopped",
+    "forwarding_drift_on_a_running_slice_is_recovery",
+    # Phase and resource rules.
+    "a_successful_start_reaches_running",
+    "a_failed_start_never_reports_running",
+    "running_requires_bound_sockets_the_book_a_guard_and_ownership",
+    "start_twice_is_refused_without_effects",
+    "a_second_owner_is_refused_without_effects",
     "in_flight_calls_are_refused_without_effects",
     "in_flight_is_never_reported_running",
     "start_entry_owns_nothing_yet",
     "stop_entry_releases_nothing_yet",
-    # sysctl ownership is not the same thing as forwarding being enabled
-    "remove_never_writes_an_unowned_forwarding",
-    "remove_restores_persisted_baseline",
-    "baseline_not_overwritten_by_adoption",
-    "baseline_deleted_when_ownership_ends",
-    "baseline_deleted_only_with_a_restore",
-    "forwarding_is_claimed_only_with_the_owned_table",
+    "duplicate_stop_has_no_effects",
+    "stop_releases_sockets_book_and_nat",
+    "a_stop_with_failed_cleanup_is_recovery_with_the_guard_kept",
+    "a_confirmed_stop_releases_everything_and_the_guard",
+    "a_stop_never_writes_a_record_it_does_not_own",
+    "a_stop_restores_the_recorded_baseline_with_its_release",
+    "a_baseline_is_released_only_with_its_restore",
+    "a_baseline_is_never_overwritten_by_a_start",
+    "a_recovery_retry_reuses_the_parked_guard",
+    "a_restart_preserves_the_durable_record_and_clears_the_process_state",
     "external_forwarding_is_never_claimed_as_ours",
-    # cross-process lock: one gateway serves one lease file
-    "second_owner_refused",
-    "refused_start_owns_nothing",
-    "lock_follows_possession",
-    "confirmed_stop_releases_the_lock",
-    "incomplete_stop_keeps_the_lock",
-    "running_holds_the_lock",
-    "retry_reuses_a_parked_guard",
-    "lock_acquisition_precedes_ownership",
+    "status_is_read_only",
+    "status_never_claims_stopped_while_owning",
+    "status_never_claims_running_without_an_owned_resource",
+    "running_without_enabled_forwarding_is_recovery",
+    "stopped_holds_no_sockets_or_book",
 )
 
 
 def lifecycle_invariants(before, item, after):
-    """Per-transition checks over the *executed* successor (mutant-sensitive).
-
-    An event that the contract declares inert is exempt: a `start` on a disabled
-    slice and a second `start` while running touch no resource, so applying
-    "bind/apply must have happened" rules to them would be a false positive.
-    """
+    """Per-transition checks over the *executed* successor (mutant-sensitive)."""
     failures = []
     kind = item["kind"]
-    if kind in ("lock_acquire", "lock_release", "lock_holder_appears",
-                "lock_holder_exits"):
-        # A pure lock-seam event moves the guard and nothing else; the ownership
-        # rules below describe resource transitions and would be false here.
-        return failures
-    lock_refused = after.lock_refusals > before.lock_refusals
-    if after.refusals > before.refusals:
-        # A refused call is defined by exactly one thing: the refusal counter moved
-        # and nothing else did. Every rule below talks about a call that ran, so
-        # applying them here would demand effects a refusal must not have.
-        if _effects(after) != _effects(before) or after.refusals != before.refusals + 1:
-            failures.append("in_flight_calls_are_refused_without_effects")
-        return failures
-    if kind == "status":
-        # `status` observes and nothing else. `nat` is the observation field, so it
-        # may change (that is the point); every *claim* must not, and the state word
-        # must be justified by what was observed. Returning here keeps the
-        # ownership/ordering rules below from being applied to a pure read.
-        return _status_rules(before, item, after)
-    if kind == "restart":
-        # A new process starts from a blank per-process slate: its counters reset and
-        # every in-memory claim is gone. The rules below describe calls on a live
-        # service, so only the inherited-ownership rules apply.
-        return _restart_rules(before, item, after)
-    start_kind = kind in ("start", "start_begin", "start_finish")
-    stop_kind = kind in ("stop", "stop_begin", "stop_finish")
-    in_flight_before = before.phase in ("starting", "stopping")
-    inert_start = start_kind and (item["load"] == "disabled"
-                                  or lock_refused
-                                  or before.phase in ("running", "starting",
-                                                      "stopping"))
-    # The critical section an event actually runs, for the ordering rules: a
-    # `start_finish` runs the same body as the atomic `start`.
-    applies_nat = (kind == "start" or kind == "start_finish") and not inert_start
-    # A start refused by the namespace's forwarding record never reaches the NAT or
-    # bind seams at all (`NatController::apply` reserves the record before it writes
-    # the sysctl, and the reservation happens after the table decision but before any
-    # mutation), so it owns nothing and the ordering/rollback rules below -- which
-    # describe a call that *ran* those seams -- must not be applied to it. The
-    # refusal has its own rule (`refused_start_owns_nothing` covers the lock; the
-    # record case is pinned by `foreign_record_is_never_adopted`).
-    record_refused = (start_kind
-                      and (item.get("record") or before.record_owner) in FOREIGN_RECORDS
-                      and before.phase not in ("running", "starting", "stopping"))
-    if record_refused:
-        applies_nat = False
-    if after.bound and not before.bound:
-        # The ordering contract: sockets bind only after NAT ownership exists, and
-        # both happen in the very same transition.
-        if after.nat != "owned" or after.applies <= before.applies:
-            failures.append("nat_is_owned_before_any_bind")
-    if applies_nat and item["bind"] == "bind_failed" \
-            and item["nat"] in ("ok:0", "ok:1") and item["load"] != "corrupt":
-        if item["cleanup"] == "ok" and after.nat == "owned":
-            failures.append("bind_failure_releases_the_owned_table")
-        if item["cleanup"] == "fail":
-            if after.state_word != "需恢复" or "nat_cleanup_failed" not in after.reason:
-                failures.append("bind_failure_cleanup_failure_is_named")
-            if after.nat == "absent":
-                failures.append("bind_failure_cleanup_failure_is_named")
-    if applies_nat and after.phase == "stopped" and before.phase == "stopped" \
-            and not lock_refused:
-        failures.append("start_never_ends_in_stopped")
-    if applies_nat and item["load"] == "corrupt":
-        if after.applies != before.applies or after.binds != before.binds:
-            failures.append("corrupt_book_stops_the_start_before_nat")
-        if after.nat != before.nat:
-            failures.append("corrupt_book_stops_the_start_before_nat")
-    if applies_nat and item["load"] != "corrupt" \
-            and item["nat"] in ("readback", "command"):
-        if after.nat == "owned" or (after.forwarding == "1"
-                                    and before.forwarding_before != "1"):
-            failures.append("nat_readback_failure_is_rolled_back")
-    if applies_nat and item["load"] != "corrupt" and item["nat"] in FOREIGN_TABLES:
-        # A start that observes someone else's table must leave it alone: no
-        # adoption, no delete, no forwarding write, no baseline recorded. Both
-        # provenances count -- a table with no identity of ours and a table carrying
-        # *another slice's* CIDR -- because the second one is exactly what a
-        # chain-shape-only ownership test would adopt. A later retry after the table
-        # is gone (or ours) is a new observation, not adoption.
-        if after.nat != item["nat"] or after.removes != before.removes \
-                or after.forwarding != before.forwarding \
-                or after.applies != before.applies \
+    start_like = kind in ("start", "start_begin", "start_finish")
+    stop_like = kind in ("stop", "stop_begin", "stop_finish")
+    fresh_start = kind == "start_finish" and before.phase == "starting"
+    fresh_stop = kind == "stop_finish" and before.phase == "stopping"
+    refused = after.refusals > before.refusals
+    zero_effect = (after.refusals == before.refusals + 1
+                   and after.binds == before.binds and after.unbinds == before.unbinds
+                   and after.applies == before.applies
+                   and after.removes == before.removes)
+
+    def fail(name):
+        failures.append(name)
+
+    # --- ordering and failure domains ---------------------------------------
+    if after.applies > before.applies and after.binds == before.binds:
+        fail("nat_is_applied_only_after_the_sockets_are_bound")
+    if fresh_start and item.get("load") == "corrupt":
+        if after.phase != "stopped" or after.binds != before.binds \
+                or after.applies != before.applies or after.bound or after.book:
+            fail("a_corrupt_lease_file_stops_the_start_before_any_bind")
+    if fresh_start and item.get("load") != "corrupt" and item.get("bind") == "bind_failed":
+        if after.phase != "stopped" or after.lock != "free" \
+                or after.applies != before.applies or after.binds != before.binds \
+                or after.owned != before.owned or after.bound != before.bound \
+                or after.book != before.book or after.record_owner != before.record_owner \
                 or after.baseline != before.baseline \
-                or after.binds != before.binds or after.bound or after.book:
-            failures.append("foreign_table_is_never_adopted_or_deleted")
-    if kind in ("stop", "stop_finish") and before.nat in FOREIGN_TABLES:
-        # The delete half of the same refusal: a stop that meets a table it does not
-        # own -- any remove outcome, confirmed or refused -- deletes nothing and
-        # keeps naming it. This is the cross-slice case the CIDR dimension exists
-        # for: two gateways with different `lease_path` (and so different
-        # `lan_cidr`) share one `ip loimi`, and the second one's `remove` must not
-        # end the first one's masquerading just because the *chain layout* is ours.
-        # A confirmed delete of a table we do not own is a contradiction (the
-        # `cross-slice-stop-deletes-table` mutant writes `nat="absent"` and bumps
-        # `removes` together), so either move alone is a failure.
-        if after.removes != before.removes or after.nat != before.nat:
-            failures.append("cross_slice_stop_never_deletes_foreign_table")
-    if kind in ("stop", "stop_finish") and before.nat == SAME_CIDR_FOREIGN:
-        # The lease dimension, checked where it is *not* implied by the CIDR rule
-        # above. The sibling slice serves the same subnet from another lease file, so
-        # the rule in its table is textually identical to ours and the *only* correct
-        # reason to refuse it is the owner identity's lease field. A stop that
-        # answers 已停用, reports a second slice's subnet as the reason, or deletes
-        # the table would each be a different way of trusting the rule over the
-        # identity -- so all three are failures here, on every remove outcome.
-        deleted = after.removes != before.removes or after.nat != before.nat
-        if deleted:
-            failures.append("cross_slice_same_cidr_stop_never_deletes_foreign_table")
-        if after.state_word == "已停用":
-            failures.append("cross_slice_same_cidr_stop_is_never_stopped")
-    if after.phase == "running" and before.phase != "running" \
-            and after.applies > before.applies:
-        # The transition that *establishes* running must own a table, a socket and a
-        # book. A state that is already running and merely observes a foreign table
-        # (`nat` is the observation field) is drift, covered by its own rule.
-        if not (after.nat == "owned" and after.bound and after.book):
-            failures.append("running_requires_owned_nat_sockets_and_book")
-    if start_kind and before.phase == "running" and _effects(after) != _effects(before):
-        failures.append("start_twice_is_a_no_op")
-    if kind in ("stop", "stop_finish") and before.phase != "stopped":
-        # A released stop holds nothing: `stop_begin` is exempt because taking the
-        # guard is exactly the point at which the release has not happened yet.
-        if after.book:
-            failures.append("stop_releases_sockets_book_and_nat")
-        if after.bound:
-            failures.append("stop_releases_sockets_book_and_nat")
-        if before.nat == "owned" and item["remove"] == "ok" and after.nat != "absent":
-            failures.append("stop_releases_sockets_book_and_nat")
-    if kind in ("stop", "stop_begin") and before.phase == "stopped" \
-            and before.nat != "owned" and before.baseline is None \
-            and _resources(after) != _resources(before):
-        # A redundant stop touches no resource. Two deliberate exceptions: a stopped
-        # slice that still owns its table must run the release, and one that still
-        # owes a recorded baseline must run the (sysctl-only) part of it -- in both
-        # cases the stop is a real section, not a duplicate. Dropping a leftover
-        # guard on an already-stopped slice is the other permitted difference
-        # (`service.rs` calls `release_lock` there), so the guard is excluded from
-        # this compare.
-        failures.append("duplicate_stop_has_no_effects")
-    if kind == "stop_finish" and before.phase != "stopped" \
-            and (item["unbind"] != "ok" or item["remove"] != "ok"):
-        if after.phase != "needs_recovery":
-            failures.append("stop_incomplete_is_recovery_never_stopped")
-    if kind == "status" and item["observed"] == "unreadable" \
+                or after.forwarding != before.forwarding:
+            fail("a_bind_failure_owns_no_kernel_state")
+    if start_like and item.get("gap", "none") != "none" \
+            and before.phase in ("stopped", "needs_recovery"):
+        if after.phase != before.phase or after.applies != before.applies \
+                or after.binds != before.binds or after.bound or after.book \
+                or after.record_owner != before.record_owner \
+                or after.baseline != before.baseline \
+                or after.forwarding != before.forwarding \
+                or (after.lock != before.lock
+                    and not (before.lock == "ours" and after.lock == "free")):
+            fail("a_capability_gap_is_refused_before_any_write")
+    if fresh_start and item.get("load") == "ok" and item.get("bind") != "bind_failed" \
+            and item.get("nat") in ("readback", "activate") and before.sysctl_ok \
+            and before.record_owner not in ("foreign",) + UNPROVABLE_RECORDS:
+        if item.get("cleanup") == "ok":
+            if after.phase != "stopped" or after.lock != "free" or after.owned \
+                    or after.baseline is not None or after.record_owner == "ours":
+                fail("a_confirmed_cleanup_returns_to_stopped_and_releases_the_guard")
+        else:
+            if after.phase != "needs_recovery" or after.lock != "ours" \
+                    or after.record_owner != "ours" or after.baseline is None \
+                    or not after.owned:
+                fail("an_unconfirmed_cleanup_is_recovery_and_keeps_the_guard")
+
+    # --- DNS failure domain --------------------------------------------------
+    if fresh_start and item.get("load") == "ok" and item.get("bind") == "dns_failed" \
+            and before.sysctl_ok \
+            and before.record_owner not in ("foreign",) + UNPROVABLE_RECORDS:
+        if after.phase == "running":
+            if not after.dns_error or after.dns != "failed":
+                fail("a_dns_bind_failure_keeps_the_slice_running")
+            if not after.stored_reason.startswith("lan_running_dns_bind_failed"):
+                fail("a_dns_bind_failure_keeps_the_slice_running")
+        elif after.dns_error:
+            fail("a_dns_bind_failure_keeps_the_slice_running")
+    if stop_like and after.phase == "stopped" and after.dns_error:
+        fail("a_dns_bind_failure_is_cleared_by_stop")
+
+    # --- the record protocol -------------------------------------------------
+    if fresh_start and before.record_owner == "foreign" and before.sysctl_ok \
+            and item.get("load") == "ok" and item.get("bind") != "bind_failed":
+        if not refused or after.record_owner != "foreign" \
+                or after.forwarding != before.forwarding \
+                or after.baseline != before.baseline or after.owned \
+                or after.phase == "running":
+            fail("a_live_foreign_owner_refuses_the_start_with_zero_writes")
+        if item.get("cleanup") == "ok":
+            if after.phase != "stopped" or after.lock != "free" or after.owned:
+                fail("a_confirmed_cleanup_returns_to_stopped_and_releases_the_guard")
+        elif after.phase != "needs_recovery" or after.lock != "ours":
+            fail("an_unconfirmed_cleanup_is_recovery_and_keeps_the_guard")
+    if before.record_owner in UNPROVABLE_RECORDS             and kind not in ("external_record", "restart"):
+        if after.record_owner != before.record_owner \
+                or after.baseline != before.baseline \
+                or after.owned or after.applied:
+            fail("an_unprovable_record_is_never_adopted_restored_or_written")
+        if fresh_start and before.sysctl_ok and item.get("load") == "ok" \
+                and item.get("bind") != "bind_failed":
+            if after.phase != "running":
+                fail("an_unprovable_record_does_not_block_the_start")
+    if after.phase == "stopped" and after.record_owner == "foreign" \
+            and not after.owned and after.state_word != "需恢复":
+        fail("a_stopped_slice_over_a_live_foreign_owner_is_recovery")
+    if after.phase == "stopped" and (after.owned or (after.record_owner == "ours"
+                                                     and after.baseline is not None)) \
             and after.state_word != "需恢复":
-        # An unreadable observation is 需恢复; it never relaxes into 已停用/运行中.
-        failures.append("unreadable_observation_is_recovery")
-    if kind == "status" and item["observed"] == "unreadable" \
-            and "unreadable" not in after.reason:
-        # Either `forwarding_unreadable` (standing) or `nat_drift: unreadable`
-        # (under a running service) is acceptable; claiming anything else is not.
-        failures.append("unreadable_observation_is_recovery")
-    if after.phase == "stopped":
-        # A stopped service binds no socket and holds no book: those are per-process
-        # resources and a stopped phase means this process released them. The
-        # *table* is deliberately not in this rule -- a stopped slice can still own
-        # an inherited one (see `stopped_owned_table_is_recovery`).
-        if after.bound or after.book:
-            failures.append("stopped_holds_no_sockets_or_book")
-    if after.phase == "stopped" and after.nat == "owned" \
+        fail("a_stopped_slice_owing_a_baseline_is_recovery")
+    if after.phase == "stopped" and not after.sysctl_ok and after.state_word != "需恢复":
+        fail("an_unreadable_sysctl_is_never_reported_stopped")
+    if after.phase == "stopped" and after.record_owner in UNPROVABLE_RECORDS \
+            and after.sysctl_ok and not after.owned and after.state_word != "已停用":
+        fail("an_unprovable_record_does_not_make_a_stopped_slice_recovery")
+    if after.phase == "running" and after.record_owner == "ours" and after.applied \
+            and after.sysctl_ok and after.forwarding == "0" \
             and after.state_word != "需恢复":
-        # B3: a stop that still owns the table is recovery, never 已停用, and an
-        # inherited table observed by a fresh process is recovery too. Reporting
-        # 已停用 over a live masquerade rule is the lie this rule forbids; the
-        # `restart-claims-stopped-while-owning` mutant is its witness.
-        failures.append("stopped_owned_table_is_recovery")
-    if after.phase == "stopped" and after.nat == "owned" and after.reason == "lan_stopped":
-        # A confirmed stop cannot leave the table behind and still name itself
-        # "stopped" (`stop` releases what it owns).
-        failures.append("stopped_owned_table_is_recovery")
-    if after.phase == "stopped" and after.nat in FOREIGN_TABLES \
-            and after.state_word != "需恢复":
-        # The third residue, and the one this slice least controls: a table another
-        # slice (or an operator) built. `NatStatus` reports 需恢复 for it because it
-        # cannot prove a rule it did not write is absent, so a `Stopped` phase may
-        # not collapse that into 已停用 -- the slice would be answering for a table
-        # it does not own. `stopped-foreign-table-reported-stopped` is the witness.
-        failures.append("stopped_foreign_table_is_recovery")
-    if after.phase == "stopped" and after.baseline is not None \
-            and after.state_word != "需恢复":
-        # M9: the durable record is the residue the table's absence hides. A stopped
-        # slice that still owes `<lease_path>.forwarding` reports 已停用 and the debt
-        # becomes invisible until some release happens to run -- the exact lie the
-        # table rule forbids, one layer quieter. Reached from the standing state
-        # (`restart`/`lifecycle_initial`), from `status`, and from the two mutants
-        # that trust the phase over the record.
-        failures.append("stopped_baseline_debt_is_recovery")
-    if kind == "status" and item["observed"] == "owned" \
-            and after.state_word == "已停用":
-        # `NatStatus::status` reports `owned` from the chain itself, so a stopped
-        # service that observes its own table is not entitled to 已停用.
-        failures.append("status_never_claims_stopped_while_owning")
-    # --- cross-process lock -------------------------------------------------
-    # A refusal from the lock is `lan_already_running`: the competing gateway owns
-    # the durable state, so this attempt must have touched *nothing* -- no lease
-    # read, no NAT resources, no bind, no `ip_forward` write, and it must not have taken
-    # the guard either. That is the whole of the refusal contract, so the
-    # ownership rules below do not apply to it.
-    if lock_refused and start_kind:
-        if (after.nat, after.forwarding, after.forwarding_claim, after.applies,
-                after.binds, after.bound, after.book, after.removes) \
-                != (before.nat, before.forwarding, before.forwarding_claim,
-                    before.applies, before.binds, before.bound, before.book,
-                    before.removes):
-            failures.append("refused_start_owns_nothing")
-        if before.lock == "other" and after.lock != "other":
-            # The refused attempt must not seize (or free) a guard that belongs to
-            # whoever holds it.
-            failures.append("second_owner_refused")
-        if after.lock == "ours" and before.lock != "ours":
-            failures.append("second_owner_refused")
-        return failures
-    # A stop runs its release section only when it was not a redundant stop on an
-    # already-stopped slice and was not refused by the in-flight guard.
-    during_own_stop = kind in ("stop", "stop_finish") \
-        and before.phase != "stopped"
-    # Owning kernel state and holding the guard are the same question *across a
-    # stop*: a stop that could not confirm its release keeps the guard, and one
-    # that did frees it. The lock seam events are exempt because they move the
-    # guard and nothing else by definition.
-    if kind in ("stop", "stop_finish") and after.nat == "owned" \
-            and after.phase == "needs_recovery" and after.lock != "ours":
-        failures.append("lock_follows_possession")
-    if after.phase == "running" and after.lock != "ours":
-        failures.append("running_holds_the_lock")
-    if kind == "stop_finish" and after.phase == "needs_recovery" \
-            and after.lock != "ours" and before.lock == "ours":
-        failures.append("incomplete_stop_keeps_the_lock")
-    if kind in ("stop", "stop_finish") and after.phase == "stopped" \
-            and before.lock == "ours" and during_own_stop \
-            and after.lock != "free":
-        # Only a guard this service held may (and must) be released by its own
-        # confirmed stop; a guard belonging to another description is not ours.
-        failures.append("confirmed_stop_releases_the_lock")
-    # A start that reused a parked guard is *this* service taking the slice again;
-    # it must never be refused as a second owner of its own lease file.
-    if start_kind and before.lock == "ours" and not lock_refused \
-            and before.phase in ("stopped", "needs_recovery") \
-            and item["load"] != "disabled" \
-            and after.phase == "starting" and after.lock != "ours":
-        failures.append("retry_reuses_a_parked_guard")
-    # The lock is taken before anything is owned: no transition may acquire it and
-    # also leave a resource owned by this same transition unless the phase is one
-    # where ownership is legitimately established (running/needs_recovery).
-    if after.lock == "ours" and before.lock != "ours" and after.bound \
-            and not before.bound and after.applies == before.applies:
-        # A bind happened in the same transition that first took the guard, without
-        # an apply: the ordering "lock -> book -> NAT -> bind" was skipped.
-        failures.append("lock_acquisition_precedes_ownership")
-    own_section = ((kind == "start_finish" and before.phase == "starting")
-                   or (kind == "stop_finish" and before.phase == "stopping"))
-    # `service.rs` accepts `stop` during `Starting` (it takes the `Starting` branch
-    # and finishes the half-owned resources), so only `stop` during `Stopping` is a
-    # refusal.
-    refused_stop = kind.startswith("stop") and before.phase == "stopping"
-    if (start_kind or stop_kind) and in_flight_before and not own_section \
-            and item.get("load") != "disabled" \
-            and not (kind.startswith("stop") and before.phase == "stopped") \
-            and (not kind.startswith("stop") or refused_stop):
-        # A call arriving while another call holds the phase guard is refused: the
-        # phase, the reason and every resource are untouched, and only the refusal
-        # counter moves. Anything else is a second mutation on a half-finished
-        # lifecycle, which is exactly what the guard exists to prevent.
-        if after.refusals != before.refusals + 1 or _effects(after) != _effects(before):
-            failures.append("in_flight_calls_are_refused_without_effects")
+        fail("forwarding_drift_on_a_running_slice_is_recovery")
+
+    # --- phase and resource rules -------------------------------------------
+    if fresh_start and not refused and before.sysctl_ok \
+            and item.get("load") == "ok" and item.get("nat") == "ok" \
+            and item.get("bind") in ("ok", "dns_failed") \
+            and before.record_owner in ("absent", "ours"):
+        if after.phase != "running":
+            fail("a_successful_start_reaches_running")
+    if fresh_start and refused and after.state_word == "运行中":
+        fail("a_failed_start_never_reports_running")
+    if after.phase == "running" and not (after.lock == "ours" and after.bound
+                                         and after.book):
+        fail("running_requires_bound_sockets_the_book_a_guard_and_ownership")
+    if (kind in ("start", "start_begin")) and item.get("load") != "disabled" \
+            and before.phase == "running":
+        if not zero_effect or after.lock != before.lock \
+                or after.record_owner != before.record_owner:
+            fail("start_twice_is_refused_without_effects")
+    if (kind in ("start", "start_begin")) and item.get("load") != "disabled" \
+            and before.lock != "ours" and before.phase != "running":
+        held = before.lock == "other" or item.get("acquire") in ("held", "unopenable")
+        if held and (not zero_effect or after.record_owner != before.record_owner
+                     or after.owned != before.owned or after.bound != before.bound
+                     or after.book != before.book):
+            fail("a_second_owner_is_refused_without_effects")
+    if kind in ("start", "start_begin") and item.get("load") != "disabled" \
+            and before.phase in ("starting", "stopping"):
+        if not zero_effect or after.phase != before.phase:
+            fail("in_flight_calls_are_refused_without_effects")
+    if kind in ("stop", "stop_begin") and before.phase == "stopping":
+        if not zero_effect or after.phase != before.phase:
+            fail("in_flight_calls_are_refused_without_effects")
+    if kind == "start_finish" and before.phase != "starting":
+        if not zero_effect or after.phase != before.phase:
+            fail("in_flight_calls_are_refused_without_effects")
+    if kind == "stop_finish" and before.phase != "stopping":
+        if not zero_effect:
+            fail("in_flight_calls_are_refused_without_effects")
     if after.phase in ("starting", "stopping") and after.state_word != "需恢复":
-        # `Phase::state()`: an in-flight phase reports recovery, never 已停用/运行中.
-        failures.append("in_flight_is_never_reported_running")
-    if kind == "start_begin" and not in_flight_before and item["load"] != "disabled" \
-            and not lock_refused:
-        # The entry owns nothing: it takes the guard and waits for its own section.
-        if (after.phase != "starting" or after.applies != before.applies
-                or after.binds != before.binds or after.bound or after.book
-                or after.nat != before.nat):
-            failures.append("start_entry_owns_nothing_yet")
-    if kind == "stop_begin" and before.phase not in ("stopped", "starting", "stopping"):
-        # The entry releases nothing: sockets and NAT are still held until the
-        # section runs, so a reader never sees a half-released service.
-        if (after.phase != "stopping" or after.bound != before.bound
-                or after.book != before.book or after.nat != before.nat
-                or after.removes != before.removes
-                or after.forwarding != before.forwarding):
-            failures.append("stop_entry_releases_nothing_yet")
-    if kind in ("stop", "stop_finish") and before.nat != "owned" \
-            and before.baseline is None:
-        # A release with neither an owned table nor a recorded baseline must not
-        # write `ip_forward` at all: restoring a value it never set would hand it a
-        # resource it never had. A recorded baseline is the opposite case -- it is
-        # literally the evidence that this lineage wrote the sysctl.
-        if (after.forwarding, after.forwarding_claim) \
-                != (before.forwarding, before.forwarding_claim):
-            failures.append("remove_never_writes_an_unowned_forwarding")
-    # --- durable forwarding baseline (B3/M7) --------------------------------
-    # Four rules, each non-vacuous: the model reaches states with a recorded
-    # baseline and states without one, and every one of these is breakable by a
-    # named mutant.
-    if kind in ("start", "start_finish", "stop", "stop_finish", "restart", "status") \
-            and before.baseline is not None and after.baseline != before.baseline \
-            and not (kind in ("stop", "stop_finish") and item["remove"] == "ok"):
-        # Only a confirmed release may drop the record; nothing else may rewrite it.
-        failures.append("baseline_not_overwritten_by_adoption")
-    if kind in ("start", "start_finish") and before.baseline is None \
-            and after.baseline is not None and after.phase == "running" \
-            and item["nat"].startswith("ok:"):
-        # First write wins, and it must record the value *this* attempt observed
-        # before its own write -- never a value it did not read.
-        if after.baseline != item["nat"].split(":")[1]:
-            failures.append("baseline_not_overwritten_by_adoption")
-    if kind in ("stop", "stop_finish") and before.nat == "owned" \
-            and item["remove"] == "ok" and before.baseline is not None \
-            and before.record_owner == "ours":
-        # A confirmed release writes back exactly the recorded baseline -- never the
-        # transient observation -- and deletes the record together with the
-        # ownership it described.
-        if after.forwarding != before.baseline \
-                or after.forwarding_claim == "us":
-            failures.append("remove_restores_persisted_baseline")
-        if after.baseline is not None:
-            failures.append("baseline_deleted_when_ownership_ends")
-    if kind in ("stop", "stop_finish") and before.baseline is not None \
-            and before.record_owner == "ours" \
-            and item["remove"] == "ok" and item["unbind"] == "ok" \
-            and after.baseline is not None:
-        # The M9 half of the same rule, and the reason a pending record is a residue:
-        # once this slice confirms a stop, no `<lease_path>.forwarding` may survive
-        # it. A slice whose table was already gone still owes the sysctl value the
-        # file records, so the section must run and delete both -- `stop` returning
-        # "already clean" because the phase said stopped is exactly the mutant.
-        failures.append("baseline_deleted_when_ownership_ends")
+        fail("in_flight_is_never_reported_running")
+    if kind == "start_begin" and item.get("load") != "disabled" and not refused:
+        if after.phase == "starting":
+            if (after.binds, after.unbinds, after.applies, after.removes,
+                    after.record_owner, after.baseline, after.forwarding,
+                    after.bound, after.book, after.owned) \
+                    != (before.binds, before.unbinds, before.applies, before.removes,
+                        before.record_owner, before.baseline, before.forwarding,
+                        before.bound, before.book, before.owned):
+                fail("start_entry_owns_nothing_yet")
+    if kind == "stop_begin" and after.phase == "stopping":
+        if (after.binds, after.unbinds, after.applies, after.removes,
+                after.record_owner, after.baseline, after.forwarding, after.bound,
+                after.book) != (before.binds, before.unbinds, before.applies,
+                                before.removes, before.record_owner,
+                                before.baseline, before.forwarding, before.bound,
+                                before.book):
+            fail("stop_entry_releases_nothing_yet")
+    if kind in ("stop", "stop_begin") and before.phase == "stopped" \
+            and not before.owned \
+            and not (before.record_owner == "ours" and before.baseline is not None):
+        if after.unbinds != before.unbinds or after.removes != before.removes \
+                or after.binds != before.binds or after.applies != before.applies \
+                or after.record_owner != before.record_owner \
+                or after.baseline != before.baseline \
+                or after.forwarding != before.forwarding:
+            fail("duplicate_stop_has_no_effects")
+    if fresh_stop:
+        held_elsewhere = before.lock == "other"
+        expected_lock = "other" if held_elsewhere else "free"
+        if item.get("unbind") == "ok" and item.get("remove") == "ok":
+            if after.phase != "stopped" or after.lock != expected_lock \
+                    or after.bound or after.book:
+                fail("a_confirmed_stop_releases_everything_and_the_guard")
+            if before.record_owner == "ours" \
+                    and (after.record_owner != "absent" or after.baseline is not None
+                         or after.forwarding != (before.baseline
+                                                 if before.baseline is not None
+                                                 else before.forwarding)):
+                fail("a_stop_restores_the_recorded_baseline_with_its_release")
+        elif after.phase != "needs_recovery" or after.lock != (
+                "other" if held_elsewhere else "ours"):
+            fail("a_stop_with_failed_cleanup_is_recovery_with_the_guard_kept")
+        if after.bound or after.book:
+            fail("stop_releases_sockets_book_and_nat")
+    if stop_like and before.record_owner != "ours":
+        if after.record_owner != before.record_owner \
+                or after.baseline != before.baseline \
+                or after.forwarding != before.forwarding:
+            fail("a_stop_never_writes_a_record_it_does_not_own")
     if before.baseline is not None and after.baseline is None \
-            and before.record_owner == "ours":
-        # The record only ever disappears together with the write it described:
-        # dropping the file without restoring the value forgets a debt the sysctl
-        # still carries, and no later gateway can tell that forwarding was ours.
-        if after.forwarding != before.baseline:
-            failures.append("baseline_deleted_only_with_a_restore")
-    if after.forwarding_claim == "us" \
-            and (after.nat not in ("owned", "unreadable") or after.forwarding != "1"):
-        # `us` is an ownership claim, so it may only exist next to a table we own
-        # and the value we set to 1. `unreadable` is exempt because it is the
-        # *observation* field going blind (`nat.rs` reports 需恢复), not evidence
-        # that the table is gone -- an unreadable sysctl cannot revoke ownership.
-        failures.append("forwarding_is_claimed_only_with_the_owned_table")
-    if kind == "external_forwarding" and after.forwarding_claim == "us":
-        failures.append("external_forwarding_is_never_claimed_as_ours")
+            and kind not in ("restart", "external_record"):
+        if after.record_owner != "absent" or after.forwarding != before.baseline:
+            fail("a_baseline_is_released_only_with_its_restore")
+    if (kind in ("start", "start_begin", "start_finish")) and before.baseline is not None \
+            and before.record_owner == "ours" and after.phase == "running":
+        if after.baseline != before.baseline:
+            fail("a_baseline_is_never_overwritten_by_a_start")
+    if (kind in ("start", "start_begin", "start_finish")) \
+            and before.phase == "needs_recovery" and before.lock == "ours" \
+            and not refused and item.get("load") != "disabled":
+        if after.lock_acquires != before.lock_acquires:
+            fail("a_recovery_retry_reuses_the_parked_guard")
+    if kind == "restart":
+        expected = (before.baseline if before.record_owner == "ours"
+                    else None) if item["record"] == "ours" else None
+        if expected is None and item["record"] == "ours":
+            expected = "0"
+        if after.baseline != expected or after.phase != "stopped" \
+                or after.owned != (item["owned"] and item["record"] == "ours") \
+                or after.applied or after.bound or after.book \
+                or after.lock != "free" or after.record_owner != item["record"] \
+                or after.forwarding != item["forwarding"] \
+                or after.sysctl_ok != item["sysctl_ok"]:
+            fail("a_restart_preserves_the_durable_record_and_clears_the_process_state")
+    if kind == "external_forwarding":
+        if after.record_owner != before.record_owner \
+                or after.baseline != before.baseline or after.owned != before.owned \
+                or after.forwarding != item["value"]:
+            fail("external_forwarding_is_never_claimed_as_ours")
+    if kind == "status":
+        if after.reads != before.reads + 1:
+            fail("status_is_read_only")
+        if (after.phase, after.record_owner, after.baseline, after.forwarding,
+                after.sysctl_ok, after.owned, after.applied, after.bound,
+                after.book, after.binds, after.unbinds, after.applies,
+                after.removes, after.lock, after.lock_acquires,
+                after.lock_refusals, after.dns, after.dns_error) \
+                != (before.phase, before.record_owner, before.baseline,
+                    before.forwarding, before.sysctl_ok, before.owned,
+                    before.applied, before.bound, before.book, before.binds,
+                    before.unbinds, before.applies, before.removes, before.lock,
+                    before.lock_acquires, before.lock_refusals, before.dns,
+                    before.dns_error):
+            fail("status_is_read_only")
+        if before.phase in ("running", "needs_recovery") and after.state_word == "已停用":
+            fail("status_never_claims_stopped_while_owning")
+        if after.state_word == "运行中" and not (after.bound and after.book):
+            fail("status_never_claims_running_without_an_owned_resource")
+        if before.phase == "running" and before.owned and before.forwarding == "0" \
+                and before.sysctl_ok and before.record_owner == "ours" \
+                and after.state_word == "运行中":
+            fail("running_without_enabled_forwarding_is_recovery")
+    if after.phase == "stopped" and (after.bound or after.book):
+        fail("stopped_holds_no_sockets_or_book")
     return failures
+
+
 
 
 def lifecycle_event_exercises_mutant(mutant, item):
     kind = item["kind"]
-    if mutant == "nat-after-bind":
-        return kind in ("start", "start_finish")
-    if mutant == "bind-failure-keeps-nat":
-        return (kind in ("start", "start_finish") and item["bind"] == "bind_failed"
-                and item["nat"] in ("ok:0", "ok:1"))
-    if mutant == "bind-failure-cleanup-hidden":
-        return (kind in ("start", "start_finish") and item["bind"] == "bind_failed"
-                and item["cleanup"] == "fail")
-    if mutant == "stop-duplicate-effects":
-        return kind in ("stop", "stop_begin")
-    if mutant == "stop-claims-stopped-while-owning":
-        return kind in ("stop", "stop_finish") and (item["remove"] != "ok"
-                                                    or item["unbind"] != "ok")
-    if mutant == "stop-skips-nat-release":
-        return kind in ("stop", "stop_finish")
-    if mutant in ("status-claims-running-on-disabled", "status-writes-phase"):
+    start_call = kind in ("start", "start_begin")
+    finish = kind == "start_finish"
+    stop_call = kind in ("stop", "stop_begin", "stop_finish")
+    if mutant == "nat-before-bind":
+        return (start_call or finish) and item.get("bind") == "bind_failed"
+    if mutant in ("bind-failure-keeps-lock", "bind-failure-owns-state",
+                  "bind-failure-enters-recovery"):
+        return (start_call or finish) and item.get("bind") == "bind_failed"
+    if mutant == "corrupt-book-enters-recovery":
+        return (start_call or finish) and item.get("load") == "corrupt"
+    if mutant in ("confirmed-cleanup-reported-recovery",
+                  "unconfirmed-cleanup-reported-stopped",
+                  "failure-reported-running",
+                  "baseline-restore-from-transient-observation"):
+        return (start_call or finish) and item.get("nat") in ("readback", "activate")
+    if mutant in ("foreign-record-adopted", "foreign-start-proceeds"):
+        return start_call or finish
+    if mutant in ("unprovable-record-blocks-start", "unprovable-record-adopted"):
+        return start_call or finish
+    if mutant == "unreadable-reported-clean":
+        return kind == "status" or (start_call or finish)
+    if mutant in ("unprovable-record-reported-recovery",
+                  "status-writes-phase", "status-claims-running-on-disabled",
+                  "stopped-owned-baseline-reported-stopped",
+                  "stopped-foreign-reported-stopped"):
         return kind == "status"
-    if mutant in ("foreign-table-adopted", "foreign-cidr-adopted"):
-        return kind in ("start", "start_finish") and item["nat"] in FOREIGN_TABLES
-    if mutant == "foreign-lease-adopted":
-        # Same seam, narrower observation: only the sibling that serves *this*
-        # subnet from another lease file can be mistaken for ours by a rule-shape
-        # test, so only that payload exercises the defect.
-        return kind in ("start", "start_finish") and item["nat"] == SAME_CIDR_FOREIGN
-    if mutant == "cross-slice-stop-deletes-table":
-        # A shape-only delete test reports success for any table carrying our chain,
-        # so the defect surfaces on a *confirmed* remove. The states where the table
-        # is in fact another slice's are the ones the mutant then diverges on.
-        return kind in ("stop", "stop_finish") and item["remove"] == "ok"
-    if mutant == "same-cidr-stop-deletes-table":
-        # The lease dimension of the same seam. Any confirmed remove is a candidate
-        # pair; the states the mutant actually diverges on are the ones whose
-        # observation is the same-CIDR sibling, which the invariant below pins.
-        return kind in ("stop", "stop_finish") and item["remove"] == "ok"
-    if mutant == "start-twice-second-apply":
-        return kind == "start"
-    if mutant == "start-ignores-book-failure":
-        return kind in ("start", "start_finish") and item["load"] == "corrupt"
-    if mutant == "nat-readback-failure-success":
-        return (kind in ("start", "start_finish")
-                and item["nat"].split(":")[0] in ("readback", "command"))
-    if mutant == "lifecycle-start-during-in-flight":
-        return kind in ("start", "start_begin", "start_finish")
-    if mutant == "lifecycle-stop-during-in-flight":
-        return kind in ("stop", "stop_begin", "stop_finish")
-    if mutant == "stop-rewrites-forwarding-not-owned":
-        return kind in ("stop", "stop_finish")
-    if mutant == "forwarding-claimed-without-table":
-        return kind == "external_forwarding"
-    # The durable baseline and inherited ownership. Each mutant is reachable only
-    # from the seam it corrupts, which is why the event filter names that seam.
     if mutant == "baseline-overwritten-by-adoption":
-        return kind in ("start", "start_finish") and item["nat"] in ("ok:0", "ok:1")
-    if mutant == "baseline-restore-from-transient-observation":
-        return kind in ("start", "start_finish") or kind in ("stop", "stop_finish")
-    if mutant == "baseline-kept-after-release":
-        return kind in ("stop", "stop_finish")
-    if mutant == "baseline-released-without-table":
-        return kind in ("stop", "stop_finish")
+        return (start_call or finish) and item.get("nat") == "ok"
+    if mutant in ("lock-second-owner-adopted", "lock-refusal-records-side-effects",
+                  "lock-not-reused-by-retry"):
+        return start_call or finish
+    if mutant in ("in-flight-start-during", "in-flight-stop-during"):
+        return kind in ("start", "start_begin", "start_finish", "stop", "stop_begin",
+                        "stop_finish")
+    if mutant == "in-flight-reported-running":
+        return kind in ("start_begin", "stop_begin", "status")
+    if mutant == "start-twice-second-apply":
+        return start_call or finish
+    if mutant in ("stop-duplicate-effects",):
+        return stop_call
+    if mutant in ("stop-claims-stopped-while-owning", "stop-skips-nat-release",
+                  "stop-rewrites-unowned-forwarding",
+                  "unprovable-record-deleted-by-stop",
+                  "foreign-record-deleted-by-stop", "baseline-kept-after-release",
+                  "lock-kept-after-confirmed-unwind", "lock-released-while-owning"):
+        return stop_call or start_call or finish
     if mutant == "restart-claims-stopped-while-owning":
         return kind == "restart"
-    if mutant in ("stopped-owned-table-reported-stopped",
-                  "stopped-foreign-table-reported-stopped",
-                  "same-cidr-sibling-reported-stopped"):
-        return kind == "status"
-    if mutant == "inherited-table-not-released-by-stop":
-        return kind in ("stop", "stop_finish")
-    if mutant == "stopped-baseline-debt-reported-stopped":
-        return kind == "status"
-    if mutant == "inherited-baseline-not-released-by-stop":
-        return kind in ("stop", "stop_finish")
-    if mutant == "foreign-forwarding-adopted":
-        return kind in ("start", "start_finish") and item["nat"] == FOREIGN_FORWARDING
-    # Cross-process lock mutants. Each targets the seam where its defect lives: a
-    # competing-owner adoption is only observable on a start that meets a held
-    # lock; a wrong release/keep is only observable on a stop or a clean start.
-    if mutant in ("lock-second-owner-adopted", "lock-refusal-records-side-effects"):
-        return kind in ("start", "start_begin")
-    if mutant == "lock-released-while-owning":
-        return kind in ("stop", "stop_finish", "lock_release")
-    if mutant == "lock-kept-after-confirmed-unwind":
-        return kind in ("start", "start_finish", "stop", "stop_begin")
-    if mutant == "lock-not-reused-by-retry":
-        return kind in ("start", "start_begin")
+    if mutant == "external-forwarding-claimed":
+        return kind == "external_forwarding"
     return False
 
 
@@ -4649,348 +4008,379 @@ def config_event_exercises_mutant(mutant, item):
 # Forwarding ownership: the namespace record
 # =========================================================================
 #
-# `net.ipv4.ip_forward` is **one** sysctl for a network namespace while a slice is one
-# lease file, so two slices are two writers of one resource and the cross-process lease
-# lock cannot order them -- it is keyed by lease file. The ownership truth is therefore
-# one record per namespace (`lan.forwarding-state-path`), and *this* half models the
-# record's own protocol: who may claim it, what it stores, what a release owes, and what
-# every non-owner is told.
+# `net.ipv4.ip_forward` is **one** sysctl for a network namespace while a slice is
+# one lease file, so two slices are two writers of one resource and the
+# cross-process lease lock cannot order them -- it is keyed by lease file. The
+# ownership truth is therefore one record per namespace incarnation
+# (`lan.forwarding-state-path`), and *this* half models the record's own protocol:
+# who may claim it, what it stores, what a release owes, and what every non-owner
+# is told.
 #
-# It is a separate half, deliberately. The lifecycle half asks "what does the slice do
-# with the answer"; the answer itself has a finite domain of its own -- owner identity,
-# baseline, whether it had written, and the three ways of not owning it -- and carrying
-# that domain into the lifecycle product multiplied its matrix by five owners without a
-# single distinguishable transition. Splitting keeps the fine-grained rules checked
-# exhaustively (this half's product is 3 base states x 6 events x 5 states x 4 baselines,
-# ~360 pairs) while the lifecycle sees one abstract result: `forwarding_foreign`.
+# Seven observed forms, in two very different classes (P0-5):
 #
-# The two halves are joined by a *closure* rule the suite pins: every value this half can
-# produce for `Verdict.refusal` is reachable in the lifecycle's vocabulary, so a refusal
-# cannot be invented here that the caller has no word for, and the abstract value the
-# lifecycle carries cannot be produced by anything but a non-owner.
+# * `absent` and `ours` are this slice's to write;
+# * `foreign` is a live owner **in this namespace**: the one form that refuses a
+#   mutation (`forwarding_foreign`) with zero writes;
+# * `foreign_namespace`, `legacy`, `superseded`, `unreadable` are **unprovable**
+#   evidence: never adopted, restored, rewritten or deleted, never a refusal, and
+#   reported as `pending` (with the form's own kind word).
+#
+# The record's identity is the network namespace **incarnation**, not a path: the
+# namespace is compared before the form or owner, so a record written in another
+# incarnation is `foreign_namespace` however it names itself. The durable state
+# also carries whether the owning lineage had written the sysctl (`applied`),
+# which is what makes a release owe a restore at all.
+#
+# The lifecycle half asks "what does the slice do with the answer"; this half owns
+# the answer's finite domain. The two are joined by a *closure* rule the suite
+# pins: every refusal word this half produces maps into the lifecycle's vocabulary,
+# so a refusal cannot be invented here that the caller has no word for.
 
-# The record's owner, as the store reports it to *this* slice.
-#
-# `superseded` is the sixth form and the one B9 (M-b) measured: a record an **earlier
-# build** derived for this namespace and left at the name this build no longer opens.
-# B7 wrote `forwarding-<inode>.toml`, B8 writes `forwarding-<inode>-<cookie>.toml`, so
-# the old file is not merely unreadable -- it is *invisible*: this build's derived name
-# is absent, the store reports "no record", and the baseline the old file carries (a
-# `1` the previous build enabled forwarding with) belongs to nobody. The measured
-# consequence is the one this form exists to make checkable: the operator deletes the
-# stale file, `baseline = 1` never reaches a restore, and forwarding stays on.
-#
-# It is a distinct form rather than `unreadable` because the operator's next step
-# differs -- read the value in *that* file, put the sysctl back to it, delete it, start
-# again -- and because an unreadable record is one this build *opened* and could not
-# interpret, while this one it never opened at all.
-OWNERS = ("ours", "foreign", "unreadable", "legacy", "superseded")
-# The **network namespace incarnation** the record names, as this slice compares it to
-# its own.
+# The record's owner, as the store reports it to *this* slice. `absent` is the
+# durable fact "no record exists"; the other five are decoded forms. A record
+# written in another namespace incarnation is reported as `foreign_namespace`
+# before any of these is considered, so it is a seventh *observed* form and not a
+# stored one.
+OWNERS = ("absent", "ours", "foreign", "legacy", "superseded", "unreadable")
+# The seven observed forms, including the one the namespace dimension produces.
+OBSERVED_FORMS = ("absent", "ours", "foreign", "legacy", "superseded", "unreadable",
+                  "foreign_namespace")
+# The **network namespace incarnation** the record names, as this slice compares it
+# to its own.
 #
 # `/run` is not namespaced: a network namespace virtualises the stack, not the
 # filesystem, so a record keyed by a *path* is shared by every namespace that can
 # reach that path. Three ways for the record's identity to differ were measured:
 #
-# * `other` -- the record was written in another namespace (B7). Two gateways from one
-#   config template share a lease digest, so a pre-fix slice matched the owner and
-#   adopted the other namespace's pre-state; its `stop` then wrote that value into a
-#   namespace whose `ip_forward` was something else.
-# * `boot` -- the same collision one reboot later: nsfs inode numbers recur across
-#   boots, so a record on a durable filesystem names the *same* inode next boot (B7's
-#   own caveat).
-# * `incarnation` -- the same collision one **namespace death** later (B8). nsfs inode
-#   numbers are also reused *inside* one boot, so a record left on `/run` by a dead
-#   namespace names the inode the live one reports; only the `SO_NETNS_COOKIE`
-#   distinguishes them. This is the value B7's pair could not express, and the one the
-#   measured reuse (`4026532924` twice in one boot, cookies `14494`/`14517`) produces.
-# * `ours` -- the record names this namespace incarnation, in this boot.
+# * `other` -- the record was written in another namespace (B7);
+# * `boot` -- the same collision one reboot later (B7's own caveat);
+# * `incarnation` -- the same collision one **namespace death** later (B8): nsfs
+#   inode numbers are reused *inside* one boot, so a record left on `/run` by a dead
+#   namespace names the inode the live one reports; only `SO_NETNS_COOKIE` tells
+#   them apart. This is the value B7's pair could not express.
 #
-# The dimension is a value rather than a path because the fix is: the record carries
-# the namespace incarnation, so two namespaces -- or two incarnations of one inode --
-# on one explicit path are a refusal, not a shared pre-state.
+# `ours` is the record naming this namespace incarnation, in this boot.
 NAMESPACES = ("ours", "other", "boot", "incarnation")
 # What a call may do to the record.
 OWNERSHIP_VERBS = ("reserve", "write", "release", "status")
 # The verdict of one call: what it did, and what the caller is told.
-READ_VERDICTS = ("proceed", "refused", "absent", "debt")
+READ_VERDICTS = ("none", "proceed", "refused", "absent", "debt", "pending",
+                 "foreign", "left")
 OWNERSHIP_MUTATIONS = ("none", "reserved", "written", "restored", "cleared")
-# The refusal word a non-owner produces, per owner form. This is the closure contract
-# between the halves: `foreign` -> the abstract value the lifecycle carries, and the
-# other two are named refusals the lifecycle words as recovery.
+# The refusal / kind word a non-owner form produces. This is the closure contract
+# between the halves: `foreign` -> the abstract value the lifecycle carries, and
+# the four unprovable forms -> the pending word the lifecycle reports.
 #
-# `superseded` maps to the **incarnation** word, not to a word of its own, and that is
-# the classification decision B9 makes rather than an abbreviation: what is wrong with
-# the file is exactly that it names no incarnation this build can place, which is what
-# `forwarding_state_no_namespace` says. Reusing the word is what gives the refusal its
-# `409` + `delete_stale_record` in `refusal::RECORD_REFUSALS` instead of the generic
-# `500`; a sixth word would need a sixth row, and the row would say the same thing.
+# `superseded` maps to the **incarnation** word, not to a word of its own: what is
+# wrong with an earlier build's default record is exactly that it names no
+# incarnation this build can place, which is what `forwarding_state_no_namespace`
+# says. Reusing the word is what gives the refusal its `409` + `delete_stale_record`
+# row in `refusal::RECORD_REFUSALS` instead of the generic `500`; a sixth word
+# would need a sixth row saying the same thing.
 REFUSAL_WORDS = {"foreign": FOREIGN_FORWARDING,
+                 "foreign_namespace": FOREIGN_NAMESPACE,
                  "unreadable": "forwarding_state_unreadable",
                  "legacy": "forwarding_legacy_baseline",
-                 "superseded": "forwarding_state_no_namespace"}
+                 "superseded": NO_NAMESPACE}
+# The abstract lifecycle outcome each record form maps to: a live foreign owner is
+# the refusal word; every unprovable form is reported pending (the same
+# `nat_forwarding_pending` observation word).
+REFUSAL_OUTCOMES = {
+    FOREIGN_FORWARDING: FOREIGN_FORWARDING,
+    FOREIGN_NAMESPACE: PENDING_OUTCOME,
+    "forwarding_state_unreadable": PENDING_OUTCOME,
+    "forwarding_legacy_baseline": PENDING_OUTCOME,
+    NO_NAMESPACE: PENDING_OUTCOME,
+}
+# The protocol refusal a write without a recorded pre-state produces. It never
+# reaches the lifecycle: `start` reserves the baseline before it writes, so no
+# record form can produce it on the service path.
+NO_BASELINE = "forwarding_state"
+# The durable pre-state value a record may carry.
+OWNERSHIP_BASELINES = ("0", "1")
+
+
+def _kind_of(form):
+    """The kind word each non-owner form reports (`none` for absent/ours)."""
+    if form in REFUSAL_WORDS:
+        return REFUSAL_WORDS[form]
+    return "none"
 
 
 @dataclass(frozen=True)
 class OwnershipState:
     """The record as one slice sees it, plus what its calls did.
 
-    `owner` is what the store says; `baseline` is the recorded pre-state (`None` when
-    this slice owns no record); `applied` is whether the owning lineage has written the
-    sysctl within this epoch, which is what makes a release owe a restore at all.
+    `record` is the durable form, one of the six stored `OWNERS`; `netns` is the
+    incarnation it names; `baseline` is the recorded pre-state (`None` when this
+    slice owns no record) and `applied` is whether the owning lineage has written
+    the sysctl within this epoch, which is what makes a release owe a restore.
+    `verdict`/`mutation`/`reason` are the last call's answer: `reason` is the kind
+    word (or `none`), `verdict` is what the caller is told, and `mutation` is what
+    actually happened to the record.
     """
 
-    owner: str = "ours"
+    record: str = "ours"
     netns: str = "ours"
     baseline: str | None = "0"
     applied: bool = True
-    verdict: str = "absent"
+    forwarding: str = "1"
+    verdict: str = "none"
     mutation: str = "none"
-    refusal: str = "none"
+    reason: str = "none"
     reserves: int = 0
     writes: int = 0
     releases: int = 0
     refusals: int = 0
 
 
-def ownership_initial(owner="ours", baseline="0", applied=True, netns="ours"):
+def ownership_initial(record="ours", baseline="0", applied=True, netns="ours"):
     """A slice that owns the record, holding the pre-state a release must restore."""
-    return OwnershipState(owner=owner, netns=netns, baseline=baseline, applied=applied)
+    return OwnershipState(record=record, netns=netns, baseline=baseline,
+                          applied=applied, forwarding="1" if applied else "0")
 
 
 def ownership_event_space():
     """Every verb crossed with the two facts a call can observe about the sysctl.
 
-    `observe` is the value this call reads from `ip_forward` *before* writing it: it is
-    the one input the reservation step consumes besides the record itself, and modelling
-    it is what makes "first write wins" checkable rather than asserted.
+    `observe` is the value this call reads from `ip_forward` *before* writing it: it
+    is the one input the reservation step consumes besides the record itself, and
+    modelling it is what makes "first write wins" checkable rather than asserted.
     """
     events = [{"kind": verb, "observe": observe}
-              for verb, observe in itertools.product(OWNERSHIP_VERBS, ("0", "1"))]
-    # A second process of the same slice may have died holding the record; the kernel
-    # drops its `flock`, so the record survives while the process does not.
+              for verb, observe in itertools.product(OWNERSHIP_VERBS,
+                                                     OWNERSHIP_BASELINES)]
+    # A second process of the same slice may have died holding the record; the
+    # kernel drops its `flock`, so the record survives while the process does not.
     events += [{"kind": "crash"}]
-    # A fresh process reading the store. It is the only way the non-owner forms become
-    # reachable, and it is exactly how they happen in production: this slice is looking
-    # at a record another process -- or another slice -- left behind. Without it the
-    # refusal rules would be vacuously true, which is the failure mode this event
-    # exists to prevent (the suite asserts every owner form is reachable).
-    # A fresh process reading the store also learns *which namespace* the record
-    # names. It is a separate payload field rather than a second event because the
-    # two facts are discovered by one read: a record naming another namespace is not
-    # "another slice's record" and must not be reported as one.
-    events += [{"kind": "reopen", "owner": owner, "netns": netns}
-               for owner in OWNERS for netns in NAMESPACES]
+    # A fresh process reading the store. It is the only way the non-owner forms
+    # become reachable, and it is exactly how they happen in production: this slice
+    # is looking at a record another process -- or another slice -- left behind.
+    # It also learns *which namespace incarnation* the record names, discovered by
+    # the same read: a record naming another incarnation is not "another slice's
+    # record" and must not be reported as one.
+    events += [{"kind": "reopen", "record": record, "netns": netns}
+               for record in OWNERS for netns in NAMESPACES]
     return events
+
+
+def _observe_form(state):
+    """`Forwarding::observe`: the namespace is compared before the form.
+
+    The path-found forms (`absent`, `legacy`, `unreadable`) carry no namespace to
+    compare, so they report themselves. `superseded` is found by path in this
+    namespace; in another incarnation the path differs and what is left is the
+    namespace mismatch. A decoded record (`ours`, `foreign`) is this namespace's
+    only when `netns == "ours"`.
+    """
+    if state.record == "absent":
+        return "absent"
+    if state.record in ("legacy", "unreadable"):
+        return state.record
+    if state.record == "superseded" and state.netns == "ours":
+        return "superseded"
+    if state.netns != "ours":
+        return "foreign_namespace"
+    return state.record
+
+
+def _fresh(record, netns):
+    """A fresh process observing the durable record: it survives; process state does not."""
+    netns = "ours" if record == "absent" else netns
+    if record in ("absent", "unreadable"):
+        baseline, applied = None, False
+    elif record in ("legacy", "superseded"):
+        baseline, applied = "0", False
+    else:
+        baseline, applied = "0", True
+    return OwnershipState(record=record, netns=netns, baseline=baseline,
+                          applied=applied, forwarding="1" if applied else "0")
+
+
+def _answer(verdict, mutation="none", reason="none"):
+    """The answer fields of one record call, as a kwargs dict."""
+    return {"verdict": verdict, "mutation": mutation, "reason": reason}
 
 
 def ownership_oracle(state, item):
     """The record's protocol, stated as one rule per verb."""
     kind = item["kind"]
     if kind == "crash":
-        # The record is on disk: ownership, baseline and `applied` survive the process.
-        # Nothing else does -- the counters are this process's.
-        return _evolve(state, reserves=0, writes=0, releases=0, refusals=0,
-                       verdict="absent", mutation="none", refusal="none")
+        # The record is on disk: ownership, baseline, `applied` and the observed
+        # value survive the process. Nothing else does -- the counters are this
+        # process's.
+        return OwnershipState(record=state.record, netns=state.netns,
+                              baseline=state.baseline, applied=state.applied,
+                              forwarding=state.forwarding)
     if kind == "reopen":
-        # A new process reads the store. What it finds is the durable record, unchanged
-        # by its arrival; only the per-process counters reset. A record it does not own
-        # is still a record -- it may not be treated as absent. The namespace arrives
-        # with it: a record naming another namespace is a record, and the pre-state it
-        # carries belongs to a resource this slice does not have.
-        owner = item["owner"]
-        netns = item["netns"]
-        baseline = state.baseline if (owner == "ours" and netns == "ours") else "0"
-        return _evolve(state, owner=owner, netns=netns, baseline=baseline,
-                       applied=baseline is not None, reserves=0, writes=0,
-                       releases=0, refusals=0, verdict="absent", mutation="none",
-                       refusal="none")
-    if state.netns != "ours":
-        # The namespace is compared **before** the owner, and the ordering is the fix
-        # rather than a detail. A record from another namespace is not "another
-        # slice's record": the two differ in what the operator must do, and reporting
-        # one as the other sends them to the wrong file. It is a refusal with zero
-        # mutation for the same reason a foreign owner is -- adopting it would restore
-        # a value observed on a resource this gateway cannot write.
-        return _evolve(state, verdict="refused", mutation="none",
-                       refusal=FOREIGN_NAMESPACE,
-                       refusals=state.refusals + 1)
-    if state.owner == "superseded":
-        # An earlier build's default record: B7's `forwarding-<inode>.toml`, or the
-        # pre-B7 `forwarding.toml` every namespace on the host shared. Every verb refuses
-        # with zero mutation -- the file names no incarnation this build can place -- and
-        # a read reports a **debt**, which is the distinction from `absent` that B9
-        # exists for: this build's own derived name is empty, yet a value the previous
-        # build enabled forwarding with is still on the sysctl, and only naming that file
-        # ends it. A read therefore answers `debt` *and* the word -- the word is what a
-        # caller puts in its reason, and `debt` is what stops a stopped slice from
-        # summarising the file as "nothing of mine is here".
-        if kind == "status":
-            return _evolve(state, verdict="debt", mutation="none",
-                           refusal=REFUSAL_WORDS[state.owner])
-        return _evolve(state, verdict="refused", mutation="none",
-                       refusal=REFUSAL_WORDS[state.owner],
-                       refusals=state.refusals + 1)
-    if state.owner != "ours":
-        # The same rule in the executor, plus the B9 form. A superseded record is
-        # refused on every verb and nothing is written, deleted or adopted: the value
-        # it carries was observed in a namespace incarnation this build cannot name,
-        # so adopting it is the B7/B8 defect one level up. The *baseline* in it is
-        # therefore deliberately not modelled as this slice's -- the form's whole
-        # content is "refuse, and report a debt until an operator reads that file and
-        # removes it".
-        return _evolve(state, verdict="refused", mutation="none",
-                       refusal=REFUSAL_WORDS[state.owner],
-                       refusals=state.refusals + 1)
+        return _fresh(item["record"], item["netns"])
+    form = _observe_form(state)
     if kind == "status":
-        # A read never mutates, and it reports whether the record names a debt.
-        return _evolve(state, verdict="debt" if state.baseline is not None else "absent",
-                       mutation="none", refusal="none")
+        if form == "ours":
+            return _evolve(state, **_answer("debt" if state.baseline is not None
+                                         else "absent"))
+        if form == "absent":
+            return _evolve(state, **_answer("absent"))
+        if form == "foreign":
+            return _evolve(state, **_answer("foreign", reason=FOREIGN_FORWARDING))
+        if form == "superseded":
+            # An earlier build's record is a **debt**, not an absence: this build's
+            # own derived name is empty, yet a value the previous build enabled
+            # forwarding with is still on the sysctl, and only naming that file ends
+            # it.
+            return _evolve(state, **_answer("debt", reason=NO_NAMESPACE))
+        return _evolve(state, **_answer("pending", reason=_kind_of(form)))
     if kind == "reserve":
-        if state.baseline is not None:
+        if form == "ours":
             # First write wins: a retry that observes the `1` a previous attempt wrote
             # must not record it.
-            return _evolve(state, verdict="proceed", mutation="none",
-                           refusal="none", reserves=state.reserves + 1)
-        return _evolve(state, baseline=item["observe"], verdict="proceed",
-                       mutation="reserved", refusal="none",
-                       reserves=state.reserves + 1)
+            return _evolve(state, reserves=state.reserves + 1,
+                           **_answer("proceed"))
+        if form == "absent":
+            return _evolve(state, record="ours", baseline=item["observe"],
+                           applied=False, forwarding=item["observe"],
+                           reserves=state.reserves + 1,
+                           **_answer("proceed", mutation="reserved"))
+        if form == "foreign":
+            return _evolve(state, refusals=state.refusals + 1,
+                           **_answer("refused", reason=FOREIGN_FORWARDING))
+        return _evolve(state, **_answer("pending", reason=_kind_of(form)))
     if kind == "write":
-        if state.baseline is None:
-            # No recorded pre-state: writing the sysctl would be a claim about a value
-            # nobody observed.
-            return _evolve(state, verdict="refused", mutation="none",
-                           refusal="forwarding_state_unreadable",
-                           refusals=state.refusals + 1)
-        return _evolve(state, applied=True, verdict="proceed", mutation="written",
-                       refusal="none", writes=state.writes + 1)
-    # release: restore the recorded value and end the record. An `applied` record owes
-    # the restore; a reserved-but-unwritten one owes nothing, because nothing was
-    # written, so its record is simply dropped.
-    if state.baseline is None:
-        return _evolve(state, verdict="absent", mutation="none", refusal="none",
-                       releases=state.releases + 1)
-    return _evolve(state, baseline=None, applied=False, verdict="absent",
-                   mutation="restored" if state.applied else "cleared",
-                   refusal="none", releases=state.releases + 1)
+        if form == "ours":
+            return _evolve(state, applied=True, forwarding="1",
+                           writes=state.writes + 1,
+                           **_answer("proceed", mutation="written"))
+        if form == "foreign":
+            return _evolve(state, refusals=state.refusals + 1,
+                           **_answer("refused", reason=FOREIGN_FORWARDING))
+        if form == "absent":
+            # No recorded pre-state: writing the sysctl would be a claim about a
+            # value nobody observed.
+            return _evolve(state, refusals=state.refusals + 1,
+                           **_answer("refused", reason=NO_BASELINE))
+        return _evolve(state, **_answer("pending", reason=_kind_of(form)))
+    # release: restore the recorded value and end the record. An `applied` record
+    # owes the restore; a reserved-but-unwritten one owes nothing, so its record is
+    # simply dropped.
+    if form == "ours":
+        restored = state.applied and state.baseline is not None
+        return _evolve(state, record="absent", baseline=None, applied=False,
+                       forwarding=(state.baseline if restored else state.forwarding),
+                       releases=state.releases + 1,
+                       **_answer("absent", mutation=("restored" if state.applied
+                                                  else "cleared")))
+    if form == "foreign":
+        return _evolve(state, releases=state.releases + 1,
+                       **_answer("left", reason=FOREIGN_FORWARDING))
+    if form == "absent":
+        return _evolve(state, releases=state.releases + 1, **_answer("absent"))
+    return _evolve(state, releases=state.releases + 1,
+                   **_answer("left", reason=_kind_of(form)))
 
 
 def ownership_step(state, item, mutants=()):
     """Imperative executor, differentially checked against the oracle."""
     kind = item["kind"]
-    if "owner-identity-ignored" in mutants:
-        # The defect: the record is read but its `owner` field is not compared, so a
-        # slice that does not own the namespace's pre-state adopts it anyway.
-        state = _evolve(state, owner="ours")
     if kind == "crash":
-        return _evolve(state, reserves=0, writes=0, releases=0, refusals=0,
-                       verdict="absent", mutation="none", refusal="none")
+        return OwnershipState(record=state.record, netns=state.netns,
+                              baseline=state.baseline, applied=state.applied,
+                              forwarding=state.forwarding)
     if kind == "reopen":
-        owner = item["owner"]
-        netns = item["netns"]
-        baseline = state.baseline if (owner == "ours" and netns == "ours") else "0"
-        return _evolve(state, owner=owner, netns=netns, baseline=baseline,
-                       applied=baseline is not None, reserves=0, writes=0,
-                       releases=0, refusals=0, verdict="absent", mutation="none",
-                       refusal="none")
-    if state.netns != "ours":
-        # The B8 defect, and it is narrower than B7's: a build that compares the
-        # inode and the boot but not the incarnation *does* refuse `other` and `boot`
-        # and still adopts `incarnation` -- because that record's inode and boot are
-        # this namespace's own. The precedent is exact: B7 shipped the pair, and the
-        # reuse inside one boot defeated it.
-        if "reused-inode-adopted" in mutants and state.netns == "incarnation":
-            return _evolve(state, owner="ours", netns="ours",
-                           baseline=item["observe"], applied=True,
-                           verdict="proceed", mutation="written",
-                           refusal="none", writes=state.writes + 1)
-        # The mutant adopts across namespaces: whatever the record's `netns_id` says,
-        # this slice treats the pre-state as its own. That is the B7 defect exactly --
-        # one configured record path, two namespaces, and the second `stop` restoring
-        # the first namespace's value into a namespace whose `ip_forward` differed.
-        if "foreign-namespace-adopted" in mutants:
-            return _evolve(state, owner="ours", netns="ours",
-                           baseline=item["observe"], applied=True,
-                           verdict="proceed", mutation="written",
-                           refusal="none", writes=state.writes + 1)
-        return _evolve(state, verdict="refused", mutation="none",
-                       refusal=FOREIGN_NAMESPACE,
-                       refusals=state.refusals + 1)
-    if state.owner == "superseded":
-        if "superseded-record-treated-as-absent" in mutants:
-            # The pre-fix build: the file sits at a name this build no longer derives, so
-            # it is never opened and the store answers "no record". From here the slice
-            # behaves like a first start over a clean namespace -- it reserves what it
-            # observes and writes the sysctl -- and the `1` the previous build left
-            # behind becomes this build's own baseline, which its release then restores
-            # to `1`. Forwarding stays on and no record says why: exactly the measured
-            # M-b harm.
-            if kind == "status":
-                return _evolve(state, verdict="absent", mutation="none",
-                               refusal="none")
-            if kind == "reserve":
-                return _evolve(state, baseline=item["observe"], verdict="proceed",
-                               mutation="reserved", refusal="none",
-                               reserves=state.reserves + 1)
-            if kind == "write":
-                return _evolve(state, baseline="1", applied=True, verdict="proceed",
-                               mutation="written", refusal="none",
-                               writes=state.writes + 1)
-            if kind == "release":
-                return _evolve(state, baseline=None, applied=False, verdict="absent",
-                               mutation="cleared", refusal="none",
-                               releases=state.releases + 1)
-            return _evolve(state, verdict="absent", mutation="none", refusal="none")
+        return _fresh(item["record"], item["netns"])
+    if "owner-identity-ignored" in mutants:
+        # The defect: the record is read but its owner is not compared, so a slice
+        # that does not own the namespace's pre-state adopts it anyway.
+        state = _evolve(state, record="ours", netns="ours")
+    form = _observe_form(state)
+    unprovable = form in UNPROVABLE_RECORDS
+    observe = item.get("observe", state.forwarding)
+
+    def adopt(record_absent=False):
+        """The adoption defect: claim the record and its observed value as ours."""
+        return _evolve(state, record="ours", netns="ours",
+                       baseline=(state.baseline if state.baseline is not None
+                                 else observe),
+                       forwarding=observe, applied=True,
+                       writes=state.writes + 1,
+                       **_answer("absent" if record_absent else "proceed",
+                                 mutation="restored" if record_absent else "written"))
+
+    # A live foreign owner in this namespace refuses before any write at all:
+    # nothing is adopted, and no baseline is recorded for another slice's namespace.
+    if form == "foreign" and not ("foreign-record-adopted" in mutants
+                                  and kind in ("reserve", "write")):
         if kind == "status":
-            return _evolve(state, verdict="debt", mutation="none",
-                           refusal=REFUSAL_WORDS[state.owner])
-        return _evolve(state, verdict="refused", mutation="none",
-                       refusal=REFUSAL_WORDS[state.owner],
-                       refusals=state.refusals + 1)
-    if state.owner != "ours":
-        if "foreign-record-adopted" in mutants and state.owner == "foreign":
-            # Adopts another slice's record: records its own observation over the
-            # owner's pre-state and claims `applied`. The owner's release then restores
-            # a value nobody observed.
-            return _evolve(state, owner="ours", baseline=item["observe"], applied=True,
-                           verdict="proceed", mutation="written",
-                           refusal="none", writes=state.writes + 1)
-        return _evolve(state, verdict="refused", mutation="none",
-                       refusal=REFUSAL_WORDS[state.owner],
-                       refusals=state.refusals + 1)
+            return _evolve(state, **_answer("foreign", reason=FOREIGN_FORWARDING))
+        if kind == "release":
+            return _evolve(state, releases=state.releases + 1,
+                           **_answer("left", reason=FOREIGN_FORWARDING))
+        return _evolve(state, refusals=state.refusals + 1,
+                       **_answer("refused", reason=FOREIGN_FORWARDING))
+    # The unprovable forms never mutate and never block a caller; only a status
+    # read that refuses, or a mutation that adopts, is a defect.
+    adopt_unprovable = unprovable and (
+        ("unprovable-record-adopted" in mutants
+         and kind in ("reserve", "write", "release"))
+        or ("unprovable-record-deleted" in mutants and kind == "release")
+        or ("foreign-namespace-adopted" in mutants and form == "foreign_namespace")
+        or ("reused-inode-adopted" in mutants and form == "foreign_namespace"
+            and state.netns == "incarnation")
+        or ("superseded-record-treated-as-absent" in mutants and form == "superseded"))
+    if adopt_unprovable:
+        return adopt(record_absent=(kind == "release"))
+    if unprovable:
+        if kind == "status":
+            if "unprovable-record-refused-by-status" in mutants:
+                return _evolve(state, refusals=state.refusals + 1,
+                               **_answer("refused", reason=_kind_of(form)))
+            return _evolve(state,
+                           **_answer("debt" if form == "superseded" else "pending",
+                                     reason=_kind_of(form)))
+        if kind == "release":
+            return _evolve(state, releases=state.releases + 1,
+                           **_answer("left", reason=_kind_of(form)))
+        return _evolve(state, **_answer("pending", reason=_kind_of(form)))
     if kind == "status":
-        return _evolve(state, verdict="debt" if state.baseline is not None else "absent",
-                       mutation="none", refusal="none")
+        return _evolve(state, **_answer("debt" if state.baseline is not None
+                                        else "absent"))
     if kind == "reserve":
         if state.baseline is not None and "baseline-overwritten-by-retry" in mutants:
             # Overwrites an already-recorded pre-state with the value this attempt
-            # observes, so a retry records the `1` its predecessor wrote: the debt the
-            # record exists to remember becomes "leave forwarding on".
-            return _evolve(state, baseline=item["observe"], verdict="proceed",
-                           mutation="reserved", refusal="none",
-                           reserves=state.reserves + 1)
-        recorded = state.baseline if state.baseline is not None else item["observe"]
-        return _evolve(state, baseline=recorded, verdict="proceed",
-                       mutation="none" if state.baseline is not None else "reserved",
-                       refusal="none", reserves=state.reserves + 1)
+            # observes, so a retry records the `1` its predecessor wrote.
+            return _evolve(state, baseline=observe, forwarding=observe,
+                           record="ours", netns="ours",
+                           reserves=state.reserves + 1,
+                           **_answer("proceed", mutation="reserved"))
+        recorded = state.baseline if state.baseline is not None else observe
+        return _evolve(state, record="ours", netns="ours", baseline=recorded,
+                       forwarding=(state.forwarding if state.baseline is not None
+                                   else observe),
+                       reserves=state.reserves + 1,
+                       **_answer("proceed",
+                                 mutation="none" if state.baseline is not None
+                                 else "reserved"))
     if kind == "write":
         if state.baseline is None:
-            return _evolve(state, verdict="refused", mutation="none",
-                           refusal="forwarding_state_unreadable",
-                           refusals=state.refusals + 1)
-        return _evolve(state, applied=True, verdict="proceed", mutation="written",
-                       refusal="none", writes=state.writes + 1)
+            return _evolve(state, refusals=state.refusals + 1,
+                           **_answer("refused", reason=NO_BASELINE))
+        return _evolve(state, applied=True, forwarding="1",
+                       writes=state.writes + 1,
+                       **_answer("proceed", mutation="written"))
+    # release
     if "release-keeps-record" in mutants and state.baseline is not None:
-        # Restores the value but keeps the record: the debt stays readable, so every
-        # later start believes it still owes a restore.
-        return _evolve(state, applied=False, verdict="absent", mutation="restored",
-                       refusal="none", releases=state.releases + 1)
+        # Restores the value but keeps the record: every later start believes it
+        # still owes a restore.
+        return _evolve(state, applied=False, forwarding=state.baseline,
+                       releases=state.releases + 1,
+                       **_answer("absent", mutation="restored"))
     if state.baseline is None:
-        return _evolve(state, verdict="absent", mutation="none", refusal="none",
-                       releases=state.releases + 1)
-    return _evolve(state, baseline=None, applied=False, verdict="absent",
-                   mutation="restored" if state.applied else "cleared",
-                   refusal="none", releases=state.releases + 1)
+        return _evolve(state, record="absent", applied=False,
+                       releases=state.releases + 1, **_answer("absent"))
+    return _evolve(state, record="absent", baseline=None, applied=False,
+                   forwarding=(state.baseline if state.applied else state.forwarding),
+                   releases=state.releases + 1,
+                   **_answer("absent",
+                             mutation="restored" if state.applied else "cleared"))
 
 
 OWNERSHIP_INVARIANTS = (
@@ -5013,101 +4403,134 @@ OWNERSHIP_INVARIANTS = (
     "release_ends_the_record",
     "the_record_survives_a_crash",
     "status_never_mutates",
+    # P0-5: the four unprovable forms are evidence, not ownership.
+    "an_unprovable_record_is_never_adopted_restored_or_written",
+    "an_unprovable_record_is_reported_pending_not_refused",
+    "an_unprovable_record_does_not_block_a_start",
+    "release_leaves_an_unprovable_record_as_found",
+    # A live foreign owner refuses before any write, and a release or read leaves
+    # it as found rather than claiming the namespace.
+    "a_live_foreign_owner_refuses_before_any_write",
+    "a_foreign_record_is_never_deleted_or_adopted",
 )
 
 
 def ownership_invariants(before, item, after):
     """Per-transition rules over the *executed* successor (mutant-sensitive)."""
     failures = []
-    if before.netns == "incarnation" and after.mutation not in ("none", "restored",
-                                                               "cleared"):
-        # The B8 rule, stated on the *record form this call met* and the effect it had.
-        # A record naming another incarnation is never adopted, whoever its owner field
-        # happens to match -- and it is the form whose inode and boot *are* this
-        # namespace's, which is why the pair could not refuse it. The mutation is read
-        # rather than the successor's `netns`, because an adopter rewrites both.
-        failures.append("a_reused_inode_is_not_this_namespace")
-    if before.netns != "ours":
-        # A record from another namespace is refuse-only, exactly like a foreign
-        # owner, and for the stronger reason that the resource itself is elsewhere.
-        if (after.baseline, after.applied, after.mutation)                 != (before.baseline, before.applied, before.mutation):
-            failures.append("a_cross_namespace_record_is_never_mutated")
-        if item["kind"] not in ("crash", "reopen")                 and after.refusal != FOREIGN_NAMESPACE:
-            failures.append("the_namespace_is_checked_before_the_owner")
+
+    def fail(name):
+        failures.append(name)
+
+    kind = item["kind"]
+    if kind in ("crash", "reopen"):
+        if kind == "crash" and (after.record, after.baseline, after.applied,
+                                 after.forwarding) \
+                != (before.record, before.baseline, before.applied,
+                    before.forwarding):
+            fail("the_record_survives_a_crash")
         return failures
-    if before.owner == "superseded":
-        # The B9 rule, stated on the *form this call met* rather than on the successor,
-        # because the defect it catches rewrites the successor into an ordinary first
-        # start. An earlier build's default record may not be adopted, restored, cleared
-        # or overwritten: its value was observed in a namespace incarnation this build
-        # cannot name, and treating the form as an absence is what leaves forwarding on.
-        if after.mutation != "none":
-            failures.append("a_superseded_record_is_never_adopted")
-        # And it is a debt, not an absence: a read that answered `absent` over it is the
-        # same defect one step earlier, because nothing else would ever tell an operator
-        # that the file is there.
-        if item["kind"] == "status" and after.verdict != "debt":
-            failures.append("a_superseded_record_is_a_debt_not_an_absence")
+    form = _observe_form(before)
+    unprovable = form in UNPROVABLE_RECORDS
+    mutated = (after.record, after.baseline, after.applied, after.forwarding) \
+        != (before.record, before.baseline, before.applied, before.forwarding)
+    if kind == "status" and (mutated or after.mutation != "none"):
+        fail("status_never_mutates")
+    if form == "foreign_namespace":
+        # The namespace is compared before the form or owner: a record from another
+        # incarnation is not this namespace's however it names itself.
+        if mutated:
+            fail("a_cross_namespace_record_is_never_mutated")
+            fail("a_non_owner_never_mutates_the_record")
+            if before.netns == "incarnation":
+                fail("a_reused_inode_is_not_this_namespace")
+        if after.reason != FOREIGN_NAMESPACE:
+            fail("the_namespace_is_checked_before_the_owner")
+    if form == "foreign":
+        if mutated:
+            fail("a_foreign_record_is_never_deleted_or_adopted")
+            fail("a_live_foreign_owner_refuses_before_any_write")
+            fail("a_non_owner_never_mutates_the_record")
+        if after.reason != FOREIGN_FORWARDING:
+            fail("a_refusal_names_which_form_it_found")
+        if kind in ("reserve", "write") and after.verdict != "refused":
+            fail("a_live_foreign_owner_refuses_before_any_write")
         return failures
-    if before.owner != "ours":
-        if (after.baseline, after.applied, after.mutation)                 != (before.baseline, before.applied, before.mutation):
-            # A slice that does not own the namespace's record may not write it, and
-            # may not delete it either: its owner's pre-state is the only evidence of
-            # what the sysctl must return to.
-            failures.append("a_non_owner_never_mutates_the_record")
-        if item["kind"] not in ("crash", "reopen") \
-                and after.refusal not in REFUSAL_WORDS.values():
-            # Every *verb* on a non-owner is a named refusal. `crash` reports nothing
-            # (no call was made) and `reopen` is the read that discovers the form, so
-            # neither has a refusal word -- their effect is on the state, not a verdict.
-            failures.append("a_refusal_names_which_form_it_found")
+    if unprovable:
+        if mutated:
+            fail("an_unprovable_record_is_never_adopted_restored_or_written")
+            fail("a_non_owner_never_mutates_the_record")
+            if form == "superseded":
+                fail("a_superseded_record_is_never_adopted")
+        if after.reason != _kind_of(form):
+            fail("an_unprovable_record_is_reported_pending_not_refused")
+        if after.verdict == "refused":
+            fail("an_unprovable_record_is_reported_pending_not_refused")
+        if kind in ("reserve", "write") and after.verdict == "refused":
+            fail("an_unprovable_record_does_not_block_a_start")
+        if kind == "status":
+            expected = "debt" if form == "superseded" else "pending"
+            if after.verdict != expected:
+                fail("an_unprovable_record_is_reported_pending_not_refused")
+            if form == "superseded" and after.verdict != "debt":
+                fail("a_superseded_record_is_a_debt_not_an_absence")
+        if kind == "release":
+            if mutated:
+                fail("release_leaves_an_unprovable_record_as_found")
+            if after.verdict != "left":
+                fail("release_leaves_an_unprovable_record_as_found")
         return failures
-    if item["kind"] == "status" and after.mutation != "none":
-        failures.append("status_never_mutates")
-    if item["kind"] == "write" and after.mutation == "written" and after.applied is not True:
-        failures.append("the_record_is_reserved_before_it_is_written")
-    if item["kind"] == "write" and before.baseline is None and after.mutation == "written":
-        # The one write that must never happen: no recorded pre-state means no claim.
-        failures.append("the_record_is_reserved_before_it_is_written")
-    if item["kind"] == "reserve" and before.baseline is not None             and after.baseline != before.baseline:
+    # No record at all: a reservation may create one, a write with no baseline is
+    # refused, and a release is a pure observation.
+    if before.record == "absent":
+        if kind == "write" and after.verdict != "refused":
+            fail("the_record_is_reserved_before_it_is_written")
+        if kind == "reserve" and after.baseline is None:
+            fail("the_record_is_reserved_before_it_is_written")
+        return failures
+    # The record is this slice's own.
+    if kind == "write" and after.mutation == "written":
+        if not after.applied:
+            fail("the_record_is_reserved_before_it_is_written")
+        if before.baseline is None:
+            fail("the_record_is_reserved_before_it_is_written")
+    if kind == "reserve" and before.baseline is not None \
+            and after.baseline != before.baseline:
         # First write wins: the recorded pre-state is the value observed before the
         # *first* write of this epoch, not the value a retry happens to read.
-        failures.append("the_first_observation_wins")
-    if after.baseline is None and before.baseline is not None:
-        # The record only disappears through a release, and a release is only correct
-        # when it restores (or provably had nothing to restore).
-        if item["kind"] != "release":
-            failures.append("release_ends_the_record")
-        elif before.applied and after.mutation != "restored":
-            failures.append("release_restores_the_recorded_value")
-    if item["kind"] == "release" and before.applied and after.mutation == "restored"             and after.baseline is not None:
-        failures.append("release_ends_the_record")
-    if item["kind"] == "crash" and (after.owner, after.baseline, after.applied)             != (before.owner, before.baseline, before.applied):
-        failures.append("the_record_survives_a_crash")
+        fail("the_first_observation_wins")
+    if kind == "release":
+        if after.record != "absent" or after.baseline is not None:
+            fail("release_ends_the_record")
+        if before.applied:
+            expected = before.baseline if before.baseline is not None \
+                else before.forwarding
+            if after.mutation != "restored" or after.forwarding != expected:
+                fail("release_restores_the_recorded_value")
     return failures
 
 
 def ownership_event_exercises_mutant(mutant, item):
+    kind = item["kind"]
     if mutant == "owner-identity-ignored":
         return True
-    if mutant == "foreign-namespace-adopted":
+    if mutant in ("foreign-namespace-adopted", "reused-inode-adopted",
+                  "superseded-record-treated-as-absent"):
         # Only a verb can exhibit the adoption; `reopen` is the read that *discovers*
-        # the namespace, and `crash` makes no call at all.
-        return item["kind"] in OWNERSHIP_VERBS
-    if mutant == "reused-inode-adopted":
-        # The same, and only for the incarnation form: the other two are already
-        # refused by the honest executor.
-        return item["kind"] in OWNERSHIP_VERBS
+        # the namespace and `crash` makes no call at all.
+        return kind in OWNERSHIP_VERBS
     if mutant == "foreign-record-adopted":
-        return item["kind"] in ("reserve", "write")
-    if mutant == "superseded-record-treated-as-absent":
-        # The form is invisible to every verb, and the read is where the wrong "absent"
-        # answer is produced, so all four verbs are seams.
-        return item["kind"] in OWNERSHIP_VERBS
+        return kind in ("reserve", "write")
+    if mutant == "unprovable-record-adopted":
+        return kind in ("reserve", "write", "release")
+    if mutant == "unprovable-record-deleted":
+        return kind == "release"
+    if mutant == "unprovable-record-refused-by-status":
+        return kind == "status"
     if mutant == "baseline-overwritten-by-retry":
-        return item["kind"] == "reserve"
+        return kind == "reserve"
     if mutant == "release-keeps-record":
-        return item["kind"] == "release"
+        return kind == "release"
     return False
 
 
@@ -5327,10 +4750,13 @@ def check_model(differential=True, mutants=(), event_filter=None,
         "method": ("bounded reachability plus exhaustive reachable-state/event "
                    "differential matrix; the declarative oracle and the imperative "
                    "executor are written independently"),
-        "scope": ("v0.3.0 LAN lease book, service lifecycle, namespace forwarding "
-                  "ownership record and DHCPv4 frame/request contract (RFC 2131 "
-                  "§4.2/§4.3.2, Table 3/4/5, RFC 2132 §9.14, RFC 6842 §3); not a "
-                  "Rust, kernel, NAT, crash-consistency or fsync proof"),
+        "scope": ("P0-4/P0-5 LAN lease book, service lifecycle (bind-before-NAT, "
+                  "separate DNS failure domain, seven forwarding-record forms), "
+                  "namespace forwarding ownership record and DHCPv4 frame/request "
+                  "contract (RFC 2131 §4.2/§4.3.2, Table 3/4/5, RFC 2132 §9.14, "
+                  "RFC 6842 §3); not a Rust, kernel, NAT, crash-consistency or fsync "
+                  "proof, and not the lease per-record isolation or the rp_filter "
+                  "source-validation half (see README)"),
         "models": reports,
         "classification": classification,
         "coverage": {

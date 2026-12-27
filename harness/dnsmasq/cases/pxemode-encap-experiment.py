@@ -38,7 +38,7 @@ reading the fixed source before running (see EXPERIMENT NOTES at the bottom):
      because `pxe_arch != 1` is false when pxe_arch really is 1.
 
 Everything below is observed as real DHCPOFFER option bytes. Nothing here tests
-Loimi: the Loimi tree has no program implementation.
+loimi: the loimi tree has no program implementation.
 
 Run:  ./pxemode-encap-experiment.py          # 自动进 userns
       DM=/path/to/dnsmasq OUT=/tmp/run ./pxemode-encap-experiment.py

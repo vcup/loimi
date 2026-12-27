@@ -48,7 +48,7 @@
 //! takeover by a new process, or a crash between `apply` and `remove` must find the
 //! same baseline instead of recording the *current* value (which is already `1`
 //! because this gateway, or the attempt before it, enabled it). Losing that record
-//! leaves a sysctl enabled by Loimi and no evidence of what it was before, and
+//! leaves a sysctl enabled by loimi and no evidence of what it was before, and
 //! guessing `0` would disable forwarding some other tool had turned on.
 //!
 //! # What is refused, and what is only reported (P0-5)

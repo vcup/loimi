@@ -34,7 +34,7 @@ for module in e1000 slhc ppp_generic pppox pppoe; do insmod /$module.ko.zst; don
 ip link set eth0 name eth1
 ip link set eth1 up
 [[ ! -e /sys/class/net/ppp0 && -z $(ip -4 route show default) ]]
-# Loimi owns the connection identity; no peer or secrets file may exist.
+# loimi owns the connection identity; no peer or secrets file may exist.
 for path in /etc/ppp/peers /etc/ppp/peers/loimi-wan /etc/ppp/pap-secrets /etc/ppp/chap-secrets /etc/ppp/options /etc/ppp/resolv.conf; do
     [[ ! -e $path ]]
 done
@@ -109,7 +109,7 @@ check_session() {
     [[ ! -e /etc/ppp/resolv.conf ]]
     if [[ -e /managed ]]; then
         check_managed_state
-        # Loimi's own default identity: dev, proto static, prefsrc, no gateway,
+        # loimi's own default identity: dev, proto static, prefsrc, no gateway,
         # metric 0. The external lan0 default must still coexist.
         ip -j -4 route show table main default dev ppp0 | python3 -c 'import json, sys; r = json.load(sys.stdin); assert len(r) == 1, r; r = r[0]; assert r["dst"] == "default" and r["protocol"] == "static" and r.get("prefsrc") == sys.argv[1] and r.get("metric", 0) == 0 and r.get("gateway") is None, r' "192.0.2.$1"
         [[ $(ip -4 route show default dev lan0) == default* ]]
@@ -240,7 +240,7 @@ if [[ -e /managed ]]; then
         sleep 0.1
     done
     [[ -z $(ip -4 route show default dev ppp0) ]]
-    # Withdrawing Loimi's own default must leave the external default intact.
+    # Withdrawing loimi's own default must leave the external default intact.
     [[ $(ip -4 route show default dev lan0) == default* ]]
     if [[ -e /ipv6 ]]; then
         [[ -z $(ip -6 -o addr show dev ppp0 scope link 2>/dev/null || true) ]]
@@ -501,8 +501,8 @@ def reply(frame, sid, observed, ipv6, observed_ipv6):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--wan-status", action="store_true", help="also verify Loimi reports configured PPPoE")
-    parser.add_argument("--managed", action="store_true", help="start, redial and stop PPPoE via Loimi serve --start-lan")
+    parser.add_argument("--wan-status", action="store_true", help="also verify loimi reports configured PPPoE")
+    parser.add_argument("--managed", action="store_true", help="start, redial and stop PPPoE via loimi serve --start-lan")
     parser.add_argument("--reject-first", action="store_true", help="require managed recovery after PAP rejection")
     parser.add_argument("--ipv6", action="store_true", help="verify IPv6CP identity, withdrawal and redial")
     args = parser.parse_args()
@@ -622,8 +622,8 @@ def main():
                     if interface["name"] != "ppp0" or ipv4 != [active["address"]]:
                         raise SystemExit(f"Expected local PPP address in inventory, got {interface}")
             if args.wan_status or args.managed:
-                # Managed: Loimi's own default coexists with the external lan0
-                # default. External pppd: its default is not Loimi's identity.
+                # Managed: loimi's own default coexists with the external lan0
+                # default. External pppd: its default is not loimi's identity.
                 reason = "default_shared" if args.managed else "default_external"
                 expected = {"mode": "pppoe", "interface": "ppp0",
                             "reason": reason, "foreign_defaults": 1}

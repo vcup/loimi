@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot two isolated KVM guests against one ext4 Loimi network state disk.
+"""Boot two isolated KVM guests against one ext4 loimi network state disk.
 
 Uses the running x86_64 Linux kernel and its module tree, like the product VM
 harness. This checks desired network state and explicit reconciliation, not
@@ -97,11 +97,11 @@ def wait_ready(server):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline and server.poll() is None:
         try:
-            require(api("GET", "/healthz")["status"] == "ok", "Loimi is unhealthy")
+            require(api("GET", "/healthz")["status"] == "ok", "loimi is unhealthy")
             return
         except OSError:
             time.sleep(0.1)
-    raise RuntimeError(f"Loimi failed to become ready (exit={server.poll()})")
+    raise RuntimeError(f"loimi failed to become ready (exit={server.poll()})")
 
 
 def main():
@@ -115,7 +115,7 @@ def main():
     require(mount == [["ext4", "/dev/vda"]], f"unexpected state mount: {mount}")
     require(STATE.is_file() == (phase == "read"), f"unexpected state-file presence on {phase}")
     before = kernel_address_present()
-    require(not before, "test address was present before starting Loimi")
+    require(not before, "test address was present before starting loimi")
     server = subprocess.Popen(["loimi", "serve", "--config", "/cold-boot.kdl"])
     try:
         wait_ready(server)
@@ -136,7 +136,7 @@ def main():
     finally:
         server.terminate()
         try:
-            require(server.wait(timeout=8) == 0, "Loimi did not exit cleanly")
+            require(server.wait(timeout=8) == 0, "loimi did not exit cleanly")
         except subprocess.TimeoutExpired:
             server.kill()
             server.wait()
@@ -221,7 +221,7 @@ def boot(qemu, directory, kernel, initramfs, phase, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/loimi",
-                        help="Loimi binary (default: target/release/loimi)")
+                        help="loimi binary (default: target/release/loimi)")
     parser.add_argument("--kernel", type=Path,
                         default=Path(f"/usr/lib/modules/{os.uname().release}/vmlinuz"),
                         help="image of the running kernel (for matching modules)")

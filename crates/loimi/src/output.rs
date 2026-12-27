@@ -159,7 +159,7 @@ fn status(v: &Value) -> String {
         |c| fields(c, ["name", "state", "reason"]),
     );
     format!(
-        "Loimi {version}  uptime {uptime}s  {captured}\nInterfaces  {up}/{total} links up\nDNS upstreams  {dns}\n\n{components}"
+        "loimi {version}  uptime {uptime}s  {captured}\nInterfaces  {up}/{total} links up\nDNS upstreams  {dns}\n\n{components}"
     )
 }
 
@@ -669,7 +669,7 @@ fn maintenance(v: &Value) -> String {
         .any(|w| matches!(w["phase"].as_str(), Some("requested" | "confirmed")))
     {
         result.push_str(&format!(
-            "\nImpact: {impact}. Loimi does not perform the work."
+            "\nImpact: {impact}. loimi does not perform the work."
         ));
     }
     if let [window] = windows.as_slice()
@@ -840,7 +840,7 @@ mod tests {
                 "components":[{"name":"DNS","state":"未知","reason":"no_query_observed"}]
             }),
         );
-        assert!(out.contains("Loimi 0.6") && out.contains("1/3") && out.contains("192.0.2.2:53"));
+        assert!(out.contains("loimi 0.6") && out.contains("1/3") && out.contains("192.0.2.2:53"));
         assert!(out.contains("no_query_observed"));
         let config = render(
             "config init",

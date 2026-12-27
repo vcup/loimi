@@ -4872,7 +4872,7 @@ fn config_check_refuses_remote_listen_without_tls_and_reports_tls_fields() {
     assert!(!String::from_utf8_lossy(&refused.stderr).contains(TOKEN));
 
     let tls = format!(
-        "schema 1\nmanagement {{\n    listen \"0.0.0.0:8787\"\n    token \"{TOKEN}\"\n    state-dir \"/var/lib/loomi/management\"\n    public-url \"https://gw.example:8787\"\n    tls {{\n        server-name \"gw.example\"\n    }}\n}}\ndns {{ upstream \"127.0.0.1:9\"; }}\n"
+        "schema 1\nmanagement {{\n    listen \"0.0.0.0:8787\"\n    token \"{TOKEN}\"\n    state-dir \"/var/lib/loimi/management\"\n    public-url \"https://gw.example:8787\"\n    tls {{\n        server-name \"gw.example\"\n    }}\n}}\ndns {{ upstream \"127.0.0.1:9\"; }}\n"
     );
     let accepted = check(&tls);
     assert!(

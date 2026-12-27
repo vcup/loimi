@@ -46,8 +46,8 @@ check_completion powershell "$ps_file"
 test "$(find "$stage" -type f | wc -l)" -eq 10
 test ! -d "$stage/etc/systemd"
 test "$(stat -c %a "$config")" = 600
-grep -F 'state-dir "/var/lib/loomi/management"' "$config" >/dev/null
-grep -F 'state-path "/var/lib/loomi/network-state.toml"' "$config" >/dev/null
+grep -F 'state-dir "/var/lib/loimi/management"' "$config" >/dev/null
+grep -F 'state-path "/var/lib/loimi/network-state.toml"' "$config" >/dev/null
 printf "\n// administrator edit\n" >> "$config"
 before=$(installed_files sha256sum)
 printf "stale completion\n" > "$nu_file"

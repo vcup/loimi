@@ -1,4 +1,4 @@
-/* Loimi guest init: mount proc/sys/dev, run the three verify stages in order,
+/* loimi guest init: mount proc/sys/dev, run the three verify stages in order,
  * print per-stage exit codes and a combined bitmask to serial, then power off.
  *
  * Serial protocol (in this exact order):
@@ -49,7 +49,7 @@ int main(void) {
     setenv("LC_ALL", "C", 1);
     setenv("GIT_PAGER", "cat", 1);
 
-    printf("=== LOIMI guest init starting ===\n");
+    printf("=== loimi guest init starting ===\n");
     sh("uname -a");
     sh("id");
     sh("python3 --version");

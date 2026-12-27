@@ -153,7 +153,7 @@ lan {{
         server.terminate()
         server.wait(timeout=10)
     assert server.returncode == 0
-    # Stop removes only Loimi's own resources; external state stays.
+    # Stop removes only loimi's own resources; external state stays.
     routes = json.loads(ip("-j", "-4", "route", "show", "table", "main", "exact", "default"))
     assert not any(r.get("protocol") == "242" for r in routes), routes
     assert sorted(r.get("metric") for r in routes) == [100, 200], routes

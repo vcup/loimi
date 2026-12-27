@@ -129,7 +129,7 @@ else:
     raise AssertionError("gateway did not stay up with an external probe route")
 
 # Stay up through monitor cycles even though no probe service is listening and
-# the probe host route was not installed by Loimi.
+# the probe host route was not installed by loimi.
 time.sleep(4)
 check()
 conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=2)

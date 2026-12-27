@@ -378,7 +378,7 @@ impl Subscription {
         }
         let client = || {
             let builder = reqwest::Client::builder()
-                .user_agent(concat!("Loimi/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("loimi/", env!("CARGO_PKG_VERSION")))
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never());

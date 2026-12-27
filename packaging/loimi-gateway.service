@@ -1,5 +1,5 @@
 [Unit]
-Description=Loimi LAN gateway
+Description=loimi LAN gateway
 Conflicts=loimi.service
 Wants=network-online.target
 After=loimi.service network-online.target

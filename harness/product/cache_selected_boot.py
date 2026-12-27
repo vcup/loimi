@@ -52,7 +52,7 @@ OFFLINE = cache.PROBE.split('    assert b"private"')[0] + r"""
                                     online=False, state=feed["state"], selected=group["selected"],
                                     egress="backup")), flush=True)
     server.wait()
-    raise RuntimeError("unexpected Loimi exit")
+    raise RuntimeError("unexpected loimi exit")
 raise RuntimeError("offline subscription status timed out")
 """
 

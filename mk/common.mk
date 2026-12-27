@@ -43,7 +43,7 @@ MAKEFLAGS += --no-print-directory
 .PHONY: help verify-help clean
 verify-help:
 	@printf '%s\n' \
-	  'Loimi verification targets:' \
+	  'loimi verification targets:' \
 	  '  Parallel suites default to up to 4 Make jobs. Override with make -jN.' \
 	  '  WAN scenarios use PRODUCT_VM_WAN_JOBS=2 independently. Set to 1 for serial runs.' \
 	  '  make verify-plan       Validate config/verification.json and print the ordered plan' \

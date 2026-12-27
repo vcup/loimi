@@ -7,7 +7,7 @@ use std::{
 };
 
 const LISTEN: &str = "127.0.0.1:8787";
-const STATE_DIR_NAME: &str = ".loomi-state";
+const STATE_DIR_NAME: &str = ".loimi-state";
 
 /// Starter configuration written by `config init` and `quickstart`.
 ///
@@ -60,7 +60,7 @@ fn private_directory(path: &Path) -> io::Result<&Path> {
 }
 
 /// Absolute state directory derived from the configuration file location:
-/// `<config parent>/.loomi-state`. A bare file name (parent is empty) is
+/// `<config parent>/.loimi-state`. A bare file name (parent is empty) is
 /// resolved against the process working directory.
 fn state_dir(path: &Path, parent: &Path) -> io::Result<PathBuf> {
     let _ = path;

@@ -1,5 +1,5 @@
 [Unit]
-Description=Loimi management API
+Description=loimi management API
 After=network.target
 
 [Service]

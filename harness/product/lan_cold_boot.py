@@ -113,11 +113,11 @@ def wait_ready(server):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline and server.poll() is None:
         try:
-            require(api("/healthz")["status"] == "ok", "Loimi is unhealthy")
+            require(api("/healthz")["status"] == "ok", "loimi is unhealthy")
             return
         except OSError:
             time.sleep(0.1)
-    raise RuntimeError(f"Loimi did not become ready (exit={server.poll()})")
+    raise RuntimeError(f"loimi did not become ready (exit={server.poll()})")
 
 
 def lease_book(expected_count):
@@ -192,7 +192,7 @@ def main():
         finally:
             server.terminate()
             try:
-                require(server.wait(timeout=8) == 0, "Loimi did not exit cleanly")
+                require(server.wait(timeout=8) == 0, "loimi did not exit cleanly")
             except subprocess.TimeoutExpired:
                 server.kill()
                 raise

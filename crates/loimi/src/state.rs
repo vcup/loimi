@@ -57,7 +57,7 @@ pub fn ensure_private_dir(path: &Path) -> io::Result<()> {
 /// Resolution order: explicit `management.state-dir` (absolute, validated at
 /// parse time); the absolute parent directory of `network.state-path` plus
 /// `management`; otherwise the configuration file's parent plus
-/// `.loomi-state`. A relative `network.state-path` is resolved against the
+/// `.loimi-state`. A relative `network.state-path` is resolved against the
 /// configuration file's directory, never the process working directory, so a
 /// service and a remote operator derive the same directory. An empty
 /// `network.state-path` (rejected by validation) has no directory to derive
@@ -95,7 +95,7 @@ pub fn management_dir_path(
     if let Some(parent) = parent.filter(|p| p.is_absolute()) {
         return Ok(parent.join("management"));
     }
-    Ok(config_dir.join(".loomi-state"))
+    Ok(config_dir.join(".loimi-state"))
 }
 
 /// Same as [`management_dir_path`], creating the directory 0700 if needed.
@@ -176,7 +176,7 @@ mod tests {
         empty.network.state_path = PathBuf::new();
         assert_eq!(
             management_dir_path(&empty, Some(&config_path)).unwrap(),
-            root.path().join("etc").join(".loomi-state")
+            root.path().join("etc").join(".loimi-state")
         );
         let created = management_dir(&derived, Some(&config_path)).unwrap();
         assert!(created.is_dir());

@@ -5,7 +5,7 @@ use serde_json::Value;
 /// Manage the administrator account, sessions and bootstrap token.
 #[derive(Debug, Args)]
 #[command(after_help = "Examples
-  loimi admin reset-bootstrap -c /etc/loimi/loomi.kdl
+  loimi admin reset-bootstrap -c /etc/loimi/loimi.kdl
   loimi admin reset-password --remote --server https://gw.example:8787
   loimi admin revoke-sessions --remote --server https://gw.example:8787
 
@@ -25,14 +25,14 @@ pub struct AdminArgs {
 pub enum AdminAction {
     /// Rotate the one-time bootstrap token when no account exists.
     #[command(after_help = "Example
-  loimi admin reset-bootstrap -c /etc/loimi/loomi.kdl
+  loimi admin reset-bootstrap -c /etc/loimi/loimi.kdl
 
 The old token stops working immediately. The new link is printed once; the
 plaintext token is never stored, only its SHA-256 hash in bootstrap.json.")]
     ResetBootstrap,
     /// Reset the administrator password and revoke every session.
     #[command(after_help = "Examples
-  loimi admin reset-password -c /etc/loimi/loomi.kdl
+  loimi admin reset-password -c /etc/loimi/loimi.kdl
   printf '%s\n' \"$NEW_PASSWORD\" | loimi admin reset-password --password-stdin
   loimi admin reset-password --remote --server https://gw.example:8787
 

@@ -1,4 +1,4 @@
-/* Loimi product-scene guest init: mount proc/sys/dev, run /init.sh, print the
+/* loimi product-scene guest init: mount proc/sys/dev, run /init.sh, print the
  * combined result to serial, then power off.
  *
  * Serial protocol (single marker):
@@ -37,7 +37,7 @@ int main(void) {
     setenv("HOME", "/root", 1);
     setenv("LC_ALL", "C", 1);
 
-    printf("=== LOIMI product guest init starting ===\n");
+    printf("=== loimi product guest init starting ===\n");
     fflush(stdout);
 
     int rc = run_exit("sh /init.sh");

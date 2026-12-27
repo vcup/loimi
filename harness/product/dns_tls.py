@@ -134,7 +134,7 @@ def peer_script():
                             "ec_paramgen_curve:P-256", "-noenc", "-days", "2", *args],
                            cwd=root, check=True, timeout=10)
 
-        request("-x509", "-subj", "/CN=Loimi synthetic CA", "-keyout", "ca.key",
+        request("-x509", "-subj", "/CN=loimi synthetic CA", "-keyout", "ca.key",
                 "-out", "ca.pem", "-addext", "basicConstraints=critical,CA:TRUE",
                 "-addext", "keyUsage=critical,keyCertSign,cRLSign")
         request("-CA", "ca.pem", "-CAkey", "ca.key", "-subj", "/CN=dns.test",

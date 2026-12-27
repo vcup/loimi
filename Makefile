@@ -17,7 +17,7 @@ endif
 # Zsh scans literal rules for targets and skips .PHONY declarations.
 help-all build test check accept verify verify-all version major minor patch dev release clean:
 help:
-	@printf '%s\n' 'Loimi verification targets' \
+	@printf '%s\n' 'loimi verification targets' \
 	  '  Build      build (gateway + UI)  check (format and lint)' \
 	  '  Test       test (local suites)  product-test (Rust)  webui-test (UI)' \
 	  '  Accept     accept (single binary, browser and 3 VMs)' \

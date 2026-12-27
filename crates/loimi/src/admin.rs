@@ -1,6 +1,6 @@
 //! `loimi admin`: break-glass recovery for the single administrator account.
 //!
-//! Two paths, both required because Loimi is normally operated from outside
+//! Two paths, both required because loimi is normally operated from outside
 //! the host:
 //!
 //! * local (default): edit the management state directory on this host without

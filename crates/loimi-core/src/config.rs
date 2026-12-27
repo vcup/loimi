@@ -1624,10 +1624,10 @@ uplink "a" {
 
     #[test]
     fn state_dir_and_public_url_are_validated() {
-        let state = with_management("    state-dir \"/var/lib/loomi/management\"").unwrap();
+        let state = with_management("    state-dir \"/var/lib/loimi/management\"").unwrap();
         assert_eq!(
             state.management.state_dir.as_deref(),
-            Some(std::path::Path::new("/var/lib/loomi/management"))
+            Some(std::path::Path::new("/var/lib/loimi/management"))
         );
         for (fields, stage) in [
             ("    state-dir \"relative/state\"", "config_state_dir"),
@@ -1665,12 +1665,12 @@ uplink "a" {
 }
 "#;
         let good = format!(
-            "{BASE}{lan}proxy {{ default \"reject\"; subscription-store \"/var/lib/loomi/subscriptions.kdl\"; }}"
+            "{BASE}{lan}proxy {{ default \"reject\"; subscription-store \"/var/lib/loimi/subscriptions.kdl\"; }}"
         );
         let config = Config::parse(&good).unwrap();
         assert_eq!(
             config.proxy.as_ref().unwrap().subscription_store.as_deref(),
-            Some(std::path::Path::new("/var/lib/loomi/subscriptions.kdl"))
+            Some(std::path::Path::new("/var/lib/loimi/subscriptions.kdl"))
         );
         assert_eq!(Config::parse(&config.to_kdl().unwrap()).unwrap(), config);
         for bad in [

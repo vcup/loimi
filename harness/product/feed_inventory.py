@@ -104,7 +104,7 @@ def main():
     for target in TARGETS:
         args = urlencode([(k, target if k == "target" else v) for k, v in query])
         url = source._replace(query=args).geturl()
-        with client.open(Request(url, headers={"User-Agent": "Loimi/0.6.0"}), timeout=15) as response:
+        with client.open(Request(url, headers={"User-Agent": "loimi/0.6.0"}), timeout=15) as response:
             body = response.read(1048577)
             if response.status != 200 or len(body) > 1048576:
                 raise ValueError

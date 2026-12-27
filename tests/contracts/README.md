@@ -1,6 +1,6 @@
 # Rust state-machine contract tests
 
-`tests/contracts` is a standalone, test-only Cargo package (`loimi-contract-tests`, workspace root of its own) that runs bounded state-machine models of Loimi's LAN, ownership and network-operation contracts. It has no production code and no dependency on `loimi-core`; its executor and its independently written oracle are compared against each other. The crate is run by `make test-contract-matrix` (which also runs the two `--ignored` `loimi-core` unit tests `isolated_pd_routes` / `isolated_same_address`); `make test-contracts` depends on that and adds the network-service tests. See [`mk/verify/integration.mk`](../../mk/verify/integration.mk).
+`tests/contracts` is a standalone, test-only Cargo package (`loimi-contract-tests`, workspace root of its own) that runs bounded state-machine models of loimi's LAN, ownership and network-operation contracts. It has no production code and no dependency on `loimi-core`; its executor and its independently written oracle are compared against each other. The crate is run by `make test-contract-matrix` (which also runs the two `--ignored` `loimi-core` unit tests `isolated_pd_routes` / `isolated_same_address`); `make test-contracts` depends on that and adds the network-service tests. See [`mk/verify/integration.mk`](../../mk/verify/integration.mk).
 
 ```sh
 cargo test --locked --release --manifest-path tests/contracts/Cargo.toml

@@ -1,6 +1,6 @@
 # harness/vm — 真实 KVM 验证客户机构建
 
-本目录是 Loimi 真实 libvirt/KVM VM 验证的**客机构建源码**，供 `make verify-vm`（direct-kernel 模式）使用。它是可复现、可审查的一级源码，不是临时脚本。
+本目录是 loimi 真实 libvirt/KVM VM 验证的**客机构建源码**，供 `make verify-vm`（direct-kernel 模式）使用。它是可复现、可审查的一级源码，不是临时脚本。
 
 ## 文件
 
@@ -71,4 +71,4 @@ make verify-vm \
 
 ## 边界
 
-本 initramfs 只证明「验证基座在真实 KVM 客户机内可执行并返回退出码」。它不包含 guest-agent、不模拟生产拓扑，也不证明 Loimi 网络数据面或产品功能。
+本 initramfs 只证明「验证基座在真实 KVM 客户机内可执行并返回退出码」。它不包含 guest-agent、不模拟生产拓扑，也不证明 loimi 网络数据面或产品功能。

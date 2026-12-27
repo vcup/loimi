@@ -18,7 +18,7 @@ pub use proxy::{GroupAction, ProxyAction, SubscriptionAction};
     name = "loimi",
     bin_name = "loimi",
     version,
-    about = "Configure, run and inspect a Loimi gateway",
+    about = "Configure, run and inspect a loimi gateway",
     disable_help_subcommand = true,
     max_term_width = 80,
     help_template = "{about}\n{usage-heading} {usage}\n{all-args}{after-help}",
@@ -172,7 +172,7 @@ Use the ID from list and the current config revision from get."
     Proxy(ProxyAction),
     /// Manage the administrator account, sessions and bootstrap token.
     #[command(after_help = "Examples
-  loimi admin reset-password -c /etc/loimi/loomi.kdl
+  loimi admin reset-password -c /etc/loimi/loimi.kdl
   loimi admin reset-password --remote --server https://gw.example:8787
   loimi admin revoke-sessions --remote --server https://gw.example:8787
 

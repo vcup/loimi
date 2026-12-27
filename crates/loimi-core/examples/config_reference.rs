@@ -2,7 +2,7 @@
 use loimi_core::Config;
 
 fn main() {
-    println!("# Loimi KDL · schema 1 字段参考\n");
+    println!("# loimi KDL · schema 1 字段参考\n");
     println!(
         "由 `cargo run --quiet -p loimi-core --example config_reference` 生成，不手工编辑。见[配置手册](configuration.md)。\n"
     );

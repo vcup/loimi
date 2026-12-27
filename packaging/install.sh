@@ -15,7 +15,7 @@ unit_source=$(dirname "$0")/loimi.service
 gateway_source=$(dirname "$0")/loimi-gateway.service
 for source in "$unit_source" "$gateway_source"; do
     [ -f "$source" ] && [ -r "$source" ] && continue
-    echo "Missing Loimi systemd unit" >&2; exit 1
+    echo "Missing loimi systemd unit" >&2; exit 1
 done
 config_tmp= staged=
 publishing=no
@@ -83,11 +83,11 @@ else
         [ "${#token}" -eq 64 ] || exit 1
         printf '%s"\n' "$token"
         # Writable management state (accounts, sessions, TLS material,
-        # bootstrap token) lives under StateDirectory=loomi, never in the
+        # bootstrap token) lives under StateDirectory=loimi, never in the
         # read-only credential copy or /etc/loimi.
-        printf '    state-dir "/var/lib/loomi/management"\n}\n'
+        printf '    state-dir "/var/lib/loimi/management"\n}\n'
         printf '\ndns {\n    upstream "1.1.1.1:53"\n}\n'
-        printf '\nnetwork {\n    state-path "/var/lib/loomi/network-state.toml"\n}\n'
+        printf '\nnetwork {\n    state-path "/var/lib/loimi/network-state.toml"\n}\n'
     } > "$config_tmp"
     # mktemp creates 0600; state it explicitly so the generated file's mode is
     # this script's contract (it carries the management token), not an artefact

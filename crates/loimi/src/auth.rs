@@ -1,6 +1,6 @@
 //! Administrator account, bootstrap token, sessions, CSRF and TOTP.
 //!
-//! Loimi is normally headless and operated from outside the host, so the
+//! loimi is normally headless and operated from outside the host, so the
 //! management surface authenticates a single administrator with a password
 //! (plus optional TOTP and one-time recovery codes), server-side sessions,
 //! CSRF and Origin checks. The management token remains a Bearer credential
@@ -67,7 +67,7 @@ const LOCK_FILE: &str = "auth.lock";
 
 /// Breached and trivially guessable passwords. NIST SP 800-63B-4 requires a
 /// full comparison against a blocklist and a named rejection reason. The list
-/// is deliberately small and embedded: Loimi ships as a single binary with no
+/// is deliberately small and embedded: loimi ships as a single binary with no
 /// runtime network dependency, so the list cannot be fetched.
 const PASSWORD_BLOCKLIST: &[&str] = &[
     "123456789012345",
@@ -321,11 +321,11 @@ impl AuthStore {
             Some(token) => {
                 let url = self.bootstrap_url(token, None);
                 format!(
-                    "Loimi administrator setup is not complete. Open:\n  {url}\nThis link stays valid until the first administrator account is created.\nIf it is lost, run: loimi admin reset-bootstrap{warning}"
+                    "loimi administrator setup is not complete. Open:\n  {url}\nThis link stays valid until the first administrator account is created.\nIf it is lost, run: loimi admin reset-bootstrap{warning}"
                 )
             }
             None => format!(
-                "Loimi administrator setup is not complete, but the bootstrap token cannot be recovered from bootstrap.json.\nRun: loimi admin reset-bootstrap{warning}"
+                "loimi administrator setup is not complete, but the bootstrap token cannot be recovered from bootstrap.json.\nRun: loimi admin reset-bootstrap{warning}"
             ),
         })
     }
@@ -1551,7 +1551,7 @@ struct AdminUnlockRequest {
 /// * Bearer requests are authenticated against the configured management token
 ///   and never need CSRF; remote plaintext is refused.
 /// * Cookie requests need a live session, and unsafe methods additionally need
-///   `X-Loimi-CSRF` matching the session token plus a same-origin `Origin`.
+///   `X-loimi-CSRF` matching the session token plus a same-origin `Origin`.
 /// * `/api/v1/admin/*` is Bearer-only.
 pub async fn authorize(
     State(state): State<AppState>,
@@ -2244,9 +2244,9 @@ fn default_authority(listen: SocketAddr) -> String {
 }
 
 fn otpauth_uri(username: &str, secret: &str) -> String {
-    let label = format!("Loimi:{}", percent_encode(username));
+    let label = format!("loimi:{}", percent_encode(username));
     format!(
-        "otpauth://totp/{label}?secret={secret}&issuer=Loimi&algorithm=SHA1&digits={TOTP_DIGITS}&period={TOTP_STEP_SECS}"
+        "otpauth://totp/{label}?secret={secret}&issuer=loimi&algorithm=SHA1&digits={TOTP_DIGITS}&period={TOTP_STEP_SECS}"
     )
 }
 
@@ -2955,7 +2955,7 @@ mod tests {
             setup["otpauth_uri"]
                 .as_str()
                 .unwrap()
-                .starts_with("otpauth://totp/Loimi:admin?")
+                .starts_with("otpauth://totp/loimi:admin?")
         );
         let step = totp_step(now_secs().max(0) as u64);
         let code = totp_code(&secret, step).unwrap();

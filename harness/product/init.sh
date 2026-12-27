@@ -1,5 +1,5 @@
 #!/bin/sh
-# Loimi product-scene guest role dispatcher. Role comes from the kernel command
+# loimi product-scene guest role dispatcher. Role comes from the kernel command
 # line `loimi.role=gateway|client|upstream` baked into the domain XML.
 set -eu
 

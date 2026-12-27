@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Show and validate the Loimi release version."""
+"""Show and validate the loimi release version."""
 
 import argparse
 import os
@@ -242,7 +242,7 @@ def commit_release(root, updates, bumped):
         if git("show", f"{commit}:VERSION") != bumped:
             raise ValueError("Version commit changed before tagging")
         try:
-            subprocess.run(["git", "tag", "-a", tag, commit, "-m", f"Loimi {tag}"],
+            subprocess.run(["git", "tag", "-a", tag, commit, "-m", f"loimi {tag}"],
                            cwd=root, check=True)
         except subprocess.CalledProcessError as error:
             raise ValueError(f"已提交 {commit}，标签 {tag} 创建失败。请核对后补建附注标签，勿重复升版。") from error

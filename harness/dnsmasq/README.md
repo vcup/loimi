@@ -19,7 +19,7 @@
 | 合成 DHCPDISCOVER 在此配置下得到 OFFER/ACK | 真实 PXE/iPXE 固件、真实网卡、真实交换机下的行为 |
 | 配置文件语法通过 `--test` | RFC 2119/2131/5970 合规性 |
 | 隔离 netns 内的单客户端往返 | 并发、多网段、中继、租约冲突等场景 |
-| dnsmasq 的服务端行为 | Loimi 自身实现的行为（Loimi 当前无实现） |
+| dnsmasq 的服务端行为 | loimi 自身实现的行为（loimi 当前无实现） |
 
 > 上表「不能证明」列的**中继**一项已有更新：`cases/relay-*.sh` 用三 netns 拓扑（client—relay—server）取得了单跳 relay 的报文级证据（9 用例 492 CHECK，见 §5 覆盖矩阵）；**多跳级联、真实交换机 option 82 注入、并发与租约冲突现场仍是 U**。该表其余各行未变。
 

@@ -576,7 +576,7 @@ fn pppd_command(interface: &str, credentials: &PppoeCredentials, ipv6: bool) -> 
     // (`nocrtscts`, `nolock`, `local`, `logfd`) are no longer recognised after
     // that switch and pppd exits with "unrecognized option"; keep them first.
     // `logfd 2` moves pppd's log from stdout (the default for a detached child)
-    // to stderr, which Loimi reads through a bounded pipe for diagnostics.
+    // to stderr, which loimi reads through a bounded pipe for diagnostics.
     command
         .args(["nocrtscts", "nolock", "local", "logfd", "2"])
         .arg("plugin")

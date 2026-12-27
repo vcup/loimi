@@ -374,7 +374,7 @@ else:
             cwd=ROOT, env=isolated_env(), text=True, capture_output=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Loimi verification targets", result.stdout)
+        self.assertIn("loimi verification targets", result.stdout)
 
     def test_kernel_mode_builds_default_initramfs_from_harness_source(self):
         result = self.make("-n", "verify-vm", "VERIFY_VM_BOOT=kernel",

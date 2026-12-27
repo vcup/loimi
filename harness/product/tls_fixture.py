@@ -124,7 +124,7 @@ def generate(server_name: str, gateway_ip: str) -> dict[str, bytes]:
         (root / "server.key").write_text(SERVER_KEY_PEM, encoding="utf-8")
         _openssl(
             "req", "-x509", "-new", "-key", "ca.key",
-            "-subj", "/CN=Loimi Product VM Test CA",
+            "-subj", "/CN=loimi Product VM Test CA",
             "-set_serial", CA_SERIAL,
             "-not_before", VALIDITY_START, "-not_after", VALIDITY_END,
             "-addext", "basicConstraints=critical,CA:TRUE",

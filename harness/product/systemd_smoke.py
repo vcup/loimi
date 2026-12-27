@@ -83,7 +83,7 @@ interface "lo"
 address "10.77.0.1/24"
 pool-start "10.77.0.100"
 pool-end "10.77.0.120"
-lease-path "/var/lib/loomi/leases.toml"
+lease-path "/var/lib/loimi/leases.toml"
 dns-listen "10.77.0.1:53"
 dns-upstream "10.78.0.1:53"
 }

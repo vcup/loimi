@@ -1247,7 +1247,7 @@ dns {{ upstream "192.0.2.1:53"; }}
     #[test]
     fn remote_target_resolves_https_sni_ca_and_refuses_plaintext_remote() {
         let config = target_config(r#"server-name "gw.example""#);
-        let config_path = Path::new("/etc/loimi/loomi.kdl");
+        let config_path = Path::new("/etc/loimi/loimi.kdl");
 
         // Explicit remote URL: https, Host from URL, SNI from tls.server-name.
         let target = remote_target(
@@ -1322,7 +1322,7 @@ dns { upstream "192.0.2.1:53"; }
     fn remote_target_uses_configured_ca_file_and_trusts_state_dir_self_signed() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("management");
-        let config_path = dir.path().join("loomi.kdl");
+        let config_path = dir.path().join("loimi.kdl");
         let mut config = target_config(r#"server-name "gw.example""#);
         // Derive the state dir from the config location instead of the test
         // template's /tmp path.
@@ -1340,11 +1340,11 @@ dns { upstream "192.0.2.1:53"; }
         // An explicit management.tls.ca-file is the default anchor for every
         // command, and an explicit --ca overrides it.
         let mut with_ca = config.clone();
-        with_ca.management.tls.as_mut().unwrap().ca_file = Some("/etc/ssl/loomi-ca.pem".into());
+        with_ca.management.tls.as_mut().unwrap().ca_file = Some("/etc/ssl/loimi-ca.pem".into());
         let target = remote_target(&with_ca, &config_path, None, None).unwrap();
         assert_eq!(
             target.ca.as_deref(),
-            Some(Path::new("/etc/ssl/loomi-ca.pem"))
+            Some(Path::new("/etc/ssl/loimi-ca.pem"))
         );
         let target = remote_target(
             &with_ca,

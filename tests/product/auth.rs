@@ -379,7 +379,7 @@ fn login_factor(
 fn csrf_headers(server: &Server, session: &Session) -> Vec<(String, String)> {
     vec![
         h("Cookie", cookie_header(session)),
-        h("X-Loimi-CSRF", session.csrf.clone()),
+        h("X-loimi-CSRF", session.csrf.clone()),
         h("Origin", format!("http://{}", server.address)),
     ]
 }
@@ -716,7 +716,7 @@ fn login_cookies_csrf_origin_and_logout_contract() {
         "/api/v1/auth/logout",
         &[
             h("Cookie", cookie_header(&session)),
-            h("X-Loimi-CSRF", session.csrf.clone()),
+            h("X-loimi-CSRF", session.csrf.clone()),
         ],
         Some("{}"),
     );
@@ -728,7 +728,7 @@ fn login_cookies_csrf_origin_and_logout_contract() {
         "/api/v1/auth/logout",
         &[
             h("Cookie", cookie_header(&session)),
-            h("X-Loimi-CSRF", session.csrf.clone()),
+            h("X-loimi-CSRF", session.csrf.clone()),
             h("Origin", "http://evil.example"),
         ],
         Some("{}"),
@@ -983,10 +983,10 @@ fn totp_setup_confirm_login_replay_recovery_and_disable() {
     );
     let uri = setup["otpauth_uri"].as_str().unwrap();
     assert!(
-        uri.starts_with("otpauth://totp/Loimi:admin?secret="),
+        uri.starts_with("otpauth://totp/loimi:admin?secret="),
         "{uri}"
     );
-    assert!(uri.contains("issuer=Loimi"));
+    assert!(uri.contains("issuer=loimi"));
     assert!(uri.contains("algorithm=SHA1"));
     assert!(uri.contains("digits=6"));
     assert!(uri.contains("period=30"));

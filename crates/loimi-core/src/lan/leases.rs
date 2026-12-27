@@ -608,7 +608,7 @@ impl LeaseBook {
             // arm) returns 0 — silent — only when the request arrived by broadcast
             // (i.e. REBINDING, `!unicast_dest`), and answers a *unicast* renewal
             // naming an unknown lease with a DHCPNAK "lease not found", unless
-            // `dhcp-authoritative` is set. Loimi has no authoritative mode, so it
+            // `dhcp-authoritative` is set. loimi has no authoritative mode, so it
             // does not take that NAK branch; the difference is deliberate.
             RequestPath::Renewing if existing.is_none() => {
                 return Ok(RequestOutcome::Silent("renew_unknown"));

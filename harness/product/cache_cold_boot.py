@@ -90,8 +90,8 @@ for _ in range(150):
     print("CACHE=" + json.dumps(dict(boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                                    online=online, http=feed["last_http_status"], digest=hashlib.sha256(data).hexdigest(),
                                    fetched=feed["fetched_at"], state=feed["state"])), flush=True)
-    server.wait()  # Keep the disk mounted and Loimi running until SIGKILL.
-    raise RuntimeError("unexpected Loimi exit")
+    server.wait()  # Keep the disk mounted and loimi running until SIGKILL.
+    raise RuntimeError("unexpected loimi exit")
 raise RuntimeError("subscription did not reach expected state")
 """
 

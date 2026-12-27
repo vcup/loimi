@@ -33,7 +33,7 @@ ONLINE = cache.PROBE.split('    assert b"private"')[0] + r"""
         print("CACHE=" + json.dumps(dict(boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                                          online=True, selected=before["selected"])), flush=True)
         server.wait()
-        raise RuntimeError("unexpected Loimi exit")
+        raise RuntimeError("unexpected loimi exit")
     conn = http.client.HTTPConnection("127.0.0.1", 8443, timeout=4)
     change = dict(subscription="feed", group="edge", member="backup", expected_revision=before["revision"])
     conn.request("POST", "/api/v1/proxy/groups/select", json.dumps(change),
@@ -49,7 +49,7 @@ ONLINE = cache.PROBE.split('    assert b"private"')[0] + r"""
     print("CACHE=" + json.dumps(dict(boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                                      online=True, digest=digests)), flush=True)
     server.wait()
-    raise RuntimeError("unexpected Loimi exit")
+    raise RuntimeError("unexpected loimi exit")
 raise RuntimeError("selection did not persist")
 """
 
@@ -86,7 +86,7 @@ for _ in range(150):
     print("CACHE=" + json.dumps(dict(boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                                      online=False, phase=phase, nodes=status["nodes"])), flush=True)
     server.wait()
-    raise RuntimeError("unexpected Loimi exit")
+    raise RuntimeError("unexpected loimi exit")
 raise RuntimeError(f"{phase}: cleanup or offline status timed out")
 """
 

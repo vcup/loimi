@@ -118,7 +118,7 @@ fn publish(path: &Path, script: &[u8]) -> io::Result<()> {
             }
             if !current.ends_with(MARKER) {
                 return Err(io::Error::other(
-                    "move the existing file before installing Loimi completions",
+                    "move the existing file before installing loimi completions",
                 ));
             }
             true

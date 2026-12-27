@@ -73,7 +73,7 @@ if not first:
 print("CACHE=" + json.dumps(dict(boot=boot, online=first, addresses=addresses,
                                 names=names, roundtrip=roundtrip)), flush=True)
 server.wait()
-raise RuntimeError("unexpected Loimi exit")
+raise RuntimeError("unexpected loimi exit")
 """
 
 

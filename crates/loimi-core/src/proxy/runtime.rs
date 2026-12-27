@@ -2062,7 +2062,7 @@ impl Runtime {
             // Stop publishing a running proxy and release its captured sessions
             // before the caller drops Runtime, which releases Capture's TCX
             // link. Capture's route guard snapshot and lease preserve external
-            // routes/rules while removing Loimi-owned ones.
+            // routes/rules while removing loimi-owned ones.
             super::transport::clear_sessions();
             *CURRENT.lock().unwrap() = Weak::new();
             // Stopping the proxy ends DNS policy use for this generation.

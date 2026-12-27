@@ -377,7 +377,7 @@ async fn run_async(cli: &Cli, text: bool) -> Result<Outcome, Error> {
                 .map_err(|error| {
                     Error::new("listen", format!("{}: {error}", config.management.listen))
                 })?;
-            tracing::info!(listen = %config.management.listen, version = env!("CARGO_PKG_VERSION"), "starting Loimi management API");
+            tracing::info!(listen = %config.management.listen, version = env!("CARGO_PKG_VERSION"), "starting loimi management API");
             api::serve_with_lan(listener, &config, *start_lan).await?;
             return Ok(Outcome::Success);
         }

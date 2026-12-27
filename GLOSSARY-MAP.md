@@ -1,6 +1,6 @@
-# Loimi 领域语言地图
+# loimi 领域语言地图
 
-Loimi 是统一产品，由多个模型协作。模型决定概念、关系和规则的含义；module 用 interface 隐藏实现复杂度。模型、module、crate 与进程不要求一一对应。
+loimi 是统一产品，由多个模型协作。模型决定概念、关系和规则的含义；module 用 interface 隐藏实现复杂度。模型、module、crate 与进程不要求一一对应。
 
 ## 模型与术语
 
@@ -15,13 +15,14 @@ Loimi 是统一产品，由多个模型协作。模型决定概念、关系和�
 | 各应用业务 | [应用命名约定](./docs/models/applications/GLOSSARY.md) | 每个应用自己的凭证、主体、会话、绑定与账目；没有统一业务模型 |
 | 扩展运行时 | [扩展术语](./docs/models/extensions/GLOSSARY.md) | 扩展包、发布者信任、注册项、运行代、根句柄与租约 |
 | 网络资源协调（支撑模型） | [资源术语](./docs/models/resources/GLOSSARY.md) | 资源身份、归属、变更与恢复 |
+| 配置组合（支撑职责） | [配置术语](./docs/models/configuration/GLOSSARY.md) | 应用配置、节点、插件 ID、命名空间、模块、插件、artifact、package、loimi 应用、进程与领域；不拥有插件行为 |
 | 智能协作（支撑职责） | [智能协作术语](./docs/models/assistance/GLOSSARY.md) | 协作任务、行动提案、执行授权、应用制作工坊、受控实验与验证手册；不拥有领域规则 |
 
-管理界面组合各模型的配置和状态；诊断关联各模型的记录；智能协作把外部 Agent 的提案转为这些既有支撑职责可校验、可验证的工作。其支撑用语分别见[管理装配词汇](./docs/models/management/GLOSSARY.md)、[诊断录制词汇](./docs/models/diagnostics/GLOSSARY.md)与[智能协作词汇](./docs/models/assistance/GLOSSARY.md)，三者不建立覆盖所有领域的客户端实体或生命周期。少量跨产品用语见 [根术语表](./GLOSSARY.md)。
+配置组合把源文件与插件 schema 合成为配置树；管理界面组合各模型的配置和状态；诊断关联各模型的记录；智能协作把外部 Agent 的提案转为这些既有支撑职责可校验、可验证的工作。其支撑用语分别见[管理装配词汇](./docs/models/management/GLOSSARY.md)、[诊断录制词汇](./docs/models/diagnostics/GLOSSARY.md)与[智能协作词汇](./docs/models/assistance/GLOSSARY.md)，三者不建立覆盖所有领域的客户端实体或生命周期。少量跨产品用语见 [根术语表](./GLOSSARY.md)。
 
 ## 模型内部设计
 
-领域划分覆盖当前要求的主要责任；内部完整性仍须逐项核对。以下文档展开正常流程、数据含义、状态与失败恢复，并将一手来源事实、Loimi设计提案和待验证项分开。接口仍是可评审的语义合同，不表示 ABI 或全部实现已经定版。
+领域划分覆盖当前要求的主要责任；内部完整性仍须逐项核对。以下文档展开正常流程、数据含义、状态与失败恢复，并将一手来源事实、loimi设计提案和待验证项分开。接口仍是可评审的语义合同，不表示 ABI 或全部实现已经定版。
 
 | 责任范围 | 内部设计入口 | 重点 |
 | --- | --- | --- |

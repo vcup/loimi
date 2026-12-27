@@ -270,7 +270,7 @@ opt 13 status  0002 "no addresses available"           ← 顶层
 - **没有持久租约文件时**，DUID-LLT 的时间字段取自启动时刻，因而**可能**每次启动都变；本用例的条件是「每次全新租约文件 + 间隔 >1s」，且该构建正常取 `now`。更准确的边界：**在无持久 DUID 载体且 RTC 不稳定/不可用时**，DUID-LLT 以当前时间生成、可能每次启动都变，实际稳定性取决于启动配置、租约存储与 RTC 条件（`dhcp6.c:631-642`：`!OPT_LEASE_RO` 才取 `now`；`OPT_LEASE_RO` 且无脚本、或 `HAVE_BROKEN_RTC` 构建时 `newnow` 保持 0 → DUID-LL，逐次启动不再携带时间）。本用例**未测** `leasefile-ro`/不稳定 RTC 两种条件。这正对上
   [B-11 验收行](<../acceptance.md#L139>) 里"服务器 DUID 持久化、
   重启后不变须验收，否则客户端视为新服务器"的要求，但**载体是租约文件**这一点必须在
-  Loimi 的合同里说清楚，否则照抄"DUID 在配置里"会得到一个会变的身份。
+  loimi 的合同里说清楚，否则照抄"DUID 在配置里"会得到一个会变的身份。
 
 DUID-LLT 的结构也逐字节确认：`0001`(类型) `0001`(hw type) `32 99 73 3a`(时间，从
 2000-01-01 起的秒数) `02 00 00 53 00 01`(接口 MAC)。**MAC 取的是"第一个非 loopback、
@@ -286,7 +286,7 @@ SDBM 哈希 `(iaid, client-id)` 算起始偏移。实测（每次全新租约文
 | 7 | `2001:db8:1::15d` | `2001:db8:1::15d` |
 | 9 | `2001:db8:1::15f` | — |
 
-同一 `(clid, iaid)` 在全新租约文件下得到同一地址，换 IAID 就换地址。这条对 Loimi 的意义：
+同一 `(clid, iaid)` 在全新租约文件下得到同一地址，换 IAID 就换地址。这条对 loimi 的意义：
 "删除租约文件"不等于"客户端会拿到同一个地址"——只要 clid/iaid 不变，地址是算出来的，
 不是记下来的。
 
@@ -319,7 +319,7 @@ UDP 547 → 547   IP 2001:db8:20::2 → 2001:db8:20::1
    address into reply" 得到字节级确认。
 2. **option 79 的 MAC 来自 relay 自己的 ND 缓存**，不是报文里带的。同一配置下不先让
    relay 能解析到客户端 link-local（即 ND 缓存为空）时，RELAY-FORW 里**没有** 79。这是
-   `get_client_mac()` 的行为，对 Loimi 的意义：relay 的 option 79 是"本机邻居表快照"，
+   `get_client_mac()` 的行为，对 loimi 的意义：relay 的 option 79 是"本机邻居表快照"，
    不是协议字段透传。
 3. **未封装 SOLICIT 进入 relay 时 hop-count 置 0，不是 1。**
    `relay_upstream6` [rfc3315.c:2163](</home/vcup/projects/dnsmasq/src/rfc3315.c#L2163>)：
@@ -524,7 +524,7 @@ NXDOMAIN 对**任意** qtype 复用：带 SOA 的 NXDOMAIN 缓存后问 `AAAA` �
 不开 `use-stale-cache` 时，同样场景客户端拿不到应答（超时），不是返回 0 字节答案。
 
 这条与 [DNS 设计 §1.6 F19](<../models/dns/design.md>) 记录的
-"参考实现 TTL=0，Loimi 必须 >0"完全对上，本轮给出报文证据。
+"参考实现 TTL=0，loimi 必须 >0"完全对上，本轮给出报文证据。
 
 ### 5.4 本地名 TTL（D6）
 
@@ -548,7 +548,7 @@ NXDOMAIN 对**任意** qtype 复用：带 SOA 的 NXDOMAIN 缓存后问 `AAAA` �
 | `10.20.0.1` | 只回 `10.20.0.5` | 两个都回 |
 
 裁剪依据是**查询的目的地址所在子网**（`forward.c:1787` 用 `dst_addr_4` 反查接口 netmask），
-不是客户端源地址。对 Loimi 的意义：这是"按 listener 装配视图"的一个可用输入，但它用的
+不是客户端源地址。对 loimi 的意义：这是"按 listener 装配视图"的一个可用输入，但它用的
 是**目的地址**而不是来源，与按客户端来源分视图不是同一件事。
 
 **踩坑**：`host-record=multi.example,10.10.0.5,10.20.0.5` 单行写两个地址时只保留最后一个，
@@ -588,7 +588,7 @@ NXDOMAIN 对**任意** qtype 复用：带 SOA 的 NXDOMAIN 缓存后问 `AAAA` �
 --auth-sec-servers or auth-peers is set"，`return 0` 看起来像"不应答"。实测不是"无应答"：
 `answer_auth` 返回 0 后，`forward.c` 的控制流**落回普通转发路径**，把 AXFR 当普通查询发给
 上游，客户端于是收到上游的答复（本例上游回落 NODATA）。也就是说，**未授权的 AXFR 会被
-泄漏给上游**。这对 Loimi 是一条明确要求：AXFR 拒绝必须在本职能内终结，不能"return 不处理"
+泄漏给上游**。这对 loimi 是一条明确要求：AXFR 拒绝必须在本职能内终结，不能"return 不处理"
 就把报文交给下一跳。
 
 补一条观察：AXFR 走 UDP 时 dnsmasq 不回（客户端超时）；走 TCP 才进入上面的路径。
@@ -634,8 +634,8 @@ cAse3.0X20.exaMPLe
 
 同样不缓存（第二次查询仍走上游）。
 
-对 Loimi 的意义见 [DNS 设计 §2.4](<../models/dns/design.md>)：
-参考用"不缓存"回避了"缓存键缺 ECS/MAC 维度"的问题；Loimi 要么把这些字段纳入
+对 loimi 的意义见 [DNS 设计 §2.4](<../models/dns/design.md>)：
+参考用"不缓存"回避了"缓存键缺 ECS/MAC 维度"的问题；loimi 要么把这些字段纳入
 `CacheIdentity`，要么显式拒绝缓存，不能因为参考不缓存就当作已解决。
 
 ### 5.10 TCP 与转发满槽（D12/D13）
@@ -750,7 +750,7 @@ python3 v6-stateful.py && python3 v6-relay.py && python3 ra-flags.py && python3 
 
 ---
 
-## 9. 对 Loimi 合同的约束
+## 9. 对 loimi 合同的约束
 
 以下都是**实测支持的差分输入**，不是"应当照抄"。
 
@@ -780,10 +780,10 @@ python3 v6-stateful.py && python3 v6-relay.py && python3 ra-flags.py && python3 
 | 负缓存寿命取 `min(SOA TTL, SOA MINIMUM)`，且**不能用回放里 SOA 的 RR TTL 判断**后者 | D3a：TTL 300/MINIMUM 2，缓存 2 秒失效但回放 SOA TTL 仍是 300 |
 | 无 SOA 的否定答案默认不缓存；`neg_ttl` 必须是显式配置项，不能成为产品默认 | D3b/D3c |
 | stale 回复必须带 **TTL > 0**（RFC 8767 §4），参考实现的 TTL=0 是差异项；参考同时附 EDE 3 | D5 |
-| `--stop-dns-rebind` 的形态是"空答案 + 保留 NOERROR + EDE 15"，不是 REFUSED；EDE 只在客户端带 OPT 时出现。Loimi 需要显式选定拒绝语义并在验收中记录 | D8 |
+| `--stop-dns-rebind` 的形态是"空答案 + 保留 NOERROR + EDE 15"，不是 REFUSED；EDE 只在客户端带 OPT 时出现。loimi 需要显式选定拒绝语义并在验收中记录 | D8 |
 | 本地名默认 TTL=0 表示"下游不应缓存"，不等于永久有效；`local_ttl=0` 与缺省不可区分 | D6 |
-| `--localise-queries` 的输入是**查询目的地址所在子网**，不是客户端源地址。若 Loimi 要用它做视图选择，必须显式说明这一输入 | D7 |
-| ECS/MAC 注入使答案不可缓存是参考的**回避**手段，不是 Loimi 的 key 合同 | D11/D11b：注入后同名再查仍走上游 |
+| `--localise-queries` 的输入是**查询目的地址所在子网**，不是客户端源地址。若 loimi 要用它做视图选择，必须显式说明这一输入 | D7 |
+| ECS/MAC 注入使答案不可缓存是参考的**回避**手段，不是 loimi 的 key 合同 | D11/D11b：注入后同名再查仍走上游 |
 | 0x20 编码下上游大小写不匹配时参考**丢弃答复**（客户端超时），不是返回错误码 | D10b |
 | 权威角色的 AXFR 拒绝必须在本职能内终结；"不处理并返回"会让请求落到转发路径 | D9 |
 
@@ -792,11 +792,11 @@ python3 v6-stateful.py && python3 v6-relay.py && python3 ra-flags.py && python3 
 | U8 条目 | 本轮进展 |
 | --- | --- |
 | "每种参考默认在 §6 有对应向量" | 补了 17 个 DNS 用例，覆盖缓存/负答/stale/local-ttl/localise/rebind/权威/0x20/EDNS/TCP/forward-max |
-| "TCP 满槽在 Loimi 侧选定的策略及其客户端可观察结果" | **参考侧满槽未取得证据**（`-d` 限制）；只拿到"`-d` 下串行、排队、关闭后服务"这一更粗的可观察行为。Loimi 仍需自选策略 |
+| "TCP 满槽在 loimi 侧选定的策略及其客户端可观察结果" | **参考侧满槽未取得证据**（`-d` 限制）；只拿到"`-d` 下串行、排队、关闭后服务"这一更粗的可观察行为。loimi 仍需自选策略 |
 | "`--auth-zone` 的子网/排除与反向区生成完整语义" | 未闭合，本轮只测正向区与 AXFR 条件 |
 | "DNSSEC 打开后负答案与 NSEC3 覆盖" | 未执行（见 §8） |
 | "ECS/MAC 注入下的 key 方案" | 取得上游可见字节（option 65001、ECS option 8）与"注入即不缓存"的事实；key 方案仍待设计 |
-| "参考丢弃 vs Loimi 显式分类的逐条差异表" | 新增三条可入表：rebind 空答案+EDE、0x20 不匹配丢弃、AXFR 未授权落回转发 |
+| "参考丢弃 vs loimi 显式分类的逐条差异表" | 新增三条可入表：rebind 空答案+EDE、0x20 不匹配丢弃、AXFR 未授权落回转发 |
 
 ---
 

@@ -2,7 +2,7 @@
 
 状态：研究与设计，未实现、编译或运行。本文深入 `D-NODE-01`、`D-TRANS-01`、`D-SUB-01`、`D-GROUP-01`，并衔接 `D-PATH-01`、`D-SNIFF-01`、`D-RELOAD-01` 和 `L-ROUTE-01`，不替代[完整功能矩阵](<../../capability-matrix.md>)。约束继承[需求](<../../requirements.md>)、[主设计](<../../design.md>)和[模型关系合同](<../../model-map.md>)。术语见[出站运输词汇](<GLOSSARY.md>)，解析角色及有效期见[DNS 设计](<../dns/design.md>)。
 
-**F** 是固定源码已读事实；**D** 是 Loimi 合同；**U** 是保留范围内的缺口。所有向量待执行，源码存在不等于协议兼容已验证。Loimi 程序源码全部 Rust，含 eBPF；Go/C 参考不成为产品 implementation。节点代理的 TLS 验证不要求普通客户端安装流量检查 CA，业务账号/凭证映射仍归应用插件。
+**F** 是固定源码已读事实；**D** 是 loimi 合同；**U** 是保留范围内的缺口。所有向量待执行，源码存在不等于协议兼容已验证。loimi 程序源码全部 Rust，含 eBPF；Go/C 参考不成为产品 implementation。节点代理的 TLS 验证不要求普通客户端安装流量检查 CA，业务账号/凭证映射仍归应用插件。
 
 ## 1. F：源码基线与不能压平的行为
 
@@ -42,7 +42,7 @@
 
 **F7.** dae 获取 HTTP(S) 订阅检查 2xx、限制读取量为 10 MiB，解析 SIP008 或 base64/分享链接形状，拒绝零节点结果；file 分支先检查路径/权限，再把内容交同一个订阅解析函数，不建立远程缓存副本。无 tag 的 provider key 由规范化订阅 URL 哈希产生，不等于 inline provider；带 tag 则 tag 成为 provider key。HTTP 获取/解析失败可使用已缓存副本并保留 stale/fetch error 信息。新 payload 只有转换为可用 dialer 后才写缓存；全部链接不可解析时保留旧缓存。缓存写失败不抹掉已成功构建的当前节点。[E9] [E10]
 
-**D.** Provider identity、fetch attempt、content revision、node identity 和 group membership 分开。可读的节点名称不是身份；同名不同凭据是不同运输配置。provider 更新必须报告获取成功、解析成功数/拒绝数、候选已验证、发布成功、缓存持久化成功，不能用一个 success bool 覆盖。删除 provider、刷新失败、收到空列表是不同操作；导入 dae 时空列表的失败语义保留，Loimi 新的显式清空操作另有确认合同而非把 HTML 登录页当空列表。
+**D.** Provider identity、fetch attempt、content revision、node identity 和 group membership 分开。可读的节点名称不是身份；同名不同凭据是不同运输配置。provider 更新必须报告获取成功、解析成功数/拒绝数、候选已验证、发布成功、缓存持久化成功，不能用一个 success bool 覆盖。删除 provider、刷新失败、收到空列表是不同操作；导入 dae 时空列表的失败语义保留，loimi 新的显式清空操作另有确认合同而非把 HTML 登录页当空列表。
 
 ### 1.5 域名拨号、direct/block 与依赖范围
 
@@ -52,7 +52,7 @@
 
 **F10.** 本地协议文档列 HTTP(S)/naive、SOCKS4/4a/5、VMess/VLESS、Shadowsocks/SSR、Trojan、TUIC v5、Juicity、Hysteria2、AnyTLS、proxy chain，以及相关 WS/TLS/REALITY/gRPC/Meek/HTTPUpgrade、ShadowTLS 等组合。实际 factory 调用 `outbound` 依赖；manifest 固定替换为 `olicesx/outbound` 的 `cc86ced2e683` 与 QUIC fork `62d80bbebb5b`。**已读事实是文档声明、依赖锁定、factory 包装和部分规范化路径；不是这些协议实现全部已读。**[E7] [E14] [E15]
 
-**U1.** 这些 resolved 依赖的逐协议、cipher、UDP/v6、half-close、mux、早期数据、取消、拥塞控制、transport layering 与 license 仍需源码和差分。不得退回只做 SOCKS/HTTP，也不得保留 Go/C daemon 称为全 Rust。通用 Rust 协议/运输能力缺口先修上游；Loimi 专有选择规则、网络约束装配、领域 SDK 和业务插件留本项目。
+**U1.** 这些 resolved 依赖的逐协议、cipher、UDP/v6、half-close、mux、早期数据、取消、拥塞控制、transport layering 与 license 仍需源码和差分。不得退回只做 SOCKS/HTTP，也不得保留 Go/C daemon 称为全 Rust。通用 Rust 协议/运输能力缺口先修上游；loimi 专有选择规则、网络约束装配、领域 SDK 和业务插件留本项目。
 
 ## 2. D：深 module 的 interface 与数据合同
 
@@ -135,7 +135,7 @@ watch(EgressCursor) -> Selection/Health/Provider events | ResyncRequired
 
 **F11.** dae `UdpFlowBinding` 明确分 immutable route result 与 concrete egress choice；endpoint key含 Src/Dst/RouteScope。endpoint区分已发送、已收到回复、NAT空闲寿命、双向最近活动；其实际实现对某些静默后重用、远端session等另有重建逻辑。`FlowBinding` 的完整结构部分是verification surface，不能误写成全部生产查询都依赖它；回包mark实际读取的是固定route binding。[E16] [E17] [E21]
 
-**D.** Loimi 的 UDP association 是运输对象，不是业务会话。其状态独立于TCP：
+**D.** loimi 的 UDP association 是运输对象，不是业务会话。其状态独立于TCP：
 
 | 状态 + 输入 | 预期合同 |
 | --- | --- |
@@ -184,7 +184,7 @@ connector把应用选择与网络允许集合相交，再交出口；协议改�
 
 预算包括provider抓取字节/解析节点数、候选构建worker、health probes与过期样本、并发connect、链深、尝试数/总deadline、亲和项数/有效期、TCP/UDP句柄和每关联发送/回包队列。不得只设置总内存上限而允许一个失败provider占满全部工作。新准入拒绝、丢datagram、取消、排空均有区分；签名native插件信任不是进程崩溃隔离或无资源成本。
 
-**F12. 参考默认。** dae全局 `check_interval=30s`、`check_tolerance=0`、TCP检查方法HEAD、`allow_insecure=false`、`dial_mode=domain`、`mptcp=false`、`udphop_interval=30s`；health timeout常量10秒。参考默认和group override的具体组合按源配置导入，**不在此指定Loimi新默认**。[E6] [E18]
+**F12. 参考默认。** dae全局 `check_interval=30s`、`check_tolerance=0`、TCP检查方法HEAD、`allow_insecure=false`、`dial_mode=domain`、`mptcp=false`、`udphop_interval=30s`；health timeout常量10秒。参考默认和group override的具体组合按源配置导入，**不在此指定loimi新默认**。[E6] [E18]
 
 诊断记录 `intent/attempt/channel` 本地关联、选择理由、health domain、各跳endpoint可见性、约束来源、首次/末次发送与结束原因。connect成功只表示运输合同达到就绪；不会产生业务记账。敏感URI、provider token和opaque affinity key不以明文默认日志化；诊断录制是否捕获实际数据由其配置决定，不是插件权限系统。
 
@@ -216,7 +216,7 @@ connector把应用选择与网络允许集合相交，再交出口；协议改�
 | D-SUB-01 | 获取、空结果/不可解析候选、缓存保留、provider归属 | 每种编码和tag冲突/排序/去重、文件路径安全、管理刷新/持久化/restart全部错误；管理装配调用出口合同 |
 | D-GROUP-01 | 过滤、select/pin、六域health、borrowed准入、fixed例外 | 全恢复状态、probe基础依赖、手动override与reload inheritance组合、原UI/管理契约 |
 | D-PATH-01、D-SNIFF-01 | domain/IP目标选择、实际endpoint验证、UDP生命周期 | kernel/userspace direct、fullcone、fragment/ICMP/回程、抓包与sniff证据完整性由网络/协议联合验证；出口不拥有NAT |
-| D-RELOAD-01 | 本域node退役、selection作用期、旧channel引用 | 原框架多slot/SessionManager及内核退休由resources/network解释，不能把它移成Loimi全局SessionManager |
+| D-RELOAD-01 | 本域node退役、selection作用期、旧channel引用 | 原框架多slot/SessionManager及内核退休由resources/network解释，不能把它移成loimi全局SessionManager |
 | L-ROUTE-01 | 运输选择接受网络允许集合/源地址与接口约束 | WAN/link健康、路由和NAT按网络模型完整盘点；普通WAN下一跳不假造代理节点 |
 
 关闭门槛：每个leaf固定源版本与默认，先明确语义输入/输出、错误、生命周期及适用规范，再做Rust实现、独立规范验收与参考差分；当前没有一项因本文写成合同就升格为已实现或已验证。标准允许的差异可有显式兼容档；其他参考行为先查设计目的与适用假设，可论证为具名策略或受限迁移模式，明确代价、作用范围与恢复。默认规范缺陷仍按上游优先修正；显式偏离不能冒充对应正常服务的规范通过，不能仅加开关就宣称合理。修正与迁移差异须可见，仍保留完整功能范围；统一判据见[规范与策略要求](../../requirements.md#协议规范符合性)。

@@ -3,7 +3,7 @@
 > 历史记录。R2 的 TCX ingress、map-in-map 和 `bpf_timer` 独立探针均已退役，相关路径与命令仅适用于当时的源码。
 
 **研究日期**：2026-12-08
-**研究问题**：Loimi R2 第一条探针（最小 TC ingress）该用什么固定版本、什么 crate 结构、什么 API shape、什么构建 flags，以及本机工具链能否真正产出可加载的 eBPF ELF。
+**研究问题**：loimi R2 第一条探针（最小 TC ingress）该用什么固定版本、什么 crate 结构、什么 API shape、什么构建 flags，以及本机工具链能否真正产出可加载的 eBPF ELF。
 **上游文档**：[`rust-dataplane.md`](./rust-dataplane.md)（§3 候选路线、A1 CO-RE 结论）、[`../adr/0002-rust-source-and-reference-reuse.md`](../adr/0002-rust-source-and-reference-reuse.md)、[`../adr/0003-upstream-first.md`](../adr/0003-upstream-first.md)。
 
 **证据等级**：`[P]` 本文实际执行并观察到的结果（编译、加载、attach、计数、ELF/BTF 解析、crates.io API、本机命令输出）· `[S]` 二手（上游源码/文档注释）· `[NV]` 未验证 · `[估]` 估算。
@@ -52,7 +52,7 @@
 - `aya-ebpf 0.3.0` → `aya-ebpf-bindings ^0.3.0`、`aya-ebpf-macros ^0.4.0`、`aya-ebpf-cty ^0.4.0`；**build-dependency** `aya-build ^0.2.1` + `rustversion 1.0.0`。
 - `bpf-linker 0.13.0` features：`default = ["llvm-23"]`，可选 `llvm-21` / `llvm-22` / `llvm-23` / `llvm-link-static` / `no-llvm-linking`。
 
-**版本漂移风险**：`aya` 与 `aya-ebpf` 的版本号不同步（0.16 对 0.3）是上游既定结构，不是笔误。`aya-ebpf` 的 `Cargo.toml` 用 `^0.3.0` 这类 caret 依赖，所以 Loimi 必须在 `Cargo.toml` 和 `Cargo.lock` **两处都钉死**，否则 `Cargo.lock` 重新生成时会漂到新的 patch 版本 [估]。
+**版本漂移风险**：`aya` 与 `aya-ebpf` 的版本号不同步（0.16 对 0.3）是上游既定结构，不是笔误。`aya-ebpf` 的 `Cargo.toml` 用 `^0.3.0` 这类 caret 依赖，所以 loimi 必须在 `Cargo.toml` 和 `Cargo.lock` **两处都钉死**，否则 `Cargo.lock` 重新生成时会漂到新的 patch 版本 [估]。
 
 ---
 
@@ -60,7 +60,7 @@
 
 全部为 `[P]`，命令输出直接摘录。
 
-| 项 | 实测值 | 对 Loimi 的意义 |
+| 项 | 实测值 | 对 loimi 的意义 |
 | --- | --- | --- |
 | rustc | `1.100.1 (20ddd0171 2026-11-25) (Arch Linux rust 1:1.100.1-1)`，host `x86_64-unknown-linux-gnu` | 高于 MSRV 1.98.0，可编译 |
 | rustc 内建 LLVM | **23.1.5** | 与 bpf-linker 0.13.0 的 `llvm-23` 默认 feature 对齐 |

@@ -2,7 +2,7 @@
 
 状态：设计研究，未实现、编译或运行测试。本文下钻 [协议处理合同](<../../protocol-processing.md>) 中的承载与转换，不另造所有协议共用的消息、会话或 Exchange。术语见 [本域词汇](<GLOSSARY.md>)；TLS 密码与信任合同见 [TLS 研究](<../tls/design.md>)。完整 Landscape/dae、任意协议、全 Rust（含 eBPF）、签名非 sandbox、应用语义与保存归插件、通用缺陷修上游的要求均不变。
 
-**证据标记**：F＝读到的一手规范或固定源码事实；D＝Loimi 设计提案，含候选默认；U＝尚未验证。F 不表示执行成功；D 不冒充参考项目默认。下文有明确标记的整节沿用该标记。
+**证据标记**：F＝读到的一手规范或固定源码事实；D＝loimi 设计提案，含候选默认；U＝尚未验证。F 不表示执行成功；D 不冒充参考项目默认。下文有明确标记的整节沿用该标记。
 
 ## 1. 固定基线与已有行为
 
@@ -17,9 +17,9 @@
 
 | F：实际核查 | 可取的含义与不可外推之处 |
 | --- | --- |
-| Landscape relay 将两个方向各交给 `io::copy`；任一方向完成或取消后，两个 task 都 `abort`。[LP1] | 正常双向复制路径存在；这段控制逻辑不是“单向 EOF 后继续等待反向响应”的证明。不能原封不动复用为 Loimi raw-stream 关闭合同，也未在本轮复现丢响应 |
+| Landscape relay 将两个方向各交给 `io::copy`；任一方向完成或取消后，两个 task 都 `abort`。[LP1] | 正常双向复制路径存在；这段控制逻辑不是“单向 EOF 后继续等待反向响应”的证明。不能原封不动复用为 loimi raw-stream 关闭合同，也未在本轮复现丢响应 |
 | dae 的预读包装保留 offset，取 relay prefix 时标记已消费；另一个 sniffer 包装明确警告绕过其 read 会丢 buffered bytes/dataError。[DP1] [DP2] | “取到了底层 socket”不足以交接；预读内容与待报告错误都属于当前 owner |
-| dae sniff 配置路径排除 SMTP/SSH 等端口，负缓存阈值 3、TTL 10 分钟，快速预读 16 字节。[DP1] | 这些是该路径的优化/默认事实，不是“端口可以证明协议”，也不能变成 Loimi 任意协议扩展的排除清单 |
+| dae sniff 配置路径排除 SMTP/SSH 等端口，负缓存阈值 3、TTL 10 分钟，快速预读 16 字节。[DP1] | 这些是该路径的优化/默认事实，不是“端口可以证明协议”，也不能变成 loimi 任意协议扩展的排除清单 |
 | dae UDP 接收拒绝 `MSG_TRUNC` 与 `MSG_CTRUNC`，接收容量 65535、batch 默认 32、OOB 120；异步 payload 拥有独立 buffer，OOB 在下次接收前借用。[DP3] | 已有显式完整性检查；65535 是此 adapter 容量，不是所有 UDP/IP 模式或所有 packet 的统一上限 |
 | dae endpoint 保存创建时路由/出口 binding；tuple pair 变化释放不再使用的 pin，最后共享引用才允许删除内核项。[DP4] | 运输关联具有状态和退场责任，不能逐报文重选后假装同一协议会话；用户态 tuple 引用也不等于内核静默证据 |
 | dae raw UDP fallback 校验地址族与长度，构造 UDP 长度/校验和并设置 transparent/mark；两族共用 65507 的该路径限制。[DP5] | 保留原地址发送不是简单 `send(payload)`；路径限制必须单列，不能把该数值当 IPv6 的规范总上限 |
@@ -159,7 +159,7 @@ F：SMTP 收到 STARTTLS 后，`220` 才开始 TLS，`454` 表示暂不可用；
 5. 客户端腿清晰进入握手后，把 ClientHello 所在未消费片段交 TLS，两个旧 parser 都不再消费；双腿握手状态独立。客户端腿失败不撤销上游已握手事实，也不自动重放命令。
 6. 双腿都 Ready 后，SMTP owner 清除两腿各自的握手前协商知识，以 TLS 后 EHLO 重建能力；此后明文通道只属于新的 SMTP 阶段。业务认证/保存继续由应用插件决定。
 
-上述顺序是可验证默认，不是规范要求所有代理必须先完成哪一腿；等待上游期间受升级期限约束。直通 SMTP 客户端收到 `454` 后的选择仍按其协议与配置；Loimi 不静默剥离 STARTTLS、伪造 `220` 或自动降级。
+上述顺序是可验证默认，不是规范要求所有代理必须先完成哪一腿；等待上游期间受升级期限约束。直通 SMTP 客户端收到 `454` 后的选择仍按其协议与配置；loimi 不静默剥离 STARTTLS、伪造 `220` 或自动降级。
 
 **D：CONNECT/Upgrade 转换**由 HTTP owner 先确认成功条件、实际目标约束及响应边界。H1 CONNECT 只在成功响应 head 之后进入隧道；非 2xx 不交接。必要明文/HTTP 控制输出尚未排清时不由新 parser 写隧道数据。H2 CONNECT 交付单个 stream 与其流控/END_STREAM 能力，不交整条连接；不能发送 101 代替其协议。两腿若串接下一跳 CONNECT，分别确认下一跳成功与对客户端的响应进度。（F：[S8] [S9]） 隧道不自动代表 TLS，更不代表已授权终结；成功后的 TLS 选择仍满足 [TLS 合同](<../tls/design.md>)。
 
@@ -203,7 +203,7 @@ F：SMTP 收到 STARTTLS 后，`220` 才开始 TLS，`454` 表示暂不可用；
 
 ## 10. U：闭合方式与上游归属
 
-- LP1 是静态行为差异，不是已复现故障。先以 PR-02 做固定版本差分，再决定兼容 profile 或经评审的改进；通用双向 relay 修复归相应上游 Rust module，Loimi 不复制一套私有 loop 长期维护。
+- LP1 是静态行为差异，不是已复现故障。先以 PR-02 做固定版本差分，再决定兼容 profile 或经评审的改进；通用双向 relay 修复归相应上游 Rust module，loimi 不复制一套私有 loop 长期维护。
 - 还未证实目标内核/hook 下的 checksum/GSO/GRO/VLAN 元数据完整度、Rust recvmsg/回注 adapter、背压与取消的真实调度行为。PR-05～14 须实际 Linux adapter 验收；不能以 fixture 或可编译代替。
 - 本文不声称内置所有协议。MQTT/CoAP 的具体子集由专门模型继续核查；STARTTLS仅SMTP fixture，不推出任意带内升级的规则。DTLS/QUIC 的加密、重传/路径验证见 TLS 研究，各自 module 保持独立。
 - 当前数值是候选预算；需要以合法大握手、服务器先发、长idle、多实例洪峰验证误判/资源成本。失败调整预算和adapter，不缩减完整网络、任意协议或全Rust目标。
@@ -229,4 +229,4 @@ F：SMTP 收到 STARTTLS 后，`220` 才开始 TLS，`454` 表示暂不可用；
 [S9]: <https://www.rfc-editor.org/rfc/rfc9113.html#section-8.5>
 [S10]: <https://www.rfc-editor.org/rfc/rfc3207.html#section-4>
 
-S2 的写入部分另读 [Tokio 1.48.0 AsyncWrite](<https://docs.rs/tokio/1.48.0/tokio/io/trait.AsyncWrite.html>)；这是固定版本 interface 证据，不是给 Loimi 或 Landscape 锁依赖版本。RFC 实际获取的是同编号 `.txt` 正文；链接 HTML 锚点只为便于定位同一章节。DP1 的预读 read/错误处理另见 [tcp_sniff_policy:274–310](</home/vcup/projects/dae/control/tcp_sniff_policy.go#L274-L310>)；DP3 batch 所有权另见 [udp_ingress_batch:149–182](</home/vcup/projects/dae/control/udp_ingress_batch.go#L149-L182>)。
+S2 的写入部分另读 [Tokio 1.48.0 AsyncWrite](<https://docs.rs/tokio/1.48.0/tokio/io/trait.AsyncWrite.html>)；这是固定版本 interface 证据，不是给 loimi 或 Landscape 锁依赖版本。RFC 实际获取的是同编号 `.txt` 正文；链接 HTML 锚点只为便于定位同一章节。DP1 的预读 read/错误处理另见 [tcp_sniff_policy:274–310](</home/vcup/projects/dae/control/tcp_sniff_policy.go#L274-L310>)；DP3 batch 所有权另见 [udp_ingress_batch:149–182](</home/vcup/projects/dae/control/udp_ingress_batch.go#L149-L182>)。

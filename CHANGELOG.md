@@ -1,7 +1,58 @@
-# Loimi 更新日志
+# loimi 更新日志
 
 由 git-cliff 按 Git 标签生成。早期手写发布记录见[历史存档](docs/product/changelog-archive.md)。
 
+## [Unreleased]
+
+### 修复
+
+- **config** · allow startup without a DNS upstream
+- **network** · relax over-defensive startup, ownership and lifecycle failures
+- **network** · do not treat a disabled LAN as a waiting data plane
+- **lan** · DNS bind failure is not a whole-slice outage
+- **harness** · TLS-only 3-VM scene and release LAN on exit
+- **serve** · bound SIGTERM teardown and keep WAN readback live across generations
+
+### 变更
+
+- deploy management state in /var/lib/loimi and extend VM tooling
+- relax proxy lease and WAN ipv6 availability policy
+- **network** · one long-lived management plane for weighted and primary-backup
+
+### 文档
+
+- document the remote management surface and the v0.8.0 redesign
+- update entry points for the v0.8.0 WebUI and new checks
+- point LAN design note at rebaselined Python model
+- publish weighted supervision and long-lived management plane
+- setup-matt-pocock-skills
+- add configuration composition glossary
+- require two-space indentation
+
+### 新增
+
+- **core** · expose routing, interface topology and DNS attempt evidence
+- **proxy** · support a writable subscription-store fragment
+- **core** · add management TLS config and the bounded operation list
+- add remote management auth, TLS and admin commands
+- expose observability sampling and bounded operations APIs
+- **webui** · add the v0.8.0 design tokens and composed stylesheet
+- **webui** · define 39 views and 62 capabilities as generated metadata
+- **webui** · add pure routing, formatting, models and chart geometry modules
+- **webui** · add the authenticated API seam, app state and shell
+- **webui** · add hand-written canvas and WebGL2 visualizations
+- **webui** · replace the legacy UI with the 39 redesigned views
+- **network** · tolerate existing WAN and LAN configuration
+- **pppoe** · manage credentials in loimi config
+
+### 测试
+
+- exercise remote management auth, operations, subscriptions and observability
+- **webui** · enforce token, style, chart and view contracts
+- **webui** · rewrite the browser gate and real-binary scripts for the new UI
+- **network** · cover coexistence states and deferred proxy failure
+- **contracts** · rebaseline LAN formal models to relaxed semantics
+- **lan-contract** · rebaseline Python formal model to current LAN failure domains
 ## [0.6.3]
 
 ### 修复
@@ -463,7 +514,7 @@
 
 ### 修复
 
-- **proxy** · identify Loimi when fetching subscriptions
+- **proxy** · identify loimi when fetching subscriptions
 - **proxy** · track first replies and isolate node health by family and traffic class
 - **proxy** · require fallback listeners and preserve ICMPv6 through extension headers
 - **proxy** · preserve one-way UDP sessions without a reply
@@ -599,7 +650,7 @@
 - **ownct** · migrate to Rust eBPF and coexist through ordered Aya TCX links
 - **wan** · configure TCX attachment order through the authenticated UI
 - **tcx** · enumerate live links and move owned programs between peers
-- **webui** · drag Loimi between TCX instances per interface and direction
+- **webui** · drag loimi between TCX instances per interface and direction
 
 ### 测试
 

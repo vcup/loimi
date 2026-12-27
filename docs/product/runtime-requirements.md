@@ -1,4 +1,4 @@
-# Loimi v0.4.0 依赖矩阵
+# loimi v0.4.0 依赖矩阵
 
 单文件包含 WebUI 和 ownct 对象。ownct 使用 Rust `aya-ebpf`，由 Aya 在 WAN 的 ingress 和 egress 仅通过 TCX 挂载。要求 Linux 6.6+，挂载失败时不得回退。编译该对象无需 Clang 和 BPF C 头文件，构建和运行 ownct 均无需 libbpf。
 
@@ -11,7 +11,7 @@
 | 使用随附网关服务 | 支持 `LoadCredential` 的 systemd、0600 配置、可写状态目录。以 root 调整转发 sysctl，权限边界含 `CAP_BPF`、`CAP_NET_ADMIN`、`CAP_NET_BIND_SERVICE`、`CAP_NET_RAW` | [网关 unit](../../packaging/loimi-gateway.service) |
 | ownct NAT | IPv4 转发、BPF 系统调用、TCX 双向链接支持。归属回读只用 `BPF_PROG_QUERY`（program ID、link ID 与 revision），所需能力为 `CAP_BPF` 与 `CAP_NET_ADMIN`，**不需要 `CAP_SYS_ADMIN`**；程序名仅作展示（`query_tcx` 经 `bpf_prog_get_fd_by_id` 读名字，需 `CAP_SYS_ADMIN`，被拒时名字为空，不影响归属判定与启动）。能力被拒时 LAN 启动在写任何资源前以 `nat_unavailable` 拒绝，状态保持「已停用」，不会出现中途 `nat_ebpf`；WAN 接口暂不存在（如 PPP 未就绪）不算能力缺失。无需外置 `.o`、clsact、nftables、iptables 或 nf_conntrack | [ownct](../../crates/loimi-core/src/ownct.rs) |
 | WAN、DHCP 和 IPv6 | iproute2 的 `ip` 需在 PATH 中且可通过 `/usr/bin/ip` 调用，支持 JSON 输出。原始链路收发需 packet socket，双栈需内核 IPv6 | [WAN 管理接口](../../crates/loimi/src/wan_api.rs)、[WAN 模型](../../crates/loimi-core/src/wan.rs)、[DHCP](../../crates/loimi-core/src/dhcp_client.rs)、[IPv6](../../crates/loimi-core/src/ipv6.rs) |
-| 仅有线 PPPoE | `/usr/sbin/pppd`、系统 PPPoE 插件、内核 PPP/PPPoE 支持、root 权限，以及 Loimi 配置中的 `device`/`username`/`password`（无需手写 peer 文件或 secrets 文件） | [拨号实现](../../crates/loimi-core/src/pppoe.rs) |
+| 仅有线 PPPoE | `/usr/sbin/pppd`、系统 PPPoE 插件、内核 PPP/PPPoE 支持、root 权限，以及 loimi 配置中的 `device`/`username`/`password`（无需手写 peer 文件或 secrets 文件） | [拨号实现](../../crates/loimi-core/src/pppoe.rs) |
 | 仅需 USB 模式切换时 | udev 规则触发 `usb_modeswitch`。不使用 ModemManager 或 `mmcli` | [验收范围](v0.4.0-acceptance.md) |
 
 ## 运行验证

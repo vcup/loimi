@@ -1,4 +1,4 @@
-# Loimi 管理 Web UI：信息架构（v0.8.0）
+# loimi 管理 Web UI：信息架构（v0.8.0）
 
 状态：**v0.8.0 重构设计基线，已落为路由表与视图元数据；视图实现与验收进行中**。本文定义 12 个域 + 门禁、39 个规范路由、路由约定与可视化优先规则。逐视图的问题/首屏键/状态/端点/能力落点见 [`view-design.md`](./view-design.md)（机器生成，与 [`webui/views.json`](../../webui/views.json) 同源）；本文不复制那张表。
 
@@ -131,7 +131,7 @@
 
 **SPA 路由表**：[`crates/loimi/src/embedded_ui.rs`](../../crates/loimi/src/embedded_ui.rs) 的 `SPA_ROUTES` 必须包含 39 个规范视图路由、11 个非视图域根（`/overview` 已是视图路由）、`/settings`、`/maintenance`、2 个详情路由、`/`，共 **55 条**；`tests/webui/test_view_contract.py` 断言其与 `webui/views.json` 一致；未列入的路径由服务端返回 404（JSON 错误 envelope）。
 
-**标题与位置**：每个视图有 `page_title`；面包屑为 `总览 / <域> / <视图>`；当前域在 rail 上 `aria-current="page"`，当前视图在域标签栏上 `aria-current="page"`；浏览器标签标题 `<视图标题> · Loimi`。
+**标题与位置**：每个视图有 `page_title`；面包屑为 `总览 / <域> / <视图>`；当前域在 rail 上 `aria-current="page"`，当前视图在域标签栏上 `aria-current="page"`；浏览器标签标题 `<视图标题> · loimi`。
 
 **命令面板**：`Ctrl/Cmd+K` 打开；空查询列出全部视图，非空查询过滤视图与能力（能力跳 `/runtime/capabilities/{id}`）；`↑↓` 选择、`Enter` 打开、`Esc` 关闭；`[data-palette]`、`#palette-input`、`[data-palette-result]`。**当前实现未接入 operation 条目**（设计基线中的「操作」项待补）。
 

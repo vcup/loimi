@@ -8,11 +8,11 @@
 
 **这些源码事实是需求与反例的来源，不是实现模板。**
 
-Loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做得更好；三个参考实现提供的是**需求库**与**反例库**，不是待搬运的实现方案。由此产生三条硬约束，本文全篇遵守：
+loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做得更好；三个参考实现提供的是**需求库**与**反例库**，不是待搬运的实现方案。由此产生三条硬约束，本文全篇遵守：
 
-1. **「参考如此」不构成「Loimi 应如此」的理由。** 每个 leaf 都必须回答"这一行为是照搬、按规范修正、作为显式兼容选项保留、还是新增"，而不是"上游这样写所以照抄"。
+1. **「参考如此」不构成「loimi 应如此」的理由。** 每个 leaf 都必须回答"这一行为是照搬、按规范修正、作为显式兼容选项保留、还是新增"，而不是"上游这样写所以照抄"。
 2. **覆盖判据是可观察能力与规范职责的完整承担，不是逐 flag parity。** 本文按选项族展开，是因为选项是**可追溯的证据单位**（"这条行为在哪行代码里"）；验收单位仍是[能力矩阵](<../capability-matrix.md>)与[验收合同](<../acceptance.md>)里的可观察行为。某个 flag 不必实现，但它承担的可观察能力必须被某处完整承担；反之，实现了 flag 的语法也不等于承担了能力。
-3. **发现参考实现有缺陷时，不删除该能力，只改变实现判据。** 见 §4「做得更好」候选清单：静默错误与规范偏离逐条列出 Loimi 应采用的行为、可观察判据，以及这样做的兼容/迁移代价。
+3. **发现参考实现有缺陷时，不删除该能力，只改变实现判据。** 见 §4「做得更好」候选清单：静默错误与规范偏离逐条列出 loimi 应采用的行为、可观察判据，以及这样做的兼容/迁移代价。
 
 ### 0.2 证据级别
 
@@ -28,11 +28,11 @@ Loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做�
 
 | 取值 | 含义 | 判定门槛 |
 | --- | --- | --- |
-| **照搬语义** | 参考行为与规范一致且无明显缺陷，Loimi 采用同一可观察语义 | 需 S 证据 + 规范无冲突 |
-| **规范修正** | 参考行为偏离规范或协议常识，Loimi 按规范实现 | 须写明偏离的规范条款与可观察判据；兼容风险记入 §4 |
+| **照搬语义** | 参考行为与规范一致且无明显缺陷，loimi 采用同一可观察语义 | 需 S 证据 + 规范无冲突 |
+| **规范修正** | 参考行为偏离规范或协议常识，loimi 按规范实现 | 须写明偏离的规范条款与可观察判据；兼容风险记入 §4 |
 | **显式兼容选项** | 保留参考行为，但**默认关闭**、作为可诊断的可选模式 | 须写明默认值、作用范围、观测方式、迁移路径 |
-| **新增语义** | 参考实现无此能力，Loimi 新增 | 不得声称"参考已支持" |
-| **明确不支持** | Loimi 不提供该能力 | **必须写理由，且需用户确认**；不得静默省略（对应 [requirements](<../requirements.md#L26>) 的"缩减覆盖须显式记录理由并获得用户确认"） |
+| **新增语义** | 参考实现无此能力，loimi 新增 | 不得声称"参考已支持" |
+| **明确不支持** | loimi 不提供该能力 | **必须写理由，且需用户确认**；不得静默省略（对应 [requirements](<../requirements.md#L26>) 的"缩减覆盖须显式记录理由并获得用户确认"） |
 
 旧文档中的「照搬 / 需转换 / 有意差异 / 不支持」四值已收紧为以上五值；本文出现的每个 leaf 都落在其中一值。
 
@@ -50,7 +50,7 @@ Loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做�
 | --- | --- | --- | --- |
 | C-01 | 「服务端保留 option 被静默跳过：53/54/52/0/255/58/59/81/57」 | **不准确。** 该守卫列表实际是 81/57/52/0/255/58/59 —— **不含 53 与 54**。53/54 在配置解析层就没通过：数字形式被 `len==0` 触发的"取值推测"判为 `dhcp-option too long` 或 `bad IP address`，具名形式 `option:message-type` 被 `OT_INTERNAL` 拒绝 | 守卫 [rfc2131.c:2881-2889](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2881-L2889>)；解析 [option.c:1476-1497](</home/vcup/projects/dnsmasq/src/option.c#L1476-L1497>)；`OT_INTERNAL` 表项 [dhcp-common.c:682-691](</home/vcup/projects/dnsmasq/src/dhcp-common.c#L682-L691>) |
 | C-02 | 「`pxe_arch != 1` 是 arch 1 漏发的原因」 | **机制正确，但需补一个同源事实**：`dhcp_reply()` 的第 9 个形参名叫 `pxe`，实际传入的是 **`pxe_fd`**（报文是否来自 4011 socket），不是"是否 PXE 客户端"。同一函数里 `pxe` 参与 4 处判断，全部是"这个包来自 4011 吗" | 形参 [rfc2131.c:77](</home/vcup/projects/dnsmasq/src/rfc2131.c#L77>)；调用 [dhcp.c:373-375](</home/vcup/projects/dnsmasq/src/dhcp.c#L373-L375>)；`pxe_fd` 来源 [dhcp.c:130-132](</home/vcup/projects/dnsmasq/src/dhcp.c#L130-L132>)；4 处使用 [rfc2131.c:564](</home/vcup/projects/dnsmasq/src/rfc2131.c#L564>)、[964](</home/vcup/projects/dnsmasq/src/rfc2131.c#L964>)、[1002](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1002>)、[1022](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1022>) |
-| C-03 | 纯 BOOTP 未被任何 Loimi 文档覆盖 | **确认缺口。** Loimi 全仓只有 [network/GLOSSARY.md:52](<../models/network/GLOSSARY.md#L52>) 的"启动客户端"定义提到 "DHCP/BOOTP" 字样；[requirements](<../requirements.md#L16-L34>)、[capability-matrix](<../capability-matrix.md>) L-LAN 行、[network design](<../models/network/design.md>)、acceptance **均无 BOOTP 条目**。dnsmasq 有独立的 BOOTP 处理路径 | §2.8、§3.1、§5-1 |
+| C-03 | 纯 BOOTP 未被任何 loimi 文档覆盖 | **确认缺口。** loimi 全仓只有 [network/GLOSSARY.md:52](<../models/network/GLOSSARY.md#L52>) 的"启动客户端"定义提到 "DHCP/BOOTP" 字样；[requirements](<../requirements.md#L16-L34>)、[capability-matrix](<../capability-matrix.md>) L-LAN 行、[network design](<../models/network/design.md>)、acceptance **均无 BOOTP 条目**。dnsmasq 有独立的 BOOTP 处理路径 | §2.8、§3.1、§5-1 |
 | C-04 | 「`dhcp-range` 默认租期来自 `DEFLEASE`」 | 正确，但需补全**取值范围**：显式租期 < 120s 会被**静默抬到 120**（注释点名 Apple 客户端）；v6 默认是 `DEFLEASE6`=86400 | [option.c:3992-3997](</home/vcup/projects/dnsmasq/src/option.c#L3992-L3997>)、[option.c:3803](</home/vcup/projects/dnsmasq/src/option.c#L3803>)、[option.c:3851](</home/vcup/projects/dnsmasq/src/option.c#L3851>)、[config.h:51-52](</home/vcup/projects/dnsmasq/src/config.h#L51-L52>) |
 | C-05 | 「`--dhcp-option-pxe` 只置 `DHOPT_PXE_OPT`」 | 正确，且**解析层就已限制它不能带 `vendor:`**（`No vendor-encap options allowed in dhcp-option-pxe`），所以"外泄"只发生在 `encap:` 形式 | [option.c:1966-1967](</home/vcup/projects/dnsmasq/src/option.c#L1966-L1967>)、[option.c:4312-4319](</home/vcup/projects/dnsmasq/src/option.c#L4312-L4319>) |
 
@@ -84,7 +84,7 @@ Loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做�
 
 ### 1.1 F1 地址池与分配行为（10）
 
-| 选项 | 源码入口 | 默认（源码，非发行版包） | 生效期 | 证据 | 取用判据 | Loimi 归属 |
+| 选项 | 源码入口 | 默认（源码，非发行版包） | 生效期 | 证据 | 取用判据 | loimi 归属 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `dhcp-range` | 表 [option.c:228](</home/vcup/projects/dnsmasq/src/option.c#L228>)；解析 [option.c:3747-4003](</home/vcup/projects/dnsmasq/src/option.c#L3747-L4003>) | 无（必须显式）；v4 租期 `DEFLEASE`=3600s [config.h:51](</home/vcup/projects/dnsmasq/src/config.h#L51>)、v6 `DEFLEASE6`=86400s [config.h:52](</home/vcup/projects/dnsmasq/src/config.h#L52>)；v6 前缀默认 64 [option.c:3849](</home/vcup/projects/dnsmasq/src/option.c#L3849>) | 启动 | S | 照搬语义（模式关键字语义）+ 新增语义（结构化地址计划） | 地址租约 module（LAN 分配计划） |
 | `dhcp-lease-max` | 表 [option.c:269](</home/vcup/projects/dnsmasq/src/option.c#L269>)；解析 [option.c:3617-3620](</home/vcup/projects/dnsmasq/src/option.c#L3617-L3620>) | `MAXLEASES`=1000 [config.h:41](</home/vcup/projects/dnsmasq/src/config.h#L41>)，赋值 [option.c:5978](</home/vcup/projects/dnsmasq/src/option.c#L5978>) | 启动 | S | 照搬语义 | 地址租约 module（容量预算） |
@@ -95,11 +95,11 @@ Loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做�
 | `dhcp-rapid-commit` | 表 [option.c:391](</home/vcup/projects/dnsmasq/src/option.c#L391>)；`OPT_RAPID_COMMIT` | 关 | 启动 | S | 照搬语义（含 man 的跨 server 前提） | 地址租约 module |
 | `dhcp-broadcast` | 表 [option.c:331](</home/vcup/projects/dnsmasq/src/option.c#L331>)；运行 [rfc2131.c:2661-2665](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2661-L2665>) | 无（按收包方式选广播/单播） | 启动 | S | 显式兼容选项 | 地址租约 module（回程选择） |
 | `shared-network` | 表 [option.c:309](</home/vcup/projects/dnsmasq/src/option.c#L309>)；解析 [option.c:3707-3745](</home/vcup/projects/dnsmasq/src/option.c#L3707-L3745>)；运行 v4 [dhcp.c:601-620](</home/vcup/projects/dnsmasq/src/dhcp.c#L601-L620>)、v6 [dhcp6.c:426-440](</home/vcup/projects/dnsmasq/src/dhcp6.c#L426-L440>) | 无 | 启动 | S | 需转换（转成"广播域"一等概念，见 §3.1） | 地址租约 + 资源协调 |
-| `bridge-interface` | 表 [option.c:308](</home/vcup/projects/dnsmasq/src/option.c#L308>)；解析 [option.c:3673-3704](</home/vcup/projects/dnsmasq/src/option.c#L3673-L3704>)；运行 [dhcp.c:272-292](</home/vcup/projects/dnsmasq/src/dhcp.c#L272-L292>) | 无 | 启动 | S | 明确不支持（Loimi 用资源层的接口存在期与广播域归属表达，不用别名表）；**待用户确认** | 资源协调（接口身份） |
+| `bridge-interface` | 表 [option.c:308](</home/vcup/projects/dnsmasq/src/option.c#L308>)；解析 [option.c:3673-3704](</home/vcup/projects/dnsmasq/src/option.c#L3673-L3704>)；运行 [dhcp.c:272-292](</home/vcup/projects/dnsmasq/src/dhcp.c#L272-L292>) | 无 | 启动 | S | 明确不支持（loimi 用资源层的接口存在期与广播域归属表达，不用别名表）；**待用户确认** | 资源协调（接口身份） |
 
 ### 1.2 F2 DHCP 监听面与接口选择（3）
 
-| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | Loimi 归属 |
+| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | loimi 归属 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `no-dhcp-interface` | 表 [option.c:265](</home/vcup/projects/dnsmasq/src/option.c#L265>)；解析 [option.c:2896-2926](</home/vcup/projects/dnsmasq/src/option.c#L2896-L2926>) | 无（所有接口都服务） | 启动 | S | 照搬语义 | 资源协调（角色 claim 的接口范围） |
 | `no-dhcpv4-interface` | 表 [option.c:266](</home/vcup/projects/dnsmasq/src/option.c#L266>)；同上 | 无 | 启动 | S | 照搬语义 | 同上 |
@@ -107,16 +107,16 @@ Loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做�
 
 ### 1.3 F3 静态登记与按主机覆盖（4）
 
-| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | Loimi 归属 |
+| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | loimi 归属 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `dhcp-host` | 表 [option.c:227](</home/vcup/projects/dnsmasq/src/option.c#L227>)；解析 [option.c:4006-4240](</home/vcup/projects/dnsmasq/src/option.c#L4006-L4240>) | 无 | 启动 | S | 需转换（转为"登记设备 + 每设备覆盖"，与 Landscape `enrolled_devices` 对账） | 地址租约 module（静态登记） |
-| `dhcp-hostsfile` | 表 [option.c:320](</home/vcup/projects/dnsmasq/src/option.c#L320>)；解析 [option.c:2405-2430](</home/vcup/projects/dnsmasq/src/option.c#L2405-L2430>) | 无 | **启动 + SIGHUP** | S | 显式兼容选项（Loimi 以配置 revision 表达，文件通道作为迁移适配器） | 地址租约 module |
+| `dhcp-hostsfile` | 表 [option.c:320](</home/vcup/projects/dnsmasq/src/option.c#L320>)；解析 [option.c:2405-2430](</home/vcup/projects/dnsmasq/src/option.c#L2405-L2430>) | 无 | **启动 + SIGHUP** | S | 显式兼容选项（loimi 以配置 revision 表达，文件通道作为迁移适配器） | 地址租约 module |
 | `dhcp-hostsdir` | 表 [option.c:322](</home/vcup/projects/dnsmasq/src/option.c#L322>) | 无 | **启动 + SIGHUP + inotify 自动** | S | 显式兼容选项 | 地址租约 module |
-| `read-ethers` | 表 [option.c:271](</home/vcup/projects/dnsmasq/src/option.c#L271>)；`OPT_ETHERS`；运行 [dhcp.c:924-960](</home/vcup/projects/dnsmasq/src/dhcp.c#L924-L960>) | 关（`ETHERSFILE`=`/etc/ethers` [config.h:50](</home/vcup/projects/dnsmasq/src/config.h#L50>) 仅在此开关打开时读取） | **启动 + SIGHUP** | S | 明确不支持（`/etc/ethers` 是宿主全局文件，与 Loimi 配置所有权冲突）；**待用户确认** | — |
+| `read-ethers` | 表 [option.c:271](</home/vcup/projects/dnsmasq/src/option.c#L271>)；`OPT_ETHERS`；运行 [dhcp.c:924-960](</home/vcup/projects/dnsmasq/src/dhcp.c#L924-L960>) | 关（`ETHERSFILE`=`/etc/ethers` [config.h:50](</home/vcup/projects/dnsmasq/src/config.h#L50>) 仅在此开关打开时读取） | **启动 + SIGHUP** | S | 明确不支持（`/etc/ethers` 是宿主全局文件，与 loimi 配置所有权冲突）；**待用户确认** | — |
 
 ### 1.4 F4 option 发送三档与选项源（6）
 
-| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | Loimi 归属 |
+| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | loimi 归属 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `dhcp-option` | 表 [option.c:229](</home/vcup/projects/dnsmasq/src/option.c#L229>)；`flags=0` [option.c:4315-4319](</home/vcup/projects/dnsmasq/src/option.c#L4315-L4319>)；解析 [option.c:1456-2000](</home/vcup/projects/dnsmasq/src/option.c#L1456-L2000>) | 无（仅库内默认：router=context->router、dns-server=本机 [rfc2131.c:2800-2814](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2800-L2814>)） | 启动 | S + **W**（转引[版图 §2.2 与 §3.6](<dnsmasq-capability-map.md#L83>)） | 照搬语义 + **规范修正**（编码错误显式失败，见 §4-B1） | DHCP Boot Coordination（typed option compiler） |
 | `dhcp-option-force` | 表 [option.c:310](</home/vcup/projects/dnsmasq/src/option.c#L310>)；`DHOPT_FORCE` [dnsmasq.h:975](</home/vcup/projects/dnsmasq/src/dnsmasq.h#L975>) | 无 | 启动 | S | 照搬语义 | 同上 |
@@ -127,7 +127,7 @@ Loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做�
 
 ### 1.5 F5 匹配与 tag 体系（10）
 
-| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | Loimi 归属 |
+| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | loimi 归属 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `dhcp-match` | 表 [option.c:329](</home/vcup/projects/dnsmasq/src/option.c#L329>)；`DHOPT_MATCH`；校验 [option.c:1969-1974](</home/vcup/projects/dnsmasq/src/option.c#L1969-L1974>)；运行 [rfc2131.c:437-480](</home/vcup/projects/dnsmasq/src/rfc2131.c#L437-L480>) | 无 | 启动 | S + **W**（转引[版图 §3.4](<dnsmasq-capability-map.md#L310-L321>)：option 61 前缀匹配而非列表扫描） | 照搬语义 + 新增语义（结构化匹配器 + 命中原因） | DHCP Boot Coordination（判据） |
 | `dhcp-mac` | 表 [option.c:287](</home/vcup/projects/dnsmasq/src/option.c#L287>)；运行 [rfc2131.c:269-278](</home/vcup/projects/dnsmasq/src/rfc2131.c#L269-L278>) | 无 | 启动 | S | 照搬语义 | 同上 |
@@ -137,12 +137,12 @@ Loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做�
 | `dhcp-remoteid` | 表 [option.c:316](</home/vcup/projects/dnsmasq/src/option.c#L316>) | 无 | 启动 | S | 照搬语义 | 同上 |
 | `dhcp-subscrid` | 表 [option.c:317](</home/vcup/projects/dnsmasq/src/option.c#L317>) | 无 | 启动 | S | 照搬语义 | 同上 |
 | `dhcp-name-match` | 表 [option.c:330](</home/vcup/projects/dnsmasq/src/option.c#L330>)；解析 [option.c:4321-4345](</home/vcup/projects/dnsmasq/src/option.c#L4321-L4345>)；运行 [rfc2131.c:775-798](</home/vcup/projects/dnsmasq/src/rfc2131.c#L775-L798>) | 无 | 启动 | S | 照搬语义 | 同上 |
-| `tag-if` | 表 [option.c:345](</home/vcup/projects/dnsmasq/src/option.c#L345>)；解析 [option.c:4242-4308](</home/vcup/projects/dnsmasq/src/option.c#L4242-L4308>)；运行 [dhcp-common.c:112-129](</home/vcup/projects/dnsmasq/src/dhcp-common.c#L112-L129>) | 无 | 启动 | S | 需转换（表达式求值顺序+通配进 Loimi 规则语义） | DHCP Boot Coordination（规则编译） |
+| `tag-if` | 表 [option.c:345](</home/vcup/projects/dnsmasq/src/option.c#L345>)；解析 [option.c:4242-4308](</home/vcup/projects/dnsmasq/src/option.c#L4242-L4308>)；运行 [dhcp-common.c:112-129](</home/vcup/projects/dnsmasq/src/dhcp-common.c#L112-L129>) | 无 | 启动 | S | 需转换（表达式求值顺序+通配进 loimi 规则语义） | DHCP Boot Coordination（规则编译） |
 | `dhcp-ignore` | 表 [option.c:275](</home/vcup/projects/dnsmasq/src/option.c#L275>)；运行 [rfc2131.c:850-853](</home/vcup/projects/dnsmasq/src/rfc2131.c#L850-L853>) | 无（不忽略任何） | 启动 | S | 照搬语义 | DHCP Boot Coordination（`Reject` 结果） |
 
 ### 1.6 F6 客户端名字与主机名策略（6 个本账 leaf + 1 个 DNS 交叉引用）
 
-| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | Loimi 归属 |
+| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | loimi 归属 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `dhcp-ignore-names` | 表 [option.c:296](</home/vcup/projects/dnsmasq/src/option.c#L296>)；运行 v4 [rfc2131.c:1686-1693](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1686-L1693>)、v6 [rfc3315.c:1575](</home/vcup/projects/dnsmasq/src/rfc3315.c#L1575>) | 无（接受客户端给的名字） | 启动 | S | 照搬语义 | 地址租约 module（名字来源策略） |
 | `dhcp-ignore-clid` | 表 [option.c:394](</home/vcup/projects/dnsmasq/src/option.c#L394>)；运行 [rfc2131.c:248](</home/vcup/projects/dnsmasq/src/rfc2131.c#L248>) | 关（默认用 option 61 作身份） | 启动 | S | 显式兼容选项 | 地址租约 module（设备身份选择） |
@@ -154,7 +154,7 @@ Loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做�
 
 ### 1.7 F7 启动协调：bootfile 与 PXE/ProxyDHCP（4）
 
-| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | Loimi 归属 |
+| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | loimi 归属 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `dhcp-boot` | 表 [option.c:230](</home/vcup/projects/dnsmasq/src/option.c#L230>)；解析 [option.c:4347-4394](</home/vcup/projects/dnsmasq/src/option.c#L4347-L4394>)；选择 `find_boot()` [rfc2131.c:2565-2580](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2565-L2580>)；写入 [rfc2131.c:2676-2725](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2676-L2725>) | 无（不写 `file`/`sname`/`siaddr`） | 启动 | S + **W**（转引[版图 §3.1 表](<dnsmasq-capability-map.md#L198-L208>)：55 含/不含 67 与无 55 四种组合） | 照搬语义 + 新增语义（artifact 引用与来源） | DHCP Boot Coordination（`DhcpBoot` 角色） |
 | `pxe-prompt` | 表 [option.c:342](</home/vcup/projects/dnsmasq/src/option.c#L342>)；解析 [option.c:4423-4459](</home/vcup/projects/dnsmasq/src/option.c#L4423-L4459>) | 无（内部默认 255=无限等待，[rfc2131.c:2516-2520](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2516-L2520>)） | 启动 | S | 照搬语义 | DHCP Boot Coordination（PXE menu） |
@@ -163,32 +163,32 @@ Loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做�
 
 ### 1.8 F8 纯 BOOTP（1）
 
-| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | Loimi 归属 |
+| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | loimi 归属 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `bootp-dynamic` | 表 [option.c:286](</home/vcup/projects/dnsmasq/src/option.c#L286>)；解析 [option.c:4659-4700](</home/vcup/projects/dnsmasq/src/option.c#L4659-L4700>)；运行 [rfc2131.c:661-668](</home/vcup/projects/dnsmasq/src/rfc2131.c#L661-L668>) | 无（**关**：BOOTP 未配 `bootp-dynamic` 时只服务 `dhcp-host` 里钉死的地址，否则报 `no address configured`） | 启动 | S | **明确不支持**（纯 BOOTP 交换形态）——须理由 + 用户确认，见 §2.8 | 需裁定：地址租约 或 不承担 |
 
 ### 1.9 F9 租约存储、事件与脚本（8）
 
-| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | Loimi 归属 |
+| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | loimi 归属 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `dhcp-leasefile` | 表 [option.c:225](</home/vcup/projects/dnsmasq/src/option.c#L225>)；解析 [option.c:2383-2385](</home/vcup/projects/dnsmasq/src/option.c#L2383-L2385>) | `LEASEFILE`=`/var/lib/misc/dnsmasq.leases`（Linux，[config.h:211-221](</home/vcup/projects/dnsmasq/src/config.h#L211-L221>)），仅在有 DHCP/DHCPv6 时填默认 [dnsmasq.c:152-156](</home/vcup/projects/dnsmasq/src/dnsmasq.c#L152-L156>) | 启动 | S | 需转换（Loimi 自有持久化，不沿用文本格式） | 地址租约 module（持久化） |
+| `dhcp-leasefile` | 表 [option.c:225](</home/vcup/projects/dnsmasq/src/option.c#L225>)；解析 [option.c:2383-2385](</home/vcup/projects/dnsmasq/src/option.c#L2383-L2385>) | `LEASEFILE`=`/var/lib/misc/dnsmasq.leases`（Linux，[config.h:211-221](</home/vcup/projects/dnsmasq/src/config.h#L211-L221>)），仅在有 DHCP/DHCPv6 时填默认 [dnsmasq.c:152-156](</home/vcup/projects/dnsmasq/src/dnsmasq.c#L152-L156>) | 启动 | S | 需转换（loimi 自有持久化，不沿用文本格式） | 地址租约 module（持久化） |
 | `dhcp-lease` | 表 [option.c:226](</home/vcup/projects/dnsmasq/src/option.c#L226>)——**与 `dhcp-leasefile` 同为字符 `'l'` 的别名**，无独立语义 | 同上 | 启动 | S | 明确不支持（别名不单独建模） | — |
 | `leasefile-ro` | 表 [option.c:292](</home/vcup/projects/dnsmasq/src/option.c#L292>)；`OPT_LEASE_RO`；运行 [lease.c:172-196](</home/vcup/projects/dnsmasq/src/lease.c#L172-L196>) | 关（正常读写租约文件） | 启动 | S | 显式兼容选项 | 地址租约 module（外部持久化接管） |
-| `dhcp-script` | 表 [option.c:289](</home/vcup/projects/dnsmasq/src/option.c#L289>)；解析 [option.c:2388-2402](</home/vcup/projects/dnsmasq/src/option.c#L2388-L2402>)；fork [dnsmasq.c:727-737](</home/vcup/projects/dnsmasq/src/dnsmasq.c#L727-L737>)；执行 [helper.c:678-683](</home/vcup/projects/dnsmasq/src/helper.c#L678-L683>) | 无（不执行脚本） | 启动 | S | 需转换（Loimi 用内部事件订阅，不用外部 shell） | 事件 module |
-| `dhcp-scriptuser` | 表 [option.c:337](</home/vcup/projects/dnsmasq/src/option.c#L337>)；解析 [option.c:2877-2879](</home/vcup/projects/dnsmasq/src/option.c#L2877-L2879>)；运行 [dnsmasq.c:474-490](</home/vcup/projects/dnsmasq/src/dnsmasq.c#L474-L490>) | 无（继承 dnsmasq 自身 uid） | 启动 | S | 明确不支持（Loimi 无外部脚本，无此隔离面） | — |
+| `dhcp-script` | 表 [option.c:289](</home/vcup/projects/dnsmasq/src/option.c#L289>)；解析 [option.c:2388-2402](</home/vcup/projects/dnsmasq/src/option.c#L2388-L2402>)；fork [dnsmasq.c:727-737](</home/vcup/projects/dnsmasq/src/dnsmasq.c#L727-L737>)；执行 [helper.c:678-683](</home/vcup/projects/dnsmasq/src/helper.c#L678-L683>) | 无（不执行脚本） | 启动 | S | 需转换（loimi 用内部事件订阅，不用外部 shell） | 事件 module |
+| `dhcp-scriptuser` | 表 [option.c:337](</home/vcup/projects/dnsmasq/src/option.c#L337>)；解析 [option.c:2877-2879](</home/vcup/projects/dnsmasq/src/option.c#L2877-L2879>)；运行 [dnsmasq.c:474-490](</home/vcup/projects/dnsmasq/src/dnsmasq.c#L474-L490>) | 无（继承 dnsmasq 自身 uid） | 启动 | S | 明确不支持（loimi 无外部脚本，无此隔离面） | — |
 | `dhcp-luascript` | 表 [option.c:358](</home/vcup/projects/dnsmasq/src/option.c#L358>)；需 `HAVE_LUASCRIPT`（默认**未编译**，[config.h:201](</home/vcup/projects/dnsmasq/src/config.h#L201>)） | 无 | 启动 | S（含编译默认关） | 明确不支持（理由：Lua 脚本面与 Rust 插件模型冲突） | — |
 | `script-on-renewal` | 表 [option.c:293](</home/vcup/projects/dnsmasq/src/option.c#L293>)；`OPT_LEASE_RENEW`；运行 [lease.c:1285-1289](</home/vcup/projects/dnsmasq/src/lease.c#L1285-L1289>) | 关（仅在租约新增/变更/删除时触发） | 启动 | S | 照搬语义（作为事件过滤条件） | 事件 module |
 | `script-arp` | 表 [option.c:388](</home/vcup/projects/dnsmasq/src/option.c#L388>)；`OPT_SCRIPT_ARP`；运行 [arp.c:218-219](</home/vcup/projects/dnsmasq/src/arp.c#L218-L219>)、[232-233](</home/vcup/projects/dnsmasq/src/arp.c#L232-L233>) | 关 | 启动 | S | 新增语义（ARP 变化作为独立事件源，不由参考实现的存在与否决定） | 网络观察（本地 ARP 表） |
 
 ### 1.10 F10 LEASEQUERY（1）
 
-| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | Loimi 归属 |
+| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | loimi 归属 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `leasequery` | 表 [option.c:404](</home/vcup/projects/dnsmasq/src/option.c#L404>)；解析 [option.c:2933-2941](</home/vcup/projects/dnsmasq/src/option.c#L2933-L2941>) + [2977-2981](</home/vcup/projects/dnsmasq/src/option.c#L2977-L2981>)；运行 [rfc2131.c:1068-1085](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1068-L1085>) | 关（不答 LEASEQUERY） | 启动 | S | 显式兼容选项 | 地址租约 module（查询面） |
 
 ### 1.11 F11 relay 与代理（3）
 
-| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | Loimi 归属 |
+| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | loimi 归属 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `dhcp-relay` | 表 [option.c:381](</home/vcup/projects/dnsmasq/src/option.c#L381>)；解析 [option.c:4729-4807](</home/vcup/projects/dnsmasq/src/option.c#L4729-L4807>)；v4 上行 [rfc2131.c:3058-3200](</home/vcup/projects/dnsmasq/src/rfc2131.c#L3058-L3200>)、v4 回包 [rfc2131.c:3227](</home/vcup/projects/dnsmasq/src/rfc2131.c#L3227>)；v6 上行 [rfc3315.c:2163](</home/vcup/projects/dnsmasq/src/rfc3315.c#L2163>)、v6 回包 [rfc3315.c:2265](</home/vcup/projects/dnsmasq/src/rfc3315.c#L2265>) | 无 | 启动 | S | 照搬语义 + 规范修正（option 82 回显/剥离按 [requirements:33](<../requirements.md#L33>)） | DHCP relay adapter |
 | `dhcp-split-relay` | 表 [option.c:382](</home/vcup/projects/dnsmasq/src/option.c#L382>)；同解析；split 分支 [rfc2131.c:3102-3135](</home/vcup/projects/dnsmasq/src/rfc2131.c#L3102-L3135>) | 无 | 启动 | S | 照搬语义 | DHCP relay adapter |
@@ -196,7 +196,7 @@ Loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做�
 
 ### 1.12 F12 DHCPv6 与 RA（5）
 
-| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | Loimi 归属 |
+| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | loimi 归属 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `dhcp-duid` | 表 [option.c:360](</home/vcup/projects/dnsmasq/src/option.c#L360>)；解析 [option.c:4857-4867](</home/vcup/projects/dnsmasq/src/option.c#L4857-L4867>)；生成 [dhcp6.c:617-647](</home/vcup/projects/dnsmasq/src/dhcp6.c#L617-L647>)；持久化 [lease.c:332-337](</home/vcup/projects/dnsmasq/src/lease.c#L332-L337>)、读回 [lease.c:48-54](</home/vcup/projects/dnsmasq/src/lease.c#L48-L54>) | 无（`DUID-EN` 需显式；否则自动生成并存入租约库） | 启动 | S | 照搬语义 + 新增语义（DUID 存在期必须可查） | DHCPv6 地址服务 |
 | `enable-ra` | 表 [option.c:359](</home/vcup/projects/dnsmasq/src/option.c#L359>)；`OPT_RA`；运行 [dnsmasq.c:290-303](</home/vcup/projects/dnsmasq/src/dnsmasq.c#L290-L303>) | 关（但 `dhcp-range` 的 `ra-only`/`slaac`/`ra-names`/`ra-stateless` 会**独立**置 `CONTEXT_RA` 使 `doing_ra=1`） | 启动 | S | 照搬语义 | DHCPv6/RA module |
@@ -206,7 +206,7 @@ Loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做�
 
 ### 1.13 F13 TFTP 交付（12）
 
-| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | Loimi 归属 |
+| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | loimi 归属 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `enable-tftp` | 表 [option.c:297](</home/vcup/projects/dnsmasq/src/option.c#L297>)；解析 [option.c:2890-2926](</home/vcup/projects/dnsmasq/src/option.c#L2890-L2926>)；socket [network.c:246](</home/vcup/projects/dnsmasq/src/network.c#L246>)、[1108-1127](</home/vcup/projects/dnsmasq/src/network.c#L1108-L1127>) | 关 | 启动 | S + **W**（报文级：`cases/tftp-run.py` 45 用例 × 3 轮 `--all --slow` 全跑 45/45 PASS，构建 `dhcpv4pxe`=`123ea6d6…c60cca`；RRQ 时序/逐块字节、OACK 四选项协商与钳制、超时重传、`ERR_TID`、路径与权限三身份均已发过包，见[TFTP 交付实验](<dnsmasq-tftp-experiment.md>)。原转引的[版图 §2.5](<dnsmasq-capability-map.md#L126-L143>)「本轮没有发起过 TFTP 请求」只描述版图写作时点，已被本轮实验取代；真实固件读盘、跨 NAT、`netascii`、块号回绕、服务端 I/O 错误注入仍 U） | 照搬语义 | TFTP artifact adapter |
 | `tftp-root` | 表 [option.c:301](</home/vcup/projects/dnsmasq/src/option.c#L301>)；解析 [option.c:3634-3645](</home/vcup/projects/dnsmasq/src/option.c#L3634-L3645>)；启动检查 [dnsmasq.c:826-853](</home/vcup/projects/dnsmasq/src/dnsmasq.c#L826-L853>) | 无（不限制子树） | 启动 | S | 照搬语义 | TFTP adapter |
@@ -223,11 +223,11 @@ Loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做�
 
 ### 1.14 F14 日志、端口与运维开关（3）
 
-| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | Loimi 归属 |
+| 选项 | 源码入口 | 默认 | 生效期 | 证据 | 取用判据 | loimi 归属 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `quiet-dhcp` | 表 [option.c:384](</home/vcup/projects/dnsmasq/src/option.c#L384>)；`OPT_QUIET_DHCP` [dnsmasq.h:261](</home/vcup/projects/dnsmasq/src/dnsmasq.h#L261>)；运行 [rfc2131.c:1921](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1921>) | 关 | 启动 | S | 照搬语义（`log-dhcp` 覆盖它，见 §2.14） | 运维/观测 |
 | `log-dhcp` | 表 [option.c:313](</home/vcup/projects/dnsmasq/src/option.c#L313>)；`OPT_LOG_OPTS` [dnsmasq.h:247](</home/vcup/projects/dnsmasq/src/dnsmasq.h#L247>)；运行 `log_tags()` [dhcp-common.c:265-288](</home/vcup/projects/dnsmasq/src/dhcp-common.c#L265-L288>) | 关 | 启动 | S | 照搬语义 + 新增语义（结构化事件替代文本日志） | 运维/观测 |
-| `dhcp-alternate-port` | 表 [option.c:336](</home/vcup/projects/dnsmasq/src/option.c#L336>)；解析 [option.c:4642-4657](</home/vcup/projects/dnsmasq/src/option.c#L4642-L4657>) | 67/68（[dhcp-protocol.h:16-17](</home/vcup/projects/dnsmasq/src/dhcp-protocol.h#L16-L17>)）、无参时 1067/1068（[dhcp-protocol.h:18-19](</home/vcup/projects/dnsmasq/src/dhcp-protocol.h#L18-L19>)） | 启动 | S | 明确不支持（测试用旁路；Loimi 的 listener 身份按 bind tuple + 角色，不由端口定义，见[资源设计 §2.4.5](<../models/resources/design.md#L147-L153>)）；**待用户确认** | — |
+| `dhcp-alternate-port` | 表 [option.c:336](</home/vcup/projects/dnsmasq/src/option.c#L336>)；解析 [option.c:4642-4657](</home/vcup/projects/dnsmasq/src/option.c#L4642-L4657>) | 67/68（[dhcp-protocol.h:16-17](</home/vcup/projects/dnsmasq/src/dhcp-protocol.h#L16-L17>)）、无参时 1067/1068（[dhcp-protocol.h:18-19](</home/vcup/projects/dnsmasq/src/dhcp-protocol.h#L18-L19>)） | 启动 | S | 明确不支持（测试用旁路；loimi 的 listener 身份按 bind tuple + 角色，不由端口定义，见[资源设计 §2.4.5](<../models/resources/design.md#L147-L153>)）；**待用户确认** | — |
 
 ---
 
@@ -245,9 +245,9 @@ Loimi 的目标是用 Rust 完全替代 Landscape、dae、dnsmasq 三者并做�
 
 `dhcp-reply-delay` 走 `delay_dhcp()`（[dnsmasq.c:2431-2511](</home/vcup/projects/dnsmasq/src/dnsmasq.c#L2431-L2511>)），期间**只服务 DNS/TFTP 事件，对信号与后续 DHCP 报文失聪**（源码注释明写）。这不只是"慢一点"，是**可达性窗口**，见 §5-4。
 
-`shared-network` 的语义是"再给这个 context 认一个共享广播域地址"，v4 在 [dhcp.c:601-620](</home/vcup/projects/dnsmasq/src/dhcp.c#L601-L620>)、v6 在 [dhcp6.c:426-440](</home/vcup/projects/dnsmasq/src/dhcp6.c#L426-L440>)。**这是 Loimi 资源模型里"广播域"维度的现成需求来源**：资源设计已指出广播域校验是 U（[资源设计 §2.4.4](<../models/resources/design.md#L139-L145>)），dnsmasq 用一条配置项手工声明它，说明"存在这种拓扑、需要被表达"，但**不能**把"手工声明"照搬成 Loimi 的接口。
+`shared-network` 的语义是"再给这个 context 认一个共享广播域地址"，v4 在 [dhcp.c:601-620](</home/vcup/projects/dnsmasq/src/dhcp.c#L601-L620>)、v6 在 [dhcp6.c:426-440](</home/vcup/projects/dnsmasq/src/dhcp6.c#L426-L440>)。**这是 loimi 资源模型里"广播域"维度的现成需求来源**：资源设计已指出广播域校验是 U（[资源设计 §2.4.4](<../models/resources/design.md#L139-L145>)），dnsmasq 用一条配置项手工声明它，说明"存在这种拓扑、需要被表达"，但**不能**把"手工声明"照搬成 loimi 的接口。
 
-`bridge-interface` 是同一问题的另一种（更差的）表达：把别名接口的报文**伪造成**来自主接口（[dhcp.c:272-292](</home/vcup/projects/dnsmasq/src/dhcp.c#L272-L292>) 会改写 `ifr.ifr_name` 与 `iface_index`）。它**丢失了真实入接口身份**。Loimi 有接口存在期与广播域概念，不需要这种伪造；列为"明确不支持"。
+`bridge-interface` 是同一问题的另一种（更差的）表达：把别名接口的报文**伪造成**来自主接口（[dhcp.c:272-292](</home/vcup/projects/dnsmasq/src/dhcp.c#L272-L292>) 会改写 `ifr.ifr_name` 与 `iface_index`）。它**丢失了真实入接口身份**。loimi 有接口存在期与广播域概念，不需要这种伪造；列为"明确不支持"。
 
 ### 2.2 F2 监听面与接口选择
 
@@ -261,14 +261,14 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 （[option.c:2904](</home/vcup/projects/dnsmasq/src/option.c#L2904>)、[2917-2920](</home/vcup/projects/dnsmasq/src/option.c#L2917-L2920>)）即 `--no-dhcpv6-interface` 保留的是 `INAME_6` 位。运行期按位比对：v4 [dhcp.c:329-331](</home/vcup/projects/dnsmasq/src/dhcp.c#L329-L331>)、v6 [dhcp6.c:186-189](</home/vcup/projects/dnsmasq/src/dhcp6.c#L186-L189>)、RA [radv.c:188-191](</home/vcup/projects/dnsmasq/src/radv.c#L188-L191>)、TFTP 要求两位**都在**（[tftp.c:227-230](</home/vcup/projects/dnsmasq/src/tftp.c#L227-L230>)，即只有 `no-dhcp-interface` 才同时排除 TFTP）。这四处是**四套不同的比对条件**，读代码时必须逐个确认，不能按名字推断。
 
-**对 Loimi 的含义**：接口范围是**每个角色 claim 的属性**，不是全局开关。资源设计已按 `(namespace, interface incarnation, family, role)` 建模（[资源设计 §2.4.2](<../models/resources/design.md#L108-L120>)）；dnsmasq 的四套比对正好说明"同一接口名在不同角色下结论不同"是真实需求。
+**对 loimi 的含义**：接口范围是**每个角色 claim 的属性**，不是全局开关。资源设计已按 `(namespace, interface incarnation, family, role)` 建模（[资源设计 §2.4.2](<../models/resources/design.md#L108-L120>)）；dnsmasq 的四套比对正好说明"同一接口名在不同角色下结论不同"是真实需求。
 
 ### 2.3 F3 静态登记与三种更新通道
 
 **S。**`dhcp-host` 的字段集（MAC / client-id / IP / 租期 / hostname / `set:` / `tag:` / `id:*` / v6 地址与 IAID）在 [option.c:4006-4240](</home/vcup/projects/dnsmasq/src/option.c#L4006-L4240>)。两处值得单独记：
 
-- **同一 IP 出现在两条 `dhcp-host` 里直接拒绝配置**，注释写明原因："DISCOVER 会给其中一个地址，REQUEST 会被另一个 NAK → 协议环"（[option.c:4143-4154](</home/vcup/projects/dnsmasq/src/option.c#L4143-L4154>)）。这是**显式失败**的好例子，可直接作为 Loimi 配置校验的判据来源。
-- `read-ethers` 读的是**编译期固定路径** `/etc/ethers`（[dhcp.c:926](</home/vcup/projects/dnsmasq/src/dhcp.c#L926>)），SIGHUP 时会先删掉上一轮 `CONFIG_FROM_ETHERS` 条目再重读（[dhcp.c:944-959](</home/vcup/projects/dnsmasq/src/dhcp.c#L944-L959>)）。这是**宿主全局文件**，与 Loimi 的配置所有权模型冲突。
+- **同一 IP 出现在两条 `dhcp-host` 里直接拒绝配置**，注释写明原因："DISCOVER 会给其中一个地址，REQUEST 会被另一个 NAK → 协议环"（[option.c:4143-4154](</home/vcup/projects/dnsmasq/src/option.c#L4143-L4154>)）。这是**显式失败**的好例子，可直接作为 loimi 配置校验的判据来源。
+- `read-ethers` 读的是**编译期固定路径** `/etc/ethers`（[dhcp.c:926](</home/vcup/projects/dnsmasq/src/dhcp.c#L926>)），SIGHUP 时会先删掉上一轮 `CONFIG_FROM_ETHERS` 条目再重读（[dhcp.c:944-959](</home/vcup/projects/dnsmasq/src/dhcp.c#L944-L959>)）。这是**宿主全局文件**，与 loimi 的配置所有权模型冲突。
 
 **三条更新通道必须分开（这是既有研究 §2.7 的结论，这里补源码证据）：**
 
@@ -278,7 +278,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 | SIGHUP 重读 | `dhcp-hostsfile`、`dhcp-optsfile`、`/etc/ethers`、`/etc/hosts`、`*dir` | `clear_cache_and_reload()` [dnsmasq.c:1845-1870](</home/vcup/projects/dnsmasq/src/dnsmasq.c#L1845-L1870>) → `reread_dhcp()` [option.c:5906-5943](</home/vcup/projects/dnsmasq/src/option.c#L5906-L5943>) + `dhcp_read_ethers()` | 只清 `DHOPT_BANK`/`CONFIG_BANK` 标记的条目（[option.c:5862-5895](</home/vcup/projects/dnsmasq/src/option.c#L5862-L5895>)），命令行/主配置来的条目**不受影响** |
 | inotify 自动 | `dhcp-hostsdir`、`dhcp-optsdir`、`hostsdir` | `set_dynamic_inotify()` [inotify.c:193-278](</home/vcup/projects/dnsmasq/src/inotify.c#L193-L278>)、`inotify_check()` [inotify.c:280-385](</home/vcup/projects/dnsmasq/src/inotify.c#L280-L385>)；man [1308-1318](</home/vcup/projects/dnsmasq/man/dnsmasq.8#L1308-L1318>) | **只增不减**：man 明写文件删除后条目仍留到 SIGHUP 或重启（[man:1312-1314](</home/vcup/projects/dnsmasq/man/dnsmasq.8#L1312-L1314>)）；inotify 侧 `IN_DELETE` 只在 hosts 分支处理（[inotify.c:319-346](</home/vcup/projects/dnsmasq/src/inotify.c#L319-L346>)），DHCP 分支显式 `!(in->mask & IN_DELETE)`（[inotify.c:349](</home/vcup/projects/dnsmasq/src/inotify.c#L349>)） |
 
-**陷阱：**把三者合并成"热重载"会**同时错报能力与错报失败**。Loimi 的合同必须逐项声明某配置的生效通道；`dhcp-hostsdir` 的"删除不生效"是**规范修正**候选（§4-B9）。
+**陷阱：**把三者合并成"热重载"会**同时错报能力与错报失败**。loimi 的合同必须逐项声明某配置的生效通道；`dhcp-hostsdir` 的"删除不生效"是**规范修正**候选（§4-B9）。
 
 ### 2.4 F4 option 发送三档、option 55 与报文预算
 
@@ -315,7 +315,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 - 两处都满了就打日志 `cannot send DHCP/BOOTP option N: no space left in packet` 并**静默放弃该 option**（[rfc2131.c:2178-2179](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2178-L2179>)）；
 - `dhcp-no-override` 通过"假装 `file`/`sname` 已占用"来**禁止** overload（[rfc2131.c:2732-2743](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2732-L2743>)），函数末尾再还原（[rfc2131.c:2952-2957](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2952-L2957>)）。
 
-**这是"启动失败最常见却最难查"的一类**：配置合法、日志有一行 warning、客户端拿不到 bootfile。Loimi 必须把它做成**可查询的构建结果**（§4-B3）。
+**这是"启动失败最常见却最难查"的一类**：配置合法、日志有一行 warning、客户端拿不到 bootfile。loimi 必须把它做成**可查询的构建结果**（§4-B3）。
 
 ### 2.5 F5 tag 体系
 
@@ -337,7 +337,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 | `match_netid()` [dhcp-common.c:224-248](</home/vcup/projects/dnsmasq/src/dhcp-common.c#L224-L248>) | tag 集合包含判定 | 支持 `!tag`/`#tag` 取反；`tagnotneeded` 参数决定"无 tag 是否算命中" |
 | `match_bytes()` [dhcp-common.c:290-318](</home/vcup/projects/dnsmasq/src/dhcp-common.c#L290-L318>) | option 值匹配 | **含 `:` 的 hex 值走一次性前缀 `memcmp`；不含 `:` 的值才按元素滑动**。这解释[版图 §3.4](<dnsmasq-capability-map.md#L310-L321>) 的实测定论："不跳过 2 字节去找后面的值" |
 
-`option_filter()`（[dhcp-common.c:150-220](</home/vcup/projects/dnsmasq/src/dhcp-common.c#L150-L220>)）是 tri-state 优先级仲裁器：先按无 context tag 标 `DHOPT_TAGOK`，再按带 context tag 的更高优先级覆盖，再补未打 tag 的项，最后去重（后者胜前者，[dhcp-common.c:212-217](</home/vcup/projects/dnsmasq/src/dhcp-common.c#L212-L217>)），并有 `Ignoring duplicate dhcp-option %d` 警告（[dhcp-common.c:209](</home/vcup/projects/dnsmasq/src/dhcp-common.c#L209>)）。**这是"同一 option 号多条配置"的唯一裁决点**，Loimi 必须给出等价的、可解释的优先级合同。
+`option_filter()`（[dhcp-common.c:150-220](</home/vcup/projects/dnsmasq/src/dhcp-common.c#L150-L220>)）是 tri-state 优先级仲裁器：先按无 context tag 标 `DHOPT_TAGOK`，再按带 context tag 的更高优先级覆盖，再补未打 tag 的项，最后去重（后者胜前者，[dhcp-common.c:212-217](</home/vcup/projects/dnsmasq/src/dhcp-common.c#L212-L217>)），并有 `Ignoring duplicate dhcp-option %d` 警告（[dhcp-common.c:209](</home/vcup/projects/dnsmasq/src/dhcp-common.c#L209>)）。**这是"同一 option 号多条配置"的唯一裁决点**，loimi 必须给出等价的、可解释的优先级合同。
 
 **iPXE 判据问题沿用 [版图 §3.5](<dnsmasq-capability-map.md#L329-L355>) 的结论**（175 封装 / 77 user class / 60 vendor 前缀是三个**不等价**判据，且实测存在"只发 user class 就拿到 legacy chainload 文件"的反例）。本文补充源码侧事实：`is_pxe_client()` 只认 option 60 前缀（[rfc2131.c:2582-2602](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2582-L2602>)），对 175/77 **完全没有**内置判断——iPXE 分流在 dnsmasq 里 100% 由配置者用 `--dhcp-match` 拼出。
 
@@ -351,7 +351,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 - `dhcp-client-update`（`OPT_FQDN_UPDATE`）改写客户端 option 81 的 S/O/N 位图：置位时设 O+N、清 S；不置位时补 S+O、清 N（[rfc2131.c:713-726](</home/vcup/projects/dnsmasq/src/rfc2131.c#L713-L726>)）。这是**对客户端报文的位级改写**，必须可观测。
 - `dhcp-ttl` 与 `dynamic-host` 的落点都在 DNS 侧（[rfc1035.c:1582-1590](</home/vcup/projects/dnsmasq/src/rfc1035.c#L1582-L1590>)、[cache.c:1696-1700](</home/vcup/projects/dnsmasq/src/cache.c#L1696-L1700>)），**属跨模型项**：本文登记"存在于 DHCP 族配置面"，语义归 DNS 视图（task-3 交叉确认）。
 
-`dynamic-host` 的机制值得单独记：它不写静态记录，而是每次接口地址变化时把地址重新绑到名字上（`int_names` 在 [network.c:778-788](</home/vcup/projects/dnsmasq/src/network.c#L778-L788>) 被清空重算）。这是"名字跟随接口地址"的正确需求形态，Loimi 应作为 DNS 视图的一种贡献源，而不是一条静态记录。
+`dynamic-host` 的机制值得单独记：它不写静态记录，而是每次接口地址变化时把地址重新绑到名字上（`int_names` 在 [network.c:778-788](</home/vcup/projects/dnsmasq/src/network.c#L778-L788>) 被清空重算）。这是"名字跟随接口地址"的正确需求形态，loimi 应作为 DNS 视图的一种贡献源，而不是一条静态记录。
 
 ### 2.7 F7 启动协调：bootfile、PXE 与 ProxyDHCP
 
@@ -388,7 +388,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 #### 2.7.4 4011 二次交换的三个硬前提
 
-沿用[版图 §3.8](<dnsmasq-capability-map.md#L420-L446>)（W），补源码行：`ciaddr` 必须落在 proxy 网段（[rfc2131.c:916](</home/vcup/projects/dnsmasq/src/rfc2131.c#L916>)、`return 0` 于 [919](</home/vcup/projects/dnsmasq/src/rfc2131.c#L919>)）；boot item `type` 必须等于某 `pxe-service` 编号（[rfc2131.c:911](</home/vcup/projects/dnsmasq/src/rfc2131.c#L911>)），自动编号从 32768 起（[option.c:4467](</home/vcup/projects/dnsmasq/src/option.c#L4467>)、[4504](</home/vcup/projects/dnsmasq/src/option.c#L4504>)）；回包只改目的地址不改端口（[dhcp.c:397-402](</home/vcup/projects/dnsmasq/src/dhcp.c#L397-L402>)）。**自动编号是配置者最易踩的坑**，Loimi 应要求显式编号（§4-B4）。
+沿用[版图 §3.8](<dnsmasq-capability-map.md#L420-L446>)（W），补源码行：`ciaddr` 必须落在 proxy 网段（[rfc2131.c:916](</home/vcup/projects/dnsmasq/src/rfc2131.c#L916>)、`return 0` 于 [919](</home/vcup/projects/dnsmasq/src/rfc2131.c#L919>)）；boot item `type` 必须等于某 `pxe-service` 编号（[rfc2131.c:911](</home/vcup/projects/dnsmasq/src/rfc2131.c#L911>)），自动编号从 32768 起（[option.c:4467](</home/vcup/projects/dnsmasq/src/option.c#L4467>)、[4504](</home/vcup/projects/dnsmasq/src/option.c#L4504>)）；回包只改目的地址不改端口（[dhcp.c:397-402](</home/vcup/projects/dnsmasq/src/dhcp.c#L397-L402>)）。**自动编号是配置者最易踩的坑**，loimi 应要求显式编号（§4-B4）。
 
 #### 2.7.5 UEFI 分流
 
@@ -471,19 +471,19 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 | `leasefile-ro` + `dhcp-script` | 启动时执行 `<script> init` 并 **popen 读其 stdout 当租约库** | [lease.c:172-190](</home/vcup/projects/dnsmasq/src/lease.c#L172-L190>) |
 | `leasefile-ro` + script，init 失败 | `die`，退出码 `WEXITSTATUS(rc) + EC_INIT_OFFSET` | [lease.c:219-238](</home/vcup/projects/dnsmasq/src/lease.c#L219-L238>) |
 
-即：**`leasefile-ro` 不是"只读文件"，而是"把租约库的所有权交给外部脚本"**。名字与行为不符，Loimi 若提供等价能力必须换名并写清所有权转移。
+即：**`leasefile-ro` 不是"只读文件"，而是"把租约库的所有权交给外部脚本"**。名字与行为不符，loimi 若提供等价能力必须换名并写清所有权转移。
 
 **事件面（`ACTION_*`，[dnsmasq.h:839-846](</home/vcup/projects/dnsmasq/src/dnsmasq.h#L839-L846>))：** `del`/`old`/`add`/`tftp`/`arp`/`arp-del`/`relay-snoop`。触发点：`ACTION_DEL` [lease.c:1255](</home/vcup/projects/dnsmasq/src/lease.c#L1255>)、`ACTION_OLD_HOSTNAME` [lease.c:1237](</home/vcup/projects/dnsmasq/src/lease.c#L1237>)/[1278](</home/vcup/projects/dnsmasq/src/lease.c#L1278>)、`ACTION_ADD` [lease.c:1291](</home/vcup/projects/dnsmasq/src/lease.c#L1291>)、`ACTION_TFTP` [tftp.c:1024](</home/vcup/projects/dnsmasq/src/tftp.c#L1024>)、`ACTION_ARP` [arp.c:232-233](</home/vcup/projects/dnsmasq/src/arp.c#L232-L233>)。
 
 **helper 的三条安全设计（沿用[版图 §2.7](<dnsmasq-capability-map.md#L170>)）：** 降权前 fork（[dnsmasq.c:727-737](</home/vcup/projects/dnsmasq/src/dnsmasq.c#L727-L737>)）、脚本路径不可经管道被改、`execl` 绝对路径无 PATH 搜索（[helper.c:678-683](</home/vcup/projects/dnsmasq/src/helper.c#L678-L683>)）。环境变量注入 `DNSMASQ_*`（[helper.c:587-667](</home/vcup/projects/dnsmasq/src/helper.c#L587-L667>)）里包含**逐租约的完整上下文**：MAC/IAID/clid/interface/expires/vendor class/supplied hostname/circuit-id/subscriber-id/remote-id/requested options/tags/user class… **这是"事件必须携带哪些字段"的现成需求清单**。
 
-`script-arp` 依赖 `HAVE_SCRIPT`，且 ARP 表观察走 `arp.c`（Linux netlink / BSD route socket）。它对 Loimi 的价值不是"照做 shell 回调"，而是**证明"本地 ARP 表变化"是一个需要被观察并可作为事件源的网络事实**。
+`script-arp` 依赖 `HAVE_SCRIPT`，且 ARP 表观察走 `arp.c`（Linux netlink / BSD route socket）。它对 loimi 的价值不是"照做 shell 回调"，而是**证明"本地 ARP 表变化"是一个需要被观察并可作为事件源的网络事实**。
 
 ### 2.10 F10 LEASEQUERY
 
 **S。**`--leasequery` 置 `OPT_LEASEQUERY`（[option.c:2934](</home/vcup/projects/dnsmasq/src/option.c#L2934>)），可带地址/前缀白名单（[option.c:2977-2981](</home/vcup/projects/dnsmasq/src/option.c#L2977-L2981>)）。分支要求：选项已开（[rfc2131.c:1070-1071](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1070-L1071>)）、来源地址非零且通过白名单（[rfc2131.c:1076-1085](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1076-L1085>)）。三种结果 `LEASEACTIVE`/`LEASEUNASSIGNED`/`LEASEUNKNOWN` 各有独立计数器（[metrics.h:27-29ish](</home/vcup/projects/dnsmasq/src/metrics.h#L26-L29>)）。
 
-**副作用见 §2.9**：开启后租约文件多两列内容。这是**"查询能力改变持久化格式"**的耦合，Loimi 不应复制。
+**副作用见 §2.9**：开启后租约文件多两列内容。这是**"查询能力改变持久化格式"**的耦合，loimi 不应复制。
 
 ### 2.11 F11 relay 与代理
 
@@ -491,19 +491,19 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 - v4 上行 `relay_upstream4()`（[rfc2131.c:3058-3200](</home/vcup/projects/dnsmasq/src/rfc2131.c#L3058-L3200>)）：`hops > 20` 直接返回（[rfc2131.c:3066](</home/vcup/projects/dnsmasq/src/rfc2131.c#L3066>)）；防环是按 `giaddr == relay->local` 判断（[rfc2131.c:3090-3094](</home/vcup/projects/dnsmasq/src/rfc2131.c#L3090-L3094>)）。
 - **split 模式会写入 option 82**，内容固定为 4 个子选项：`SUBOPT_SUBNET_SELECT`(5) + `SUBOPT_SERVER_OR`(11) + `SUBOPT_FLAGS`(10) + `SUBOPT_REMOTE_ID`(2，**值为接口索引**)，总长 21（[rfc2131.c:3137-3169](</home/vcup/projects/dnsmasq/src/rfc2131.c#L3137-L3169>)）。
-  - **这是 `remote-id` 语义的偏离**：RFC 3046 的 remote-id 是运营商侧标识，这里塞的是**本机接口 ifindex**。Loimi 若按 RFC 3046 做对账，必须知道参考实现的这一处是**私有用法**。
+  - **这是 `remote-id` 语义的偏离**：RFC 3046 的 remote-id 是运营商侧标识，这里塞的是**本机接口 ifindex**。loimi 若按 RFC 3046 做对账，必须知道参考实现的这一处是**私有用法**。
 - `--dhcp-proxy` 不实现 RFC 5107，而是"把 server-id 改成 relay 地址"（[rfc2131.c:855-871](</home/vcup/projects/dnsmasq/src/rfc2131.c#L855-L871>)），并可只对特定 relay 地址生效。
 - v6 relay 注入 RFC 6939 `CLIENT_MAC`（[rfc3315.c:2163-2184](</home/vcup/projects/dnsmasq/src/rfc3315.c#L2163-L2184>)），回包 `relay_reply6()`（[rfc3315.c:2265](</home/vcup/projects/dnsmasq/src/rfc3315.c#L2265>)）。
 - **relay 优先级高于 server**：`relay_upstream4()` 在 `dhcp_reply()` 之前执行（[dhcp.c:354-370](</home/vcup/projects/dnsmasq/src/dhcp.c#L354-L370>)），man 明确同接口不支持两者并存（[man:1483-1485](</home/vcup/projects/dnsmasq/man/dnsmasq.8#L1483-L1485>)）。这与[requirements:33](<../requirements.md#L33>) 与[资源设计 §2.4.3](<../models/resources/design.md#L122-L137>) 的裁决一致。
 
-**option 82 处理的三处不对称**（Loimi 必须逐处对齐，不能笼统"支持 option 82"）：入站**读取**子选项做 tag 匹配（[rfc2131.c:925-940](</home/vcup/projects/dnsmasq/src/rfc2131.c#L925-L940>)）；出站 relay **添加**固定子选项集（上面）；server 侧**原样回显**入站 option 82 到应答末尾（[rfc2131.c:1236-1246](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1236-L1246>)）。
+**option 82 处理的三处不对称**（loimi 必须逐处对齐，不能笼统"支持 option 82"）：入站**读取**子选项做 tag 匹配（[rfc2131.c:925-940](</home/vcup/projects/dnsmasq/src/rfc2131.c#L925-L940>)）；出站 relay **添加**固定子选项集（上面）；server 侧**原样回显**入站 option 82 到应答末尾（[rfc2131.c:1236-1246](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1236-L1246>)）。
 
 ### 2.12 F12 DHCPv6 与 RA
 
 **S。**要点（细节沿用[版图 §2.3](<dnsmasq-capability-map.md#L91-L105>)）：
 
 - **一份配置两个协议面**：`ra-stateless`/`ra-names`/`ra-only` 使同一 `dhcp-range` 同时产生 RA 与 DHCPv6 行为（[option.c:3857-3871](</home/vcup/projects/dnsmasq/src/option.c#L3857-L3871>)）；`OPT_RA` 又能让**所有** DHCPv6 context 都发 RA（[dhcp-common.c:1036-1040](</home/vcup/projects/dnsmasq/src/dhcp-common.c#L1036-L1040>)、[dhcp6.c:835](</home/vcup/projects/dnsmasq/src/dhcp6.c#L835>)）。
-- **RA 复用 DHCPv6 的 DNS 选项**：`radv.c` 里 RDNSS/DNSSL 直接从 `daemon->dhcp_opts6` 取 `OPTION6_DNS_SERVER`/`OPTION6_DOMAIN_SEARCH` 的值（[radv.c:454-470](</home/vcup/projects/dnsmasq/src/radv.c#L454-L470>)）。**Loimi 若拆成两个 module，必须保留或显式声明放弃这种"一处配置、两处生效"的一致性。**
+- **RA 复用 DHCPv6 的 DNS 选项**：`radv.c` 里 RDNSS/DNSSL 直接从 `daemon->dhcp_opts6` 取 `OPTION6_DNS_SERVER`/`OPTION6_DOMAIN_SEARCH` 的值（[radv.c:454-470](</home/vcup/projects/dnsmasq/src/radv.c#L454-L470>)）。**loimi 若拆成两个 module，必须保留或显式声明放弃这种"一处配置、两处生效"的一致性。**
 - `ra-param` 的四个参数有独立默认与 clamp：interval 600s（4–1800）、lifetime `3×interval`（≤9000）、prio 0、mtu 0（[radv.c:997-1035](</home/vcup/projects/dnsmasq/src/radv.c#L997-L1035>)）；`mtu:<iface>` 可指向**另一个接口**（[option.c:4824-4833](</home/vcup/projects/dnsmasq/src/option.c#L4824-L4833>)）——跨接口耦合。
 - DUID 持久化在租约库（§2.9）。**生成的类型取决于启动配置**：`make_duid()` 在 `daemon->duid_config` 为空时才走自动生成（[dhcp6.c:617-647](</home/vcup/projects/dnsmasq/src/dhcp6.c#L617-L647>)），此时 `newnow` 的取值决定 **DUID-LLT（带时间字段）还是 DUID-LL（无时间字段）**：只有在 `!OPT_LEASE_RO`（或有 `lease_change_command`）且非 `HAVE_BROKEN_RTC` 构建时 `newnow = now - 946684800`，否则保持 0，于是走 DUID-LL（[dhcp6.c:631-642](</home/vcup/projects/dnsmasq/src/dhcp6.c#L631-L642>)、[dhcp6.c:664-678](</home/vcup/projects/dnsmasq/src/dhcp6.c#L664-L678>)）。注意：**`DUID-EN` 只来自显式 `--dhcp-duid`**，不是这条分支的产物——把该分支说成「DUID-LL 而非 DUID-EN」是错的。因此「DUID-LLT 每次启动都变」**不是无条件结论**：在无持久 DUID 载体且 RTC 不稳定/不可用时，DUID-LLT 以当前时间生成、**可能**每次启动都变，实际稳定性取决于启动配置、租约存储与 RTC 条件。**"有没有持久化"会改变对外身份**，这是必须可观测的耦合。
 - DHCPv6 启动选项 59–62 的完整结论沿用[版图 §3.4](<dnsmasq-capability-map.md#L246-L328>)：**无专门语义，可用通用 `option6:` 手工拼出**；`opttab6[]` 只有 59/60 的名称别名（[dhcp-common.c:750-754](</home/vcup/projects/dnsmasq/src/dhcp-common.c#L750-L754>)），`dhcp6-protocol.h` 无 59–62 宏（[dhcp6-protocol.h:35-66](</home/vcup/projects/dnsmasq/src/dhcp6-protocol.h#L35-L66>)）。ORO 门控在 [rfc3315.c:1316-1332](</home/vcup/projects/dnsmasq/src/rfc3315.c#L1316-L1332>)：**ORO 缺席时整个筛选被跳过**（`opt6_find` 返回 `NULL` → `if (!(...) && oro)` 为假 → 不 continue）。
@@ -531,7 +531,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 ---
 
-## 3. 与 Loimi 网络模型的映射
+## 3. 与 loimi 网络模型的映射
 
 ### 3.1 BootDecision 的输入与输出
 
@@ -545,11 +545,11 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 **输出侧必须新增"构建失败"这一结果类型**（现在只有 `ServeLeaseAndBoot / ServeBootOnly / Relay / Ignore / Reject`）：报文空间不足导致 option 被丢弃（[rfc2131.c:2178-2179](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2178-L2179>)）既不是 `ServeLeaseAndBoot` 的成功，也不是 `Reject`。建议 `BootPlan.response_options` 携带每项的 `included / omitted(reason=no_space|reserved|not_requested|overridden)`。
 
-**"命中了哪条判据"必须进输出**：iPXE 三判据不等价（§2.5），`match_bytes` 的语义又受配置写法（hex/字符串）影响。Loimi 应输出 `matched_predicate: <id>` + `predicate_input_digest`。
+**"命中了哪条判据"必须进输出**：iPXE 三判据不等价（§2.5），`match_bytes` 的语义又受配置写法（hex/字符串）影响。loimi 应输出 `matched_predicate: <id>` + `predicate_input_digest`。
 
 ### 3.2 租约 owner
 
-| 参考事实 | Loimi 归属 | 差异 |
+| 参考事实 | loimi 归属 | 差异 |
 | --- | --- | --- |
 | 租约库是文本文件，路径编译期定 | 地址租约 module 自有持久化 | 照搬"谁拥有租约"的边界，**不沿袭格式** |
 | `leasefile-ro` + script = 所有权移交外部 | 显式兼容选项（若实现） | 必须换名，写明所有权转移与 init 语义（§2.9） |
@@ -558,7 +558,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 **单一地址 owner 的硬约束沿用** [版图 §3.9](<dnsmasq-capability-map.md#L447-L489>)（W：共用 server-id + 池不相交 → 20/20 NAK+ACK；可区分 server-id → 8/8 单 ACK）与 [资源设计 §2.4.3](<../models/resources/design.md#L122-L137>)。
 
-**本文补充一条**：`dhcp-authoritative` 的默认**关**意味着 dnsmasq 默认在"无租约 + INIT-REBOOT"时**静默不应答**（[rfc2131.c:1456-1458](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1456-L1458>)）。这是"地址 owner 不自证"的安全默认，但它与"重启后租约库丢失 → 客户端长期拿不到地址"直接相关。Loimi 的 `address_role` 输出需能区分 `NoLease(quiet)` 与 `NoLease(authoritative_takeover)`。
+**本文补充一条**：`dhcp-authoritative` 的默认**关**意味着 dnsmasq 默认在"无租约 + INIT-REBOOT"时**静默不应答**（[rfc2131.c:1456-1458](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1456-L1458>)）。这是"地址 owner 不自证"的安全默认，但它与"重启后租约库丢失 → 客户端长期拿不到地址"直接相关。loimi 的 `address_role` 输出需能区分 `NoLease(quiet)` 与 `NoLease(authoritative_takeover)`。
 
 ### 3.3 交付分账
 
@@ -576,24 +576,24 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 ### 3.4 事件语义
 
-参考实现的事件面是**外部进程 + 环境变量**（§2.9）。Loimi 的映射原则：
+参考实现的事件面是**外部进程 + 环境变量**（§2.9）。loimi 的映射原则：
 
 - **照搬**：事件类型集合（add/old/del/tftp/arp/arp-del/relay-snoop）、事件必须携带的字段清单（[helper.c:587-667](</home/vcup/projects/dnsmasq/src/helper.c#L587-L667>) 是现成需求清单）、"TFTP 完成是独立事件"。
-- **明确不支持**：外部 shell 进程与 `dhcp-scriptuser` 的降权隔离面（Loimi 用内部订阅 + Rust 插件模型）。
+- **明确不支持**：外部 shell 进程与 `dhcp-scriptuser` 的降权隔离面（loimi 用内部订阅 + Rust 插件模型）。
 - **规范修正**：事件必须带**配置 revision 与输入快照**。参考实现的 `DNSMASQ_*` 里没有 revision，导致"这次 add 用的是哪版配置"不可考。
 - **新增**：`response_build` 事件（§3.3）、`exchange_form` 字段（§3.1）、BOOTP 形态的显式拒绝事件（§2.8.3）。
 
-**注意 `script-on-renewal` 的语义**：只在 `LEASE_EXP_CHANGED` 且开关打开时追加事件（[lease.c:1285-1289](</home/vcup/projects/dnsmasq/src/lease.c#L1285-L1289>)）；默认**不**为每次续租触发事件。Loimi 若承诺"每次续租可观测"，这是**新增语义**而非照搬。
+**注意 `script-on-renewal` 的语义**：只在 `LEASE_EXP_CHANGED` 且开关打开时追加事件（[lease.c:1285-1289](</home/vcup/projects/dnsmasq/src/lease.c#L1285-L1289>)）；默认**不**为每次续租触发事件。loimi 若承诺"每次续租可观测"，这是**新增语义**而非照搬。
 
 ### 3.5 配置热更新三档
 
 **必须三档分开建模（本文 §2.3 的源码证据 + man）：**
 
-| 档 | 参考实现覆盖 | Loimi 合同要求 |
+| 档 | 参考实现覆盖 | loimi 合同要求 |
 | --- | --- | --- |
 | **重启生效** | 全部 `opts[]` 配置（man 明写 SIGHUP 不重读配置） | 必须报告 `requires_restart: true` 与受影响角色；不允许假装已热加载 |
 | **显式重载生效** | `dhcp-hostsfile`、`dhcp-optsfile`、`/etc/ethers`、`/etc/hosts` | 必须由**显式操作**触发并有 revision；失败保留旧 revision 并报告 |
-| **自动重载** | `dhcp-hostsdir`、`dhcp-optsdir`、`hostsdir`（inotify） | 必须声明"增/改/删"三态各自的效果；**参考实现只增不减**（§2.3），Loimi 应按三态齐备实现（§4-B9） |
+| **自动重载** | `dhcp-hostsdir`、`dhcp-optsdir`、`hostsdir`（inotify） | 必须声明"增/改/删"三态各自的效果；**参考实现只增不减**（§2.3），loimi 应按三态齐备实现（§4-B9） |
 
 `D-RELOAD-01` 在[能力矩阵](<../capability-matrix.md>)已存在；本文提供其 DHCP 侧的具体靶子。
 
@@ -601,13 +601,13 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 ## 4. 「做得更好」候选清单
 
-**本节是本文对产品决策的主要贡献。**每条包含：参考行为 → 问题定性 → Loimi 应采用的行为 → 可观察判据 → 代价。
+**本节是本文对产品决策的主要贡献。**每条包含：参考行为 → 问题定性 → loimi 应采用的行为 → 可观察判据 → 代价。
 
 ### B1 保留 option 被静默跳过 / 校验矩阵是偶然的
 
 - **参考行为**：`do_options()` 硬跳过 81/57/52/0/255/58/59（[rfc2131.c:2881-2889](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2881-L2889>)），条件跳过 66/67（[2891-2895](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2891-L2895>)），零长度默认项被当"删除"（[2897-2907](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2897-L2907>)）。53/54 则因 `opttab` 类型标注在**解析层**被拒（[option.c:1488-1497](</home/vcup/projects/dnsmasq/src/option.c#L1488-L1497>)）。**能否配置成功取决于该 option 号在 `opttab` 里有没有类型**，这是偶然的，不是设计过的校验。
 - **定性**：**静默错误**（配置被接受但永不生效）。与 [requirements:29](<../requirements.md#L29>) "option 编码错误显式失败" 直接冲突。
-- **Loimi 应采用**：配置阶段就把"服务端保留 option 集合"做成**显式拒绝**，而非运行期跳过；对"零长度 = 删除"这类**隐式语义**改为显式表达（如 `omit-option: 3`）。
+- **loimi 应采用**：配置阶段就把"服务端保留 option 集合"做成**显式拒绝**，而非运行期跳过；对"零长度 = 删除"这类**隐式语义**改为显式表达（如 `omit-option: 3`）。
 - **可观察判据**：`dhcp-option=53,…` / `=52,…` / `=81,…` → **配置校验失败**，错误码与消息指明保留原因；不允许出现"配置 OK 但报文里没有"。
 - **代价**：**兼容性**——现存的、依赖"配置写了但被忽略"的配置会从"静默通过"变成"拒绝启动"。需提供一次性迁移诊断（列出将被拒的条目），并在 `--test` 等价模式下可用。
 
@@ -615,7 +615,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 - **参考行为**：`enable_pxe == 0` 时 `handle_encap(..., pxe_arch != 1)` 传 `-1 != 1` = 真 → 允许（[rfc2131.c:2933](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2933>)）；叠加"无 option 55 全发"（[rfc2131.c:2249-2250](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2249-L2250>)）即外泄。非封装形式反而正确（`option_filter` 传 `pxe_arch != -1` = 假）。arch 1 漏发（[版图 §3.6 C3](<dnsmasq-capability-map.md#L382-L389>)，W）。
 - **定性**：**规范偏离 + 静默错误**。man 写 "only sent in reply to PXE clients"（[man:1431-1434](</home/vcup/projects/dnsmasq/man/dnsmasq.8#L1431-L1434>)），实现不成立。**注意：本文不改写为"上游 bug"**，因为 `!= 1` 的历史意图未考证。
-- **Loimi 应采用**：`capability_scope=PxeOnly` 作为**发布条件**的一等属性，与"是否请求"正交；判定 PXE 客户端用**显式判据集**（不固化 arch 值），并把"未启用 PXE 角色却配了 PxeOnly 选项"做成**配置错误**（沿用[版图 §7 建议 5c](<dnsmasq-capability-map.md#L558>)）。
+- **loimi 应采用**：`capability_scope=PxeOnly` 作为**发布条件**的一等属性，与"是否请求"正交；判定 PXE 客户端用**显式判据集**（不固化 arch 值），并把"未启用 PXE 角色却配了 PxeOnly 选项"做成**配置错误**（沿用[版图 §7 建议 5c](<dnsmasq-capability-map.md#L558>)）。
 - **可观察判据**：非 PXE 客户端的应答中**不含** `PxeOnly` 作用域的选项（封装与非封装**结论必须一致**）；arch 1 与 arch 0/2/6/7 走同一判据路径；配了 PxeOnly 但 PXE 角色未启用 → 配置拒绝或状态视图显式告警。
 - **代价**：**迁移**——现存的、依赖"仅 PXE 选项实际发给所有客户端"的配置行为会变。需给出一条 `explicit_compat: pxe_scope_leaks_to_all` 的过渡开关（默认关），并在观测里标注。
 
@@ -623,7 +623,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 - **参考行为**：`free_space()` 打一条 warning 后**静默放弃**该 option（[rfc2131.c:2178-2179](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2178-L2179>)）。
 - **定性**：**静默错误**（"DHCP 成功但 bootfile 没进包"），是网络启动最难查的故障类。
-- **Loimi 应采用**：`response_build` 成为独立结果（§3.3）；每个 option 的 `included/omitted(reason)` 可查询；overload 决策与最终字节布局可复现。
+- **loimi 应采用**：`response_build` 成为独立结果（§3.3）；每个 option 的 `included/omitted(reason)` 可查询；overload 决策与最终字节布局可复现。
 - **可观察判据**：配置使应答超出预算时，DHCP ACK 仍发出但**结果里必须含 `omitted` 列表**；管理面能回答"为什么这台客户端没拿到 option 67"。
 - **代价**：实现成本（需要保留构建期中间状态）；性能（每请求一次结构记录，需按预算采样）。
 
@@ -631,7 +631,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 - **参考行为**：未写显式编号时 `boottype` 从 32768 递增（[option.c:4467](</home/vcup/projects/dnsmasq/src/option.c#L4467>)、[4504](</home/vcup/projects/dnsmasq/src/option.c#L4504>)）；客户端 boot item 的 `type` 必须匹配（[rfc2131.c:911](</home/vcup/projects/dnsmasq/src/rfc2131.c#L911>)）。W 已实测 type=0 无应答、type=32768 有 ACK（[版图 §3.8](<dnsmasq-capability-map.md#L436>)）。
 - **定性**：**隐式状态**（编号依赖配置书写顺序，插一条就全变）。
-- **Loimi 应采用**：`PxeMenu` 项**必须显式编号**；未指定则配置错误。
+- **loimi 应采用**：`PxeMenu` 项**必须显式编号**；未指定则配置错误。
 - **可观察判据**：两条 `pxe-service` 之间插入第三条不改变前两条的编号；4011 上的 boot item 匹配可诊断。
 - **代价**：**迁移**——现存的隐式编号配置需补编号；需提供"从现有配置推导编号"的一次性迁移工具。
 
@@ -639,7 +639,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 - **参考行为**：root 运行时**无条件**要求 `S_IROTH`（[tftp.c:568-573](</home/vcup/projects/dnsmasq/src/tftp.c#L568-L573>)）；非 root + `tftp-secure` 才比属主（[575-576](</home/vcup/projects/dnsmasq/src/tftp.c#L575-L576>)）。
 - **定性**：**隐式依赖**（同一配置文件，换个运行身份就是另一套可读文件集），且"世界可读"作为安全门槛与最小权限原则相反。
-- **Loimi 应采用**：artifact store 的**显式可读策略**（白名单/属主/模式三者声明其一），不随进程 uid 变化。
+- **loimi 应采用**：artifact store 的**显式可读策略**（白名单/属主/模式三者声明其一），不随进程 uid 变化。
 - **可观察判据**：同一配置在任意运行身份下可读文件集相同；拒绝时返回明确原因（`not_in_store` / `policy_denied`）而非笼统 perm 错误。
 - **代价**：**兼容性**——依赖"chmod o+r 就能放行"的部署需改成显式策略。
 
@@ -647,7 +647,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 - **参考行为**：fd 预算或 `tftp-port-range` 区间不足时**静默改小** `daemon->tftp_max` 并打一条 warning（[dnsmasq.c:1082-1092](</home/vcup/projects/dnsmasq/src/dnsmasq.c#L1082-L1092>)）。
 - **定性**：**隐式降级**（配置值 ≠ 生效值）。
-- **Loimi 应采用**：容量不足时**报告实际生效值与原因**，不做静默替换；`tftp-max` 是意图，生效值是观测结果，两者分列。
+- **loimi 应采用**：容量不足时**报告实际生效值与原因**，不做静默替换；`tftp-max` 是意图，生效值是观测结果，两者分列。
 - **可观察判据**：管理面能同时读到 `configured=50` 与 `effective=43 (reason=fd_budget)`。
 - **代价**：低（仅报告面变化）。可作为通用模式推广到所有"容量被环境钳制"的配置。
 
@@ -655,7 +655,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 - **参考行为**：`tftp-root`（含 per-iface）不可 `opendir` 时，除非 `tftp-no-fail`，**整个进程 `_exit(0)`**（[dnsmasq.c:826-853](</home/vcup/projects/dnsmasq/src/dnsmasq.c#L826-L853>)）。
 - **定性**：**过强耦合**（一个 artifact 目录不可读会带走 DHCP 与 DNS）。
-- **Loimi 应采用**：按角色隔离失败——artifact 交付降级为 `degraded`，地址服务继续；显式报告哪个 root 不可用。
+- **loimi 应采用**：按角色隔离失败——artifact 交付降级为 `degraded`，地址服务继续；显式报告哪个 root 不可用。
 - **可观察判据**：`tftp-root` 不可读时 DHCP 仍应答，`artifact_delivery` 报 `unavailable(root=…)`。
 - **代价**：**行为差异**——依赖"配置错就整体不起"的运维流程（健康检查靠进程退出码）需改造。属**有意差异**，须在验收文档登记。
 
@@ -663,7 +663,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 - **参考行为**：`if (new->lease_time < 120) new->lease_time = 120;`（[option.c:3992-3997](</home/vcup/projects/dnsmasq/src/option.c#L3992-L3997>)），注释点名 Apple 客户端。
 - **定性**：**静默改写管理员输入**（虽有好理由）。
-- **Loimi 应采用**：**接受短租期但报告钳制**；或提供显式 `min-lease-time` 策略项。理由（客户端兼容）保留，但效果必须可见。
+- **loimi 应采用**：**接受短租期但报告钳制**；或提供显式 `min-lease-time` 策略项。理由（客户端兼容）保留，但效果必须可见。
 - **可观察判据**：配 `dhcp-range=…,30s` 时，生效租期与"被钳制"事实同时可查；报文里的 option 51 值与配置意图的差异可解释。
 - **代价**：低。若选择"不钳制"，则需真实客户端兼容性验证（U，见 §5）。
 
@@ -671,7 +671,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 - **参考行为**：inotify 的 DHCP 分支显式排除 `IN_DELETE`（[inotify.c:349](</home/vcup/projects/dnsmasq/src/inotify.c#L349>)）；man 明写删除的条目留到 SIGHUP 或重启（[man:1312-1314](</home/vcup/projects/dnsmasq/man/dnsmasq.8#L1312-L1314>)）。
 - **定性**：**规范偏离**（目录即真相的直觉被破坏；`hostsdir` 分支反而处理了删除，见 [inotify.c:319-346](</home/vcup/projects/dnsmasq/src/inotify.c#L319-L346>)，**同一机制两种语义**）。
-- **Loimi 应采用**：目录通道的增/改/删三态齐备且语义一致。
+- **loimi 应采用**：目录通道的增/改/删三态齐备且语义一致。
 - **可观察判据**：删除目录内文件后，对应 `dhcp-host` 立即不再生效（或按配置的 grace 期），并可查询来源文件。
 - **代价**：**迁移**——依赖"误删文件仍能服务"的部署会受影响；需 grace 期选项。
 
@@ -679,7 +679,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 - **参考行为**：`pxearch = option_uint(opt, 0, 2)`（[rfc2131.c:959-961](</home/vcup/projects/dnsmasq/src/rfc2131.c#L959-L961>)）。RFC 4578 允许列表，W 已实测顺序调换即换分支（[版图 §3.3](<dnsmasq-capability-map.md#L236-L245>)）。
 - **定性**：**规范偏离**（列表被当标量）。
-- **Loimi 应采用**：按 RFC 4578 逐项匹配并产出**单一 boot 决策**，记录所选架构与理由（与 NET-V15 一致）。
+- **loimi 应采用**：按 RFC 4578 逐项匹配并产出**单一 boot 决策**，记录所选架构与理由（与 NET-V15 一致）。
 - **可观察判据**：option 93 = `[0,6]` 与 `[6,0]` 均能匹配到架构 6 的 artifact（若策略允许），且决策里记 `matched_arch=6, position=1`。
 - **代价**：**行为差异**——同一客户端可能拿到与参考实现不同的 artifact；须作为**有意差异**登记，并提供"取首个值"兼容模式。
 
@@ -687,7 +687,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 - **参考行为**：`option6:61,00`（1 字节，违反 RFC 5970 §3.3 偶数要求）与 `option6:62,01`（违反 §3.4 恰为 3 字节）**配置接受、原样发出**（W，转引[版图 §3.4](<dnsmasq-capability-map.md#L299>)）。`option6:61,0x0007` 语法通过但发出 6 个 ASCII 字节（同节 W）。
 - **定性**：**静默错误**（与 B1 同源：配置接受 ≠ 字节合规）。
-- **Loimi 应采用**：为实现 RFC 5970 定义**带长度的类型**（59 名字/URI、60 参数列表、61 偶数字节列表、62 固定 3 字节），编码错误显式失败；同时保留通用 `option6:<num>,<hex>` 逃生口，但**要求显式声明为 raw**。
+- **loimi 应采用**：为实现 RFC 5970 定义**带长度的类型**（59 名字/URI、60 参数列表、61 偶数字节列表、62 固定 3 字节），编码错误显式失败；同时保留通用 `option6:<num>,<hex>` 逃生口，但**要求显式声明为 raw**。
 - **可观察判据**：`option6:61` 的奇数长度 → 配置拒绝；`option6:61,0x0007` → 拒绝并提示"hex 需用 `:` 分隔"；raw 逃生口发出的字节可在构建结果里逐字节核验。
 - **代价**：**迁移**——现存的 raw 手写配置需要加 `raw:` 标记或改类型。
 
@@ -695,7 +695,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 
 - **参考行为**：split relay 写入的 option 82 中 `SUBOPT_REMOTE_ID` 值为接口索引（[rfc2131.c:3158-3168](</home/vcup/projects/dnsmasq/src/rfc2131.c#L3158-L3168>)）。
 - **定性**：**私有用法**（RFC 3046 remote-id 的语义是运营商侧标识，不是本机接口号）。
-- **Loimi 应采用**：relay metadata 的每个子选项**显式声明语义**；若需回程接口关联，用 Loimi 自己的会话键，不占用 `remote-id`。
+- **loimi 应采用**：relay metadata 的每个子选项**显式声明语义**；若需回程接口关联，用 loimi 自己的会话键，不占用 `remote-id`。
 - **可观察判据**：对外发出的 option 82 子选项集合与语义可逐项审计；server 侧回显（[rfc2131.c:1236-1246](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1236-L1246>)）与客户端侧剥离（[requirements:33](<../requirements.md#L33>)）分别记账。
 - **代价**：**互操作**——若需与外部 server 的"ifindex in remote-id"约定共存，需显式兼容模式。
 
@@ -716,7 +716,7 @@ if (option == LOPT_NO_DHCP4) new->flags &= ~INAME_6;
 | U-7 | TFTP 交付全链（主链**已由 W 闭合**；仍未 U：真实固件读盘、跨 NAT、`netascii`、大文件块号回绕、服务端磁盘读失败注入） | 需实验（仅剩子项） | **已闭合（W）**：RRQ 时序与逐块字节、OACK 四选项协商与钳制、超时/重传/120s 放弃、`ERR_TID` 与各错误码、路径与权限三身份、并发与容量、监听面、与 DHCP 解耦——[TFTP 交付实验](<dnsmasq-tftp-experiment.md>) `cases/tftp-run.py` 45 用例 × 3 轮 45/45 PASS（构建 `dhcpv4pxe`=`123ea6d6…c60cca`），该文 §5 逐条列出仍未执行的子项（含未在版图 §6-2 中列过的 `netascii`、块号回绕、`read()` 失败注入） | NET-V19（已有，未运行） |
 | U-8 | TFTP 权限与运行身份的关系（root vs nobody 的可读集差异） | 需实验（部分已闭合） | **已闭合（W）**：root 只看 `S_IROTH`、非 root + `--tftp-secure` 只看属主，**同一文件两种身份结论相反**（[TFTP 交付实验](<dnsmasq-tftp-experiment.md>) `tftp-g3-secure-root`/`tftp-g3-secure-nonroot`，构建 `dhcpv4pxe`=`123ea6d6…c60cca`）；**仍未 U**：非 root **且不加** `--tftp-secure` 的权限否定分支（该文 §5），以及 daemon 化 + 真实降权（`--user=nobody`）后的形态——本轮一律 `-d`，未测该部署形态 | NET-V19 变体 |
 | U-9 | `leasefile-ro` + script 的 `init` 协议（stdout 当租约库的解析容错、失败退出码传播） | 需实验 | 只用 S 读了 [lease.c:172-231](</home/vcup/projects/dnsmasq/src/lease.c#L172-L231>)，未验证脚本输出格式契约 | **NET-V24**（新）：脚本 init 返回畸形/部分输出时的恢复行为 |
-| U-10 | 租约文件格式的跨版本/跨实现兼容（man 自承 2.92 前后互读可能出问题） | 需规范核对 | 需读 CHANGELOG 与历史格式；Loimi 不沿袭格式，但迁移工具需要 | 迁移工具专项 |
+| U-10 | 租约文件格式的跨版本/跨实现兼容（man 自承 2.92 前后互读可能出问题） | 需规范核对 | 需读 CHANGELOG 与历史格式；loimi 不沿袭格式，但迁移工具需要 | 迁移工具专项 |
 | U-11 | relay 全链（v4 relay 与 split **已由 W 闭合**；v6 relay **部分闭合**；仍未 U：多跳级联 hops>1、真实交换机 option 82 注入、`--dhcp-proxy` 对已存在 lease 的改写、跨网段多跳路由） | 需实验（仅剩子项） | **已闭合（W）**：giaddr 注入与回包定向、普通 vs split 的 option 82 注入/透传/回显/剥离、回包 ingress 过滤、relay 后单播续租、同接口 relay+server 双 OFFER——[relay/租约/脚本实验](<dnsmasq-relay-lease-experiment.md>) `relay-*.sh` 9 用例 492 CHECK × 3 次重跑（构建 `dhcpv4pxe`=`123ea6d6…c60cca`）；**v6 relay 部分闭合（W）**：RELAY-FORW/RELAY-REPL 字节、option 9/79、link-address 选池、跳数上限 32——[DHCPv6/RA/DNS 实验](<dnsmasq-v6-ra-dns-experiment.md>) `v6-relay.py` B 块 7 例 35 断言，仅一级 relay，级联与嵌套仍 U（版图 §6-4 的「无 giaddr 拓扑实测」缺口已闭合，见该实验 §3.1/§3.2） | NET-V18（已有，未运行） |
 | U-12 | **option 82 三处不对称**（入站读 / 出站加 / server 回显）的端到端可观察行为 | 需实验 + 需规范核对 | RFC 3046 §2.1/§2.2 要求与参考实现的"remote-id=ifindex"私有用法冲突（§4-B12） | NET-V18 扩展 |
 | U-13 | RA/SLAAC 实际报文（RDNSS/DNSSL、`ra-param` 四参数、`ra-names` 与 privacy 地址的边界） | 需实验 | 沿用[版图 §6-5](<dnsmasq-capability-map.md#L541>)：RA 报文未抓 | **NET-V25**（新）：RA 三态（`ra-only`/`ra-stateless`/`ra-names`）+ `ra-param` 覆盖 |

@@ -229,7 +229,7 @@ multi    : 中 中东 中国 中华 中间 中文
 
 来源：`mdn/browser-compat-data` 的 `javascript/builtins/Intl/Collator.json`。
 
-**读法**：**`new Intl.Collator('zh')` 的默认拼音排序自 2014–2016 年就可用了**（Chrome 24 / Firefox 29 / Safari 10）；但显式写 `{collation:'pinyin'}` **要 2020–2021 年之后的浏览器**（Chrome 86 / Firefox 85 / Safari 14.1）。对 Loimi 这种管理面产品，后者也不是门槛。**所以「浏览器侧有一个成熟、零体积、零依赖的拼音排序」是事实。**
+**读法**：**`new Intl.Collator('zh')` 的默认拼音排序自 2014–2016 年就可用了**（Chrome 24 / Firefox 29 / Safari 10）；但显式写 `{collation:'pinyin'}` **要 2020–2021 年之后的浏览器**（Chrome 86 / Firefox 85 / Safari 14.1）。对 loimi 这种管理面产品，后者也不是门槛。**所以「浏览器侧有一个成熟、零体积、零依赖的拼音排序」是事实。**
 
 **但它不是「更好」的答案，因为它引入了第二个排序权威。** 实测数据 [P]：
 
@@ -242,7 +242,7 @@ multi    : 中 中东 中国 中华 中间 中文
 
 **另一个浏览器侧的事实**：**Firefox 149+ 的 `Intl.Collator` 后端就是 `icu_collator`** [P]（见 §1.1 生产案例）。也就是说「ICU4X vs 浏览器」不是两个独立世界，而是**同一份代码 + 不同 CLDR 版本快照**。这也解释了为什么两者的算法结果能对到 0.031%——它们本来就是同源的。**这反过来是 ICU4X 正确性的强证据。**
 
-**判定**：`Intl.Collator` 是「浏览器内排序」的最佳答案，但**在 Loimi 的架构里它不该被使用**，因为排序权威必须在服务端（§2.3 末段）。它不是「唯一可靠方案」——ICU4X 是同一算法的服务端实现，且更可控（版本可钉）。
+**判定**：`Intl.Collator` 是「浏览器内排序」的最佳答案，但**在 loimi 的架构里它不该被使用**，因为排序权威必须在服务端（§2.3 末段）。它不是「唯一可靠方案」——ICU4X 是同一算法的服务端实现，且更可控（版本可钉）。
 
 ---
 
@@ -324,7 +324,7 @@ multi    : 中 中东 中国 中华 中间 中文
 3. 框架交叉评审（§4.2.3 collation 硬缺口、§5.1 第 11 项） — `docs/ui/framework-cross-review.md`
 4. 业界设计标准研究（Intl.Collator 的 collation 选项、CLDR zh 默认 pinyin） — `docs/research/webui-design-standards.md`
 5. 全 Rust 决定 — `docs/adr/0002-rust-source-and-reference-reuse.md`
-6. ROADMAP「全部 Loimi 程序源码均为 Rust，包含 eBPF 及 UI」 — `ROADMAP.md` §22、§113、§166
+6. ROADMAP「全部 loimi 程序源码均为 Rust，包含 eBPF 及 UI」 — `ROADMAP.md` §22、§113、§166
 
 **ICU4X 与 CLDR（一手，本文实际抓取/编译）**
 7. `icu_collator` 2.4.1（2026-12-03，MSRV 1.88，Unicode-3.0） — https://crates.io/crates/icu_collator
@@ -370,4 +370,4 @@ multi    : 中 中东 中国 中华 中间 中文
 - **CLDR 50/51 的 zh 排序是否还会改动 `啦/哇/匙` 一类归组** — `[NV]`。只能确认 48→49 有过一次变更；未来变更幅度无法预测。
 - **`unihan` collation 类型是否在更高版本 ICU4X/CLDR 恢复可用** — `[NV]`。本文只验证了 2.4.1 + CLDR 49。
 - **`pinyin` crate 的 `to_pinyin_multi` 是否可配合分词库做词级消歧** — `[NV]`。理论上可行（分出词再查多音字表），但本文未做 spike；即使做成，也不如直接用 ICU4X。
-- **Loimi 实际列表的排序键长度分布** — `[估]`。keyset 分页的游标大小取决于具体列，需在实现时测量。
+- **loimi 实际列表的排序键长度分布** — `[估]`。keyset 分页的游标大小取决于具体列，需在实现时测量。

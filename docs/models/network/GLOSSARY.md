@@ -49,7 +49,7 @@ _Avoid_: 账号绑定
 **名称路由投影（Name Routing Projection）**：网络转发消费 DNS 答案贡献后持有的、适用于指定网络规则范围的路由依据。
 _Avoid_: DNS 缓存本身、全局事实库
 
-**启动客户端（Boot Client）**：沿用历史语义，指在网络上通过 DHCP/BOOTP 获取启动所需参数，并可能继续取得 PXE 或 iPXE 启动入口的客户端。Loimi **只在 DHCP 交换形态下**承担其启动协调；纯 BOOTP 报文（无 option 53）按 `Reject(UnsupportedExchangeForm{Bootp})` 处理并记诊断，不提供地址服务与启动资料交付。其启动阶段与普通地址租约、业务身份分开记录。
+**启动客户端（Boot Client）**：沿用历史语义，指在网络上通过 DHCP/BOOTP 获取启动所需参数，并可能继续取得 PXE 或 iPXE 启动入口的客户端。loimi **只在 DHCP 交换形态下**承担其启动协调；纯 BOOTP 报文（无 option 53）按 `Reject(UnsupportedExchangeForm{Bootp})` 处理并记诊断，不提供地址服务与启动资料交付。其启动阶段与普通地址租约、业务身份分开记录。
 _Avoid_: 应用主体、已认证设备
 
 **启动资料（Boot Artifact）**：DHCP 启动选项、PXE 菜单项、iPXE 脚本、TFTP 文件或 HTTP 启动 URL 等供启动客户端继续执行的配置或内容。

@@ -1,12 +1,12 @@
 # DHCP / PXE / iPXE 启动链集成核查
 
-研究日期：2026-11-25 UTC。范围：当前 Loimi checkout，以及只读挂载的 Landscape、dae。本文是源码与一手规范的静态研究；**未编译、未启动、未抓包、未执行单元/集成测试、未验证真实部署冲突，也未修改三个参考源码树**。标记含义：**F**=已读取源码或一手规范的事实，**D**=Loimi 设计建议，**U**=尚未核实。
+研究日期：2026-11-25 UTC。范围：当前 loimi checkout，以及只读挂载的 Landscape、dae。本文是源码与一手规范的静态研究；**未编译、未启动、未抓包、未执行单元/集成测试、未验证真实部署冲突，也未修改三个参考源码树**。标记含义：**F**=已读取源码或一手规范的事实，**D**=loimi 设计建议，**U**=尚未核实。
 
 **后续更新（同日）：** dnsmasq checkout 现已挂载于 `/home/vcup/projects/dnsmasq`（origin `https://github.com/imp/dnsmasq.git`，HEAD `cf08eeee12b0f76a1259736c7795bfae82e08d2c`，2026-03-15，工作树干净；`VERSION` 文件为 git archive 占位符，不可作版本引用）。本文第 4 节的 dnsmasq 语义仍来自一手 man page 对照；dnsmasq checkout 的源码逐项核查见 [dnsmasq 能力版图](./dnsmasq-capability-map.md)，本文不再重复其证据，引用 dnsmasq 源码的 F 事实以该版图为准。
 
 固定参考版本是 Landscape `22ae6ad93c1e3bfa40c1dd4be9b25d49cbfbbcd1`、dae `460cec77f4365abfd9ea6fae04b66466dd4861cb`。本地 checkout 与干净状态见[网络基线](<local-network-baseline.md#L7-L18>)。源码版本不等于生产部署版本。
 
-## 1. Loimi 当前文档遗漏
+## 1. loimi 当前文档遗漏
 
 **F。**`docs/requirements.md` 已把 dnsmasq 的 DHCP 启动、PXE/iPXE、TFTP、relay 和 ProxyDHCP 列为网络基础要求（[requirements](<../requirements.md#L5-L10>)），网络词汇也定义了 Boot Client、Boot Artifact、DHCP Boot Coordination、ProxyDHCP 和 Boot Delivery（[network glossary](<../models/network/GLOSSARY.md#L52-L64>)）。但是现有网络设计只把 LAN DHCPv4、DHCPv6/RA、WAN DHCP client 作为地址分配与寻址问题；其明确未闭合清单仍写着“全部 DHCP options”与 relay（[network design](<../models/network/design.md#L66-L106>)、[L215-L225](<../models/network/design.md#L215-L228>)）。当前文档没有把以下语义落实到能力矩阵、启动链状态或验收向量：
 
@@ -56,20 +56,20 @@
 
 **F。**dae 的 TC/TCX、namespace、mark、DNS routing map 和 reload 资源与 Landscape 各自有 owner；本地基线已记录两套接管合同不兼容、共享 hook/mark/return path 只能按真实 namespace/interface/direction/identity 比对：[资源与 hook](<local-network-baseline.md#L35-L49>)、[两套 TProxy 交接](<local-network-baseline.md#L53-L61>)。Landscape 的 `DnsResultSink` 与 dae 的 `{routing epoch slot, destination IP}` projection 也不是同一合同：[基线](<local-network-baseline.md#L31-L33>)、[dae DNS projection](<local-network-baseline.md#L45-L47>)。
 
-**F。**dae 的 UDP 53 intercept 会影响本机 dnsmasq/Loimi DNS 的查询；只有 `must_direct` 可把发往本机 port 53 的 LAN 查询交给本地 socket，loopback 除外：[dae DNS 文档](</home/vcup/projects/dae/docs/en/configuration/dns.md#L1-L3>)、[中文文档](</home/vcup/projects/dae/docs/zh/configuration/dns.md#L1-L3>)。若启动资料通过被 dae 绑定路径的 TCP/80/443 提供，下载也可能被代理；dae API 默认 loopback:9527 本身不冲突，除非重新配置到相同地址/端口。
+**F。**dae 的 UDP 53 intercept 会影响本机 dnsmasq/loimi DNS 的查询；只有 `must_direct` 可把发往本机 port 53 的 LAN 查询交给本地 socket，loopback 除外：[dae DNS 文档](</home/vcup/projects/dae/docs/en/configuration/dns.md#L1-L3>)、[中文文档](</home/vcup/projects/dae/docs/zh/configuration/dns.md#L1-L3>)。若启动资料通过被 dae 绑定路径的 TCP/80/443 提供，下载也可能被代理；dae API 默认 loopback:9527 本身不冲突，除非重新配置到相同地址/端口。
 
 **D。**与 DHCP/PXE 相关的实际冲突候选应分开核对：
 
-1. **DHCP listener/接口 owner：**Loimi、dnsmasq、Landscape 若同时在同一 LAN 接口提供 DHCP，可能出现多个 OFFER；必须有单一地址分配 owner，ProxyDHCP 则只允许第二个 owner 发送启动资料。
-2. **DNS port 53：**dae 的默认 DNS interception 可能使 LAN 客户端到本机 dnsmasq/Loimi DNS 的查询先进入 dae；需要按 `must_direct`/网络规则显式决定，不能仅看 socket 是否成功 bind。
+1. **DHCP listener/接口 owner：**loimi、dnsmasq、Landscape 若同时在同一 LAN 接口提供 DHCP，可能出现多个 OFFER；必须有单一地址分配 owner，ProxyDHCP 则只允许第二个 owner 发送启动资料。
+2. **DNS port 53：**dae 的默认 DNS interception 可能使 LAN 客户端到本机 dnsmasq/loimi DNS 的查询先进入 dae；需要按 `must_direct`/网络规则显式决定，不能仅看 socket 是否成功 bind。
 3. **TC/XDP/mark/route：**PXE 的后续 TFTP/HTTP 流量可能经过 Landscape/dae 的接管链；启动资料服务器、客户端原目标和回程 binding 必须可追踪。不能因 DHCP 广播成功就断言后续单播下载不受透明代理影响。
-4. **relay 与网段：**若 DHCP relay 已存在，Loimi 不能再在同一接口隐式做 server；应记录 giaddr、option 82 和 reply ingress。当前没有现场 attach、route、mark、配置或失败日志，故这些仍是冲突假说，不是诊断结论。
+4. **relay 与网段：**若 DHCP relay 已存在，loimi 不能再在同一接口隐式做 server；应记录 giaddr、option 82 和 reply ingress。当前没有现场 attach、route、mark、配置或失败日志，故这些仍是冲突假说，不是诊断结论。
 
 ## 4. dnsmasq 语义应纳入的最小范围
 
 **F。**dnsmasq 一手 man page 将其描述为可同时提供 DHCP、TFTP、PXE、router advertisement 和 DNS，并明确支持 DHCP 地址分配、任意 DHCP options、只读 TFTP、完整 PXE 和 ProxyDHCP；[官方 man page](https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html)。与本任务直接相关的语义包括：
 
-| dnsmasq 语义 | Loimi 需要保留的可观察含义 |
+| dnsmasq 语义 | loimi 需要保留的可观察含义 |
 | --- | --- |
 | `--dhcp-option` / `--dhcp-option-force` | 按 tag/vendor class/封装 option 发送；force 不依赖 option 55；数据类型和 option 编码错误须显式失败 |
 | `--dhcp-vendorclass` / `--dhcp-userclass` / `--dhcp-match` | 用 option 60、user class、option 93 等输入生成匹配 tag；支持 iPXE/PXE 分流与架构选择 |
@@ -119,6 +119,6 @@ result = coordinator.apply(plan, resource_observer)
 3. DHCP server 与 ProxyDHCP 并存时，确认只有 server 提供 yiaddr/lease，proxy 只提供 boot metadata；多 server OFFER 的 owner/诊断清晰。
 4. relay 注入 giaddr/option 82、split relay reply ingress 与 server-id；确认 client 续租路径仍可达。
 5. TFTP 文件缺失、HTTP 404/超时、文件 revision 切换、listener 重启；每一步分别报告 DHCP 成功、delivery 失败和客户端未执行。
-6. Landscape + dae + Loimi 组合中，检查 UDP 67/68 广播、TFTP/HTTP 单播、DNS 53、TC/TCX/XDP/mark/route、namespace 和回程 binding；需使用实际配置和内核 dump 才能把候选冲突变为诊断。
+6. Landscape + dae + loimi 组合中，检查 UDP 67/68 广播、TFTP/HTTP 单播、DNS 53、TC/TCX/XDP/mark/route、namespace 和回程 binding；需使用实际配置和内核 dump 才能把候选冲突变为诊断。
 
-**U。**本轮没有执行任何上述向量，没有确认参考程序是否能在当前内核运行，也没有验证 iPXE、PXE 固件、TFTP client、HTTP boot client 的具体兼容性。不要将 Landscape 源码测试、dnsmasq man page 或 iPXE 示例写成 Loimi 已实现/已通过。
+**U。**本轮没有执行任何上述向量，没有确认参考程序是否能在当前内核运行，也没有验证 iPXE、PXE 固件、TFTP client、HTTP boot client 的具体兼容性。不要将 Landscape 源码测试、dnsmasq man page 或 iPXE 示例写成 loimi 已实现/已通过。

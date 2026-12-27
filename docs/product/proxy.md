@@ -139,12 +139,12 @@ VLESS、VMess 和 Trojan 节点可设置 `http-upgrade #true`，通过 `ws-host`
 
 ## 订阅存储与远程管理
 
-Loimi 通常无头运行，订阅管理应能通过 WebUI、管理 API 与远程 CLI 完成，不依赖编辑主配置或写只读的 systemd 凭据副本。配置中须已有 `proxy` 块；推荐设置可写片段 `proxy.subscription-store`（绝对路径，例如 `/var/lib/loomi/subscriptions.kdl`）：
+loimi 通常无头运行，订阅管理应能通过 WebUI、管理 API 与远程 CLI 完成，不依赖编辑主配置或写只读的 systemd 凭据副本。配置中须已有 `proxy` 块；推荐设置可写片段 `proxy.subscription-store`（绝对路径，例如 `/var/lib/loimi/subscriptions.kdl`）：
 
 ```kdl
 proxy {
     manage-subscriptions #true
-    subscription-store "/var/lib/loomi/subscriptions.kdl"
+    subscription-store "/var/lib/loimi/subscriptions.kdl"
     default "reject"
 }
 ```
@@ -180,7 +180,7 @@ loimi proxy subscription put -o json extra --file extra.kdl --expected-revision 
 loimi proxy subscription delete -o json extra --expected-revision "$rev" --config loimi.kdl
 ```
 
-store、主配置和输入片段均须是运行用户拥有的 UTF-8 普通文件，每份最多 8 MiB。文件只能有一个硬链接，路径各级均不能使用符号链接。目标文件所在目录须归当前用户所有，目录和文件都不能允许组或其他用户写入。保存后文件权限为 `0600`。目录锁协调 Loimi 编辑命令，使用其他编辑器时请避免并发保存。写入前校验整份配置，通过后在同目录原子替换目标文件。遇到版本冲突时重新读取并核对变更。若提示文件已保存但目录同步失败，先检查磁盘内容再决定是否重试。
+store、主配置和输入片段均须是运行用户拥有的 UTF-8 普通文件，每份最多 8 MiB。文件只能有一个硬链接，路径各级均不能使用符号链接。目标文件所在目录须归当前用户所有，目录和文件都不能允许组或其他用户写入。保存后文件权限为 `0600`。目录锁协调 loimi 编辑命令，使用其他编辑器时请避免并发保存。写入前校验整份配置，通过后在同目录原子替换目标文件。遇到版本冲突时重新读取并核对变更。若提示文件已保存但目录同步失败，先检查磁盘内容再决定是否重试。
 
 保存只更新磁盘。要让运行中的代理应用变更，执行 `loimi proxy reload`（或在 WebUI 中重载），再核对 `generation` 和订阅状态。远程执行时加 `--server`/`--ca`。重载失败时原运行配置继续生效，磁盘变更仍保留。
 
@@ -206,11 +206,11 @@ store、主配置和输入片段均须是运行用户拥有的 UTF-8 普通文�
 
 本地配置的 `proxy` 块内可写 `include "nodes.kdl"`。片段直接写节点、组、规则等块内条目，按引用位置展开后统一校验。只接受同目录的 `.kdl` 普通文件，禁止重复、嵌套、目录跳转和链接。多文件配置要求主文件及片段归运行用户所有，组和其他用户不可写。最多 32 个片段，每个不超过 1 MiB，含主文件合计不超过 4 MiB。
 
-订阅列表版本覆盖主文件、按顺序读取的片段名称与内容，以及配置的 store。主配置多文件（include）只读，在线写入主配置返回 403；设置 `subscription-store` 后写入落在可写 store，不需要编辑只读主配置或 `%d/loomi.kdl`。重载失败时仍使用上次成功的配置。
+订阅列表版本覆盖主文件、按顺序读取的片段名称与内容，以及配置的 store。主配置多文件（include）只读，在线写入主配置返回 403；设置 `subscription-store` 后写入落在可写 store，不需要编辑只读主配置或 `%d/loimi.kdl`。重载失败时仍使用上次成功的配置。
 
 在 `proxy` 块中显式设置 `manage-subscriptions #true` 并重启后，已认证的管理员（WebUI 会话或 Bearer 管理令牌）可新增、完整替换和删除订阅。这项权限允许指定下载 URL、解析器、接口和委托策略，只授予可信管理员；远程管理必须使用 TLS。默认关闭，在线重载不能开启权限。移除磁盘授权或更换磁盘令牌会阻止旧令牌继续编辑订阅，其他管理接口仍需重启才能切换令牌。
 
-页面仅显示名称和版本。保存时提交一个完整的 KDL 订阅节点，JSON 请求不得超过 64 KiB。冲突时重新打开并核对版本。保存后单独重载。systemd 部署下请配置 `proxy.subscription-store` 指向可写状态目录（例如 `/var/lib/loomi/subscriptions.kdl`）；`/etc/loimi/loomi.kdl` 与 `%d/loomi.kdl` 是部署方/只读凭据副本，不要作为订阅写入目标。
+页面仅显示名称和版本。保存时提交一个完整的 KDL 订阅节点，JSON 请求不得超过 64 KiB。冲突时重新打开并核对版本。保存后单独重载。systemd 部署下请配置 `proxy.subscription-store` 指向可写状态目录（例如 `/var/lib/loimi/subscriptions.kdl`）；`/etc/loimi/loimi.kdl` 与 `%d/loimi.kdl` 是部署方/只读凭据副本，不要作为订阅写入目标。
 
 ## 订阅和诊断
 
@@ -220,7 +220,7 @@ store、主配置和输入片段均须是运行用户拥有的 UTF-8 普通文�
 
 代理状态的 `recent_decisions` 按完成时间倒序保留当前路由最近 16 次拨号决策。每条给出序号、TCP 或 UDP、最终动作、结果、原因码和尝试次数。`domain_source` 区分协议探测、Fake IP、唯一 DNS 记录、共享地址歧义和无记录。`decisions_evicted` 记录已淘汰条数。路由替换后重新计数。记录不含地址、域名、节点名和原始错误。连接成功只表示拨号完成。
 
-每次刷新整体替换同名组。推荐使用 HTTPS。Loimi 根据响应内容识别原生 JSON 数组、SIP008 v1 的 `servers`、Clash 系列 YAML 的 `proxies`、SIP002 节点列表和 Quantumult X Shadowsocks 节点行，支持一层 Base64 包装（含原生 JSON 数组）、标准或 URL 安全字母表、有无填充及换行。外层与解码后的 UTF-8 起始标记均可识别。支持 Shadowrocket 的首行 `STATUS=`。默认使用节点池。配置快照保留附带信息，订阅不能写回 KDL。
+每次刷新整体替换同名组。推荐使用 HTTPS。loimi 根据响应内容识别原生 JSON 数组、SIP008 v1 的 `servers`、Clash 系列 YAML 的 `proxies`、SIP002 节点列表和 Quantumult X Shadowsocks 节点行，支持一层 Base64 包装（含原生 JSON 数组）、标准或 URL 安全字母表、有无填充及换行。外层与解码后的 UTF-8 起始标记均可识别。支持 Shadowrocket 的首行 `STATUS=`。默认使用节点池。配置快照保留附带信息，订阅不能写回 KDL。
 
 本地规则用 `group:remote` 选择上例的订阅后，可在该订阅块中启用以下选项。
 
@@ -237,7 +237,7 @@ store、主配置和输入片段均须是运行用户拥有的 UTF-8 普通文�
 - `use-update-interval #true` 允许响应头建议缩短本地刷新周期。远端建议的下限为 60 秒。两个选项默认关闭。
 - `import-dns #true` 独立授权 LAN DNS 使用订阅 hosts 和 nameserver-policy。所有已授权订阅的域名策略优先于 nameserver 和 fallback。后两者按顺序参与失败重试。本地权威区和条件转发优先，策略只能选择本地已有的默认上游；策略无法评估或只列出未授权上游时，查询回退到本地默认上游并计入 `remote_policy_unresolved`/`remote_policy_unauthorized`，不会发往未授权地址。这个选项作用于 LAN DNS 查询，范围不限于 `group:remote` 的流量。
 
-首包没有可识别域名时，Loimi 会查询当前 DNS 服务为该客户端保留的应答。仅使用目标 IP 唯一有效的域名，按 TTL 到期。
+首包没有可识别域名时，loimi 会查询当前 DNS 服务为该客户端保留的应答。仅使用目标 IP 唯一有效的域名，按 TTL 到期。
 
 Clash 和 URI 可导入 `http`、`https`、`socks4`、`socks4a`、`socks5`、`vless`、`trojan`。SOCKS4 和 SOCKS4a 仅支持 IPv4 TCP。SOCKS4a 的名称字段发送原目标 IPv4 的数字文本，不把嗅探到的 Host 或 SNI 交给远端重新解析，因此不提供代理侧域名解析。在代理链中，它们会从通过本地地址过滤的下一跳候选中选择第一个 IPv4 地址。HTTPS 和 Trojan 强制校验 TLS 证书。VLESS 以 `password` 配置 UUID，使用 `tls #true` 启用 TLS。可用 `sni` 指定证书名称。VLESS 使用版本 0 和标准 UUID（32 位十六进制或带连字符的 36 字符格式），不将自定义短字符串映射为 UUID。VLESS 和 Trojan 支持 TCP 和按目标分帧的 UDP。Trojan UDP 仅接收地址类型、IP 和端口与请求目标相同的回复，不把其他来源的报文作为原目标的回复交付。设置 `ws-path` 和可选的 `ws-host` 启用 WebSocket。Clash 使用 `network: ws` 和 `ws-opts`，URI 使用 `type=ws`、`host` 和 `path`。Shadowsocks 的 `cipher` 可选 `aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`，可带 HTTP obfs。手动设置时使用 `protocol "shadowsocks"`、`password` 和可选的 `obfs-host`。HTTP obfs 仅作用于 TCP。Shadowsocks UDP 在源地址选择或套接字建立失败时按序尝试其他获准地址。关联建立后固定地址，即使收不到回复也不会向其他地址重发。订阅更新成功表示节点信息通过校验，实际连通性需另行验证。
 

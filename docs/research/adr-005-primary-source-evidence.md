@@ -1,6 +1,6 @@
 # ADR-005 举证所需的一手规范核查
 
-研究日期：2026-11-25 UTC。范围：只回答会改变「规范修正 / 做得更好 / 新增语义」举证的规范问题。标记：**F**=已读一手规范原文或固定源码事实并给出位置；**D**=对 Loimi 设计判断的影响（建议，不是已裁定结论）；**U**=未验证或存在冲突未决。参考源码基线固定为只读挂载的 dnsmasq checkout（HEAD `cf08eeee12b0f76a1259736c7795bfae82e08d2c`）。**本文未编译、未运行、未抓包、未发送任何报文**；所有 dnsmasq 事实均为静态阅读，不构成行为判定，也不升级任何既有验收状态。
+研究日期：2026-11-25 UTC。范围：只回答会改变「规范修正 / 做得更好 / 新增语义」举证的规范问题。标记：**F**=已读一手规范原文或固定源码事实并给出位置；**D**=对 loimi 设计判断的影响（建议，不是已裁定结论）；**U**=未验证或存在冲突未决。参考源码基线固定为只读挂载的 dnsmasq checkout（HEAD `cf08eeee12b0f76a1259736c7795bfae82e08d2c`）。**本文未编译、未运行、未抓包、未发送任何报文**；所有 dnsmasq 事实均为静态阅读，不构成行为判定，也不升级任何既有验收状态。
 
 ADR-005 要求差异登记必须给「规范条款 + 参考源码位置」。本文只做这一半工作：把候选差异的条款原文、适用条件与参考实现位置核准，并标出哪些候选**其实不是**差异（照抄条款会造出反向偏离）。
 
@@ -14,7 +14,7 @@ ADR-005 要求差异登记必须给「规范条款 + 参考源码位置」。本
 | --- | --- | --- | --- |
 | 1 | DHCPv4 普通 OFFER/ACK 不回显 option 61 | **确为规范偏离（条件 MUST）**，且现有文档未登记 | RFC 6842 §3 更新 RFC 2131 §4.3.1 表格 |
 | 2 | relay 丢弃 `hops > 20` | **确为规范偏离**：RFC 1542 对「超过 16」是 MUST 丢弃；可配更低阈值与默认 4 只是 SHOULD | RFC 1542 §4.1.1 |
-| 3 | 「服务端保留 option 静默跳过」整体登记为规范修正 | **定性必须拆分**：55/57 的跳过是表 3 的 `MUST NOT`；58/59/81 由专用条款合成；**52 属表 3「All others MAY」，禁配只能是 Loimi 设计选择** | RFC 2131 §4.3.1 表 3、§4.4.5；RFC 4702 §4 |
+| 3 | 「服务端保留 option 静默跳过」整体登记为规范修正 | **定性必须拆分**：55/57 的跳过是表 3 的 `MUST NOT`；58/59/81 由专用条款合成；**52 属表 3「All others MAY」，禁配只能是 loimi 设计选择** | RFC 2131 §4.3.1 表 3、§4.4.5；RFC 4702 §4 |
 | 4 | 「server 原样回显全部 option 82」作为单条规则 | **默认义务仍成立**，例外仅限**具体子选项定义**；未知子选项据此**不得**被随意丢弃 | RFC 3046 §2.2 + RFC 6607 §8 |
 | 5 | `giaddr=0` 且带 82 丢弃 | **有条款依据**，但漏了「可信电路」例外 | RFC 3046 §2.1、RFC 3527 §4 |
 | 6 | split relay 把 giaddr 填 server-facing 地址 | **不能写成通用规则**：这是 RFC 3527 触发的偏离，普通 relay 应填**接收接口**地址 | RFC 1542 §4.1.1 vs RFC 3527 §3 |
@@ -33,7 +33,7 @@ ADR-005 要求差异登记必须给「规范条款 + 参考源码位置」。本
 | 2 | 把「未知子选项」写成可任选保留或丢弃 | 默认回显义务不变，例外只来自具体子选项定义；未知子选项无定义可援，须回显 |
 | 3 | 把 RFC 5010 flags 子选项写成对任何加 82 的 relay 都成立 | 义务仅适用于「声称符合该规范 / 支持该子选项」的 relay |
 | 4 | 把 hops 的 16 上限、低阈值与默认 4 混为一谈 | 「超过 16」是 MUST；更低阈值与默认 4 是 SHOULD |
-| 5 | 把 option 52 写成「由服务器决定，非可配应答值」并暗示禁配 | 表 3 归入「All others MAY」；禁配只能写成 Loimi 设计选择 |
+| 5 | 把 option 52 写成「由服务器决定，非可配应答值」并暗示禁配 | 表 3 归入「All others MAY」；禁配只能写成 loimi 设计选择 |
 | 6 | 把 RFC 4702 的 RCODE=255 当作硬要求 | 原文为 SHOULD |
 | 7 | 用 RFC 7766 支撑「规范要求连接上限可配」「禁止 fork」「禁止绝对寿命」 | 逐条保留 MUST/SHOULD/MAY；它不含上述任何一项 |
 | 8 | 把 4011 只写成 ProxyDHCP 端口；把 iPXE 的四元组接受条件写成通用客户端契约 | 补 Boot Server Discovery 用途；四元组限定为 iPXE 的实现选择 |
@@ -102,7 +102,7 @@ RFC 3046 §2.2 其余仍有效：SHOULD 作为**最后一个** option 复制；S
 - **未知子选项没有可援引的定义**，因此落入默认义务：服务端应原样回显。把它们写成「可保留或丢弃并报告」会造出 RFC 3046 §2.2 之外的裁剪权。可选的是**诊断**（报告出现了未识别的子选项），不是**回显与否**。
 - [IANA Relay Agent Sub-Option Codes](https://www.iana.org/assignments/bootp-dhcp-parameters/bootp-dhcp-parameters.xhtml) 现有登记为 **1–19 连续段 + 151/152（VSS）**，其中 3 明确保留（“proprietary and incompatible usages … have been seen”），19 是 RFC 8357 的 source-port 子选项，13–18 是 RFC 7839 的接入网信息；这些登记说明「未识别」是配置演进的常态，正因如此默认回显更重要。
 
-**D。** 因此 Loimi 的模型应是「**一个默认回显义务 + 一张具名例外表**」，而不是「一张任意默认值的策略表」。参考实现的行为正是无条件整体回显（`rfc2131.c:189-205`），这方向上与条款一致；它的缺陷只在失败时无计数（见 §2.3 差异 1）。
+**D。** 因此 loimi 的模型应是「**一个默认回显义务 + 一张具名例外表**」，而不是「一张任意默认值的策略表」。参考实现的行为正是无条件整体回显（`rfc2131.c:189-205`），这方向上与条款一致；它的缺陷只在失败时无计数（见 §2.3 差异 1）。
 
 ### 2.3 F：参考实现的位置与两处可判定差异
 
@@ -116,7 +116,7 @@ RFC 3046 §2.2 其余仍有效：SHOULD 作为**最后一个** option 复制；S
 | 普通 relay 无子选项 10（flags），split 才写 | 同 3102-3173 段（`endopt[14] = SUBOPT_FLAGS`） |
 | 跳数上限 20 | [`rfc2131.c:3066`](</home/vcup/projects/dnsmasq/src/rfc2131.c#L3066>)：`if (mess->op != BOOTREQUEST || (mess->hops++) > 20) return;` |
 
-**F（差异 1，回显失败无计数）。** RFC 3046 §2.2 要求复制不下时 SHOULD 递增错误计数；参考在 189-205 处静默放弃，既无日志也无计数。属**可判定差异**（条款 + 源位置），按 ADR-005 应登记为规范修正：Loimi 须产出「回显被裁剪」的可查询结果。
+**F（差异 1，回显失败无计数）。** RFC 3046 §2.2 要求复制不下时 SHOULD 递增错误计数；参考在 189-205 处静默放弃，既无日志也无计数。属**可判定差异**（条款 + 源位置），按 ADR-005 应登记为规范修正：loimi 须产出「回显被裁剪」的可查询结果。
 
 **F（差异 2，跳数上限）。** [RFC 1542 §4.1.1](https://www.rfc-editor.org/rfc/rfc1542.txt) 两条强度不同，不可合并：
 
@@ -127,13 +127,13 @@ RFC 3046 §2.2 其余仍有效：SHOULD 作为**最后一个** option 复制；S
 
 **D（复核修正）。** 可判定的偏离只有一处：参考 [`rfc2131.c:3066`](</home/vcup/projects/dnsmasq/src/rfc2131.c#L3066>) 用 `> 20`，允许 hop=17–20 的报文继续转发，**越过 MUST 的 16 上限**。这是条款级差异，登记为规范修正（改为 >16 丢弃）。
 
-**D。** 「可配更低阈值」「默认 4」属 SHOULD，Loimi 不实现不构成偏离，只能写成设计选择；验收向量应分两层：**MUST 层**断言 hop=17 被静默丢弃（这是唯一可用于「做得更好」条款依据的向量），**SHOULD 层**若实现则断言阈值可配与默认值，未实现时登记为有意差异而非缺陷。前文把 16/4 并列为「Loimi 须以」的要求，强度是错的。
+**D。** 「可配更低阈值」「默认 4」属 SHOULD，loimi 不实现不构成偏离，只能写成设计选择；验收向量应分两层：**MUST 层**断言 hop=17 被静默丢弃（这是唯一可用于「做得更好」条款依据的向量），**SHOULD 层**若实现则断言阈值可配与默认值，未实现时登记为有意差异而非缺陷。前文把 16/4 并列为「loimi 须以」的要求，强度是错的。
 
 **F（不能写成通用规则的一条）。** 同一 RFC 段要求 giaddr 为零时「the relay agent MUST fill this field with the IP address of the interface on which the request was received」——即**接收接口**（client-facing）地址。参考 split 模式填的是 **server-facing（uplink）** 地址，其正当性来自 [RFC 3527 §3](https://www.rfc-editor.org/rfc/rfc3527.txt)：link-selection 子选项 5 把「选子网」与「回程地址」拆开，relay 使用该子选项时「MUST assume that the server … supports the sub-option」，并应只在支持它的 server 上使用。**D。** 仓库要求文本「client-facing 转发在 giaddr 为零时设置自己的 server-facing 地址」把 split 行为写成了通用规则，方向正好与 RFC 1542 相反。正确写法是分模式：普通 relay 填接收接口地址；split relay 填 server-facing 地址**并且必须同时携带 link-selection 子选项**，且该组合只能用于明确支持它的 server。
 
 **F（有条件的义务，不得泛化）。** [RFC 5010 §4](https://www.rfc-editor.org/rfc/rfc5010.txt) 的义务以**自我声明**为前提：“A DHCP relay agent **that claims to conform to this specification** MUST include this suboption in every Relay Agent Information Option it adds”；第二段同样限定 “a relay agent **that supports** the relay-agent-flags suboption MUST always include it”。服务端侧（§5）只规定收到长度 > 1 时 MUST 只评估第一个八位组，且 DHCP 服务器 MAY 使用该信息（不是必须）。
 
-**D（复核修正）。** 这条**不能**读成「任何加 82 的 relay 都必须带子选项 10」。准确表述：Loimi 若声明支持 RFC 5010，则每次加 82 都必须带 10；若声明不支持，加 82 而不带 10 不构成对 5010 的违反。因此它是**能力声明与实现一致性问题**，登记类型是「新增语义（显式声明支持面 + 自检）」，不是「参考违反条款」。参考的普通 relay 不加 82、split relay 加 82 且带 10（`endopt[14] = SUBOPT_FLAGS`），与「支持 5010 时应始终带 10」自洽。同时 [RFC 3527 §4](https://www.rfc-editor.org/rfc/rfc3527.txt) 引述 3046 §2.1 的零 giaddr 丢弃规则，可作二次佐证。
+**D（复核修正）。** 这条**不能**读成「任何加 82 的 relay 都必须带子选项 10」。准确表述：loimi 若声明支持 RFC 5010，则每次加 82 都必须带 10；若声明不支持，加 82 而不带 10 不构成对 5010 的违反。因此它是**能力声明与实现一致性问题**，登记类型是「新增语义（显式声明支持面 + 自检）」，不是「参考违反条款」。参考的普通 relay 不加 82、split relay 加 82 且带 10（`endopt[14] = SUBOPT_FLAGS`），与「支持 5010 时应始终带 10」自洽。同时 [RFC 3527 §4](https://www.rfc-editor.org/rfc/rfc3527.txt) 引述 3046 §2.1 的零 giaddr 丢弃规则，可作二次佐证。
 
 **U。** `remote-id = ifindex` 是私有用法（RFC 3046 §3.2 要求 remote ID 全局唯一、SHOULD 仅按精确字节匹配），与任何 RFC 无关；此处只记录为“参考私有约定”，不构成差异登记对象。
 
@@ -141,7 +141,7 @@ RFC 3046 §2.2 其余仍有效：SHOULD 作为**最后一个** option 复制；S
 
 ## 3. 「服务端保留 option 静默跳过」不能整体登记为规范修正
 
-参考实现 [`rfc2131.c:2881-2889`](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2881-L2889>) 在配置 option 循环里 `continue` 掉 81/57/52/0/255/58/59。把这条整体写成“参考偏离规范、Loimi 改为显式失败”，会**反向制造偏离**。逐项核对 [RFC 2131 §4.3.1 表 3](https://www.rfc-editor.org/rfc/rfc2131.txt)：
+参考实现 [`rfc2131.c:2881-2889`](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2881-L2889>) 在配置 option 循环里 `continue` 掉 81/57/52/0/255/58/59。把这条整体写成“参考偏离规范、loimi 改为显式失败”，会**反向制造偏离**。逐项核对 [RFC 2131 §4.3.1 表 3](https://www.rfc-editor.org/rfc/rfc2131.txt)：
 
 | 选项 | 表 3 的服务器义务 | 参考行为是否偏离 |
 | --- | --- | --- |
@@ -152,9 +152,9 @@ RFC 3046 §2.2 其余仍有效：SHOULD 作为**最后一个** option 复制；S
 | 81 Client FQDN | [RFC 4702 §4](https://www.rfc-editor.org/rfc/rfc4702.txt)：服务器按位规则生成并回填（清 S/O/N、复制 E、必要时置 O）为 MUST；「SHOULD send its notion of the complete FQDN」与「**SHOULD** set the RCODE1 and RCODE2 fields to 255」为 SHOULD | 不偏离：参考在 [`rfc2131.c:2816-2867`](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2816-L2867>) 分支单独生成（注释明写忽略 `--dhc-option=81` 的配置），并置 RCODE=255 |
 | 0 / 255 | PAD / End，不是选项 | 不适用 |
 
-**F（复核修正，52 的强度）。** 前文把 52 写成「由服务器自己决定并置位，不是可配置的应答值」，据此主张「Loimi 也不得把它作为可配应答值」是**越权**：表 3 既未禁 52，也未要求它，52 属 “All others MAY”。RFC 2131 §4.1 约束的是**服务器自己发 overload 时的报文布局**，不是管理员能否配置。因此：
-- 「禁止把 52 作为可配应答值」只能是 **Loimi 的设计选择**（理由是 overload 属报文预算策略、须与最终字节布局一起裁决），不能引条款说参考或配置方违规。
-- 若 Loimi 允许配置 52，必须同时保证 §4.1 的布局一致性（`file`/`sname` 被占用时不得再兼作 bootfile 通道），否则才是真偏离。
+**F（复核修正，52 的强度）。** 前文把 52 写成「由服务器自己决定并置位，不是可配置的应答值」，据此主张「loimi 也不得把它作为可配应答值」是**越权**：表 3 既未禁 52，也未要求它，52 属 “All others MAY”。RFC 2131 §4.1 约束的是**服务器自己发 overload 时的报文布局**，不是管理员能否配置。因此：
+- 「禁止把 52 作为可配应答值」只能是 **loimi 的设计选择**（理由是 overload 属报文预算策略、须与最终字节布局一起裁决），不能引条款说参考或配置方违规。
+- 若 loimi 允许配置 52，必须同时保证 §4.1 的布局一致性（`file`/`sname` 被占用时不得再兼作 bootfile 通道），否则才是真偏离。
 
 **F（复核修正，81 的强度）。** RFC 4702 §4 中 **RCODE1/RCODE2 置 255 是 SHOULD**，不是 MUST（原文 “The server SHOULD set the RCODE1 and RCODE2 fields to 255”）。§2 另指出这两个字段已 deprecated。因此「RCODE 必须为 255」不能作为验收的 MUST 向量。
 
@@ -162,9 +162,9 @@ RFC 3046 §2.2 其余仍有效：SHOULD 作为**最后一个** option 复制；S
 
 **D。** 验收条目应把「保留 option」拆成三类，否则会出现两类错误：
 
-1. **表 3 明文禁止（合规）**：55/57 及 0/255 —— Loimi 也不得把它们作为可配应答值。这是规范要求。
-2. **服务器合成（合规）**：58/59/81 —— 可从配置接受但必须走合成路径、校验取值（T1<T2<lease），取值非法时显式失败；这是 Loimi 的**校验新增语义**，不是修正参考的协议行为。81 的 RCODE=255 按 SHOULD 处理。
-3. **表 3 允许但 Loimi 选择禁配（设计选择）**：52 —— 须写明理由（overload 是报文预算决策）与替代路径，不得写成条款要求。
+1. **表 3 明文禁止（合规）**：55/57 及 0/255 —— loimi 也不得把它们作为可配应答值。这是规范要求。
+2. **服务器合成（合规）**：58/59/81 —— 可从配置接受但必须走合成路径、校验取值（T1<T2<lease），取值非法时显式失败；这是 loimi 的**校验新增语义**，不是修正参考的协议行为。81 的 RCODE=255 按 SHOULD 处理。
+3. **表 3 允许但 loimi 选择禁配（设计选择）**：52 —— 须写明理由（overload 是报文预算决策）与替代路径，不得写成条款要求。
 4. **配置层拒绝（参考实现偶然）**：同一号在数字/具名两种写法下行为不同 —— 这才是「参考实现不一致」的可判定事实，登记为新增语义并给迁移诊断。
 
 ### 3.1 F：DHCPv4 option 61 回显义务（条件 MUST）
@@ -177,7 +177,7 @@ RFC 3046 §2.2 其余仍有效：SHOULD 作为**最后一个** option 复制；S
 
 参考实现的事实：option 61 的**唯一**写出点在 [`rfc2131.c:1195-1197`](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1195-L1197>)，该处位于 `case DHCPLEASEQUERY:`（[`rfc2131.c:1067`](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1067>) 起）分支内，且受 `in_list(req_options, OPTION_CLIENT_ID)` 门控；普通 OFFER/ACK 路径（[`rfc2131.c:1740-1749`](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1740-L1749>)）不写该选项。除 `--dhcp-option=61,…` 被人为配置外，普通应答不回显客户端送来的 client identifier。
 
-**D。** 这是**条款级条件 MUST 偏离 + 源位置**齐全的一项，正好满足 ADR-005 的举证要求，且现有文档未登记。它的可观察后果不是理论性的：RFC 6842 §2 指出，`chaddr` 全零时若应答缺 `client identifier`，合法的 DHCPOFFER/ACK/NAK **MAY** 在 relay 处被丢弃，客户端也无法仅凭 `xid` 确认应答归属（`xid` 在子网内不保证唯一）。这是 MAY 级后果，不能写成“必然被丢弃”。Loimi 应登记为规范修正并新增验收向量（客户端带 61 → OFFER/ACK/NAK 逐字节回显；客户端不带 → 三种应答均不得出现；`chaddr` 全零的组合单独一条）。
+**D。** 这是**条款级条件 MUST 偏离 + 源位置**齐全的一项，正好满足 ADR-005 的举证要求，且现有文档未登记。它的可观察后果不是理论性的：RFC 6842 §2 指出，`chaddr` 全零时若应答缺 `client identifier`，合法的 DHCPOFFER/ACK/NAK **MAY** 在 relay 处被丢弃，客户端也无法仅凭 `xid` 确认应答归属（`xid` 在子网内不保证唯一）。这是 MAY 级后果，不能写成“必然被丢弃”。loimi 应登记为规范修正并新增验收向量（客户端带 61 → OFFER/ACK/NAK 逐字节回显；客户端不带 → 三种应答均不得出现；`chaddr` 全零的组合单独一条）。
 
 ### 3.2 F（复核修正）：DHCPv6 option 61 与 59/60/62 不是同一类
 
@@ -200,7 +200,7 @@ RFC 3046 §2.2 其余仍有效：SHOULD 作为**最后一个** option 复制；S
 
 ### 3.3 F：无 PRL 时的应答集合
 
-参考 [`rfc2131.c:2245-2251`](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2245-L2251>)：`in_list()` 在 `list == NULL` 时返回 1，注释 “If no requested options, send everything, not nothing.”。RFC 2131 §4.3.1 允许服务器返回“specific to this client/class/subnet”的额外参数，因此**发送全部不违反条款**，但它是一个需要显式选择的策略（客户端可能因此收到远超期望的 option 集合）。登记类型：显式兼容选项或有意差异，取决于 Loimi 默认值。
+参考 [`rfc2131.c:2245-2251`](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2245-L2251>)：`in_list()` 在 `list == NULL` 时返回 1，注释 “If no requested options, send everything, not nothing.”。RFC 2131 §4.3.1 允许服务器返回“specific to this client/class/subnet”的额外参数，因此**发送全部不违反条款**，但它是一个需要显式选择的策略（客户端可能因此收到远超期望的 option 集合）。登记类型：显式兼容选项或有意差异，取决于 loimi 默认值。
 
 ---
 
@@ -251,7 +251,7 @@ RFC 3046 §2.2 其余仍有效：SHOULD 作为**最后一个** option 复制；S
 
 4. **整块覆盖缺口仍然成立**：仓库全部文档 0 处引用 RFC 7766。按 ADR-005「规范职责也计入覆盖」，DNS 模型应新增 DNS-over-TCP 的规范职责条目（至少覆盖上列 MUST 层四项），而不是把它隐藏在“参考如此”之下。
 
-**U。** RFC 7766 §6.2.3 的 “on the order of seconds” 无数值，且被 RFC 8490 的 DSO 会话参数细化；本次未读 DSO TLV 细节，Loimi 若要支持 edns-tcp-keepalive/DSO 须另行核查。
+**U。** RFC 7766 §6.2.3 的 “on the order of seconds” 无数值，且被 RFC 8490 的 DSO 会话参数细化；本次未读 DSO TLV 细节，loimi 若要支持 edns-tcp-keepalive/DSO 须另行核查。
 
 ---
 
@@ -288,8 +288,8 @@ RFC 3046 §2.2 其余仍有效：SHOULD 作为**最后一个** option 复制；S
 
 **D（不是规范规则的规则）。** 参考用 `if (pxearch >= 6) redirect4011` 对“UEFI 客户端”分流（[`rfc2131.c:993-998`](</home/vcup/projects/dnsmasq/src/rfc2131.c#L993-L998>)）。数值 6 不来自任何规范：PXE 2.1 只到 5，RFC 4578/IANA 的 6/7 恰是 UEFI 系列，但 **IANA 现表里 ≥6 存在大量非 UEFI-boot-server 语义的值**（如 `0x0c` PowerPC Open Firmware、`0x1f/0x20` s390、`0x15/0x16` U-Boot）。因此：
 
-1. `arch>=6 ⇒ 走 4011 重定向` 必须登记为**参考私有启发式**，只能作为兼容模式，不能作为 Loimi 的分类法。
-2. Loimi 需要**显式的每架构启动策略**（含“该架构是否为 UEFI/是否走两阶段”），未登记架构走显式 unknown 分支而非数值比较。
+1. `arch>=6 ⇒ 走 4011 重定向` 必须登记为**参考私有启发式**，只能作为兼容模式，不能作为 loimi 的分类法。
+2. loimi 需要**显式的每架构启动策略**（含“该架构是否为 UEFI/是否走两阶段”），未登记架构走显式 unknown 分支而非数值比较。
 3. 若照抄数值阈值，一旦出现 `0x0c` 之类客户端就会得到与规范/固件预期不符的两阶段流程，这是可观察行为差异，可写进验收向量。
 
 ---
@@ -321,8 +321,8 @@ RFC 3046 §2.2 其余仍有效：SHOULD 作为**最后一个** option 复制；S
 
 **D（复核修正：iPXE 的四元组不得泛化为客户端契约）。** 前述 (端口 4011, server-id 匹配, msgtype ∈ {OFFER,ACK}, 含 PXE opts) 是**iPXE 这一实现**的过滤器，不是 PXE 2.1 对所有客户端的要求。理由是 iPXE 自身的 `has_pxeclient` 用 option 60 前缀判定，而 PXE 2.1 把「是否去问 ProxyDHCP」定义为「DHCPOFFER 有 option 60 但没有 option 43 或 bootfile」——两者判据不同，且其它固件实现未必相同。因此：
 
-1. 该四元组只能用作**该客户端的兼容性测试判据**，不得写成 Loimi 的服务端合同义务。
-2. Loimi 的义务应按 PXE 2.1 的叙述侧写：发出可被「option 60 存在 + 无 option 43/bootfile」规则识别的 OFFER，或按 discovery control 提供 boot server 列表；具体固件接受度保持 **U**。
+1. 该四元组只能用作**该客户端的兼容性测试判据**，不得写成 loimi 的服务端合同义务。
+2. loimi 的义务应按 PXE 2.1 的叙述侧写：发出可被「option 60 存在 + 无 option 43/bootfile」规则识别的 OFFER，或按 discovery control 提供 boot server 列表；具体固件接受度保持 **U**。
 3. 验收须能区分「服务器没发」「客户端按自身规则过滤」「客户端固件未实现该路径」三种结果——把 iPXE 的丢弃记为「服务器失败」是错误归因。
 
 **D。** 三条设计判断受影响：
@@ -356,7 +356,7 @@ RFC 3046 §2.2 其余仍有效：SHOULD 作为**最后一个** option 复制；S
 | 8–65464 | 可接受，值必须 ≤ 请求值（可因 MTU/缓冲区向下钳） | RFC 2348 明确 |
 | >65464 | 非法值，同 0–7 处理；或向下钳到合法值（此时仍 ≤ 请求值） | 同上 |
 
-因此该项登记为**规范修正 + 显式策略选择**：确定要修正的是「回越界值」（OACK 1 同时违反合法域与 ≤ 约束，任何处理下都不是合格答案）；而「略过 / ERROR」之间的选择属 Loimi 设计判断，须写明默认与可观察结果。
+因此该项登记为**规范修正 + 显式策略选择**：确定要修正的是「回越界值」（OACK 1 同时违反合法域与 ≤ 约束，任何处理下都不是合格答案）；而「略过 / ERROR」之间的选择属 loimi 设计判断，须写明默认与可观察结果。
 
 **F（复核修正：末包判据用块层表述）。** 前文让末包判据在 516/512/524 之间择一，这是把**数据报字节数**当判据，而这正是两条 Verified 勘误冲突之处：[eid7167](https://www.rfc-editor.org/errata/eid7167)（Technical, 2024 核验）主张 `< 524`（UDP 头 8 + TFTP 头 4 + 512）；[eid4971](https://www.rfc-editor.org/errata/eid4971)（Editorial, 2019 核验）主张 `< 512`。二者互斥，不得任选其一作为合规判据。
 
@@ -372,8 +372,8 @@ RFC 3046 §2.2 其余仍有效：SHOULD 作为**最后一个** option 复制；S
 2. **`giaddr=0` + 82 的丢弃必须带“不可信电路”条件**，并补可信下游元素例外（此时不得丢弃、不得重复加 82）。
 3. **relay 的 giaddr 填法分模式**：普通 relay 填接收接口地址（RFC 1542 MUST）；split relay 填 server-facing 地址并**必须**同时带 link-selection（RFC 3527），且仅对明确支持的 server 使用。要求文本当前把后者写成通用规则。
 4. **跳数：超过 16 是 MUST 丢弃**（参考用 20，允许 17–20 通过，是可判定偏离）；**更低阈值与默认 4 只是 SHOULD**，不实现不构成偏离，只能记为设计选择。验收分两层写。
-5. **flags 子选项 10 的义务以自我声明为前提**（RFC 5010 §4 “claims to conform”）：Loimi 若声明支持则每次加 82 必须带 10，否则不构成违反；这是能力声明一致性问题，不是参考违规。
-6. **「保留 option 跳过」拆四类**：表 3 明文禁（55/57/0/255）、服务器合成（58/59/81）、**表 3 允许但 Loimi 选择禁配（52，属 “All others MAY”，须写明设计理由）**、配置层偶然不一致。只有最后一类可写成参考不一致。
+5. **flags 子选项 10 的义务以自我声明为前提**（RFC 5010 §4 “claims to conform”）：loimi 若声明支持则每次加 82 必须带 10，否则不构成违反；这是能力声明一致性问题，不是参考违规。
+6. **「保留 option 跳过」拆四类**：表 3 明文禁（55/57/0/255）、服务器合成（58/59/81）、**表 3 允许但 loimi 选择禁配（52，属 “All others MAY”，须写明设计理由）**、配置层偶然不一致。只有最后一类可写成参考不一致。
 7. **DHCPv4 option 61 回显是条件 MUST**（RFC 6842 §3，以「客户端是否发过」为条件）且参考缺失：新增规范修正条目与三条验收向量（带 61 / 不带 61 / `chaddr` 全零）。
 8. **DHCPv6 option 61 与 59/60/62 不同类**：61 由客户端发送、服务器按「客户端是否用过」回送（SHOULD，非 v4 式原样回显），且 IANA 标 Client-ORO=**No** 故不得列入 ORO；59/60/62 为 Client-ORO=Yes，走常规门控。另有结构性约束：v6 61 的回送 MUST 只含客户端查询过的架构并 MUST 降序，属**裁剪排序**而非复制。
 9. **DNS-over-TCP 是整块覆盖缺口，但 RFC 7766 不含「连接上限可配」「禁止 fork」「禁止绝对寿命」**。可按 MUST 层登记的是 §5 同一连接应答、§6.2.4 已关闭不再发、§8 不得因首包不完整关连接、§7 ID 唯一性；复用/流水线/按完整消息重置空闲/并行乱序/上限宽于客户端均为 SHOULD，参考在其中两项上偏离，登记为显式差异即可。
@@ -386,7 +386,7 @@ RFC 3046 §2.2 其余仍有效：SHOULD 作为**最后一个** option 复制；S
 
 ## 9. 证据限制
 
-- **U（方法）**：全部 dnsmasq 事实为静态源码阅读。本文不判定任何运行时行为，也不替代仓库既有 W（实测）记录；源码事实只用于“发现需求/反例/边界”，按 ADR-005 不构成“Loimi 应如此”的理由。
+- **U（方法）**：全部 dnsmasq 事实为静态源码阅读。本文不判定任何运行时行为，也不替代仓库既有 W（实测）记录；源码事实只用于“发现需求/反例/边界”，按 ADR-005 不构成“loimi 应如此”的理由。
 - **U（可观察性）**：DHCPv4 option 61 回显缺失、82 回显无计数、blksize 越界三项都可从源码直接判定，但**未做报文级验证**；三者都应进入 W 型实验而不是直接写成“已复现缺陷”。
 - **U（规范强度）**：RFC 4578 与 PXE 2.1 均非 Standards Track。RFC 4578 虽定义 MUST（§1.1 要求语言），仍只能按 Informational 强度引用；PXE 2.1 是厂商规范，其 4011/ProxyDHCP 描述是事实标准而非 IETF 条款。任何“违反 PXE 规范”的主张都须降级表述。
 - **U（本次复核引入的未决点）**：RFC 5970 §4 写 option-code「MAY appear in ORO」，IANA 对 option 61 标 Client-ORO=No。两者约束对象不同（前者描述可出现，后者规定客户端规范行为），本文采此调和读法，但未在任何一手文本中见到显式裁决——验收不依赖任一方，且该处只影响 v6 61 的错误列法，不影响 59/60/62。

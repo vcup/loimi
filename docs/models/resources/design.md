@@ -2,7 +2,7 @@
 
 状态：模型内部设计提案；仅文档研究，未编译、未运行内核探针、未安装程序或改变参考仓库。术语见[资源术语表](<GLOSSARY.md>)，领域关系见[模型映射](<../../model-map.md>)，完整功能范围见[能力矩阵](<../../capability-matrix.md>)，Rust gates 见[数据面研究](<../../research/rust-dataplane.md#7-下一阶段-gates本轮全部未执行>)。本文细化 `observe / prepare / reconcile`，不引入全局 Policy、Generation、Client 或跨模型总事务。
 
-**阅读约定：F = 固定源码/一手规范可确认的事实；D = Loimi 拟采用的合同；U = 尚未验证或裁决的事项。** F 不等于运行通过；D 不冒充上游能力；U 不因此从完整 Landscape + dae 目标删除。除 §1 标为 F 的证据外，§2–§8 的规范性条款均为 D，§9 逐项列 U。
+**阅读约定：F = 固定源码/一手规范可确认的事实；D = loimi 拟采用的合同；U = 尚未验证或裁决的事项。** F 不等于运行通过；D 不冒充上游能力；U 不因此从完整 Landscape + dae 目标删除。除 §1 标为 F 的证据外，§2–§8 的规范性条款均为 D，§9 逐项列 U。
 
 ## 1. 研究基线与实际安装行为（F）
 
@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | Landscape | `22ae6ad93c1e3bfa40c1dd4be9b25d49cbfbbcd1`，origin `https://github.com/ThisSeanZhang/landscape.git` | runtime、maps、WAN dispatch、TC/XDP、NAT timer 的创建/写入/退出路径 |
 | dae | `460cec77f4365abfd9ea6fae04b66466dd4861cb`，origin `https://github.com/daeuniverse/dae.git` | namespace、TCX/classic、reload/handoff/rollback、进程流状态与 offload |
-| Linux | tag `v6.12` 解析为 `adc218676eef25575469234709c2d87185ca223a` | pin 引用、map-in-map、mprog revision guard、netlink dump 完整性；不是选定 Loimi 最低内核版本 |
+| Linux | tag `v6.12` 解析为 `adc218676eef25575469234709c2d87185ca223a` | pin 引用、map-in-map、mprog revision guard、netlink dump 完整性；不是选定 loimi 最低内核版本 |
 
 本地源引用行号均对应上述 SHA。2026-11-17 读取 Linux 固定提交的 GitHub Contents API，内存解码，未新增源码副本。[内核 eBPF 文档入口](<https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/Documentation/userspace-api/ebpf/syscall.rst>)把命令文档生成自 UAPI；本文直接引用相应 UAPI 行。`docs.kernel.org` 三次读取均因 `ENOTFOUND ipv4only.arpa` 失败；后续补读 TCX conditional-update/timer 细节的请求遇到 TLS EOF，未取得的保证不作为 F。已读证据不推广为所有内核/backport/架构的保证。
 
@@ -23,22 +23,22 @@
 | F 编号 | 源码中的实际行为 | 对 D 的约束，不是实现已完成声明 |
 | --- | --- | --- |
 | F-R01 | Landscape runtime 明确要求一个 map space 只有一个活 owner；先初始化 shared maps，再创建 route backbone 和 XDP 仲裁器。[runtime:1–12、79–103][L-runtime] | map space 是合作边界，不是内核隔离：两个不同 space 仍可能竞争同一真实挂点。顺序依赖必须进入计划 |
-| F-R02 | 普通 pinned map 比较 type/key/value/capacity/flags；带 inner template 的 outer 不复用，因为该 MapHandle 无法核验模板。ensure 路径不匹配便尝试移除 pin 再创建，per-boot 路径使用总是重建的策略；全局 cleanup 的待 unpin 数组长度为零。[map spec/reuse][L-map-spec]、[ensure][L-map-ensure]、[cleanup][L-map-cleanup] | ABI 不只大小；无法观测不能当匹配，删 pin 不是证明原对象已释放。Loimi 不照搬“打不开便删” |
+| F-R02 | 普通 pinned map 比较 type/key/value/capacity/flags；带 inner template 的 outer 不复用，因为该 MapHandle 无法核验模板。ensure 路径不匹配便尝试移除 pin 再创建，per-boot 路径使用总是重建的策略；全局 cleanup 的待 unpin 数组长度为零。[map spec/reuse][L-map-spec]、[ensure][L-map-ensure]、[cleanup][L-map-cleanup] | ABI 不只大小；无法观测不能当匹配，删 pin 不是证明原对象已释放。loimi 不照搬“打不开便删” |
 | F-R03 | WAN dispatcher 单 writer，注册立即填充表，初始 publish 失败阻止 attach；生产共享 seed arena。复用旧半区前固定等 `2ms`，注释以 packet walk 很短作理由。[dispatcher:1–30、82–109][L-dispatch] | 保留“先完整准备、后可达”的正常顺序；2ms 是参考假设，不是 kernel quiescence 证据 |
 | F-R04 | Landscape TC helper 用 `handle(1)/priority/replace(true)`；Drop 查询后 detach。native XDP attach 前调用无条件 SKB detach 并忽略其结果；native detach 填 `old_prog_fd`，SKB detach 未填，成功时卸下该模式当前程序。[TC][L-tc]、[XDP][L-xdp] | 不能把名字/ifindex/priority 当释放授权；未知 foreign SKB 不可盲拆。条件化 detach 与无条件 detach 必须分报 |
-| F-R05 | chain 以 direction、stage、family 组织。`relink_family_stages` 先删 next/root entries，再逐 family 重连；`link_family_chain` 先写 root，随后写 successor。[stage:14–24、114–161][L-chain] | 这些多次 map writes 不是原子 chain replacement；Loimi 要明确暂态可见性和发布点，不能仅因使用 PROG_ARRAY 就声称无半链窗口 |
+| F-R05 | chain 以 direction、stage、family 组织。`relink_family_stages` 先删 next/root entries，再逐 family 重连；`link_family_chain` 先写 root，随后写 successor。[stage:14–24、114–161][L-chain] | 这些多次 map writes 不是原子 chain replacement；loimi 要明确暂态可见性和发布点，不能仅因使用 PROG_ARRAY 就声称无半链窗口 |
 | F-R06 | dae HookSet 以 scope/ifindex/direction/priority 管理；已有 classic filters 时保持 classic，否则试 TCX，只有 `ErrNotSupported` 才转 classic；TCX 排序用 head/before/after links。classic replace/ACK 错可能已生效；失败补偿再失败则保留 partial transaction。[hook key/backend][D-hook-key]、[attach/update][D-hook-attach]、[commit/rollback][D-hook-commit] | backend 顺序模型不同；error 不等于 no effect。可恢复记录不能在补偿失败时丢掉 |
-| F-R07 | classic 清理 helper 按 exact handle 枚举删除，故意忽略 priority，以清旧版自动 priority。[delete helper:18–47][D-delete] | 这是上游兼容策略，不是 Loimi 获得同 handle 下所有 filter 的所有权；清理必须按已授权对象集合 |
+| F-R07 | classic 清理 helper 按 exact handle 枚举删除，故意忽略 priority，以清旧版自动 priority。[delete helper:18–47][D-delete] | 这是上游兼容策略，不是 loimi 获得同 handle 下所有 filter 的所有权；清理必须按已授权对象集合 |
 | F-R08 | fresh datapath 重载替换 program 时复用 `conn_state_map/redirect_track/cookie_pid_map`，连接表容量变化延至 cold start。cleanup writer/UDP datapath handoff 要核验旧 owner，后续失败有逆向 adoption。[fresh state][D-fresh] | 网络规则快照与 live flow state 分开；替换 program 不自动清空 map；writer 转移不是仅换 Arc/FD |
 | F-R09 | shared reload 的 routing epoch 先 prepare/stage 非活跃 slot 再更新 active selector；fresh datapath 则准备自己初始的 active slot。要求外层单 publisher。只有两槽，上一代未退休阻止第三次 staged reload。旧 slot cleanup 关闭 rollback，源码明确尚无覆盖旧 TC invocation 的已证 kernel grace period。[epoch prepare/publish][D-epoch-publish]、[retire][D-epoch-retire]、[busy][D-reload-busy] | slot 是可复用位置，不是唯一代际；一个 selector 更新不是 hooks/DNS/listener 全局提交，也不允许立即覆盖旧 slot |
 | F-R10 | dae 的正常 handoff 依序 prepare HookSet、commit flip、转移 HookSet owner、必要时 adopt flow datapath、publish runtime；rollback 在 HookSet 归属恢复失败时提前返回，避免继续改错 owner 的 hooks。[handoff][D-handoff]、[rollback][D-rollback] | 物理挂接、资源归属、使用者接纳是不同动作，journal 要分别记录；恢复旧引用本身不等于恢复旧执行路径 |
-| F-R11 | namespace 使用共享实例；`SetupWithOwnership` 对已经 setup 返回 false，进入 setup 的分支连失败也返回 true，因此该值不是“所有子对象创建成功”证明。执行时复制 netns handles、专用线程 setns，失败恢复不能把错误 namespace 的线程返还调度器。Netkit 尝试失败会回 veth，创建路径先删同名 link；路由表 2023、mark `0x08000000` 属该参考配置。[setup/With][D-ns]、[device choice][D-ns-dev]、[routes][D-ns-routes] | namespace 位置、设备存在期、执行线程归属是独立前提；该 mark/table 不能直接当 Loimi 全局常量 |
-| F-R12 | stale netns 恢复只在两次 umount 分别 EINVAL、remove EBUSY 的签名下考虑覆盖；源码承认 tmpfs cover 整个 named-netns 目录会隐藏其他工具的名称。[recovery:699–734][D-ns-cover] | 错误签名和恢复影响范围都要入报告；Loimi 不把“恢复自己”解释为自动覆盖共享目录 |
+| F-R11 | namespace 使用共享实例；`SetupWithOwnership` 对已经 setup 返回 false，进入 setup 的分支连失败也返回 true，因此该值不是“所有子对象创建成功”证明。执行时复制 netns handles、专用线程 setns，失败恢复不能把错误 namespace 的线程返还调度器。Netkit 尝试失败会回 veth，创建路径先删同名 link；路由表 2023、mark `0x08000000` 属该参考配置。[setup/With][D-ns]、[device choice][D-ns-dev]、[routes][D-ns-routes] | namespace 位置、设备存在期、执行线程归属是独立前提；该 mark/table 不能直接当 loimi 全局常量 |
+| F-R12 | stale netns 恢复只在两次 umount 分别 EINVAL、remove EBUSY 的签名下考虑覆盖；源码承认 tmpfs cover 整个 named-netns 目录会隐藏其他工具的名称。[recovery:699–734][D-ns-cover] | 错误签名和恢复影响范围都要入报告；loimi 不把“恢复自己”解释为自动覆盖共享目录 |
 | F-R13 | NAT4 timer 通过 CAS 状态和 generation 校验清理，回收队列项带 `generation+1`；queue push 失败重试。初次 timer init/callback/start 失败调用 CT 项删除，并向调用者返回插入失败。[timer:100–220][L-timer] | 数据面并发不被控制面 mutex 排除；不能整 value 复制含 timer 状态，或旧清理跨 generation 释放新端口 |
 | F-R14 | cgroup 六 hooks 逐个 attach，失败逆序 close；optional direct observer 失败不让必需 TC transaction 失败；sockmap 默认需显式 opt-in，links 绑定共享 bpfObjects 引用，accounting 失败尝试 close verdict link，但该 close 错误被忽略。[cgroup/offload][D-cgroup-offload]、[optional/error][D-hook-optional] | 必需/可选由功能合同声明，降级可见；可选不等于功能不做。挂上 accounting 不证明实际命中，旧流不能任意切回 relay |
 | F-R15 | Linux pin 成功增加对象引用，unlink 只移除该引用；创建 map-in-map outer 所用的模板 inner 与 outer 有各自的寿命，BPF 只能 lookup outer，userspace 可 update/delete；mprog detach 的非零 revision 不匹配返回 ESTALE；netlink dump 标 `NLM_F_DUMP_INTR` 时需重试。[pin][K-pin]、[map-in-map][K-mim]、[revision][K-revision]、[dump][K-netlink] | pin/对象/内容不能合成一项；kernel revision 只约束相应操作；跨 dump 不构成一致快照 |
 
-上述源码提供设计 oracle，不作为 Loimi 差分通过记录。特别是 F-R04/R05/R07/R12 的风险改进是**有意不同的实现合同**，须在对应 leaf 记录兼容差异，不能称为等义迁移后不再测试。
+上述源码提供设计 oracle，不作为 loimi 差分通过记录。特别是 F-R04/R05/R07/R12 的风险改进是**有意不同的实现合同**，须在对应 leaf 记录兼容差异，不能称为等义迁移后不再测试。
 
 ## 2. 资源记录与写入权（D）
 
@@ -48,7 +48,7 @@
 
 | 记录 | 最小字段与含义 | 不成立的推断 |
 | --- | --- | --- |
-| `ResourceLocator` | 实际执行 scope、resource kind、kind-specific key；命名空间与父对象先解析为身份。逻辑 space/name 可作为查找输入 | 同名 = 同对象；不同 Loimi space = 不冲突 |
+| `ResourceLocator` | 实际执行 scope、resource kind、kind-specific key；命名空间与父对象先解析为身份。逻辑 space/name 可作为查找输入 | 同名 = 同对象；不同 loimi space = 不冲突 |
 | `ResourceIdentity` | `host_boot_identity`、相关 namespace/mount/cgroup 身份、对象种类、观测到的 kernel identity、`incarnation_evidence`。后者保存持有引用、创建/删除事件连续性、已验证 provenance，以及 `Proven / Ambiguous / Lost` | boot ID + kernel object ID 就永不复用；随机生成 incarnation 就证明跨重启连续 |
 | `ObservedResource` | identity/locator、原始与规范化属性、ABI/artifact 证据、引用关系、当前 attachment/ordering、可观测 writer、取样时点/时钟/来源、完整性和错误 | 看不到 owner = 无 owner；dump 缺项 = 对象不存在 |
 | `ResourceClaim` | claim ID、owner 的资源协调身份/存在期、被占对象或位置、权利集合、内容 writer 合同、dependency claims、claim revision、释放与重启策略 | claim 能阻止不合作的 root/BPF/netlink writer；租期到期 = 内核不再执行 |
@@ -84,11 +84,11 @@ claim 是 coordinator 内的可审计写入权，不是 kernel 对所有 actor �
 | `Replace` | 已获权利范围内，以新对象或内容取代旧项 | expected-old + 兼容/迁移合同 + publication/retirement 条件；保留旧对象的状态/references，直到不再需要回退和旧 reader；无法热迁移返回 `NeedsColdStart` 或显式中断计划 |
 | `Release` | 撤销自己的 claim，按仍持有的具体权利断开引用/清理对象 | 所有权、identity、dependent claims 与静默条件逐项重验；borrow 只释放自己的引用；释放使用权不等于内核物理销毁 |
 
-同值共享仅在双方同意的 compatible-reader / disjoint-subresource / designated-writer 合同下成立。claim 不使用 TTL 自动接管：若旧 owner 暂停、恢复或仍有 syscall，TTL 只能触发调查。单机 coordinator 的实例排他和持久 fencing 协议须阻止两个 Loimi owner 同时活跃；这不宣称能隔离任意特权外部工具。
+同值共享仅在双方同意的 compatible-reader / disjoint-subresource / designated-writer 合同下成立。claim 不使用 TTL 自动接管：若旧 owner 暂停、恢复或仍有 syscall，TTL 只能触发调查。单机 coordinator 的实例排他和持久 fencing 协议须阻止两个 loimi owner 同时活跃；这不宣称能隔离任意特权外部工具。
 
 ### 2.4 DHCP 监听、角色与冲突协调合同（D）
 
-本节把[网络设计 §4 的 DHCP 角色](<../network/design.md#L104-L110>)和[集成核查](<../../research/ipxe-dhcp-integration.md>)提出的"单一地址分配 owner"落到资源层的精确键与可并存条件。**本节全部为 D：Loimi 尚未实现任何 DHCP 角色协调器，下述结论来自参考实现与一手规范，未在 Loimi 内验证。** 既有 F 事实的引用处均指向已存在的核查文档，不新增源码断言。
+本节把[网络设计 §4 的 DHCP 角色](<../network/design.md#L104-L110>)和[集成核查](<../../research/ipxe-dhcp-integration.md>)提出的"单一地址分配 owner"落到资源层的精确键与可并存条件。**本节全部为 D：loimi 尚未实现任何 DHCP 角色协调器，下述结论来自参考实现与一手规范，未在 loimi 内验证。** 既有 F 事实的引用处均指向已存在的核查文档，不新增源码断言。
 
 #### 2.4.1 既有事实（本节依据）
 
@@ -128,7 +128,7 @@ DhcpRoleKey ⊕ broadcast-domain identity   # 协议层耦合校验用
 | `AddressService` + `AddressService` | **冲突**（单一地址分配 owner） | F-D06：两个地址分配者共用 server identifier 且地址池不相交时 NAK+ACK 使客户端判据失效（server-id 可区分时未复现）。prepare 返回 `Conflict`，列出双方 owner/来源；**不得**因 socket bind 成功（F-D05）就判定已协调，也不得事后静默择一 |
 | `AddressService` + `ProxyDhcp` | **可并存**（有条件） | F-D03：proxy 不分配租约、不填 `yiaddr`。条件：①proxy 声明 `allocates_lease=false`；②两角色应答分别记账并可按 server-id/来源端口区分；③proxy 只发启动信息选项，不与 server 的地址应答在同一报文内混装；④若同时启用 iPXE `no-pxedhcp`（F-D08）须显式诊断，不静默忽略 proxy 应答 |
 | `Relay` + `AddressService` | **冲突** | F-D04（relay 优先、同接口 server+relay 不受支持）与 F-D10。prepare 报冲突并给出双方依据（giaddr、relay metadata、reply ingress）；不自动关闭任一方 |
-| `Relay` + `ProxyDhcp`（同 client-facing 接口、同族） | **冲突**（未声明合并时） | 同一实例在同一 client-facing 接口既是转发方又是应答方，回复归属无法判定。dnsmasq 作为单进程单角色实现不提供此形态（F-D04）；Loimi 若要合并须是显式的新语义并登记，不能默认放行 |
+| `Relay` + `ProxyDhcp`（同 client-facing 接口、同族） | **冲突**（未声明合并时） | 同一实例在同一 client-facing 接口既是转发方又是应答方，回复归属无法判定。dnsmasq 作为单进程单角色实现不提供此形态（F-D04）；loimi 若要合并须是显式的新语义并登记，不能默认放行 |
 | `Relay`(client-facing) + `AddressService`(server-facing，不同接口) | 可并存 | 职责分处不同接口存在期，键不同 |
 | `AddressService`(v4) + `AddressService`(v6) | 可并存 | F-D07：族与端口不同，键不同 |
 | `AddressService`(v6) + `RA`/SLAAC | 可并存 | 混合模式是既有目标；RA 回收顺序与地址分配是不同状态，分别记账 |
@@ -142,7 +142,7 @@ namespace 是 socket 与角色的隔离维度，**不是广播域上的冲突豁
 
 - 角色 claim 以 namespace + 接口存在期为键，但**冲突裁决必须额外做广播域校验**：请求方须提供或可查得该接口的广播域标识；无法判定时返回 `Conflict`/`NeedsCoordination`，不因"不在同一 namespace"就放行。
 - 反之，同一 namespace 内两个不同接口若处于不同广播域，则不构成协议层冲突；键不同，prepare 不得误报。
-- 该广播域维度在 Loimi 内尚无模型支撑，属 U（§9.2）。
+- 该广播域维度在 loimi 内尚无模型支撑，属 U（§9.2）。
 
 #### 2.4.5 socket 层与角色层分离
 
@@ -154,7 +154,7 @@ bind tuple（transport、地址、端口、reuse flags）是**与角色并列的
 
 #### 2.4.6 与既有资源合同的衔接
 
-- 角色 claim 复用 §2.3 的 `Create/Borrow/Adopt/Replace/Release` 语义：Loimi 自建角色用 `Create`；与外部 daemon（如 dnsmasq）同接口分工属 `Borrow` 关系并附使用许可与外部变化条件；跨进程接管同族角色须 `Adopt`（需显式 handoff 授权或受控 orphan-recovery），不能因名字相同就认领。
+- 角色 claim 复用 §2.3 的 `Create/Borrow/Adopt/Replace/Release` 语义：loimi 自建角色用 `Create`；与外部 daemon（如 dnsmasq）同接口分工属 `Borrow` 关系并附使用许可与外部变化条件；跨进程接管同族角色须 `Adopt`（需显式 handoff 授权或受控 orphan-recovery），不能因名字相同就认领。
 - 角色的发布与退役同样受 §7 约束：地址角色的"发布"是应答已开始产生租约，启动角色的"发布"是 4011/启动资料 listener 可应答；两者分别记 `Applied`，不互相推定。
 - 角色相关的 IP 依赖（relay 的 giaddr 所在接口地址、server-facing 地址、option 82 归属）按 §2.2 的 rule/route/address 行单独占位，角色 claim 变化时这些依赖随之失效。
 - 角色裁决是 prepare 阶段的纯规划结果（§3.2）；实际 socket 安装与网包处理仍由 §4 journal 的逐步合同执行。
@@ -255,7 +255,7 @@ operation key 的作用域为 coordinator 安装身份 + 调用者 namespace + �
 ### 5.4 同一 boot 内进程重启后的正常恢复
 
 1. 新 coordinator 取得本安装实例的排他执行资格；旧进程是否退出、持久 fencing/journal 与当前 boot 都核验。跨 boot 旧 kernel IDs/单调时间失效，进入重建路径；不能把“服务重启”与“机器重启”混为一类。
-2. observe 与 journal 对账：已证同一对象且 ABI/归属兼容、无仍活旧 writer 的 orphan 可按明确恢复策略 Adopt；foreign 或存在期不明者保留并报 Conflict；已不存在且依赖允许重建者 Create。没有 journal 不能自动认领所有 Loimi 命名前缀对象。
+2. observe 与 journal 对账：已证同一对象且 ABI/归属兼容、无仍活旧 writer 的 orphan 可按明确恢复策略 Adopt；foreign 或存在期不明者保留并报 Conflict；已不存在且依赖允许重建者 Create。没有 journal 不能自动认领所有 loimi 命名前缀对象。
 3. 对 IntentDurable/Issued 但无终态的步骤重观察：后态已成立则补记 EffectObserved；前态可确认且重复安全则继续；不符或不明则 PendingObservation/PartialNeedsRecovery，不先盲重放 delete/replace。
 4. 重建用户态控制 handles/leases/维护 writer，核验实际 program/map/route/hook graph，再报告目标资源层已恢复。存留 kernel map 不证明连接端到端恢复：丢失的 userspace socket、队列、协议工作或不能还原的 expiry 由其 owner 分别恢复/结束。
 5. 如果只剩旧物理资源而目标已取消，先确认不被其他消费者借用/接管，按逆依赖和 retirement 合同释放。释放失败保留具体清单，下次从相应步骤继续，不用全局 clean-start 消去恢复证据。
@@ -331,7 +331,7 @@ R-V* 是本文新增的资源测试提案，不替换[原能力 ID](<../../capab
 | R-V13 旧 owner 发起异步 cleanup，新 owner 成功 adoption 后 cleanup 才执行；另测 ownership restore 失败 | 旧 claim revision 拒绝清理；不拆新 owner hooks/maps；rollback 恢复 owner 失败时停止后续破坏性步骤，PartialNeedsRecovery 保留引用 | D-RELOAD-01、D-HOOK-01；G4 |
 | R-V14 更新 tail-call chain，每次 map write 前后分别注入失败/流量；原链仍在用 | 候选图未完成时无 root publication；使用 live relink 的备选必须显式记录暂态和中断，不报全链原子；失败 readback 能定位缺哪个 family/stage；IPv4 改动不误删 IPv6 | L-BPF-01、L-NAT-01、D-HOOK-01；G3、G4 |
 | R-V15 同接口同族配置 `AddressService` + `ProxyDhcp`（合法并存形态） | prepare **不报冲突**；两角色 claim 分别成立，proxy 记录 `allocates_lease=false`；proxy 应答 `yiaddr` 为零且不产生租约记录，server 应答含 `yiaddr` 与租约；两应答按 server-id/来源端口可区分并分别记账；启动资料引用与地址租约不互相回写 | L-LAN-02、L-LAN-03；G4 |
-| R-V16 同接口同族两个 `AddressService`（Loimi 自身双实例，且外部 daemon 以 `SO_REUSEPORT` 同端口共存） | prepare 返回 `Conflict` 并列出双方 owner/来源/server identifier；**不以 bind 成功或"看起来只有一个 socket"判定已协调**；共用 server-id 且池不相交这一特定配置下的 NAK+ACK 矛盾风险被显式提示；不静默择一、不自动停用任一方 | L-LAN-02、L-LAN-03；G4 |
+| R-V16 同接口同族两个 `AddressService`（loimi 自身双实例，且外部 daemon 以 `SO_REUSEPORT` 同端口共存） | prepare 返回 `Conflict` 并列出双方 owner/来源/server identifier；**不以 bind 成功或"看起来只有一个 socket"判定已协调**；共用 server-id 且池不相交这一特定配置下的 NAK+ACK 矛盾风险被显式提示；不静默择一、不自动停用任一方 | L-LAN-02、L-LAN-03；G4 |
 | R-V17 同接口 `Relay` + `AddressService`，以及同 client-facing 接口 `Relay` + `ProxyDhcp` | 两类组合均返回 `Conflict`，报告中给出 relay 侧的 giaddr/relay metadata/reply ingress 依据与 server 侧依据；不自动降级任一方为对方角色；split relay（client-facing 与 server-facing 不同接口）不被误报 | L-LAN-03；G4 |
 | R-V18 角色键的接口存在期边界：接口删除后以同一 ifindex/同名重建，旧 `AddressService`/`Relay` claim 与旧 cleanup 到达 | 旧计划被标 `StaleIdentity`/`Ambiguous`，旧角色 claim 不套用到新接口；针对旧存在的 detach/delete/释放次数为零；重新 observe/prepare 后才可申请新角色；不同存在期上的同族角色不被判为"同一 owner 的重复配置" | L-LAN-02、L-LAN-03；G4 |
 | R-V19 namespace 隔离与广播域：两个不同 netns 内的 DHCP server 处于同一 L2 段（对照：不同广播域） | 同一广播域场景返回 `Conflict`/`NeedsCoordination` 并说明"namespace 不同不构成豁免"；不同广播域场景不误报冲突；无法判定广播域时不默认放行 | L-LAN-02；G4 |
@@ -339,7 +339,7 @@ R-V* 是本文新增的资源测试提案，不替换[原能力 ID](<../../capab
 
 R-V10 的 `L-NAT-01` 对应[能力矩阵的 IPv4 NAT](<../../capability-matrix.md>)；不把资源向量当 NAT 语义全集。R-V09 的更安全恢复分支是待实现/验证的差异，不允许据“拒绝危险操作”就宣称 D-NS-01 的恢复能力已完成。所有向量在固定预算和拓扑下还需纳入 G6 评估配置时延、吞吐及观测开销。
 
-R-V15–R-V20 是 §2.4 DHCP 角色合同的配套向量，**同样全部未执行**：Loimi 侧尚无角色协调器实现，也未在真实网段上验证过同接口 server+proxy 并存、双地址分配者共用 server-id 时的 NAK+ACK 表现、或跨 namespace 广播域冲突。R-V15 的预期（server+proxy 并存为合法形态）来自 F-D03/F-D06 的既有核查结论，但具体报文级行为仍需在隔离环境中实测；R-V16 引用的 NAK+ACK 现象是模拟 harness 结果（20/20），不得写成现场诊断。这些向量不替代[网络设计 NET-V11/V13/V17/V18](<../network/design.md#L232-L240>)与[验收 §4.2 的 B-05/B-07](<../../acceptance.md#L133-L136>)，而是把它们要求的“角色冲突在 prepare 阶段显式裁决”落到资源层的可观察输出上。
+R-V15–R-V20 是 §2.4 DHCP 角色合同的配套向量，**同样全部未执行**：loimi 侧尚无角色协调器实现，也未在真实网段上验证过同接口 server+proxy 并存、双地址分配者共用 server-id 时的 NAK+ACK 表现、或跨 namespace 广播域冲突。R-V15 的预期（server+proxy 并存为合法形态）来自 F-D03/F-D06 的既有核查结论，但具体报文级行为仍需在隔离环境中实测；R-V16 引用的 NAK+ACK 现象是模拟 harness 结果（20/20），不得写成现场诊断。这些向量不替代[网络设计 NET-V11/V13/V17/V18](<../network/design.md#L232-L240>)与[验收 §4.2 的 B-05/B-07](<../../acceptance.md#L133-L136>)，而是把它们要求的“角色冲突在 prepare 阶段显式裁决”落到资源层的可观察输出上。
 
 ## 9. Module 深度、上游分工与未闭合项
 
@@ -355,13 +355,13 @@ R-V15–R-V20 是 §2.4 DHCP 角色合同的配套向量，**同样全部未执�
 | --- | --- | --- |
 | 目标 kernel/driver/arch 的 identity 与条件操作 | TCX chain revision/query/attach/update、native/SKB XDP expected-old、classic/rule/route 匹配与 TOCTOU；具体 API/版本，不从版本号猜能力 | Linux/通用 Rust netlink/BPF crate；G1、G2、G4 |
 | ABI 与 producer/consumer | Rust ELF/BTF/relocation producer、timer/callback/loop/map-in-map/verifier，inner template introspection；Arena 或等价普通 maps 的可行性 | 通用库缺口 upstream；rustc/LLVM/bpf-linker producer 缺口修对应工具链。现有 [Rust 路线](<../../research/rust-dataplane.md>)不是已选定可发布组合；G0–G3 |
-| kernel quiescence | 每类 program/map/timer/tail-call/socket 的引用和执行释放保证，支持内核源码/规范与组合运行证据，不能只延时 | kernel 与通用 crate 原语，Loimi 负责语义退休依赖图；G4/G5 |
-| coordinator/journal 实现 | 单机排他、旧进程 fencing、持久 Intent/Result、损坏/保留期/unknown operation、跨 boot 标识与 clock 恢复 | Loimi 资源领域；管理仅关联其操作结果；G4 |
+| kernel quiescence | 每类 program/map/timer/tail-call/socket 的引用和执行释放保证，支持内核源码/规范与组合运行证据，不能只延时 | kernel 与通用 crate 原语，loimi 负责语义退休依赖图；G4/G5 |
+| coordinator/journal 实现 | 单机排他、旧进程 fencing、持久 Intent/Result、损坏/保留期/unknown operation、跨 boot 标识与 clock 恢复 | loimi 资源领域；管理仅关联其操作结果；G4 |
 | 网络 publication/恢复窗口 | 多 hook/family/interface 的实际可见性、无损或有中断边界、management connectivity 独立恢复路径；网络 owner 需提供可验合同 | 网络 module + 资源装配，不是全域事务；G3/G4 |
 | 完整来源与性能 | Rust 原始构建 provenance、参考派生许可、全叶功能差分、内存/吞吐/更新/恢复数值预算 | G0/G3/G6；未测不称更高效，默认关 offload 不删除 G5 |
-| DHCP 角色裁决的实现与广播域模型 | §2.4 的角色键/并存裁决需落地为 coordinator 逻辑；广播域标识（bridge/vlan/membership）如何在 Loimi 内表达与查询尚未建模；跨 namespace 同一 L2 段的角色冲突目前只能靠外部信息判断 | 资源领域 + 网络 module 提供接口/区域事实；L-LAN-02、L-LAN-03；G4 |
+| DHCP 角色裁决的实现与广播域模型 | §2.4 的角色键/并存裁决需落地为 coordinator 逻辑；广播域标识（bridge/vlan/membership）如何在 loimi 内表达与查询尚未建模；跨 namespace 同一 L2 段的角色冲突目前只能靠外部信息判断 | 资源领域 + 网络 module 提供接口/区域事实；L-LAN-02、L-LAN-03；G4 |
 
-通用 crate 已有原语优先复用，缺陷形成最小上游复现/回归；不得把新资源 coordinator 写成永久私有 ELF/BTF/CO-RE loader。Loimi 保有的差异是领域 claim、写者/退休合同与可恢复安装，而不是用 Rust wrapper 装入参考 C BPF 或 Go sidecar。本文给出设计合同与测试输入，不预先宣布上述 U 已解决。
+通用 crate 已有原语优先复用，缺陷形成最小上游复现/回归；不得把新资源 coordinator 写成永久私有 ELF/BTF/CO-RE loader。loimi 保有的差异是领域 claim、写者/退休合同与可恢复安装，而不是用 Rust wrapper 装入参考 C BPF 或 Go sidecar。本文给出设计合同与测试输入，不预先宣布上述 U 已解决。
 
 ## 10. 引用索引
 

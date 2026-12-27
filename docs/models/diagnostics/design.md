@@ -2,7 +2,7 @@
 
 状态：深入设计提案，未实现、未编译、未运行参考程序或验收。诊断负责保存和解释“在哪里、以何种形式观察到了什么”，不统管各模型，也不替应用插件定义业务成功或保存政策。上位约束见[需求](<../../requirements.md>)、[主设计](<../../design.md>)、[模型关系合同](<../../model-map.md>)和[能力矩阵](<../../capability-matrix.md>)；用语见[诊断术语](<GLOSSARY.md>)。
 
-**F**=固定源码/已取得规范的事实；**D**=Loimi合同；**U**=未闭合研究或待运行验证。以下正常流程和验收均为D，不是已运行结果。
+**F**=固定源码/已取得规范的事实；**D**=loimi合同；**U**=未闭合研究或待运行验证。以下正常流程和验收均为D，不是已运行结果。
 
 ## 1. 固定来源与可观察事实
 
@@ -24,7 +24,7 @@
 
 ### 1.1 实际默认与容量
 
-**F**：仅列已追到的默认；数字不作为Loimi新预算的既定选择。
+**F**：仅列已追到的默认；数字不作为loimi新预算的既定选择。
 
 | 项 | 参考值及特殊含义 | 来源 |
 | --- | --- | --- |
@@ -66,7 +66,7 @@
 | 安全与变换 | 内容策略版本、明文是否实际可得、删除/遮蔽/替换范围及派生关系；redacted输入不冒充原始字节，完整性校验针对实际保存内容 |
 | 依赖与封口 | fixture前态、外部依赖清单/版本、输入摘要、最后持久sequence、正常收尾/异常中断、索引可重建范围；无终止记录不能推断业务结束 |
 
-**D：clock合同。** 不在同一全局时间轴里直接相减TAI、Unix ms与boot-relative值。校时前后分别保存映射段；未取得TAI offset时保留raw clock，不猜UTC。持续时间使用明确是否含suspend的基准；跨重启不能继续旧单调expiry。多个producer可只得偏序，关联图不能伪造精确总序。上游ConnectKey的timestamp+cpu是输入证据，Loimi记录仍需producer存在期以免跨重启碰撞。
+**D：clock合同。** 不在同一全局时间轴里直接相减TAI、Unix ms与boot-relative值。校时前后分别保存映射段；未取得TAI offset时保留raw clock，不猜UTC。持续时间使用明确是否含suspend的基准；跨重启不能继续旧单调expiry。多个producer可只得偏序，关联图不能伪造精确总序。上游ConnectKey的timestamp+cpu是输入证据，loimi记录仍需producer存在期以免跨重启碰撞。
 
 **D：表示层合同。** 捕获hook可能见到重组/分片/offload后的对象；记录实际长度、checksum状态及可得分段元数据，不能默认一条skb/一次recv就是wire上的一包。若无法恢复原datagram/packet边界，声明记录层更高或边界缺失，拒绝要求精确wire重放的实验。具体捕获与回注由[承载协议owner](<../protocols/design.md>)决定；诊断不会自行重算协议序列状态。
 
@@ -120,9 +120,9 @@ source和writer建立起始水位；收到数据先按内容策略处理，再�
 
 ## 6. 参考功能去向
 
-**D**：本模型保留原产品诊断，不只新增HTTP正文录制。所有Loimi源码包括采集eBPF、CLI和UI必须Rust；原C/Go只作差分参考，通用crate缺口上游优先。
+**D**：本模型保留原产品诊断，不只新增HTTP正文录制。所有loimi源码包括采集eBPF、CLI和UI必须Rust；原C/Go只作差分参考，通用crate缺口上游优先。
 
-| 能力ID | Loimi owner及保留的入口 | 边界 |
+| 能力ID | loimi owner及保留的入口 | 边界 |
 | --- | --- | --- |
 | L-OBS-01 | 指标module：连接/接口/IP实时、history/chart/global stats、DNS历史/summary；自监控module：memory模块snapshot、RAM与持久history、系统信息 | producer定义计数语义；diagnostics负责查询、存储与完整性，不拥有应用记账 |
 | L-UI-01 dump/WS、L-DOCKER-01任务、L-GEO/DDNS/CERT任务 | 诊断显示source task/event、gap与snapshot恢复；管理查询权威operation，PTY执行仍是管理能力 | PTY输出是终端字节，不当完整命令审计；任务进度不等于远端效果 |

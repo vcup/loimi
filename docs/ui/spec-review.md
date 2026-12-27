@@ -82,10 +82,10 @@
 | `runtime-composition §2`（配置来源分层） | **正确** — [#L54-L56](../runtime-composition.md#L54-L56) |
 | `requirements`（全 Rust 含 UI） | **引用不足以支撑结论** —— 见下 |
 
-**唯一实质问题**：初版写「全部 Loimi 源码为 Rust，含 UI」并引用 `requirements.md`。但 [requirements.md#L164](../requirements.md#L164) 只说"包含 eBPF"，**未提 UI**。真正支撑"含 UI"的是：
+**唯一实质问题**：初版写「全部 loimi 源码为 Rust，含 UI」并引用 `requirements.md`。但 [requirements.md#L164](../requirements.md#L164) 只说"包含 eBPF"，**未提 UI**。真正支撑"含 UI"的是：
 
 - [design.md#L232](../design.md#L232)「UI 功能保留，采用 Rust 程序源码实现」
-- [ROADMAP.md#L22](../../ROADMAP.md#L22)「所有Loimi程序源码均为Rust，包含 eBPF **及 UI**」
+- [ROADMAP.md#L22](../../ROADMAP.md#L22)「所有loimi程序源码均为Rust，包含 eBPF **及 UI**」
 
 已把三处一并列入 §1 表格。这是"引用存在但未真正支撑该句"的典型，单看有链接会被误认为已取证。
 
@@ -179,15 +179,15 @@
 
 ### 8. k8s 类比是否失真 —— **失真，已重写映射表**
 
-初版把 Loimi 五视图映射为 `spec / 准入后的 spec / observedGeneration 追上前的 status / status 实测 / Job+Events`。**核心判断"Loimi 是声明式配置系统"成立**，但映射表有三处实质失真，且恰好丢掉的都是 Loimi 的关键语义：
+初版把 loimi 五视图映射为 `spec / 准入后的 spec / observedGeneration 追上前的 status / status 实测 / Job+Events`。**核心判断"loimi 是声明式配置系统"成立**，但映射表有三处实质失真，且恰好丢掉的都是 loimi 的关键语义：
 
 | 失真点 | 问题 | 正确理解 |
 | --- | --- | --- |
-| `effective` = 准入后的 spec | K8s 准入产出仍是**一份对象**，有单一写者。Loimi 的 effective 是**多个 owner 各自校验后求解的组合结果**（[§3 L64-66](../runtime-composition.md#L64-L66)），没有单一写者能给全局 effective | 必须逐 owner 显示，不能显示成一个全局结论 |
+| `effective` = 准入后的 spec | K8s 准入产出仍是**一份对象**，有单一写者。loimi 的 effective 是**多个 owner 各自校验后求解的组合结果**（[§3 L64-66](../runtime-composition.md#L64-L66)），没有单一写者能给全局 effective | 必须逐 owner 显示，不能显示成一个全局结论 |
 | `applied` = observedGeneration 追上前的 status | 这是把 applied 当成 status 的一个**时间片段**。但文档写的是「owner 已确认发布的运行计划及其 revision，**尚未证明全部资源观察一致**」（[§3 L66](../runtime-composition.md#L66)）——applied 是**已发布的计划快照**，不是 status | applied 有 K8s 没有的第三形态：**计划已发布 + 该资源不可观察** → applied 有值、actual 是 unknown，两者都不是错误 |
-| `operation` = Job / Events | K8s 的 Job 是被 spec 管理的对象。Loimi 的 operation 是**在首个副作用前建立的独立账本**（[§2 L46](../runtime-composition.md#L46)），记录不可逆点、补偿、needs_recovery，且**不能由 404 或客户端超时推断"未执行"**（[§6 L128](../runtime-composition.md#L128)） | operation 必须是**独立一级对象**，有独立 URL、独立保留期、独立查询入口；不能做成某行下面的日志 |
+| `operation` = Job / Events | K8s 的 Job 是被 spec 管理的对象。loimi 的 operation 是**在首个副作用前建立的独立账本**（[§2 L46](../runtime-composition.md#L46)），记录不可逆点、补偿、needs_recovery，且**不能由 404 或客户端超时推断"未执行"**（[§6 L128](../runtime-composition.md#L128)） | operation 必须是**独立一级对象**，有独立 URL、独立保留期、独立查询入口；不能做成某行下面的日志 |
 | 未处理 `provider handoff` | K8s 没有"同一逻辑角色由外部自治程序承担"的等价物 | 交接是**两条独立路径** + **role 逐项枚举**（`roles: [pxe_boot]` 不隐含 lease/TFTP/HTTP artifact，[§4 L101](../runtime-composition.md#L101)、[§7 L154](../runtime-composition.md#L154)） |
-| 未处理 owner 多元性 | Loimi 的 owner 是**多个自治模型**，不是单一 controller。没有 observedGeneration 那种总体收敛指标 | **禁止**设计"全局配置版本"或"整体健康度"（[model-map §4 L144](../model-map.md#L144)、[design.md §4 L126](../design.md#L126)） |
+| 未处理 owner 多元性 | loimi 的 owner 是**多个自治模型**，不是单一 controller。没有 observedGeneration 那种总体收敛指标 | **禁止**设计"全局配置版本"或"整体健康度"（[model-map §4 L144](../model-map.md#L144)、[design.md §4 L126](../design.md#L126)） |
 
 **已改**：映射表加"类比在哪里断裂（不可照着 K8s 设计）"列，逐行写明失真；并新增"由此得到的四条设计规则"，把 k8s 惯例的适用边界说清。
 
@@ -309,7 +309,7 @@
 **需要纠正的是三件事**：
 
 1. **数字不可复现**。初版所有计数（12、59、以及 Lead 自述的 16）都没有口径，其中至少两处是错的。已全部改为"口径 + 脚本 + 逐条判定"。
-2. **k8s 类比是初版最大的理解偏差**。它把"Loimi 是声明式系统"这个正确判断推成了"照 K8s 惯例设计"，而恰好丢掉了 Loimi 区别于 K8s 的三点：owner 多元、operation 独立账本、provider handoff 是外部真实资源。这不是措辞问题，会直接影响 IA。
+2. **k8s 类比是初版最大的理解偏差**。它把"loimi 是声明式系统"这个正确判断推成了"照 K8s 惯例设计"，而恰好丢掉了 loimi 区别于 K8s 的三点：owner 多元、operation 独立账本、provider handoff 是外部真实资源。这不是措辞问题，会直接影响 IA。
 3. **"隔离"被读成了"去重"**。用户要求的是"隔离导航 + 允许重叠"，初版的隔离要求会导向"每个对象只出现在一侧"，与用户要求相反。
 
 **最有价值的一处修正**：补录的控制面自恢复约束。它决定 UI 会不会把自己锁死，而初版的 62 条能力列表里没有任何一处提到它——因为它是**跨能力的系统级约束**，按能力逐条列举的方式天然会漏掉。这提示后续还应专门检查其它**不属于任何单个能力、但横跨全部能力**的约束。

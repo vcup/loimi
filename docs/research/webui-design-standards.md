@@ -1,6 +1,6 @@
 # 数据密集型 WebUI 设计标准研究
 
-研究日期：2026-12-05。范围：给 Loimi 管理 WebUI 设计框架提供**标准与权衡**依据，不是画图，不产出配色/布局决定。
+研究日期：2026-12-05。范围：给 loimi 管理 WebUI 设计框架提供**标准与权衡**依据，不是画图，不产出配色/布局决定。
 
 **证据标记**：每条结论带来源 URL。三类强度分开写：
 
@@ -18,16 +18,16 @@
 
 ## 结论摘要
 
-**六条最关键的标准，按对 Loimi 的约束力排序：**
+**六条最关键的标准，按对 loimi 的约束力排序：**
 
 1. **状态色不能单独承载语义（WCAG 1.4.1，Level A，强制）**——"Color is not used as the only visual means of conveying information"。这是唯一一条真正强制的状态色规则；它不禁止用绿/红，只禁止**只**用颜色。Cloudscape 的落地表述最严："Never rely on color alone to communicate information"。
-2. **`unknown` 必须是与"失败"和"正常"并列的第三态，不是异常的一种（K8s API 约定 + GEP-1364，规范性惯例）**——K8s `Condition.status` 是封闭三值 `True|False|Unknown`；GEP-1364 明确 Unknown 的语义是"controller 无法判定"。更关键的是 K8s 明确写出：**因为 condition 极性问题，无法计算资源的通用健康摘要**——这直接否证 Loimi 做"全局健康分"。
+2. **`unknown` 必须是与"失败"和"正常"并列的第三态，不是异常的一种（K8s API 约定 + GEP-1364，规范性惯例）**——K8s `Condition.status` 是封闭三值 `True|False|Unknown`；GEP-1364 明确 Unknown 的语义是"controller 无法判定"。更关键的是 K8s 明确写出：**因为 condition 极性问题，无法计算资源的通用健康摘要**——这直接否证 loimi 做"全局健康分"。
 3. **危险操作的摩擦必须按后果分级，不是一律二次确认（Cloudscape 三档删除模式，惯例）**——one-click / simple confirmation / additional confirmation 按"是否影响运行中基础设施、重建成本、前置条件"三轴选择；原话：对低危操作加摩擦"can slow users down and create frustration"。
 4. **表格密度是用户可选项，不是设计者一次性决定（Cloudscape density 模式，惯例）**——comfortable 必须是默认，compact 只能作为用户主动选择；且 compact 有明确豁免区（帮助面板、告警、表单校验、下拉/日期选择器等小目标控件）。这是"密度 vs 可读性"唯一给出取舍原则而非口号的一手来源。
-5. **`applied ≠ actual` 是领域规范，不是 Loimi 的发明（RFC 2863 + Cisco/Junos，规范与厂商惯例）**——`ifAdminStatus`（desired）与 `ifOperStatus`（actual）是 SNMP 标准里分开的两个对象；RFC 2863 §3.1.13 明确二者不一致时如何解读。Cisco 的 `running-config` vs `startup-config` 同样是持久化与运行态的分离。
-6. **自动更新内容必须提供暂停或调频机制（WCAG 2.2.2，Level A，强制）**——"there is a mechanism for the user to pause, stop, or hide it **or to control the frequency of the update**"；更新内容**没有 5 秒豁免**，且"保持聚焦才暂停"**不算**提供机制。这条对 Loimi 的实时流量视图是硬约束。
+5. **`applied ≠ actual` 是领域规范，不是 loimi 的发明（RFC 2863 + Cisco/Junos，规范与厂商惯例）**——`ifAdminStatus`（desired）与 `ifOperStatus`（actual）是 SNMP 标准里分开的两个对象；RFC 2863 §3.1.13 明确二者不一致时如何解读。Cisco 的 `running-config` vs `startup-config` 同样是持久化与运行态的分离。
+6. **自动更新内容必须提供暂停或调频机制（WCAG 2.2.2，Level A，强制）**——"there is a mechanism for the user to pause, stop, or hide it **or to control the frequency of the update**"；更新内容**没有 5 秒豁免**，且"保持聚焦才暂停"**不算**提供机制。这条对 loimi 的实时流量视图是硬约束。
 
-**对 Loimi 最关键的一条判断**：Loimi 的五视图（desired/effective/applied/actual/operation）在业界不是孤例。K8s 的 spec/status + `observedGeneration`、RFC 2863 的 admin/oper 双状态、Cisco 的 running/startup、Junos 的 candidate/active 都是同一族。**但没有任何参考系统把"已发布计划但声明不可观察"这种形态做出来**（见 §9），这是 Loimi 需要自定义标准的地方。
+**对 loimi 最关键的一条判断**：loimi 的五视图（desired/effective/applied/actual/operation）在业界不是孤例。K8s 的 spec/status + `observedGeneration`、RFC 2863 的 admin/oper 双状态、Cisco 的 running/startup、Junos 的 candidate/active 都是同一族。**但没有任何参考系统把"已发布计划但声明不可观察"这种形态做出来**（见 §9），这是 loimi 需要自定义标准的地方。
 
 ---
 
@@ -62,10 +62,10 @@
 **绿被滥用会怎样：两个有记录的失败**
 
 1. **AWS S3 2017-02-28 事故**——状态面板本身是故障的一部分。AWS 官方事后报告原文："From the beginning of this event until 11:37AM PST, **we were unable to update the individual services' status** on the AWS Service Health Dashboard (SHD) because of a dependency the SHD administration console has on Amazon S3. Instead, we used the AWS Twitter feed (@AWSCloud) and SHD banner text to communicate status until we were able to update the individual services' status on the SHD." — https://aws.amazon.com/message/41926/
-   - 这是最尖锐的案例：**状态页显示"正常"不是因为正常，而是因为状态页写不进去**。对 Loimi 的直接要求：自恢复路径必须**独立于**被观察对象；"无法更新"本身必须是一个可见状态。（第三方对此事的描述："the icons used on the control panel are stored in AWS, and they showed up as green when they should have been red" — https://www.lightreading.com/it-infrastructure/aws-s3-goes-down-internet-snow-day-declared ；该句为媒体转述，非 AWS 原文，仅作旁证。）
+   - 这是最尖锐的案例：**状态页显示"正常"不是因为正常，而是因为状态页写不进去**。对 loimi 的直接要求：自恢复路径必须**独立于**被观察对象；"无法更新"本身必须是一个可见状态。（第三方对此事的描述："the icons used on the control panel are stored in AWS, and they showed up as green when they should have been red" — https://www.lightreading.com/it-infrastructure/aws-s3-goes-down-internet-snow-day-declared ；该句为媒体转述，非 AWS 原文，仅作旁证。）
 2. **"西瓜效应"（watermelon effect）**——微软官方博客的经典表述："It's the problem of reporting the status that you think managers want to see instead of reporting the actual status … Green means that everything is on track." 该文描述的失效机制是：团队报告自己认为上级想看的颜色，于是外部全绿、内部全红。— https://learn.microsoft.com/en-us/archive/blogs/anitag/theres-no-room-for-watermelons
 
-**推论（对 Loimi）**：绿色的问题不是"用了绿"，而是**绿色被当成默认值**。当一个界面里大多数单元是绿的，绿色就不再传递信息，红色也会因为噪声被稀释。Carbon 给了量化上限："having more than five or six indicators can overwhelm users and make it harder for them to focus." — https://carbondesignsystem.com/building-blocks/core/patterns/status-indicators#cognitive-load
+**推论（对 loimi）**：绿色的问题不是"用了绿"，而是**绿色被当成默认值**。当一个界面里大多数单元是绿的，绿色就不再传递信息，红色也会因为噪声被稀释。Carbon 给了量化上限："having more than five or six indicators can overwhelm users and make it harder for them to focus." — https://carbondesignsystem.com/building-blocks/core/patterns/status-indicators#cognitive-load
 
 ### 1.2 `unknown` 的表达
 
@@ -87,7 +87,7 @@
 
 - 问题描述："The status, particularly the Conditions, across the whole Gateway API have very much grown organically, and so have many inconsistencies and odd behaviors." — https://gateway-api.sigs.k8s.io/geps/gep-1364/
 - 三类具体缺陷："status is inconsistent (#1111), that names are hard to understand (#1110), and that Reasons aren't explained properly (#1362)."
-- **极性混乱的真实案例**（对 Loimi 双视图状态词表是直接警告）："we have GatewayClass with `Accepted`, Gateway with `Scheduled`, the Gateway Listeners with `Detached` (which you want to be **false**, unlike the previous two), and then Gateways and Gateway Listeners have `Ready`, but Route doesn't (and which also you want to be **true**)." — 同一个 API 里 True/False 的正常含义互相矛盾。
+- **极性混乱的真实案例**（对 loimi 双视图状态词表是直接警告）："we have GatewayClass with `Accepted`, Gateway with `Scheduled`, the Gateway Listeners with `Detached` (which you want to be **false**, unlike the previous two), and then Gateways and Gateway Listeners have `Ready`, but Route doesn't (and which also you want to be **true**)." — 同一个 API 里 True/False 的正常含义互相矛盾。
 - Unknown 的认识论定义："Unknown in particular is important, because it means that the controller is **unable to determine the status** for some reason. (Also notable is that `""` is also valid, and must be treated as Unknown.)" — 同上
 - 最终规范化方案："There will be a limited set of **positive polarity summary conditions**, and a number of other specific **negative-polarity error conditions**." + "All relevant positive-polarity summary Conditions must be added when observed. Negative polarity error conditions must only be added when the error is True." — 同上
 - 命名规则："Conditions should describe the current state of the resource at observation time, which means that they should be an adjective (like `Ready`), or a past-tense verb (like `Accepted`)."
@@ -106,19 +106,19 @@
 
 - **PatternFly：唯一的显式 `undefined` 档**（最强证据）。其 severity 六级含 `Undefined`，定义："Use if a severity level has not been determined yet, but is expected to change and be defined later." — https://www.patternfly.org/patterns/status-and-severity/
 - **Carbon：紫色 = 未定义**。原话："Gray indicates drafts or jobs that haven't been started, and **purple indicates outliers or undefined statuses**." — https://carbondesignsystem.com/building-blocks/core/patterns/status-indicators#status-color-palette
-- **Cloudscape：没有 unknown 类型，灰色兜底**。灰色映射："Grey — Stopped, inactive, pending, in progress, loading, idle, and unchanged states"；`type` 的默认值竟是 `success`（**这是一个危险的默认值，Loimi 不应继承**）。— https://cloudscape.design/components/status-indicator/index.html.md
+- **Cloudscape：没有 unknown 类型，灰色兜底**。灰色映射："Grey — Stopped, inactive, pending, in progress, loading, idle, and unchanged states"；`type` 的默认值竟是 `success`（**这是一个危险的默认值，loimi 不应继承**）。— https://cloudscape.design/components/status-indicator/index.html.md
 
 **结论（回答关键问题 2）**：`unknown` 应当是**独立的状态类别**，不是颜色变体。业界一致的做法是给它保留一个不与 success/warning/error 争色的通道（PatternFly 的 `Undefined`、Carbon 的 purple），并配文字标签。**"灰色 + 问号"是本研究的建议，不是可引用的惯例**——可引用的只有"独立类别 + 文字标签"这一层。
 
 ### 1.3 多态状态的区分
 
-**`applied` vs `actual`：这不是 Loimi 的发明**
+**`applied` vs `actual`：这不是 loimi 的发明**
 
 - **RFC 2863（SNMP Interfaces MIB，标准）**把管理意图与运行观察分成两个对象：`ifAdminStatus`（desired）与 `ifOperStatus`（actual），并规定二者不一致时的解读方式：
   - "(1) if `ifAdminStatus` is **not** down and `ifOperStatus` is down then a **fault condition is presumed to exist** on the interface."
   - "(2) if `ifAdminStatus` **is** down, then `ifOperStatus` will normally also be down (or notPresent) i.e., there is **not (necessarily) a fault condition**."
   — https://www.rfc-editor.org/rfc/rfc2863.txt (§3.1.13)
-  - 这条对 Loimi 直接可用：**同一个 `down`，因为 applied 不同而含义完全不同**。UI 若只显示 actual，就会把"用户主动关的"误报成故障。
+  - 这条对 loimi 直接可用：**同一个 `down`，因为 applied 不同而含义完全不同**。UI 若只显示 actual，就会把"用户主动关的"误报成故障。
 - RFC 2863 还把 `ifOperStatus` 的枚举扩到 7 值（up/down/testing/unknown/dormant/notPresent/lowerLayerDown），其中 `unknown` 的定义是 "the state of the interface can **not be ascertained**"；`lowerLayerDown` 表示"因为下层接口 down 而 down"——**故障归因是状态枚举的一部分**，不是事后分析。— 同上 §3.1.12
 - **Cisco running vs startup**："Startup configuration files (startup-config) are used during system startup … Running configuration files (running-config) contain the current configuration of the software. **The two configuration files can be different.**" — https://www.cisco.com/c/en/us/td/docs/IIOT/switches/ie35xx/sw-config-guide/17-18/b_ie3500_1718-cg/managing_configuration_files.html
 - **Junos candidate / commit**："The device configuration is saved using a commit model—a **candidate configuration** is modified as desired and then **committed** to the system." + `commit check` 是 dry run："check — (Optional) Verify the syntax of the configuration, but **do not activate it**." — https://www.juniper.net/documentation/us/en/software/junos/cli-reference/topics/ref/command/commit.html
@@ -137,7 +137,7 @@
 **"status" 与 "severity" 不是一回事（PatternFly 的核心贡献）**
 
 - 原文："**Status**: Refers to the current state of a connected data source, system, or similar object. **Severity**: Refers to how critical an identified issue is." + "**severity icons and status icons are not interchangeable. Status does not automatically convey the level of impact an issue may have.**" — https://www.patternfly.org/patterns/status-and-severity/
-- 这对 Loimi 是直接的设计约束：一个 capability 处于 `disabled`（status）与"这件事有多严重"（severity）是两个正交维度，不能用一个颜色字段同时编码。PatternFly 给的视觉区分是：status 用图标+色，severity 用**形状 + 视觉重量**递进（"As the icons progress from less severe to more severe, the visual weight shifts and the color becomes more attention-grabbing"）。
+- 这对 loimi 是直接的设计约束：一个 capability 处于 `disabled`（status）与"这件事有多严重"（severity）是两个正交维度，不能用一个颜色字段同时编码。PatternFly 给的视觉区分是：status 用图标+色，severity 用**形状 + 视觉重量**递进（"As the icons progress from less severe to more severe, the visual weight shifts and the color becomes more attention-grabbing"）。
 
 **极性与汇总的正确做法（GEP-1364 已裁定）**：少量 positive-polarity 汇总条件 + 大量 negative-polarity 错误条件；positive 必须总在，negative 只在为真时出现。**不要为每个 capability 只设一个布尔**——那必然在 `unknown` 处崩掉。
 
@@ -176,7 +176,7 @@
 - 表格级 `contentDensity` 的用法说明："This helps increase the visibility of large amounts of data, and can be useful when **higher information density leads to users making decisions faster. For example, when comparing data across multiple rows.**" — https://cloudscape.design/components/table/index.html.md
 - 防止重复：既有全局密度开关时，"Don't use the content density preference feature if your application already has a global density mode switch." — 同上
 
-**回答关键问题 3（行高标准是多少）**：**业界没有单一标准，只有区间与默认值**。可引用的收敛事实是：**40px 是多个系统的默认中档**（Carbon md=40；Material2 行 52 但表头 56；Ant 默认 large 的 padding 16 加 14px 字约 47；Loimi 现有视觉规范 44）。**真正有共识的不是数字，而是三条**：①表头与行必须同高（Carbon 明文）；②紧凑必须是用户可选项而非默认（Cloudscape 明文 + a11y 理由）；③紧凑需要豁免区（Cloudscape 明文）。Loimi 现有规范 44（密 36 / 双行 52）落在同一区间内，**不构成偏离**。
+**回答关键问题 3（行高标准是多少）**：**业界没有单一标准，只有区间与默认值**。可引用的收敛事实是：**40px 是多个系统的默认中档**（Carbon md=40；Material2 行 52 但表头 56；Ant 默认 large 的 padding 16 加 14px 字约 47；loimi 现有视觉规范 44）。**真正有共识的不是数字，而是三条**：①表头与行必须同高（Carbon 明文）；②紧凑必须是用户可选项而非默认（Cloudscape 明文 + a11y 理由）；③紧凑需要豁免区（Cloudscape 明文）。loimi 现有规范 44（密 36 / 双行 52）落在同一区间内，**不构成偏离**。
 
 ### 2.2 大数据量组织
 
@@ -206,7 +206,7 @@
 
 - Carbon 的三态模型（最完整）："A sorted data table has three states: unsorted (arrows), sorted-up (arrow--up) or sorted-down (arrow--down)… **Only the sorted column displays an icon, and unsorted icons are only visible on hover.**" — https://carbondesignsystem.com/components/data-table/usage/
 - ARIA `aria-sort` 合法值：`ascending` / `descending` / `none`（默认）/ `other`；"Authors SHOULD only apply this property to table headers or grid headers … For each table or grid, authors SHOULD apply `aria-sort` to **only one header at a time**." — https://www.w3.org/TR/wai-aria-1.2/#aria-sort
-- **多列排序与 ARIA 的冲突**（Loimi 若要支持多列排序必须知道）："ARIA does not provide a way to indicate levels of sort for data sets that have multiple sort keys. Thus, there is limited value to applying `aria-sort` with a value other than `none` to more than one column or row." — https://www.w3.org/WAI/ARIA/apg/practices/grid-and-table-properties/
+- **多列排序与 ARIA 的冲突**（loimi 若要支持多列排序必须知道）："ARIA does not provide a way to indicate levels of sort for data sets that have multiple sort keys. Thus, there is limited value to applying `aria-sort` with a value other than `none` to more than one column or row." — https://www.w3.org/WAI/ARIA/apg/practices/grid-and-table-properties/
 - Cloudscape 的做法（在多列排序可用性上给出折中）："**Sorted columns display a numbered priority badge** and a directional arrow." + "**Use single-column sort as the default.** Only use multi-column sort when users need to analyze data across multiple dimensions simultaneously." — https://cloudscape.design/components/table/index.html.md
 - Cloudscape 的加载规则："use `sortingDisabled` to prevent the user from sorting before items are fully loaded." — 同上
 
@@ -301,11 +301,11 @@
 
 - 三档的选择轴（三维判定表）：**Severity**（是否影响运行中基础设施）/ **Cost of recreation**（低/中高/高）/ **Prerequisites**（是否有前置动作）— 同上
 - 门槛规则："Use delete with additional confirmation **only for high severity deletions**, such as those that could **break running infrastructure, or create an outage**. Adding friction to low severity deletions can slow users down and create frustration." — https://cloudscape.design/patterns/resource-management/delete/delete-with-additional-confirmation/index.html.md
-- **反 popover 的明确立场**："**Don't use other patterns (such as popovers or a new page) to add confirmation to a delete action. Always use a modal.**" — 同上。这与 Ant 的 `Popconfirm` 直接冲突，是 [无共识]；Cloudscape 的理由（高后果操作需要完整的后果说明空间）对 Loimi 更适用。
+- **反 popover 的明确立场**："**Don't use other patterns (such as popovers or a new page) to add confirmation to a delete action. Always use a modal.**" — 同上。这与 Ant 的 `Popconfirm` 直接冲突，是 [无共识]；Cloudscape 的理由（高后果操作需要完整的后果说明空间）对 loimi 更适用。
 - Simple confirmation 的必需要素：A 标题（"Use *Delete* together with the resource type. For example: *Delete instance*"）/ B 安抚与不可逆声明（"*Permanently delete distribution X? You can't undo this action.*"）/ C 后果（"State the possible consequences… Use the info alert format"）/ D 按钮 — https://cloudscape.design/patterns/resource-management/delete/delete-with-simple-confirmation/index.html.md
 - 批量删除必须给数量："*Permanently delete **7** distributions? You can't undo this action.*" — 同上
 
-**type-to-confirm 的真实先例（都对得上 Loimi 的"删/断开"场景）**
+**type-to-confirm 的真实先例（都对得上 loimi 的"删/断开"场景）**
 
 - **GitHub 删除仓库**——三重摩擦叠加：Danger Zone → "I have read and understand these effects" → **输入仓库名**。原文："To verify that you're deleting the correct repository, **in the text box, type the name of the repository** you want to delete." — https://docs.github.com/en/repositories/creating-and-managing-repositories/deleting-a-repository
 - **AWS IAM 删除角色**——先看证据再输名："review the last accessed information … If you want to proceed, **enter the name of the role** in the text input field and choose Delete." — https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_manage_delete.html
@@ -345,11 +345,11 @@
 - 预览会陈旧，必须重算："If you run `terraform plan` without the `-out=FILE` option then it will create a **speculative plan**"（仅描述效果、无执行意图）— 同上
 - 动作词汇表固定且含"替换"这一危险类：`-/+ Replace` "Terraform will destroy this resource and then recreate it"（replace 会销毁再建，是 infra 变更里最危险的一类）— 同上
 
-**(c) change set 是"影响预览"的原生对象（CloudFormation，最接近 Loimi 需要的 impact preview）**
+**(c) change set 是"影响预览"的原生对象（CloudFormation，最接近 loimi 需要的 impact preview）**
 
 - "Change sets allow you to **preview how proposed changes to a stack might impact your running resources**, including the impact on resource properties and attributes. Whether your changes will **delete or replace any critical resources**, CloudFormation makes the changes to your stack only when you decide to execute the change set" — https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html
 - 生成过程无副作用："CloudFormation compares your stack with the changes that you submitted to generate the change set; **it doesn't make changes to your stack at this point**."
-- **诚实边界（Loimi 的 preview 也应照此措辞）**："**Change sets don't guarantee that CloudFormation will successfully update a stack.** However, pre-deployment validation checks for common failure causes during change set creation… Failures that occur because of **runtime conditions** might still occur during execution."
+- **诚实边界（loimi 的 preview 也应照此措辞）**："**Change sets don't guarantee that CloudFormation will successfully update a stack.** However, pre-deployment validation checks for common failure causes during change set creation… Failures that occur because of **runtime conditions** might still occur during execution."
 - 预览执行后即失效："CloudFormation removes all change sets that are associated with the stack because they aren't applicable to the updated stack."
 - 每资源分类：Add / Modify / Remove；Modify 上再标 "A modification can cause the resource to be **interrupted or replaced** (recreated)."
 
@@ -357,7 +357,7 @@
 
 - "In check mode, Ansible runs without making any changes on remote systems. Modules that support check mode report the changes they would have made. **Modules that do not support check mode report nothing and do nothing.**" — https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_checkmode.html
 - "**Check mode is just a simulation.** It will not generate output for tasks that use conditionals based on registered variables" — 同上
-- **这条对 Loimi 是直接警示**：任何 dry-run 必须能把"本次预览未覆盖哪些判断"显式列出来，否则用户会误以为"预览通过 = 会成功"。
+- **这条对 loimi 是直接警示**：任何 dry-run 必须能把"本次预览未覆盖哪些判断"显式列出来，否则用户会误以为"预览通过 = 会成功"。
 
 **Dry-run 的 UI 义务（从上述四条归纳，可引用其构成）**：预览必须（1）与真实执行走同一条校验路径（K8s server dry-run）；（2）声明有效期/陈旧条件（Terraform speculative plan、CFN change set 失效）；（3）声明覆盖率边界（Ansible 的"不支持的模块什么都不报"）；（4）把不可逆动作单列（Terraform replace、CFN replacement）。
 
@@ -368,17 +368,17 @@
 - "Users often perform actions by mistake. They need a clearly marked **'emergency exit'** to leave the unwanted action without having to go through an extended process." + "Support Undo and Redo. Show a clear way to exit the current interaction, like a Cancel button." — https://www.nngroup.com/articles/ten-usability-heuristics/
 - "When it's easy for people to back out of a process or undo an action, it fosters a sense of freedom and confidence." — 同上
 - WCAG 侧的同向要求（3.3.4 Error Prevention，Level AA）：对"修改或删除用户可控数据"的提交，至少满足三者之一——Reversible / Checked / Confirmed。"At least one of the following is true: **Reversible** Submissions are reversible. **Checked** Data entered by the user is checked for input errors… **Confirmed** A mechanism is available for reviewing, confirming, and correcting information before finalizing." — https://www.w3.org/WAI/WCAG22/#error-prevention-legal-financial-data
-  - **注意**：3.3.4 的标题限定在 legal/financial/data 场景，对运维配置是否属于 "user-controllable data in data storage systems" 存在解释空间；但它是 AA 级，且回滚能力本身是运维刚需，Loimi 应按"至少满足 Reversible 或 Confirmed"设计。
+  - **注意**：3.3.4 的标题限定在 legal/financial/data 场景，对运维配置是否属于 "user-controllable data in data storage systems" 存在解释空间；但它是 AA 级，且回滚能力本身是运维刚需，loimi 应按"至少满足 Reversible 或 Confirmed"设计。
 
 **运维领域的回滚是成熟机制，不是 UI 附加功能**
 
-- **Junos commit confirmed（与 Loimi 场景最贴合）**："Require that the commit be confirmed within the specified amount of time… **If the commit is not confirmed within the time limit, the configuration rolls back automatically** to the precommit configuration and a broadcast message is sent to all logged-in users. … The allowed range is 1 through 65,535 minutes, and **the default is 10 minutes**." — https://www.juniper.net/documentation/us/en/software/junos/cli-reference/topics/ref/command/commit.html
+- **Junos commit confirmed（与 loimi 场景最贴合）**："Require that the commit be confirmed within the specified amount of time… **If the commit is not confirmed within the time limit, the configuration rolls back automatically** to the precommit configuration and a broadcast message is sent to all logged-in users. … The allowed range is 1 through 65,535 minutes, and **the default is 10 minutes**." — https://www.juniper.net/documentation/us/en/software/junos/cli-reference/topics/ref/command/commit.html
   - 待确认期间可查询："To show when a rollback is scheduled, enter the `show system commit` command." — 同上
   - 该机制的设计目的原文："The confirmed commit operation is useful for verifying that a configuration change works correctly and **does not prevent management access to the device**." — https://www.juniper.net/documentation/us/en/software/junos/junos-xml-protocol/junos-xml-protocol.pdf
 - **Junos rollback 是匿名世代**："The formerly active configuration file is saved as the first rollback configuration file (`juniper.conf.1.gz`), and any other rollback configuration files are incremented by 1."（每次 commit 都是一个回滚点）— https://www.juniper.net/documentation/us/en/software/junos/cli-reference/topics/ref/command/commit.html
 - **MikroTik RouterOS safe mode（会话级自动回滚）**："A configuration change can cut your own connection to the router, for example a firewall rule or a wrong address. Safe mode protects against this: **if the session that holds safe mode ends without releasing it, the router undoes every change made while safe mode was on**, including changes made from other sessions." — https://manual.mikrotik.com/docs/getting-started/configuration-management
   - 会话结束方式决定结果："Control+X again … Kept. / Control+D — Undone. / The client closes the connection … Undone."
-  - **有界容量且溢出行为明写**："safe mode remembers **at most 100 changes**. With more, the session leaves safe mode and **no changes are undone**."（静默失效——这正是 Loimi 必须避免的形态）
+  - **有界容量且溢出行为明写**："safe mode remembers **at most 100 changes**. With more, the session leaves safe mode and **no changes are undone**."（静默失效——这正是 loimi 必须避免的形态）
   - 并发限制："Only one session can hold safe mode."
   - 另有一条 URL 上的一手证据：https://help.mikrotik.com/docs/download/export/pdfexport-20220811-110822-1834-3013/ROS-ConfigurationManagement-110822-1834-3014.pdf
 - **RouterOS undo/redo 是有界历史**："Every configuration change, made from the CLI, WinBox, WebFig or the API, is recorded in `/system/history`. The `/undo` and `/redo` commands… **The history keeps the last 100 changes and is cleared when the router reboots.**" — https://manual.mikrotik.com/docs/getting-started/configuration-management
@@ -417,7 +417,7 @@
   — https://carbondesignsystem.com/components/tabs/guidelines
 - **Content switcher**（低一级的视图切换）："Content switchers allow users to toggle between **alternate views of similar or related content**, showing only one content section at a time." / "Content switchers are frequently used to let users toggle between **different formats, like a grid view and a table view**." / 反向规则："When navigating between **distinct content areas** like subpages, use **tabs** instead … Content switcher is often used with tabs but at a **lower hierarchy**." — https://carbondesignsystem.com/components/content-switcher/guidelines
 - **左侧导航**（Carbon UI shell left panel）用于"超过 5 个一级项"的场景；Cloudscape 的对应规则：side navigation 的四种 IA 类型（simple / collapsible / drilldown / flat），且 "**Breadcrumbs displayed on each page should reflect the same information architecture as used in the side navigation.**" — https://cloudscape.design/patterns/general/service-navigation/side-navigation/index.html.md
-- Cloudscape 的收起态代价（对 Loimi 的窄屏决策有用）："**Collapsed:** … the navigation reduces to a narrow navigation rail of icons, text labels are surfaced as tooltips. Because labels are hidden by default in the collapsed state, **the rail depends on icons that users can recognize or learn easily**." — 同上
+- Cloudscape 的收起态代价（对 loimi 的窄屏决策有用）："**Collapsed:** … the navigation reduces to a narrow navigation rail of icons, text labels are surfaced as tooltips. Because labels are hidden by default in the collapsed state, **the rail depends on icons that users can recognize or learn easily**." — 同上
 
 **Tabs 的 ARIA 义务（强制）**
 
@@ -433,7 +433,7 @@
   - "People still don't scroll a lot — they rarely go beyond the third screenful of info."
   — 均出自 https://www.nngroup.com/articles/scrolling-and-attention/
 - 该文的实践含义（原文）："Reserve the top of the page for high-priority content… Keep major CTAs above the fold." + "Beware of **false floors**… **Include signifiers (such as cut-off text) to tell people that there is content below the fold.**"
-- **结论**：数据说明注意力随滚动急剧衰减，但**没有给出"页面最大高度"标准**。可引用的边界是：**首屏必须承载该页面的主要结论与主行动**；1000px+ 页面本身不被禁止，但"关键信息只在两屏之后"是可测量的缺陷。Loimi 现有规范里"单页 ≤ 1200px"是**项目自定阈值**（见 docs/ui/design-gaps.md D3），不是业界标准——引用时应这样标注。
+- **结论**：数据说明注意力随滚动急剧衰减，但**没有给出"页面最大高度"标准**。可引用的边界是：**首屏必须承载该页面的主要结论与主行动**；1000px+ 页面本身不被禁止，但"关键信息只在两屏之后"是可测量的缺陷。loimi 现有规范里"单页 ≤ 1200px"是**项目自定阈值**（见 docs/ui/design-gaps.md D3），不是业界标准——引用时应这样标注。
 
 ### 4.2 双视图切换
 
@@ -451,9 +451,9 @@
 - 层级关系是明确的：**视图切换器比 tabs 低一级**。"Content switcher is often used **with tabs** but at a **lower hierarchy** to sort related contents within that tab content." — https://carbondesignsystem.com/components/content-switcher/guidelines
 - 语义上适用的 ARIA 机制：若切换改变的是"呈现形式"而非"不同内容区"，用 `tablist` 语义也成立（APG Tabs），关键是 panel 与 tab 的 `aria-controls` / `aria-labelledby` 配对；若切换的是"同一页面的全局模式"，则应使用 `aria-pressed` 的 toggle button 或 `role="group"` + 独立按钮。
 - **状态保持不变是双视图的关键要求**：Carbon 对 content switcher 的约束"Only one content tab can be selected at a time and there should always be **one selected**"（不允许全部未选）。— 同上
-- **切换后不能丢上下文**：Cloudscape 的 table `critical` 经验——collection preferences 的偏好必须"Store … when the user leaves the page and restore them when the user comes back"（持久化）；对 Loimi 的 A/B 域切换，同理要求 URL 可深链、可后退（这是 Loimi 自己的 IA 文档已定的，非业界引用）。
+- **切换后不能丢上下文**：Cloudscape 的 table `critical` 经验——collection preferences 的偏好必须"Store … when the user leaves the page and restore them when the user comes back"（持久化）；对 loimi 的 A/B 域切换，同理要求 URL 可深链、可后退（这是 loimi 自己的 IA 文档已定的，非业界引用）。
 
-**明确没有先例的部分**：Loimi 的 A（任务域）/ B（模型域）不是"同一数据的两种呈现格式"，而是**两种不同的组织原则 + 不同的写路径可见性**。业界最近的是 IAM 的 Visual/JSON（同一策略的两种编辑方式），但那是"同一对象的两种**表示**"，不是"两套 IA"。**这是 Loimi 需要自定义标准的区域**，见 §9。
+**明确没有先例的部分**：loimi 的 A（任务域）/ B（模型域）不是"同一数据的两种呈现格式"，而是**两种不同的组织原则 + 不同的写路径可见性**。业界最近的是 IAM 的 Visual/JSON（同一策略的两种编辑方式），但那是"同一对象的两种**表示**"，不是"两套 IA"。**这是 loimi 需要自定义标准的区域**，见 §9。
 
 ---
 
@@ -493,7 +493,7 @@
 - WCAG 4.1.3 Status Messages（AA）："status messages can be programmatically determined through role or properties such that they can be presented to the user by assistive technologies **without receiving focus**." — https://www.w3.org/TR/WCAG22/#status-messages
   - 范围澄清：搜索结果**列表本身**不是 status message，但 "Searching…" / "18 results returned" / "No results returned" 是。— https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html
 
-**结论（对 Loimi 的实时流量视图）**：**强制部分**——默认必须有可暂停/可调频的机制，且该机制不能依赖"保持聚焦"；恢复时对实时数据应当**跳到当前**而不是回放暂停期的旧值（WCAG 对"实时/状态类"内容的建议语义）。**非强制部分**——"单一全局控件"是 WCAG 的非规范性 Note 建议，但它是本研究中唯一同时解决"可用性"与"实现成本"的形态。流式更新不得用 `assertive`；"最后更新时间"必须用 live region 宣告（WCAG 4.1.3 AA）。频率默认值参考 Grafana 的 30s 轮询与"不要比像素更快"的原则。
+**结论（对 loimi 的实时流量视图）**：**强制部分**——默认必须有可暂停/可调频的机制，且该机制不能依赖"保持聚焦"；恢复时对实时数据应当**跳到当前**而不是回放暂停期的旧值（WCAG 对"实时/状态类"内容的建议语义）。**非强制部分**——"单一全局控件"是 WCAG 的非规范性 Note 建议，但它是本研究中唯一同时解决"可用性"与"实现成本"的形态。流式更新不得用 `assertive`；"最后更新时间"必须用 live region 宣告（WCAG 4.1.3 AA）。频率默认值参考 Grafana 的 30s 轮询与"不要比像素更快"的原则。
 
 ### 5.2 数据陈旧表达
 
@@ -512,7 +512,7 @@
 | **Cloudscape** | 相对时间必须暴露绝对时间 | `<time datetime="..." title="...">` 需给绝对时间（其文档含示例片段）— 同上 |
 | **Cloudscape** | 刷新慢时的状态指示文案 | "Some data might be out of sync." — https://cloudscape.design/patterns/general/loading-and-refreshing/index.html.md |
 
-**对 Loimi 的直接含义**：`applied ≠ actual` 的"分离"本身就是一种陈旧，且 Loimi 的五视图里 applied 携带 revision、actual 携带观察时刻——**这两个时间戳与版本号必须在同一行可见**，否则"applied 与 actual 不一致"无法与"actual 只是还没刷新"区分。K8s 用 `observedGeneration` 正是为了解决这个歧义。
+**对 loimi 的直接含义**：`applied ≠ actual` 的"分离"本身就是一种陈旧，且 loimi 的五视图里 applied 携带 revision、actual 携带观察时刻——**这两个时间戳与版本号必须在同一行可见**，否则"applied 与 actual 不一致"无法与"actual 只是还没刷新"区分。K8s 用 `observedGeneration` 正是为了解决这个歧义。
 
 ---
 
@@ -533,7 +533,7 @@
 - 对比度公式（规范定义）："(L1 + 0.05) / (L2 + 0.05)" — https://www.w3.org/TR/WCAG22/#dfn-contrast-ratio
 - **不要四舍五入**："computed values should not be rounded (e.g. **2.999:1 would not meet** the 3:1 threshold)" — https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html
 - **焦点环也必须满足 3:1**：同一条 1.4.11 的要求覆盖"focus indicator"与相邻背景的对比。— 同上
-- **Loimi 现有规范的自查点**〔2026-12-05 后补：已修〕：visual-spec.md §9 曾自报 `text-tertiary #858E9A` 在 `raised #282C31` 上只有 **4.24:1**（低于 AA 正文 4.5:1），约 67 处使用——**这是一个已识别的强制项违规**。该文倾向的"降 raised"方案经计算不可行：受该文 §0 自身"相邻表面亮度差 ≥8"约束，`raised` 亮度须 ≥39.7，而该亮度下原 `#858E9A` 对任何 `raised` 的对比度上限只有 4.46:1。最终改前景：`text-tertiary` → `#8A93A0`（对 raised 4.52:1）。同轮另修了本文未列的控件边框违规（`line-strong` `#454B52` 对 raised 1.59:1 → `#71777E` 3.11:1）。
+- **loimi 现有规范的自查点**〔2026-12-05 后补：已修〕：visual-spec.md §9 曾自报 `text-tertiary #858E9A` 在 `raised #282C31` 上只有 **4.24:1**（低于 AA 正文 4.5:1），约 67 处使用——**这是一个已识别的强制项违规**。该文倾向的"降 raised"方案经计算不可行：受该文 §0 自身"相邻表面亮度差 ≥8"约束，`raised` 亮度须 ≥39.7，而该亮度下原 `#858E9A` 对任何 `raised` 的对比度上限只有 4.46:1。最终改前景：`text-tertiary` → `#8A93A0`（对 raised 4.52:1）。同轮另修了本文未列的控件边框违规（`line-strong` `#454B52` 对 raised 1.59:1 → `#71777E` 3.11:1）。
 
 ### 6.2 键盘
 
@@ -569,7 +569,7 @@
 - **表格语义**：优先原生 `<table>`；`role="table"` 需要 `row`/`cell`/`columnheader`/`rowheader` 完整结构；表格需 `aria-labelledby`。"authors are **strongly encouraged** to use a native HTML table element whenever possible" — https://www.w3.org/WAI/ARIA/apg/patterns/table/
 - **`aria-sort`**：见 §2.3。
 - **虚拟滚动的行/列索引**：见 §2.2。
-- **状态指示器的无障碍陷阱**（Cloudscape 给的实例，对 Loimi 的"点+词"模式直接相关）："If the icon and color of the status indicator communicate additional information to the status text, add an `aria-label`… Without the aria-label, it is unclear whether *terminated* is an expected outcome or not." — https://cloudscape.design/components/status-indicator/index.html.md
+- **状态指示器的无障碍陷阱**（Cloudscape 给的实例，对 loimi 的"点+词"模式直接相关）："If the icon and color of the status indicator communicate additional information to the status text, add an `aria-label`… Without the aria-label, it is unclear whether *terminated* is an expected outcome or not." — https://cloudscape.design/components/status-indicator/index.html.md
 - **Carbon 的 a11y 后果链**（why disabled 必须配解释）：默认 disabled "is **not read by a screen reader**" → 所以"为什么禁用"不能只靠变灰。— https://carbondesignsystem.com/patterns/disabled-states/
 - **空态必须替换表格本身**（否则读屏会先读完整张空表）：见 §2.4。
 
@@ -591,18 +591,18 @@
 - UTS #35（LDML）规范覆盖："identifiers for locales, units of measurement, numbering systems, and calendars; formatting of dates, times, timezones, numbers, currencies, and measurements; sorting and searching data and rules" — https://www.unicode.org/reports/tr35/
 - 当前版本 **CLDR 49**，UTS #35 dated 2026-10-21。— 同上
 
-**数字分组：这是 Loimi docs/ui/design-gaps.md D2 提出的问题的标准答案**
+**数字分组：这是 loimi docs/ui/design-gaps.md D2 提出的问题的标准答案**
 
 - 分组符与分组大小是 **locale 数据**，不是常量："`group` separates clusters of integer digits… commonly used for thousands (**grouping size 3**, e.g. 100,000,000) or in some locales, **ten-thousands (grouping size 4**, e.g. "1,0000,0000"). There may be **two different grouping sizes**: the primary grouping size used for the least significant integer group, and the secondary grouping size used for more significant groups; these are not the same in all locales (e.g. "12,34,56,789")." — https://www.unicode.org/reports/tr35/tr35-numbers.html
 - `minimumGroupingDigits` 控制"多少位以上才分组"，且**各 locale 不同**（波兰语 4 位才分组）："The minimumGroupingDigits can be used to **suppress groupings below a certain value**. This is used for languages such as Polish, where one would only write the grouping separator for values above 9999." — 同上
   - 该页给了完整对照表（minimumGroupingDigits × grouping size × input → formatted），例如 `2 / 3 / 1000 → 1000`、`1 / 4 / 10000 → 1,0000`。— 同上
-  - **这直接支持 Loimi 用户提出的"4 位分组"要求**：4 位分组是 CLDR 里真实存在的一类（东亚 locale 的 ten-thousands），不是自定义。
+  - **这直接支持 loimi 用户提出的"4 位分组"要求**：4 位分组是 CLDR 里真实存在的一类（东亚 locale 的 ten-thousands），不是自定义。
 - ECMAScript 侧对应物是 `Intl.NumberFormat` 的 `useGrouping`，取值 `"always" | "auto" | "min2" | true | false`，且"**The default is `"min2"` if notation is `"compact"`, and `"auto"` otherwise**"——即浏览器默认就按 locale 决定是否分组，而不是恒分组。— https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/NumberFormat/NumberFormat
-- **`Intl.NumberFormat` 的能力边界（覆盖 Loimi D2 的大部分类别）**：
+- **`Intl.NumberFormat` 的能力边界（覆盖 loimi D2 的大部分类别）**：
   - `style`: `"decimal"` / `"currency"` / `"percent"` / `"unit"`；`style:"unit"` 时 `unit` 必填，`unitDisplay` 取 `"short"`（默认，如 "16 l"）/ `"narrow"`（"16l"）/ `"long"`（"16 litres"）。— https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/NumberFormat/NumberFormat
   - `notation: "compact"` 依赖 locale：同一数值在 zh-CN 输出 `9.9亿`、在 fr long 输出 `988 millions`、在 en-GB 输出 `988M`。**这就是"1.28M vs 128万"问题的标准解**——不该手写后缀。— 同上
   - `useGrouping` / `compactDisplay` / `roundingIncrement` 等选项同页。
-- **警告**：CLDR/`Intl` 覆盖不了 Loimi D2 里列的"字节单位（MB vs MiB）"与"MAC 地址分隔符"——前者是**工程惯例而非 locale 数据**，后者是**协议表示而非 locale 数据**。这两类必须由 Loimi 自己的格式化层定义，不能指望 `Intl`。
+- **警告**：CLDR/`Intl` 覆盖不了 loimi D2 里列的"字节单位（MB vs MiB）"与"MAC 地址分隔符"——前者是**工程惯例而非 locale 数据**，后者是**协议表示而非 locale 数据**。这两类必须由 loimi 自己的格式化层定义，不能指望 `Intl`。
 
 **日期与时间**
 
@@ -622,14 +622,14 @@
 - 单位体系随地区且随**用途**变，不只是公制/英制："a program (or database) could use 1.88 meters internally, but then for person-height have that measurement convert to **6 foot 2 inches for en-US** and to **188 centimeters for de-CH**" — 同上
 - 度量制是 territory 数据：metric（`001`）/ US / UK（UK 混用且英制容积与 US 不同）。— 同上
 
-**复数、列表、排序（Loimi D2 明确提到的三类）**
+**复数、列表、排序（loimi D2 明确提到的三类）**
 
 - `Intl.PluralRules.select()` 返回 `zero|one|two|few|many|other`；英语只有 two forms，中文只有 other。— https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/PluralRules
 - `Intl.ListFormat` 的 `type` 取 `conjunction`（默认，"A, B, and C"）/ `disjunction`（"A, B, or C"）/ `unit`。**这正是"甲、乙、丙" vs "A, B, and C" 的标准解**。— https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/ListFormat/ListFormat
 - `Intl.Collator` 的 `collation` 选项："Variant collations for certain locales, such as `"emoji"`, `"pinyin"`, `"stroke"`"；`numeric:true` 使 "1" < "2" < "10"。— https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/Collator/Collator
-- **中文排序的默认值有标准答案**（Loimi D2 问的"拼音 vs 笔画"）：CLDR 里 `zh` 的默认 collation 是 **pinyin**，`zh-Hant` 的默认是 **stroke**："`zh → zh/pinyin — default type for zh`" / "`zh-Hant … default type for zh-Hant is "stroke"`" — https://www.unicode.org/reports/tr35/tr35-collation.html
+- **中文排序的默认值有标准答案**（loimi D2 问的"拼音 vs 笔画"）：CLDR 里 `zh` 的默认 collation 是 **pinyin**，`zh-Hant` 的默认是 **stroke**："`zh → zh/pinyin — default type for zh`" / "`zh-Hant … default type for zh-Hant is "stroke"`" — https://www.unicode.org/reports/tr35/tr35-collation.html
 
-**数字列对齐（交叉引用 §2.3）**：GOV.UK 与 Cloudscape/USWDS 的三方规则是唯一可引用的一手依据。**cell 内数字与列宽计算的耦合**（Loimi D2 提到的"列宽依赖格式"）在任何设计系统里都没有成文标准——属于 Loimi 需自定义的部分。
+**数字列对齐（交叉引用 §2.3）**：GOV.UK 与 Cloudscape/USWDS 的三方规则是唯一可引用的一手依据。**cell 内数字与列宽计算的耦合**（loimi D2 提到的"列宽依赖格式"）在任何设计系统里都没有成文标准——属于 loimi 需自定义的部分。
 
 ### 7.2 中英排版
 
@@ -639,7 +639,7 @@
 - clreq 的行高定义："line height = font size / 2 + line gap + font size / 2 = **font size + line gap**"（clreq §7.1.1.5）— 同上
   - 即行高 = 1.5×–2.0× 字号。**注意 clreq 是 W3C Group Note（Draft），不是 Recommendation**，其数值是可引用的排版指导，不构成 WCAG 那样的合规要求。
 - jlreq（日文）对应值："It is common that the line gap for the kihon-hanmen is set to a value between **half-em spacing and the one em spacing** of the character frame … one em spacing or close to it is more appropriate when the line length is longer than 35 characters."（jlreq §2.4.2）— https://www.w3.org/TR/jlreq/
-- **Loimi 现有规范的对照**：visual-spec.md 用 body 13/1.45、meta 12/1.4——**低于 clreq 给出的 1.5×–2.0× 区间**。这是可引用的中文可读性风险，但按证据强度应归入惯例层（clreq 是 Group Note Draft，非规范）。
+- **loimi 现有规范的对照**：visual-spec.md 用 body 13/1.45、meta 12/1.4——**低于 clreq 给出的 1.5×–2.0× 区间**。这是可引用的中文可读性风险，但按证据强度应归入惯例层（clreq 是 Group Note Draft，非规范）。
 
 **字距：中文默认不拉字距**
 
@@ -672,13 +672,13 @@
 
 - 中文与西文/数字之间默认约 **1/4 em**："use a spacing of no more than one-quarter of the width of a Han character between Han characters and Western letters or European numerals."（clreq §2.1.3 与 §6.2.2.4）— https://www.w3.org/TR/clreq/
 - 全角 ASCII 不应用于排版：clreq §4.1 指出"Formerly, fullwidth ASCII characters were often used… Nowadays, typesetting engines allow for proportional or monospace fonts … rather than forcing the user to resort to the old **fullwidth blocks of Latin letters and European numerals**"。— https://www.w3.org/TR/clreq/
-  - **对 Loimi 的具体含义**：ID、IP、MAC、协议名一律用比例/等宽西文字面，不要用全角字符对齐。这与 visual-spec.md 把 ID/数值改用 `JetBrains Mono` 的方向一致。
+  - **对 loimi 的具体含义**：ID、IP、MAC、协议名一律用比例/等宽西文字面，不要用全角字符对齐。这与 visual-spec.md 把 ID/数值改用 `JetBrains Mono` 的方向一致。
 - 中文标点占 1 em（两字宽破折号/省略号除外）；标点是否挤压是**地区差异**（台湾多不调、大陆与香港多调）——clreq §6.3.2。— https://www.w3.org/TR/clreq/
 
 **字号：中文需要更大**
 
 - clreq 正文标准是 5 号（10.5pt ≈ 3.7mm）；"The acceptable **minimum** size … is Size 6 (**7.875 pt** ≈ 2.8 mm). If a smaller size is used, it will be **difficult to read** due to the complex structure of Han characters."（§7.1.1.5）— https://www.w3.org/TR/clreq/#x7-1-1-5-considerations-when-designing-the-type-area
-  - 7.875pt ≈ **10.5px**。Loimi 现有规范把 12px 定为"绝对下限"，高于 clreq 的可接受下限，方向正确。
+  - 7.875pt ≈ **10.5px**。loimi 现有规范把 12px 定为"绝对下限"，高于 clreq 的可接受下限，方向正确。
 - 标题字号："the characters in the heading should be **10% to 20% larger**"（clreq §7.1.3.2）— https://www.w3.org/TR/clreq/
 - WCAG 的"大字号"定义也显式包含 CJK 等效字号（见 §6.1），说明规范层已承认 CJK 的字号语义不同。
 
@@ -687,7 +687,7 @@
 - W3C i18n："English and Chinese text is typically very compact, and **text translated from these languages will typically be longer** in the translation than the original – sometimes to an alarming degree." — https://www.w3.org/International/articles/article-text-size
 - 该文引用 IBM 的膨胀率（英→欧语）：≤10 字符 **200–300%**；11–20 → **180–200%**；21–30 → **160–180%**；31–50 → **140–160%**；51–70 → **151–170%**；>70 → **130%**。— 同上
 - 设计含义（原文）："the more **flexibly** you can design the layout, the better. Allow text to reflow and avoid small fixed-width containers or tight squeezes"；"the smaller the English text, the more likely it is to be squeezed into a small space, such as alongside a form entry field, or inside a graphic, or a set of **width restricted tabs**"。— 同上
-- **对 Loimi 的含义**：即使只做中英双语，中→英方向的膨胀仍然存在（中文 2–4 字的状态词译成英文常变 8–15 字符），所以**状态词列宽、tab 标签宽、按钮宽都必须按"不可预设固定宽"设计**。中文 4 字状态（如"交接中"3 字）→ 英文 "handing off" 会明显变宽。
+- **对 loimi 的含义**：即使只做中英双语，中→英方向的膨胀仍然存在（中文 2–4 字的状态词译成英文常变 8–15 字符），所以**状态词列宽、tab 标签宽、按钮宽都必须按"不可预设固定宽"设计**。中文 4 字状态（如"交接中"3 字）→ 英文 "handing off" 会明显变宽。
 
 ---
 
@@ -717,11 +717,11 @@
 
 ---
 
-## 九、对 Loimi 的启示
+## 九、对 loimi 的启示
 
 ### 9.1 必须遵守（强制项，违反即缺陷）
 
-| # | 标准 | 出处 | 对 Loimi 的具体后果 |
+| # | 标准 | 出处 | 对 loimi 的具体后果 |
 | --- | --- | --- | --- |
 | M1 | 颜色不得为唯一状态编码 | WCAG 1.4.1 (A) | "点 + 词"方向正确；但 status 单元必须有**文字**，且文字必须在 DOM 中对 AT 可见 |
 | M2 | 状态相关非文本对比 ≥ 3:1 | WCAG 1.4.11 (AA) | `StatusCell` 的 6px 状态点若与底色 <3:1 即违规；**小色点尤其容易不达标** |
@@ -733,7 +733,7 @@
 | M8 | 拖拽功能必须有非拖拽替代 | WCAG 2.5.7 (AA) | 列宽拖拽、列序拖拽必须配按钮式替代 |
 | M9 | 状态消息可被 AT 感知且不抢焦点 | WCAG 4.1.3 (AA) | operation 结果、刷新时间、错误都必须走 live region |
 | M10 | 确认对话框用 alertdialog 语义 + Esc + 焦点返回 | APG Alert Dialog / Dialog | 危险操作的 modal 必须满足 |
-| M11 | 面包屑用 nav landmark + `aria-current="page"` | APG Breadcrumb | Loimi IA 的深层次导航已需要面包屑，语义必须对 |
+| M11 | 面包屑用 nav landmark + `aria-current="page"` | APG Breadcrumb | loimi IA 的深层次导航已需要面包屑，语义必须对 |
 | M12 | 虚拟滚动表格必须声明真实行数/索引 | APG grid-and-table-properties | 若列表用虚拟滚动，`aria-rowcount`/`aria-rowindex` 是前提，不是优化 |
 | M13 | 传 UTC、按 locale 展示；不手写日期格式 | RFC 3339 §4.1/§5.2 | operation 账本的时间戳必须存 UTC、显示本地时区并标注时区 |
 
@@ -741,15 +741,15 @@
 
 | # | 惯例 | 出处 | 说明 |
 | --- | --- | --- | --- |
-| C1 | `unknown` 是**独立第三态**，不与 error 合流 | K8s Conditions / GEP-1364 / Nagios / CloudWatch | Loimi 五视图里 actual=unknown 是"证据缺失的终态"，绝不能渲染成 warning |
+| C1 | `unknown` 是**独立第三态**，不与 error 合流 | K8s Conditions / GEP-1364 / Nagios / CloudWatch | loimi 五视图里 actual=unknown 是"证据缺失的终态"，绝不能渲染成 warning |
 | C2 | 禁用必须解释原因，且原因不能被 disabled 样式承载 | Carbon disabled states（"not read by a screen reader"） | 祖先禁用压制子项这类状态，文字原因必须在 DOM 里 |
 | C3 | status 与 severity 是正交两维 | PatternFly | capability 的"启用与否"与"影响多大"必须分列表达 |
 | C4 | 密度是用户可选项，默认宽松 | Cloudscape density | 44px 默认 + 可选 36px 密度，方向与该惯例一致 |
 | C5 | 紧凑密度有豁免区（帮助/告警/表单错误/小目标控件） | Cloudscape density | 若引入 compact，这些区域不得压缩 |
-| C6 | 危险操作摩擦按后果分级（三档） | Cloudscape delete patterns | Loimi 的"断开网络"类操作天然是最高档 |
+| C6 | 危险操作摩擦按后果分级（三档） | Cloudscape delete patterns | loimi 的"断开网络"类操作天然是最高档 |
 | C7 | 致命操作需 type-to-confirm，且要说明后果 | NN/g + GitHub/AWS 先例 | "停用最后一个可写入口"是该档 |
-| C8 | dry-run 必须声明覆盖边界与有效期 | K8s dry-run / Terraform plan / CFN change set / Ansible check mode | Loimi 的 plan 评审面板必须写"本预览未覆盖什么" |
-| C9 | 空态 ≠ 零结果 ≠ 错误（三态分开） | Cloudscape（Carbon 在"错误是否算空态"上持相反立场 → 有分歧） | Loimi 至少要区分"没数据"与"筛选无匹配" |
+| C8 | dry-run 必须声明覆盖边界与有效期 | K8s dry-run / Terraform plan / CFN change set / Ansible check mode | loimi 的 plan 评审面板必须写"本预览未覆盖什么" |
+| C9 | 空态 ≠ 零结果 ≠ 错误（三态分开） | Cloudscape（Carbon 在"错误是否算空态"上持相反立场 → 有分歧） | loimi 至少要区分"没数据"与"筛选无匹配" |
 | C10 | 数字列右对齐；categorical（时间/编号）左对齐 | Cloudscape + Polaris + GOV.UK | 五视图里的 revision/TTL/字节数属 quantitative |
 | C11 | 分页优先，不与无限滚动混用 | Cloudscape | 与 Ant 的立场冲突（Ant 两者都提供）→ 这是选择点，不是强制 |
 | C12 | 相对时间为主，绝对时间可查（`<time datetime>`） | Cloudscape timestamps | 陈旧度判断依赖此 |
@@ -766,25 +766,25 @@
 
 ### 9.3 可以取舍 / 无共识（选择点，不是对错）
 
-| 议题 | 分歧 | Loimi 需要考虑的 |
+| 议题 | 分歧 | loimi 需要考虑的 |
 | --- | --- | --- |
 | **分页 vs 虚拟滚动 vs 无限滚动** | Cloudscape 主张分页并禁止混用；Ant 两者都一等支持；Carbon 分页 + load more | 虚拟滚动会强制引入 ARIA 行索引义务（M12）与焦点管理成本 |
-| **错误算不算空态** | Carbon 把 error management 纳入空态；Cloudscape 明文禁止 | Loimi 的"加载失败"建议独立于空态（Cloudscape 立场更贴近运维） |
+| **错误算不算空态** | Carbon 把 error management 纳入空态；Cloudscape 明文禁止 | loimi 的"加载失败"建议独立于空态（Cloudscape 立场更贴近运维） |
 | **确认用 modal 还是 popover** | Cloudscape 禁止 popover；Ant 提供 `Popconfirm` | 高后果操作（断网/自锁）应走 modal |
-| **`unknown` 用什么视觉通道** | PatternFly 独立档 / Carbon purple / Cloudscape gray 兜底 | 三条都不能直接照搬，需自定义；但"独立类别 + 文字"这层是共识。**Loimi 的裁定见 `design-framework.md` S-1.19**：形状承载不可判定、颜色只承载处置类型——这是把三条先例的**共性**（独立类别 + 文字）与**差异**（用哪种颜色）分开处理的结果，**不采纳任何一条的具体色值** |
-| **默认行高** | Carbon 40 / Material2 52 / Loimi 44 | 无标准；两条硬约束是"表头与行同高"和"密度可选" |
-| **页面最大高度** | **无业界标准**（NN/g 只给注意力衰减数据） | Loimi 的 ≤1200px 是项目阈值，不是引用标准 |
+| **`unknown` 用什么视觉通道** | PatternFly 独立档 / Carbon purple / Cloudscape gray 兜底 | 三条都不能直接照搬，需自定义；但"独立类别 + 文字"这层是共识。**loimi 的裁定见 `design-framework.md` S-1.19**：形状承载不可判定、颜色只承载处置类型——这是把三条先例的**共性**（独立类别 + 文字）与**差异**（用哪种颜色）分开处理的结果，**不采纳任何一条的具体色值** |
+| **默认行高** | Carbon 40 / Material2 52 / loimi 44 | 无标准；两条硬约束是"表头与行同高"和"密度可选" |
+| **页面最大高度** | **无业界标准**（NN/g 只给注意力衰减数据） | loimi 的 ≤1200px 是项目阈值，不是引用标准 |
 
-### 9.4 Loimi 独有、业界无先例的部分（需要自定义标准）
+### 9.4 loimi 独有、业界无先例的部分（需要自定义标准）
 
-1. **"已发布计划但 owner 声明不可观察"**——`applied` 有值、`actual` 为 unknown，且二者都不是错误。K8s 的 `Programmed=Unknown` 最接近，但那是"还没拿到信息"，不是"声明该资源不可观察"这种**有意为之的终态**。spec-inventory 提到的这种形态在任何参考系统里都没有直接对应，需要 Loimi 自己定义状态词与视觉层级。
+1. **"已发布计划但 owner 声明不可观察"**——`applied` 有值、`actual` 为 unknown，且二者都不是错误。K8s 的 `Programmed=Unknown` 最接近，但那是"还没拿到信息"，不是"声明该资源不可观察"这种**有意为之的终态**。spec-inventory 提到的这种形态在任何参考系统里都没有直接对应，需要 loimi 自己定义状态词与视觉层级。
 2. **五视图并列 vs 收敛**——业界没有"同一对象同时暴露 5 个时间/来源不同的状态"的成熟 UI。K8s 是 spec/status 两栏 + conditions 列表；Cisco/Junos 是两态。五个视图的层级关系（哪些同行、哪些进详情）必须自定义。
 3. **双域（任务域 vs 模型域）且 B ⊇ A**——业界最近的是 IAM Visual/JSON（同一对象的两种表示）与 Cloudscape View-as（同一集合的两种排版），都不是"两套 IA + 两套写路径可见性"。**没有可引用的先例**，只能借用 §4.2 的"切换器层级低于 tabs"这一条形式原则。
 4. **"祖先禁用压制子项"的第五态**——既不是 disabled 也不是 enabled。Carbon 的三分 disabled（default/read-only/hidden）都不覆盖"意图已保存但因祖先未激活"。
-5. **格式化契约里 `Intl` 覆盖不到的部分**——字节单位（MB vs MiB）、MAC 分隔符、端口范围符号。CLDR 不管这些，必须由 Loimi 定义。
-6. **自锁防护的 UI 形态**——"停用最后一个可写入口"必须被拒绝，且拒绝时要给出替代路径。RFC 2863 与 Junos commit confirmed 都只处理"暂时失去访问"，不处理"主动关掉自己的管理面"。Junos 的 `commit confirmed` 是最接近的保护机制（超时自动回滚），可作为 Loimi 该功能的**机制**参考，但其 UI 表达无先例。
+5. **格式化契约里 `Intl` 覆盖不到的部分**——字节单位（MB vs MiB）、MAC 分隔符、端口范围符号。CLDR 不管这些，必须由 loimi 定义。
+6. **自锁防护的 UI 形态**——"停用最后一个可写入口"必须被拒绝，且拒绝时要给出替代路径。RFC 2863 与 Junos commit confirmed 都只处理"暂时失去访问"，不处理"主动关掉自己的管理面"。Junos 的 `commit confirmed` 是最接近的保护机制（超时自动回滚），可作为 loimi 该功能的**机制**参考，但其 UI 表达无先例。
 
-### 9.5 对现有 Loimi UI 文档的直接反馈
+### 9.5 对现有 loimi UI 文档的直接反馈
 
 对照 `docs/ui/visual-spec.md` 与 `docs/ui/design-gaps.md` 的现状：
 

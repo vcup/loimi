@@ -1,17 +1,17 @@
 # 本机配额账本
 
-网关管理员用 `loimi quota` 登记限额、查看用量、估算超额风险并对账。命令直接读写**网关主机**上的账本，无需正在运行的网关。绑定配额的网关会使用同一账本选线。账本不在浏览器里，也不通过网络管理 API 暴露；远程管理员若不能登录主机，应通过主机上的运维通道或自动化执行这些命令。Loimi 通常无头运行；本页的“本机”指运行账本的网关主机，不表示必须在本机终端人工操作。
+网关管理员用 `loimi quota` 登记限额、查看用量、估算超额风险并对账。命令直接读写**网关主机**上的账本，无需正在运行的网关。绑定配额的网关会使用同一账本选线。账本不在浏览器里，也不通过网络管理 API 暴露；远程管理员若不能登录主机，应通过主机上的运维通道或自动化执行这些命令。loimi 通常无头运行；本页的“本机”指运行账本的网关主机，不表示必须在本机终端人工操作。
 
 ## 状态目录
 
-默认读取当前工作目录中的 `loimi.kdl`。用 `-c` 或 `LOIMI_CONFIG` 指定其他配置。CLI 和网关都使用 `network` 的 `state-path` 同级目录 `governance`。例如，`/var/lib/loomi/network.toml` 对应 `/var/lib/loomi/governance`。相对状态路径以进程工作目录为准，部署时建议用绝对路径。
+默认读取当前工作目录中的 `loimi.kdl`。用 `-c` 或 `LOIMI_CONFIG` 指定其他配置。CLI 和网关都使用 `network` 的 `state-path` 同级目录 `governance`。例如，`/var/lib/loimi/network.toml` 对应 `/var/lib/loimi/governance`。相对状态路径以进程工作目录为准，部署时建议用绝对路径。
 
 ```sh
 loimi -c /etc/loimi/loimi.kdl quota list
-loimi quota list --state-dir /var/lib/loomi/governance
+loimi quota list --state-dir /var/lib/loimi/governance
 ```
 
-显式 `--state-dir` 直接指定私有目录的绝对路径，跳过配置读取。参数可放在动作前或后。目录须归当前用户所有，只有该用户能访问（建议权限 `0700`）。父目录须已存在。请使用与网关相同的系统用户和目录；systemd 部署下使用 `StateDirectory=loomi` 内的目录。练习时用独立的空目录，每条命令都指定该目录。
+显式 `--state-dir` 直接指定私有目录的绝对路径，跳过配置读取。参数可放在动作前或后。目录须归当前用户所有，只有该用户能访问（建议权限 `0700`）。父目录须已存在。请使用与网关相同的系统用户和目录；systemd 部署下使用 `StateDirectory=loimi` 内的目录。练习时用独立的空目录，每条命令都指定该目录。
 
 ## 为线路登记限额
 
@@ -67,4 +67,4 @@ loimi quota reconcile 1 --period-start 1704038400 --at 1704124800 --billed-bytes
 
 ## 保存与恢复
 
-定期备份私有目录中的 `quota.json`。账本上限为 16 MiB，无自动清理。Loimi 在持有目录锁时重放账本，变更通过原子替换保存。损坏、溢出或写入失败时应先核查账本和线路是否已被排除，勿删除账本来恢复放行。systemd 部署下账本位于 `/var/lib/loomi` 等持久目录，升级/回滚前一并备份。
+定期备份私有目录中的 `quota.json`。账本上限为 16 MiB，无自动清理。loimi 在持有目录锁时重放账本，变更通过原子替换保存。损坏、溢出或写入失败时应先核查账本和线路是否已被排除，勿删除账本来恢复放行。systemd 部署下账本位于 `/var/lib/loimi` 等持久目录，升级/回滚前一并备份。

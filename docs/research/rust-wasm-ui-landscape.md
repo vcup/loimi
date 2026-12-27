@@ -1,7 +1,7 @@
 # Rust WASM WebUI 技术选型研究
 
 **研究日期**：2026-12-05（所有 star / 版本 / 下载量均为当日观测值）
-**研究对象**：Loimi WebUI —— 数据密集型运维控制台（62 项能力矩阵、租约表、会话表、规则表、生效链可视化、双视图、深色优先、中英双语、长列表实时更新）
+**研究对象**：loimi WebUI —— 数据密集型运维控制台（62 项能力矩阵、租约表、会话表、规则表、生效链可视化、双视图、深色优先、中英双语、长列表实时更新）
 **方法**：一手来源优先 —— crates.io API、GitHub REST API、`git.proxmox.com` 源码、官方文档、`krausest/js-framework-benchmark` 结果 JSON。二手来源（博客/Reddit/HN）单独标注。
 **可信度标记**：`[P]` 一手已验证 · `[S]` 二手 · `[NV]` 未能验证（不是猜测，也不是否定）
 
@@ -9,13 +9,13 @@
 
 ## 结论摘要
 
-**结论先行：Rust-WASM 生态目前不足以独立支撑 Loimi 这种数据密集型后台。推荐方案 B 的一个具体变体 ——「TS + React + TanStack/shadcn 承担 UI 与表格，Rust 留在后端，不引入 WASM 前端」。如果必须用 Rust 写前端，唯一有生产验证的路径是 Yew + Proxmox `pwt` 工具包，但它把 Loimi 绑死在 Yew 0.21 与一个 Proxmox 内部组件库上。**
+**结论先行：Rust-WASM 生态目前不足以独立支撑 loimi 这种数据密集型后台。推荐方案 B 的一个具体变体 ——「TS + React + TanStack/shadcn 承担 UI 与表格，Rust 留在后端，不引入 WASM 前端」。如果必须用 Rust 写前端，唯一有生产验证的路径是 Yew + Proxmox `pwt` 工具包，但它把 loimi 绑死在 Yew 0.21 与一个 Proxmox 内部组件库上。**
 
 三条决定性事实：
 
-1. **组件生态是硬缺口，不是软缺口。** Rust-WASM 生态里**「功能最全」与「最可托付」不是同一个库**：功能上 [`chorale`](https://crates.io/crates/chorale-core) 几乎逐条命中 Loimi 的表格需求（变高虚拟化、冻结列、分组聚合、实时行变更、i18n、dark theme），但它只有 **5★、6 个月、105 次提交、单作者**，且 ARIA 覆盖仅 3 处；成熟度最高的是 Proxmox 的 `pwt` DataTable（真实 ARIA + 商业出货），却把 **`yew = "0.21"` 写死**。**没有「两者兼得」的选项**，而 Loimi 的表格正是产品核心。
+1. **组件生态是硬缺口，不是软缺口。** Rust-WASM 生态里**「功能最全」与「最可托付」不是同一个库**：功能上 [`chorale`](https://crates.io/crates/chorale-core) 几乎逐条命中 loimi 的表格需求（变高虚拟化、冻结列、分组聚合、实时行变更、i18n、dark theme），但它只有 **5★、6 个月、105 次提交、单作者**，且 ARIA 覆盖仅 3 处；成熟度最高的是 Proxmox 的 `pwt` DataTable（真实 ARIA + 商业出货），却把 **`yew = "0.21"` 写死**。**没有「两者兼得」的选项**，而 loimi 的表格正是产品核心。
 
-2. **「WASM 更快」在 Loimi 的场景里基本不成立。** 在 [`js-framework-benchmark`](https://krausest.github.io/js-framework-benchmark/current.html) 218 个实现里，Rust 框架并不领先：`01_run1k`（创建 1000 行）中 leptos 24.8ms / dioxus 23.4ms / yew 30.8ms，对照 svelte 21.7ms / vue 23.7ms / solid 21.1ms —— **Leptos 与 Vue 打平（仅差 4.6%），Yew 比 Svelte 慢 42%**。WASM 的真实优势出现在纯计算与内存上（`03_update10th1k` 里 `wasm-bindgen` 基准 10.1ms 排第 39/218；内存 `22_run` 为 1.75MB，**排第 4/218**），而这些优势**不落在 DOM 密集的表格渲染上**。
+2. **「WASM 更快」在 loimi 的场景里基本不成立。** 在 [`js-framework-benchmark`](https://krausest.github.io/js-framework-benchmark/current.html) 218 个实现里，Rust 框架并不领先：`01_run1k`（创建 1000 行）中 leptos 24.8ms / dioxus 23.4ms / yew 30.8ms，对照 svelte 21.7ms / vue 23.7ms / solid 21.1ms —— **Leptos 与 Vue 打平（仅差 4.6%），Yew 比 Svelte 慢 42%**。WASM 的真实优势出现在纯计算与内存上（`03_update10th1k` 里 `wasm-bindgen` 基准 10.1ms 排第 39/218；内存 `22_run` 为 1.75MB，**排第 4/218**），而这些优势**不落在 DOM 密集的表格渲染上**。
 
 3. **两个主力框架的维护状态在 2026 年同时恶化。** Leptos 作者 gbj 于 2026-05-08 公开声明 *"Leptos is not abandoned but will be lightly maintained going forward. I consider it feature-complete and do not expect to do significant new development in the future."*（[issue #4707](https://github.com/leptos-rs/leptos/issues/4707)）[P]。Dioxus 团队于 2026-09-10 被 Cognition acqui-hire，创始人自述 *"we will naturally have less time to devote entirely to Dioxus"*，重心转向 Blitz/Dioxus-Native（[官方博客](https://dioxuslabs.com/blog/joining-cognition/)）[P]。
 
@@ -25,7 +25,7 @@
 
 ## 一、方案总览
 
-| 方案 | 形态 | 成熟度（star / 最新版 / 52 周提交） | 数据表格 | 组件库 | 首屏体积（KB，压缩） | 生产验证 | 对 Loimi 的适配 |
+| 方案 | 形态 | 成熟度（star / 最新版 / 52 周提交） | 数据表格 | 组件库 | 首屏体积（KB，压缩） | 生产验证 | 对 loimi 的适配 |
 |---|---|---|---|---|---|---|---|
 | **Leptos** | Rust 全栈，细粒度响应式 | 21,602★ / 0.8.23 稳定 + 0.9.0-rc2 / 744 提交 | `leptos-struct-table`（虚拟化真实，无 ARIA） | 碎片化，无完整套件 | 48.8 | 少量（exodata.space 等） | ⚠️ 作者已降级为轻维护 |
 | **Dioxus** | Rust，类 React VDOM，跨端 | 40,023★ / 0.7.10 稳定，0.8 仅 alpha / 302 提交 | 无成熟方案 | 官方 44 组件但**无 Table** | **114.9**（全场最大之一） | 中等（Cognition Devin CLI） | ⚠️ 团队被收购，重心转向 Native |
@@ -87,13 +87,13 @@
 - **i18n**：内建 gettext（`init_i18n` / `gettext` / `ngettext` / `pgettext` / `use_catalog`）[P]。
 - **许可证**：`license = "MIT OR Apache-2.0"`（`Cargo.toml`）[P] —— **可商用，无 copyleft 污染**。
 
-**生产验证（强）**：Proxmox Datacenter Manager 官方文档明写 *"The web interface is a Single Page Application (SPA) written in Rust using the Yew framework. It is compiled to WebAssembly (Wasm)... The UI components are built upon the proxmox-yew-widget-toolkit"*（[pdm.proxmox.com](https://pdm.proxmox.com/docs/introduction.html)）[P]。这是**商业支持、面向企业运维、AGPL 开源、真实出货**的产品，和 Loimi 的形态几乎同构。
+**生产验证（强）**：Proxmox Datacenter Manager 官方文档明写 *"The web interface is a Single Page Application (SPA) written in Rust using the Yew framework. It is compiled to WebAssembly (Wasm)... The UI components are built upon the proxmox-yew-widget-toolkit"*（[pdm.proxmox.com](https://pdm.proxmox.com/docs/introduction.html)）[P]。这是**商业支持、面向企业运维、AGPL 开源、真实出货**的产品，和 loimi 的形态几乎同构。
 
-**风险（决定性）**：`pwt` 的 `Cargo.toml` 把 **`yew = "0.21"` 与 `yew-router = "0.18"` 写死** [P]，而 Yew 稳定版已是 0.23.0。也就是说 Proxmox 自己都没跟到 Yew 最新版；Loimi 若用 `pwt`，等于把框架版本钉在 2023 年的 Yew 0.21 上，且依赖一个 **Proxmox 内部的只读镜像仓库**（`git.proxmox.com`，GitHub 上 `proxmox/proxmox-yew-widget-toolkit` 仅为 read-only mirror），发版节奏跟着 Proxmox 产品走，**不受你控制**。`pwt` 也未发布到 crates.io（crates.io 上的 `pwt` 是另一个不相关的 protobuf 包 [P]），只能 git 依赖。
+**风险（决定性）**：`pwt` 的 `Cargo.toml` 把 **`yew = "0.21"` 与 `yew-router = "0.18"` 写死** [P]，而 Yew 稳定版已是 0.23.0。也就是说 Proxmox 自己都没跟到 Yew 最新版；loimi 若用 `pwt`，等于把框架版本钉在 2023 年的 Yew 0.21 上，且依赖一个 **Proxmox 内部的只读镜像仓库**（`git.proxmox.com`，GitHub 上 `proxmox/proxmox-yew-widget-toolkit` 仅为 read-only mirror），发版节奏跟着 Proxmox 产品走，**不受你控制**。`pwt` 也未发布到 crates.io（crates.io 上的 `pwt` 是另一个不相关的 protobuf 包 [P]），只能 git 依赖。
 
 ### Sycamore
 
-3,372★，0.9.4（2026-10-06）+ 0.10.0-beta.1，52 周 57 次提交 [P]。crates.io 近 90 天仅 **23,914** 下载，反向依赖 **19** 个 [P]。**组件库为零**——搜索 crates.io 找不到任何 Sycamore 的 UI 套件。对 Loimi 不可行。
+3,372★，0.9.4（2026-10-06）+ 0.10.0-beta.1，52 周 57 次提交 [P]。crates.io 近 90 天仅 **23,914** 下载，反向依赖 **19** 个 [P]。**组件库为零**——搜索 crates.io 找不到任何 Sycamore 的 UI 套件。对 loimi 不可行。
 
 ### Sauron
 
@@ -129,7 +129,7 @@
 
 **功能上有一个，成熟度上有一个。两者不是同一个。** 详见 §四。
 
-**功能最全：`chorale`（"Rust 版的 TanStack Table"）。** 这是一个 headless 表格库，`chorale-core` 与框架适配器分离，0.2.3 版（2026-06-19）[P]。README 声明的能力几乎覆盖了 Loimi 表格需求的全部：**定高 + 变高虚拟滚动**、单列/多列排序、5 种过滤器（文本/多选/数值区间/日期区间/三态布尔）、分页 + 无限滚动、行选择 + 全选、**列隐藏工具栏**、列宽拖拽、**列重排**、**冻结列**（`FrozenSide::Left/Right`）、分组 + 折叠 + 聚合（sum/avg/min/max/count）、主从详情子表、Excel 式区域选择与 TSV 剪贴板、**实时行变更**（`set_rows`/`insert_row`/`append_rows`/`remove_row`）、**全键盘导航**、单元格内编辑、CSV/XLSX 导出、**可覆盖的 `Labels`（i18n）**、**内建 light/dark 主题 + `Theme::Custom` 设计 token** [P]。
+**功能最全：`chorale`（"Rust 版的 TanStack Table"）。** 这是一个 headless 表格库，`chorale-core` 与框架适配器分离，0.2.3 版（2026-06-19）[P]。README 声明的能力几乎覆盖了 loimi 表格需求的全部：**定高 + 变高虚拟滚动**、单列/多列排序、5 种过滤器（文本/多选/数值区间/日期区间/三态布尔）、分页 + 无限滚动、行选择 + 全选、**列隐藏工具栏**、列宽拖拽、**列重排**、**冻结列**（`FrozenSide::Left/Right`）、分组 + 折叠 + 聚合（sum/avg/min/max/count）、主从详情子表、Excel 式区域选择与 TSV 剪贴板、**实时行变更**（`set_rows`/`insert_row`/`append_rows`/`remove_row`）、**全键盘导航**、单元格内编辑、CSV/XLSX 导出、**可覆盖的 `Labels`（i18n）**、**内建 light/dark 主题 + `Theme::Custom` 设计 token** [P]。
 
 > 但成熟度是硬伤：**5★、创建于 2026-05-31、仅 105 次提交、单一作者（Cantus Works）**；`chorale-core` 累计下载 2,405 次、近 90 天 1,815 次 [P]。适配器方面 **`chorale-dioxus` 可用（1,954 累计 / 1,476 近 90 天），`chorale-leptos` 极冷（120 累计 / 11 近 90 天），`chorale-yew` 只是 0.0.0 占位包（24 次下载）** [P]。且 ARIA 覆盖很浅：Dioxus 适配器源码 5,029 行中仅 3 处 ARIA 相关（`aria-expanded`×1、`aria-label`×2、`role="button"`×1），**没有 `role="grid"`/`gridcell`/`aria-rowcount`** [P]。
 
@@ -141,11 +141,11 @@
 - **`rata` 是 CLI 服务监控器，与 UI 无关** [P]。
 - `dioxus-table`（2022 停更）、`leptos_datatable`（2024 alpha 停更）、`yew-datatable`（0.2.1，近 90 天 18 下载）均不可用 [P]。
 
-**一句话回答：** Rust-WASM 侧「有没有」的答案是**有，而且功能清单看起来很完整（chorale）**；「能不能放心用」的答案是**不能**——功能最全的只有 6 个月/5★/单作者，ARIA 最全的绑死在 Yew 0.21 + Proxmox 内部库。**没有一个是「装上去就能支撑 Loimi 生产表格」的。**
+**一句话回答：** Rust-WASM 侧「有没有」的答案是**有，而且功能清单看起来很完整（chorale）**；「能不能放心用」的答案是**不能**——功能最全的只有 6 个月/5★/单作者，ARIA 最全的绑死在 Yew 0.21 + Proxmox 内部库。**没有一个是「装上去就能支撑 loimi 生产表格」的。**
 
 ### Q3. 性能实测：WASM 相比原生 JS 在数据密集场景的实际优势有多大？
 
-**结论：在「表格 DOM 操作」这个 Loimi 最核心的场景里，Rust-WASM 没有优势，部分框架明显更慢；优势只在纯计算与内存。**
+**结论：在「表格 DOM 操作」这个 loimi 最核心的场景里，Rust-WASM 没有优势，部分框架明显更慢；优势只在纯计算与内存。**
 
 来自 `krausest/js-framework-benchmark` 官方结果（218 个实现，15 个 Rust/WASM，当前发布标签 Chrome 158）[P]：
 
@@ -169,11 +169,11 @@
 - **dom render（5,000 行渲染进非缓冲表格 + 改内容 + 移动元素）：567.9ms**
 - 换成 `trunk-debug` 构建：dom render **1210.6ms（+113%）**，json parse 155.3ms（+636%）
 
-这组数字的价值在于：**它证明「纯计算很快（5.6ms 排序 2 万条）」与「DOM 渲染很慢（568ms 渲染 5 千行）」可以同时成立**。Loimi 的表格场景属于后者。
+这组数字的价值在于：**它证明「纯计算很快（5.6ms 排序 2 万条）」与「DOM 渲染很慢（568ms 渲染 5 千行）」可以同时成立**。loimi 的表格场景属于后者。
 
 ### Q4. 混合方案的可行性：Rust WASM 提供数据处理，JS 提供 UI，边界怎么划？
 
-**可行，而且是本报告认为「如果一定要有 Rust 前端代码」时最合理的形式。** 但要注意它并不解决 Loimi 的核心问题。
+**可行，而且是本报告认为「如果一定要有 Rust 前端代码」时最合理的形式。** 但要注意它并不解决 loimi 的核心问题。
 
 **边界划法（推荐形态）：**
 - Rust 编译成 WASM，**只做纯函数式数据层**：解析、排序、过滤、diff、索引（如 trigram）。输入输出走 `Uint8Array` / `Float64Array` 等**类型化数组共享内存**，而不是 `serde-wasm-bindgen` 的 JSON 字符串来回序列化。
@@ -185,7 +185,7 @@
 - 有实测显示，把 DOM 对象作为 `externref` 传入 WASM 反而**比通过 JS 值表更慢**：100 万次调用下，纯 JS 637ms，而 wasm-bindgen（未启用 reference types）2167ms、启用后 2687ms（Firefox 94）[S/实测，[StackOverflow](https://stackoverflow.com/questions/69943544/)]。**这说明「从 JS 频繁回调进 WASM 操作 DOM」是明确的性能反模式。**
 - WASM 线性内存**只能增长、不能收缩**（[WebAssembly memory-control 提案](https://raw.githubusercontent.com/WebAssembly/memory-control/refs/heads/main/proposals/memory-control/Overview.md)）[P]，长时间运行的控制台要警惕内存只增不减。
 
-**对 Loimi 的判断**：混合方案的收益是「Rust 数据逻辑与后端类型共享」，**不是性能**。而 Loimi 的数据量级（62 项能力、数百到数千租约/会话）远未到需要 WASM 加速的规模——`pwt` 的基准显示排序 2 万条只要 5.6ms。**用 WASM 处理数据属于过度设计。**
+**对 loimi 的判断**：混合方案的收益是「Rust 数据逻辑与后端类型共享」，**不是性能**。而 loimi 的数据量级（62 项能力、数百到数千租约/会话）远未到需要 WASM 加速的规模——`pwt` 的基准显示排序 2 万条只要 5.6ms。**用 WASM 处理数据属于过度设计。**
 
 ### Q5. 长期维护风险：这些框架的 bus factor 如何？
 
@@ -230,7 +230,7 @@
 | **成熟度** | Proxmox 公司，生产验证 | **5★，6 个月，单作者** | 单人，活跃 | **停滞** | 活跃（非 DOM） |
 | 许可证 | MIT OR Apache-2.0 | MIT OR Apache-2.0 | MIT OR Apache-2.0 | MIT | MIT OR Apache-2.0 |
 
-**读表要点：`chorale` 的功能清单几乎逐条命中 Loimi 的表格需求（变高虚拟化、冻结列、分组聚合、实时行变更、i18n labels、dark theme），但它的成熟度不足以承担生产核心；`pwt` 反过来 —— 成熟但绑定 Yew 0.21。Rust 侧目前不存在「两者兼得」的选项。**
+**读表要点：`chorale` 的功能清单几乎逐条命中 loimi 的表格需求（变高虚拟化、冻结列、分组聚合、实时行变更、i18n labels、dark theme），但它的成熟度不足以承担生产核心；`pwt` 反过来 —— 成熟但绑定 Yew 0.21。Rust 侧目前不存在「两者兼得」的选项。**
 
 **Rust 侧完全没有「生效链」这类节点-连线图可视化的 crate。** 只能走 JS（Cytoscape.js / React Flow / ECharts `graph`）或 `egui` 自绘 [P/NV]。
 
@@ -271,8 +271,8 @@ Rust 侧**唯一严肃的选项是包装 JS**：
 
 **理由（按权重排序）：**
 
-1. **核心需求被直接满足。** Loimi 最核心的 UI 元素是数据表格，而 JS 侧有 4 个成熟选项（TanStack / AG Grid / MUI X / AntD），且 a11y、虚拟滚动、列管理、行展开、树形全部现成。Rust 侧：功能最全的 `chorale` 是 5★/单作者，ARIA 最全的 `pwt` 锁 Yew 0.21，`leptos-struct-table` 连 ARIA 都没有。
-2. **性能需求是伪需求。** 用户提出「WASM 提供最好的前端性能」，但 benchmark 显示 Leptos ≈ Vue、Yew 比 Svelte 慢 42%，且 Proxmox 实测排序 2 万条仅 5.6ms。**Loimi 的数据量级根本不在 WASM 的优势区间。** 真正的性能杠杆是虚拟滚动（JS 侧成熟）+ 增量更新（SSE/WebSocket），不是 WASM。
+1. **核心需求被直接满足。** loimi 最核心的 UI 元素是数据表格，而 JS 侧有 4 个成熟选项（TanStack / AG Grid / MUI X / AntD），且 a11y、虚拟滚动、列管理、行展开、树形全部现成。Rust 侧：功能最全的 `chorale` 是 5★/单作者，ARIA 最全的 `pwt` 锁 Yew 0.21，`leptos-struct-table` 连 ARIA 都没有。
+2. **性能需求是伪需求。** 用户提出「WASM 提供最好的前端性能」，但 benchmark 显示 Leptos ≈ Vue、Yew 比 Svelte 慢 42%，且 Proxmox 实测排序 2 万条仅 5.6ms。**loimi 的数据量级根本不在 WASM 的优势区间。** 真正的性能杠杆是虚拟滚动（JS 侧成熟）+ 增量更新（SSE/WebSocket），不是 WASM。
 3. **维护风险最低。** React 生态的 bus factor 与 Rust 前端不在一个量级；而 Leptos 已宣布轻维护、Dioxus 团队被收购。
 4. **双语与深色是一等需求，JS 侧方案最成熟。** `i18next` / `next-intl` + Tailwind/Radix 的 dark mode 是行业标准做法；Rust 侧 `leptos_i18n`（253,051 下载）虽可用，但生态配套（日期/数字/复数）远不如 ICU 系。
 5. **Rust 后端可共享类型。** 用 `ts-rs` / `typeshare` 从 Rust 生成 TS 类型，即可获得「类型安全贯通」，**不需要 WASM**。
@@ -281,18 +281,18 @@ Rust 侧**唯一严肃的选项是包装 JS**：
 
 ### 备选：方案 B' —— Yew 0.23 + `pwt`（仅当「必须用 Rust 写前端」是不可谈判的约束）
 
-**唯一有生产验证的 Rust 路径**，因为 Proxmox PDM 就是这套，且形态与 Loimi 高度同构（运维控制台、表格密集、深浅主题、多语言、Rust 后端）。
+**唯一有生产验证的 Rust 路径**，因为 Proxmox PDM 就是这套，且形态与 loimi 高度同构（运维控制台、表格密集、深浅主题、多语言、Rust 后端）。
 
 **但必须接受三个代价：**
 - `pwt` 的 `Cargo.toml` 钉死 **`yew = "0.21"`**，落后当前稳定版两个大版本；只能 git 依赖（未上 crates.io），且是 Proxmox 只读镜像，**升级节奏不受你控制**。
 - `pwt` 面向 Proxmox 自身产品，**不为外部需求做 roadmap**；缺「生效链」图可视化，图表能力也偏地图/基础图表。
 - Yew 本身 26 个月发版空窗、近 4 周 6 次提交，长期看是「稳定但停滞」。
 
-**采用前提**：先花 3–5 天用 `pwt` 的 examples 仓库做一次 spike，验证 DataTable 在 5,000 行 + 实时增量下的表现，并确认 `yew 0.21` 的依赖树与 Loimi 的其他约束不冲突。
+**采用前提**：先花 3–5 天用 `pwt` 的 examples 仓库做一次 spike，验证 DataTable 在 5,000 行 + 实时增量下的表现，并确认 `yew 0.21` 的依赖树与 loimi 的其他约束不冲突。
 
 ### 不推荐
 
-- **Leptos 全栈**：框架本身优秀（738 反向依赖、活跃提交），但 ①作者已宣布轻维护；②表格方案要么是零 ARIA 的 `leptos-struct-table`，要么是 5★ 单作者的 `chorale`（其 Leptos 适配器近 90 天 11 次下载）；③对 Loimi 没有性能收益（≈ Vue）。
+- **Leptos 全栈**：框架本身优秀（738 反向依赖、活跃提交），但 ①作者已宣布轻维护；②表格方案要么是零 ARIA 的 `leptos-struct-table`，要么是 5★ 单作者的 `chorale`（其 Leptos 适配器近 90 天 11 次下载）；③对 loimi 没有性能收益（≈ Vue）。
 - **Dioxus**：体积 114.9KB（React 的 2.2 倍）、首屏 535ms（React 的 2.3 倍）、官方组件无 Table、团队被收购重心外移。**对「首屏性能」是净负贡献。**
 - **Sycamore / Sauron / MoonZoon**：无组件生态；后两者已停更/停摆。
 - **iced / egui**：canvas 渲染，无 DOM/ARIA/文本选择，不适合 Web 运维后台。
@@ -307,7 +307,7 @@ Rust 侧**唯一严肃的选项是包装 JS**：
 | 风险 | 说明 | 缓解 |
 |---|---|---|
 | 与「Rust 全栈」愿景不符 | 用户偏好 Rust 写前端 | 用 `ts-rs` 生成 TS 类型，保证类型贯通；Rust 仍是唯一后端 |
-| 前端技术栈与后端语言分裂 | 两套语言、两套工具链 | 这是行业常态；Loimi 的团队若能写 Rust，写 TS 门槛低 |
+| 前端技术栈与后端语言分裂 | 两套语言、两套工具链 | 这是行业常态；loimi 的团队若能写 Rust，写 TS 门槛低 |
 | 未来想换 WASM | 需要重写 UI 层 | UI 层与数据层解耦（REST/SSE 契约稳定），可局部替换 |
 
 **迁移成本**：若未来 Rust-WASM 生态成熟（例如 `pwt` 独立发版并跟上 Yew 最新版，或 Leptos 出现带 ARIA 的表格），UI 层可整体替换，**后端 API 契约不变**。这是推荐方案的一个隐性优势：**它保留了选择权**。
@@ -328,7 +328,7 @@ Rust 侧**唯一严肃的选项是包装 JS**：
 
 ### 6.3 关于「WASM 提供最好的前端性能」这一需求的处理建议
 
-建议向需求方澄清：**这条要求与 Loimi 的实际瓶颈不匹配**。可量化的反驳依据：
+建议向需求方澄清：**这条要求与 loimi 的实际瓶颈不匹配**。可量化的反驳依据：
 - 表格渲染瓶颈在 DOM/布局，不在计算（Proxmox：排序 2 万条 5.6ms vs 渲染 5 千行 568ms）。
 - Leptos 与 Vue 在官方 benchmark 上打平（24.8 vs 23.7ms）。
 - Dioxus 首屏 535ms，是 React 的 2.3 倍。

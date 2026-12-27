@@ -1,10 +1,10 @@
-# 代理协议出口：dae 协议×传输×UDP 能力盘点与 Loimi 设计覆盖度
+# 代理协议出口：dae 协议×传输×UDP 能力盘点与 loimi 设计覆盖度
 
-研究日期：2026-12-11（Asia/Tokyo）。本文回答一个问题：**dae 支持哪些代理协议与传输组合，Loimi 的设计文档覆盖到什么程度，哪些是真实缺口。**
+研究日期：2026-12-11（Asia/Tokyo）。本文回答一个问题：**dae 支持哪些代理协议与传输组合，loimi 的设计文档覆盖到什么程度，哪些是真实缺口。**
 
-固定只读源码：dae `/home/vcup/projects/dae`，HEAD `460cec77f4365abfd9ea6fae04b66466dd4861cb`（提交时间 2026-11-09，`git status --porcelain` 空）；Landscape 只作旁证；Loimi 侧读当前工作树文档与 `crates/`。**未编译、未启动 dae、未拨号、未抓包**——本文全部协议结论都是静态源码结论。
+固定只读源码：dae `/home/vcup/projects/dae`，HEAD `460cec77f4365abfd9ea6fae04b66466dd4861cb`（提交时间 2026-11-09，`git status --porcelain` 空）；Landscape 只作旁证；loimi 侧读当前工作树文档与 `crates/`。**未编译、未启动 dae、未拨号、未抓包**——本文全部协议结论都是静态源码结论。
 
-**证据等级**（沿用本目录惯例）：`[P]` = 本文实际读到原文并核对行号（dae/outbound 固定版本源码行、Loimi 本仓文档行）；`[S]` = 需跨文件推断，或依赖注释/测试/README 的间接证据；`[U]` = 未验证，文中写明未验证的是什么。`[P]` 只证明"该文件这几行这样写"，**不证明运行通过，也不证明 Loimi 已实现任何协议**。
+**证据等级**（沿用本目录惯例）：`[P]` = 本文实际读到原文并核对行号（dae/outbound 固定版本源码行、loimi 本仓文档行）；`[S]` = 需跨文件推断，或依赖注释/测试/README 的间接证据；`[U]` = 未验证，文中写明未验证的是什么。`[P]` 只证明"该文件这几行这样写"，**不证明运行通过，也不证明 loimi 已实现任何协议**。
 
 **对外部依赖的处理**：dae 的协议实现几乎全在 `github.com/olicesx/outbound` 里，本地 Go module cache 中没有这个模块（`$GOMODCACHE/github.com` 下无 `daeuniv`/`olices` 目录）[P]。本文按 `go.mod` 固定的 commit 抓取该树到 `/tmp/obsrc/outbound-cc86ced2e683b91387f2cde7cfcadcb5ac2adbc3/`（tarball sha256 `0af41c04c8004bd478ab5063bee573c6f6de16ec234d50353d4d9d724ab87b66`，719933 字节）[P]，下文对它的引用一律给 GitHub 固定 commit 链接，可复现。
 
@@ -21,7 +21,7 @@
 
 **需要修的一点框架。** 你说 B 类是"设计只有一句话，如'支持 dae 全部协议'"。实际措辞比"一句话"多，但仍然不可验收：真正的一句话在 [design.md:214](<../models/egress/design.md#L214>)，它是**一列维度**而不是**一份取值清单**——"文档列出的全部协议、URI/认证/cipher/插件×transport×TCP/UDP×v4/v6"。判断"做完没有"需要每个单元格的取值和验收，这行只给了笛卡尔积的形状。**更关键的是：这行把验收基准指向了 dae 的协议文档，而那份文档本身有三处与源码矛盾（见 §2）。** 基准错了，维度再细也验收不出来。
 
-**另外一处比"缺失"更值得记的发现**：Loimi 在"数据报能力"上**要求比 dae 更严**。dae 全仓没有任何"这个协议支持 UDP 吗"的能力声明（grep `SupportUDP`/`supportsUdp`/`UdpSupport` 全部 0 命中）[P]；UDP 能不能用只能靠**拨号失败**才发现（各协议返回 `netproxy.UnsupportedTunnelTypeError`）。而 Loimi 明确禁止这种做法：[design.md:67](<../models/egress/design.md#L67>) "不能以所有 protocol 都被包装成一个 `dial` 名称为理由，隐藏不支持 UDP…这些调用者必须知道的条件"，[design.md:99](<../models/egress/design.md#L99>) "链中某跳不支持数据报即不满足该 intent"。所以这里不是"照 dae 补"，而是 **Loimi 必须新增 dae 没有的能力声明层**——这条差异在现有文档里没有被登记为差异，也没人给出取值表。
+**另外一处比"缺失"更值得记的发现**：loimi 在"数据报能力"上**要求比 dae 更严**。dae 全仓没有任何"这个协议支持 UDP 吗"的能力声明（grep `SupportUDP`/`supportsUdp`/`UdpSupport` 全部 0 命中）[P]；UDP 能不能用只能靠**拨号失败**才发现（各协议返回 `netproxy.UnsupportedTunnelTypeError`）。而 loimi 明确禁止这种做法：[design.md:67](<../models/egress/design.md#L67>) "不能以所有 protocol 都被包装成一个 `dial` 名称为理由，隐藏不支持 UDP…这些调用者必须知道的条件"，[design.md:99](<../models/egress/design.md#L99>) "链中某跳不支持数据报即不满足该 intent"。所以这里不是"照 dae 补"，而是 **loimi 必须新增 dae 没有的能力声明层**——这条差异在现有文档里没有被登记为差异，也没人给出取值表。
 
 ---
 
@@ -31,7 +31,7 @@
 
 图例：`✅ 注册+实现` / `⚠️ 注册但某变体被拒` / `❌ 未注册（文档误称）` / `— 未出现`。UDP/IPv6 均为**静态代码结论**，运行未验证。
 
-| 协议 | dae 文档声明 | factory 注册的 scheme | 代码路径 | 依赖（模块 → 包） | UDP | IPv6 | Loimi 设计覆盖 | 缺口 |
+| 协议 | dae 文档声明 | factory 注册的 scheme | 代码路径 | 依赖（模块 → 包） | UDP | IPv6 | loimi 设计覆盖 | 缺口 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | HTTP 代理 | 有（"HTTP(S)"） | `http`、`https` | ✅ | `outbound/dialer/http` → `protocol/http` | **❌ TCP only** | 目标地址支持 | 仅 F10 名单出现 "HTTP(S)" | **C**（`https` 语义、CONNECT、无 UDP 后果未写） |
 | naiveproxy | 有 | `naive+https`、`naive+quic` | ⚠️ `naive+quic` 直接报错；**裸 `naive` 未注册** | `outbound/dialer/naive` | **❌ TCP only** | 目标地址支持 | 仅 F10 名单出现 "naive" | **C** |
@@ -49,7 +49,7 @@
 | Hysteria2 | 有 | `hysteria2`、`hy2` | ✅ | `dialer/hysteria2` → `protocol/hysteria2`（含 udphop） | ✅ | ✅ | 名单出现 "Hysteria2" | **C**（端口跳跃、带宽、obfs 全无） |
 | AnyTLS | 有 | `anytls` | ✅ | `dialer/anytls` → `protocol/anytls` | ✅（udp-over-tcp.arpa） | ✅ | 名单出现 "AnyTLS" | **C** |
 | 代理链 | 有 | 无独立 scheme：靠 `->` 切分 | ✅ | `outbound/dialer/register.go` | 逐跳决定 | — | **有真合同**：§3 步 2 + EG-13 | **A**（唯一接近可验收的） |
-| WireGuard | 无 | — | — | — | — | — | **一份 Loimi 文档都没提** | — |
+| WireGuard | 无 | — | — | — | — | — | **一份 loimi 文档都没提** | — |
 
 传输侧（不是节点协议，但同样是可出现在 `node` 里的 scheme）另有 7 个注册项：`shadowtls`、`shadow-tls`、`simpleobfs`、`tls`、`utls`、`ws`、`wss`。另有 5 个**不可从 link 直接注册**、只能由上层拼装的包：`grpc`、`meek`、`httpupgrade`、`httpheader`、`mux` [P]。
 
@@ -107,7 +107,7 @@ dae 文档把 caveat 写在两处：外部 naiveproxy 段落说 "HTTP proxies ca
 
 ---
 
-## 3. 传输层 × UDP 矩阵（Loimi 完全空白的一块）
+## 3. 传输层 × UDP 矩阵（loimi 完全空白的一块）
 
 这是本文认为最被低估的缺口：**"支持某协议"和"该协议经某传输还能不能发数据报"是两件事，而 dae 的组合结果由 `transport/` 下 10 个包（`grpc httpheader httpupgrade meek mux shadowsocksr shadowtls simpleobfs tls ws`）各自的 UDP 分支决定，另加 `protocol/` 各协议自己的 UDP 分支。** 下表全是 `[P]`，逐行可点。
 
@@ -142,11 +142,11 @@ dae 文档把 caveat 写在两处：外部 naiveproxy 段落说 "HTTP proxies ca
 | **一个反直觉观察** | 该 commit 在 `daeuniverse/outbound` 与 `olicesx/outbound` 两个 URL 下抓取的 tarball **sha256 完全相同**（`0af41c04…87b66`） | 本文实测两路 `curl` [P] |
 | 该观察的边界 | 归因未查：可能是 fork network 共享对象，也可能是 GitHub archive 的正常行为。**不能据此断言"fork 与上游同树"**，只能说：仅凭该 archive 无法证明"这份代码不是上游那份"，虽然树里确实含有注释描述的特性 | `[U]` |
 
-**对 Loimi 的意义**：`ADR-0002` 要求全 Rust，`ADR-0003` 要求通用缺口先修上游 crate。但**目前没有任何 Loimi 文档点名"用哪个 Rust crate 实现哪一个协议"**：全 docs/ 搜 `shadowsocks-rust`、`sing-box`、`quinn`、`hysteria`、`v2ray` 的 Rust 实现，命中数均为 0；只有 TLS 侧有候选（rustls 0.23.45，[tls/design.md:60](<../models/tls/design.md#L60>)）[P]。dae 侧的 AGPL-3.0 许可 [LICENSE](/home/vcup/projects/dae/LICENSE) 与 fork 的"自定义行为"共同构成一个未登记的选型问题（`ADR-0005` 的"参考即需求"视角下，这些自定义行为既是要复现的行为，又是不能照抄的代码）。
+**对 loimi 的意义**：`ADR-0002` 要求全 Rust，`ADR-0003` 要求通用缺口先修上游 crate。但**目前没有任何 loimi 文档点名"用哪个 Rust crate 实现哪一个协议"**：全 docs/ 搜 `shadowsocks-rust`、`sing-box`、`quinn`、`hysteria`、`v2ray` 的 Rust 实现，命中数均为 0；只有 TLS 侧有候选（rustls 0.23.45，[tls/design.md:60](<../models/tls/design.md#L60>)）[P]。dae 侧的 AGPL-3.0 许可 [LICENSE](/home/vcup/projects/dae/LICENSE) 与 fork 的"自定义行为"共同构成一个未登记的选型问题（`ADR-0005` 的"参考即需求"视角下，这些自定义行为既是要复现的行为，又是不能照抄的代码）。
 
 ---
 
-## 5. Loimi 设计覆盖到什么程度
+## 5. loimi 设计覆盖到什么程度
 
 ### 5.1 清单有没有？有——是**名单**，不是**规格**
 
@@ -163,7 +163,7 @@ dae 文档把 caveat 写在两处：外部 naiveproxy 段落说 "HTTP proxies ca
 
 ### 5.2 有没有逐协议验收标准？没有
 
-- **EG 向量 16 条（EG-01…EG-16）里没有一条点名任何协议** [design.md:191-208](<../models/egress/design.md#L191-L208>) [P]。最接近的是 EG-13（"UDP 只支持节点链中某一跳"）和 EG-10（half-close），都是**协议无关的能力声明**，正好对应 §0 发现的"Loimi 要求能力声明、dae 没有"。
+- **EG 向量 16 条（EG-01…EG-16）里没有一条点名任何协议** [design.md:191-208](<../models/egress/design.md#L191-L208>) [P]。最接近的是 EG-13（"UDP 只支持节点链中某一跳"）和 EG-10（half-close），都是**协议无关的能力声明**，正好对应 §0 发现的"loimi 要求能力声明、dae 没有"。
 - 协议名在其余四份主文档里的出现次数：**requirements.md 0 次；acceptance.md 只 1 次**（M-01 的"节点协议"字样，[acceptance.md:47](<../acceptance.md#L47>)）；`docs/models/egress/GLOSSARY.md` **0 次**（9 条术语全是出站目标/节点/组/选择/通道/亲和/健康证据/实际端点/订阅来源，[GLOSSARY.md:1-32](<../models/egress/GLOSSARY.md#L1-L32>)）[P]。
 - 唯一提到"节点失效及不同协议/地址族健康"的验收行仍是行为级，不落到协议 [acceptance.md:125](<../acceptance.md#L125>)。
 - 管理面反而比协议面细：`docs/ui/view-inventory.md` 的 V-18 明确要求"每跳协议与能力（是否支持 UDP、half-close、多目标）"进不可压平的字段 [view-inventory.md:894](/home/vcup/projects/loimi/docs/ui/view-inventory.md#L894) [P]——**UI 规格要求逐协议能力，后端设计没有它的取值来源**。这是一处真实的文档冲突。
@@ -198,7 +198,7 @@ dae 文档把 caveat 写在两处：外部 naiveproxy 段落说 "HTTP proxies ca
 ### B 类：设计只有一句/只有维度，不可验收
 
 1. **协议清单本体**：§7 leaf"文档列出的全部协议…×…"，[design.md:214](<../models/egress/design.md#L214>)。**判据问题不只是"没写清"，而是"基准错了"**——按 §2，照这份名单闭合会漏掉 `http`/`h2` 传输、错收 SOCKS4/4a 与 kcp、错收裸 `naive`。
-2. **传输调优 7 参数**：[design.md:215](<../models/egress/design.md#L215>)。uTLS 指纹、fragment、MPTCP、UDP hop、带宽、QUIC 拥塞控制的默认值/无效值/适用性全无；dae 侧的真实默认值是可读的（`tls_implementation=tls`、`utls_imitate=chrome_auto`、`tls_fragment=false`、`mptcp=false`、`udphop_interval=30s`、`bandwidth_max_tx/rx=0`，[config.go:34-61](/home/vcup/projects/dae/config/config.go#L34-L61)），Loimi 明确说"不在此指定 Loimi 新默认"[design.md:187](<../models/egress/design.md#L187>)——那么"不指定默认"就没人能验收。
+2. **传输调优 7 参数**：[design.md:215](<../models/egress/design.md#L215>)。uTLS 指纹、fragment、MPTCP、UDP hop、带宽、QUIC 拥塞控制的默认值/无效值/适用性全无；dae 侧的真实默认值是可读的（`tls_implementation=tls`、`utls_imitate=chrome_auto`、`tls_fragment=false`、`mptcp=false`、`udphop_interval=30s`、`bandwidth_max_tx/rx=0`，[config.go:34-61](/home/vcup/projects/dae/config/config.go#L34-L61)），loimi 明确说"不在此指定 loimi 新默认"[design.md:187](<../models/egress/design.md#L187>)——那么"不指定默认"就没人能验收。
 3. **"Rust 库补缺回上游"**：[design.md:55](<../models/egress/design.md#L55>)、[design.md:215](<../models/egress/design.md#L215>)。没有一个候选 crate 名，没有"哪个协议走哪个 crate"的映射（§4 已验证全仓 0 命中）。
 4. **许可与 fork 行为**：[design.md:215](<../models/egress/design.md#L215>) 只说"resolved fork 及许可证"待查。AGPL-3.0 与"必须复现自定义行为但不得照抄代码"这对约束，目前没有一处写成可判定规则。
 5. **订阅侧 scheme 白名单**：`D-SUB-01` 与 `D-NODE-01` 之间没有"可解析 scheme 集合"这一层的归属（同批研究的 [egress-subscription-coverage.md](<egress-subscription-coverage.md>) 已把这条列为 C；本文从协议侧独立观察到同一空洞，见 §2.2 的 422 案例）。
@@ -210,10 +210,10 @@ dae 文档把 caveat 写在两处：外部 naiveproxy 段落说 "HTTP proxies ca
 3. **naiveproxy 的变体边界**：`naive+https` 与 `naive+quic` 的差别、quic 明确不支持、裸 `naive` 不认。
 4. **Shadowsocks 三个 cipher 实现族与 SIP003 插件**：AEAD / 2022 / stream 的切分、`simple-obfs` / `v2ray-plugin`（仅 ws+tls）/ `shadow-tls` 三条支路、以及"插件即失去 UDP"这条**代码里都没实现**的语义。
 5. **VMess/VLESS 传输取值集**：`ws/tcp/grpc/http|h2/meek/httpupgrade` 与"kcp 解析但不支持"、Reality 仅 VLESS、VMess 仅 AEAD+alterID=0、VLESS vision 的 xudp 与 padding 行为。
-6. **QUIC 系协议的拥塞控制取值面**：`cc_override` 的可接受值（tuic/juicity: `bbr,cubic,new_reno,brutal,bbr3`；hysteria2: `bbr,brutal,bbr3`）、Brutal 需要正速率前提、无速率时静默退 BBR（dae 文档写得很细，[proxy-protocols.md:108-146](/home/vcup/projects/dae/docs/en/proxy-protocols.md#L108-L146)）——Loimi 侧一个字都没有。
+6. **QUIC 系协议的拥塞控制取值面**：`cc_override` 的可接受值（tuic/juicity: `bbr,cubic,new_reno,brutal,bbr3`；hysteria2: `bbr,brutal,bbr3`）、Brutal 需要正速率前提、无速率时静默退 BBR（dae 文档写得很细，[proxy-protocols.md:108-146](/home/vcup/projects/dae/docs/en/proxy-protocols.md#L108-L146)）——loimi 侧一个字都没有。
 7. **Hysteria2 端口跳跃**：端口串含 `-`/`,` 即进入 udphop，间隔来自 `udphop_interval` [protocol/hysteria2/dialer.go:83-96](https://github.com/olicesx/outbound/blob/cc86ced2e683b91387f2cde7cfcadcb5ac2adbc3/protocol/hysteria2/dialer.go#L83-L96)、[dialer/hysteria2/hysteria2.go:85](https://github.com/olicesx/outbound/blob/cc86ced2e683b91387f2cde7cfcadcb5ac2adbc3/dialer/hysteria2/hysteria2.go#L85)。
-8. **每协议失败面**：dae 侧每次拨号可能以 `unsupported tunnel type`、`unexpected link type`、`aid`、`unsupported encryption method`、`network: mkcp` 等**不同错误**结束，映射到 Loimi 的 8 行/19 个具名失败结果需要一张表，目前没有。
-9. **管理面写入校验**：`node` 段可写、`validateNodeLink` 用"构造 dialer + 检查 host/port"判定（[config_nodes.go:63-104](/home/vcup/projects/dae/cmd/config_nodes.go#L63-L104)）[P]；Loimi 的无 `D-NODE-01` 配置 schema（[config.rs:7-17](/home/vcup/projects/loimi/crates/loimi-core/src/config.rs#L7-L17) 只有 `version/management/dns/network/lan`）意味着连"节点写进哪个 section"都没定。
+8. **每协议失败面**：dae 侧每次拨号可能以 `unsupported tunnel type`、`unexpected link type`、`aid`、`unsupported encryption method`、`network: mkcp` 等**不同错误**结束，映射到 loimi 的 8 行/19 个具名失败结果需要一张表，目前没有。
+9. **管理面写入校验**：`node` 段可写、`validateNodeLink` 用"构造 dialer + 检查 host/port"判定（[config_nodes.go:63-104](/home/vcup/projects/dae/cmd/config_nodes.go#L63-L104)）[P]；loimi 的无 `D-NODE-01` 配置 schema（[config.rs:7-17](/home/vcup/projects/loimi/crates/loimi-core/src/config.rs#L7-L17) 只有 `version/management/dns/network/lan`）意味着连"节点写进哪个 section"都没定。
 
 ---
 
@@ -225,8 +225,8 @@ dae 文档把 caveat 写在两处：外部 naiveproxy 段落说 "HTTP proxies ca
 
 1. **代码侧 100% 缺失，已核实**：`crates/` 对 `proxy/vless/vmess/trojan/shadowsocks/hysteria/tuic/socks5` 全部 0 命中，`egress` 的唯一"命中"是 "regression" 里的子串 [P]。
 2. **dae 侧的真实能力比文档小**：SOCKS4/4a 未注册（注释掉）、`naive+quic` 明确不支持、裸 `naive` 不认、`kcp` 解析但无实现、`http|h2` 实现但文档没写、`Shadowsocks.UDP` 字段算而不用 [P]。**照 dae 文档做清单，会做出一份既多又少的清单。**
-3. **dae 侧最被忽略的是"协议×传输×UDP"**：`shadowtls`/`reality`/`meek`/`httpupgrade`/`httpheader` 恒无数据报，`ws`/`tls`/`mux` 只在 `passthroughUdp` 下透传，`grpc` 连 network 分支都没有 [P]。而 dae 没有能力声明层，这些组合只能靠拨号失败暴露——**Loimi 在设计上明确拒绝这种做法（§0），所以这里必须新建取值表，而不是无脑移植。**
-4. **Loimi 的 A 类只有 6 条且都与协议名无关**；B 类 5 条的核心是"清单基准错 + 维度无取值"；C 类 9 条里第 1 条（传输×UDP）与第 4 条（SS cipher 族/插件）是量最大的两块。
+3. **dae 侧最被忽略的是"协议×传输×UDP"**：`shadowtls`/`reality`/`meek`/`httpupgrade`/`httpheader` 恒无数据报，`ws`/`tls`/`mux` 只在 `passthroughUdp` 下透传，`grpc` 连 network 分支都没有 [P]。而 dae 没有能力声明层，这些组合只能靠拨号失败暴露——**loimi 在设计上明确拒绝这种做法（§0），所以这里必须新建取值表，而不是无脑移植。**
+4. **loimi 的 A 类只有 6 条且都与协议名无关**；B 类 5 条的核心是"清单基准错 + 维度无取值"；C 类 9 条里第 1 条（传输×UDP）与第 4 条（SS cipher 族/插件）是量最大的两块。
 
 **给规划的两条建议（不改变任何结论）**：
 
@@ -266,7 +266,7 @@ dae 文档把 caveat 写在两处：外部 naiveproxy 段落说 "HTTP proxies ca
 - [protocol/header.go:5-28](https://github.com/olicesx/outbound/blob/cc86ced2e683b91387f2cde7cfcadcb5ac2adbc3/protocol/header.go#L5-L28)、[protocol/protocol.go:27-41](https://github.com/olicesx/outbound/blob/cc86ced2e683b91387f2cde7cfcadcb5ac2adbc3/protocol/protocol.go#L27-L41)、[dialer/dialer.go:13-23](https://github.com/olicesx/outbound/blob/cc86ced2e683b91387f2cde7cfcadcb5ac2adbc3/dialer/dialer.go#L13-L23) — `Feature1` 的类型契约、协议枚举、`ExtraOption`
 - [netproxy/magic_network.go:17-83](https://github.com/olicesx/outbound/blob/cc86ced2e683b91387f2cde7cfcadcb5ac2adbc3/netproxy/magic_network.go#L17-L83) — mark/mptcp/IPVersion 的编码；`IPVersion` 只被 direct 与 stickyip 消费
 
-### 8.3 Loimi
+### 8.3 loimi
 
 - [docs/models/egress/design.md:53](<../models/egress/design.md#L53>)（F10 名单）、[:55](<../models/egress/design.md#L55>)（U1）、[:67](<../models/egress/design.md#L67>)（禁止隐藏 UDP 能力）、[:99](<../models/egress/design.md#L99>)/[:205](<../models/egress/design.md#L205>)（链能力/EG-13）、[:191-208](<../models/egress/design.md#L191-L208>)（16 条向量）、[:214-215](<../models/egress/design.md#L214-L215>)（§7 两行 leaf）
 - [docs/models/egress/GLOSSARY.md:1-32](<../models/egress/GLOSSARY.md#L1-L32>) — 9 条术语，无协议名

@@ -1,7 +1,7 @@
 # 浏览器端运行与存储架构研究
 
 **研究日期**：2026-12-06
-**研究对象**：一个架构可能性——让 Loimi 的 WebUI 完全运行在浏览器端、数据完全存储在浏览器端，同时不丢失 Leptos 同构设计的便利。
+**研究对象**：一个架构可能性——让 loimi 的 WebUI 完全运行在浏览器端、数据完全存储在浏览器端，同时不丢失 Leptos 同构设计的便利。
 **上游依据**：[`ui-framework-selection.md`](./ui-framework-selection.md)（Leptos SSR + islands 已定，含 CSR-only 退路条款）、[`../ui/offline-resilience.md`](../ui/offline-resilience.md)（L0–L4 分级、壳/快照/渲染器、17 条 O 原则）、[`../ui/design-framework.md`](../ui/design-framework.md)（15 维度 128 标准、F-13 冲突）、[`../ui/view-inventory.md`](../ui/view-inventory.md)（39 视图与离线等级列）、[`../ui/data-contract.md`](../ui/data-contract.md)。
 
 **证据等级**（沿用前序研究标记法）：`[P]` 一手已验证（本次实际抓取并读到原文：官方文档、crates.io/docs.rs API 文档、标准正文、厂商官方文档）· `[S]` 二手（专利公开页、第三方博客、检索摘要）· `[NV]` 未验证（明确说明未验证的是什么）· `[估]` 本文的工程量或数值估算，非实测。
@@ -23,13 +23,13 @@
 | 预渲染是否可替代 SSR | 读 docs.rs `RenderHtml` trait 说明与 `to_html()` | 官方明说该流程"can be done entirely in the browser"，且 `to_html()` 是公开方法 |
 | 同构框架的静态导出先例 | 读 Next.js `static-exports.md`、SvelteKit `single-page-apps` 正文 | 两家都把静态导出/SPA 模式列为正式支持，**SvelteKit 同时给出明确负面判据**（见 §5） |
 
-**没有做的验证（必须说清）**：本文**没有**编译过任何 Leptos CSR 产物、**没有**在浏览器里跑过 SQLite WASM、**没有**实测过 WASM 体积、**没有**实测过 OPFS 读写吞吐或快照 JSON 体积、**没有**验证过"同一份组件树在 `csr` 与 `ssr` 两个 feature 下都能编译"这件事在 Loimi 的具体代码上成立（这是本文推荐方案的**前置 spike**，见 §6.5）。所有"可以""可行"类陈述都是基于一手文档的设计推导，不是运行结果。
+**没有做的验证（必须说清）**：本文**没有**编译过任何 Leptos CSR 产物、**没有**在浏览器里跑过 SQLite WASM、**没有**实测过 WASM 体积、**没有**实测过 OPFS 读写吞吐或快照 JSON 体积、**没有**验证过"同一份组件树在 `csr` 与 `ssr` 两个 feature 下都能编译"这件事在 loimi 的具体代码上成立（这是本文推荐方案的**前置 spike**，见 §6.5）。所有"可以""可行"类陈述都是基于一手文档的设计推导，不是运行结果。
 
 ---
 
 ## 结论摘要
 
-**结论先行**：用户设想中"运行在浏览器端"这一半成立且值得做；"数据完全存储在浏览器端"这一半在 Loimi 的语境下**只能做到影子/草稿/离线包三种形态**，因为管理数据的真相在网关。而"完全不丢失同构便利"是一个**混叠命题**——必须拆成两件事：拆开之后，**"一份源码可切两个目标"可以完整保留，而且代价很低**；**"服务端渲染的兑现（SSR payoff）"在"没有服务端"时物理上无法保留**。前一版研究把这两件事都叫"同构"，用户的诉求命中的是前一件。
+**结论先行**：用户设想中"运行在浏览器端"这一半成立且值得做；"数据完全存储在浏览器端"这一半在 loimi 的语境下**只能做到影子/草稿/离线包三种形态**，因为管理数据的真相在网关。而"完全不丢失同构便利"是一个**混叠命题**——必须拆成两件事：拆开之后，**"一份源码可切两个目标"可以完整保留，而且代价很低**；**"服务端渲染的兑现（SSR payoff）"在"没有服务端"时物理上无法保留**。前一版研究把这两件事都叫"同构"，用户的诉求命中的是前一件。
 
 四条决定性事实：
 
@@ -42,34 +42,34 @@
 
 ---
 
-## 0. 先厘清："完全浏览器端"在 Loimi 语境下意味着什么
+## 0. 先厘清："完全浏览器端"在 loimi 语境下意味着什么
 
 ### 0.1 三种解读，以及每一种的成立性
 
 用户原话里的"完全存储在浏览器端，且运行在浏览器端"可以被合法地读成三件不同的事。先把它们分开，因为它们的可行性相差一个数量级。
 
-| 解读 | 内容 | 在 Loimi 下成立吗 | 关键约束 |
+| 解读 | 内容 | 在 loimi 下成立吗 | 关键约束 |
 | --- | --- | --- | --- |
 | **解读 1：本地优先（local-first）应用** | PWA；数据存 IndexedDB/OPFS；与后端同步；离线时完全可用。Linear / Notion 的离线模式 | **部分成立**。读写都能做，但"本地是权威"不成立——冲突的裁决权必须在网关 | 不存在多写者的协作语义（见 §0.2 第 2 条） |
 | **解读 2：浏览器是客户端，后端只是存储/计算代理** | 前端持有全部应用状态与逻辑；后端只做持久化与跨设备同步 | **成立，且这是真正有价值的那一读** | 需要把数据层从 `#[server]` 改成端口 trait（§1.4） |
 | **解读 3：完全无后端（纯本地工具）** | 应用就是浏览器里的一个工具，数据不离开浏览器 | **对"管理面"不成立；对"离线包/诊断包"成立** | 管理动作的真相必须在网关产生（§0.2） |
 
-**判断**：解读 3 是用户的字面表述，解读 2 是用户真正想要的东西。这两者之间的差距不是实现工作量，而是**产品事实**：Loimi 管的是一台网关，网关的配置、租约、会话、证书到期时间，都不是浏览器能算出来的。因此本文的推荐建立在解读 2 上，并把解读 3 落成一个**具体的、诚实的产品形态**（离线包，§6.2），而不是含糊地"尽量本地化"。
+**判断**：解读 3 是用户的字面表述，解读 2 是用户真正想要的东西。这两者之间的差距不是实现工作量，而是**产品事实**：loimi 管的是一台网关，网关的配置、租约、会话、证书到期时间，都不是浏览器能算出来的。因此本文的推荐建立在解读 2 上，并把解读 3 落成一个**具体的、诚实的产品形态**（离线包，§6.2），而不是含糊地"尽量本地化"。
 
-### 0.2 Loimi 的三条硬约束（数据源头在网关）
+### 0.2 loimi 的三条硬约束（数据源头在网关）
 
 **约束一：管理数据的真相不在浏览器，且不能搬到浏览器。**
 39 个视图的数据全部来自网关侧模型（`view-inventory.md` §一）。`applied` revision、租约剩余时长、证书是否已装进数据面——这些量只有网关知道。任何"数据完全在浏览器"的表述，在管理面上只能指"最后一次从网关取到的副本"。
 
-**约束二：Loimi 没有 local-first 所需要的"多写者合并"问题，但它有更糟的一个问题。**
-local-first 的核心复杂度来自 CRC／OT 的冲突合并。Loimi 通常只有一个管理员写入，所以合并成本低——**但**：管理动作的语义是"服务端状态机接受了一个意图并落账"（`offline-resilience.md` §2.3 限制二），离线时这件事物理上不发生。**所以"本地优先"在 Loimi 的写路径上不是"先本地后同步"，而是"先存意图、恢复后重新计划"**——这正是既有 `L3` 的定义，已经设计完了。把 L3 说成"离线也能改配置"是既有文档明确反对的表述 `[P]`。
+**约束二：loimi 没有 local-first 所需要的"多写者合并"问题，但它有更糟的一个问题。**
+local-first 的核心复杂度来自 CRC／OT 的冲突合并。loimi 通常只有一个管理员写入，所以合并成本低——**但**：管理动作的语义是"服务端状态机接受了一个意图并落账"（`offline-resilience.md` §2.3 限制二），离线时这件事物理上不发生。**所以"本地优先"在 loimi 的写路径上不是"先本地后同步"，而是"先存意图、恢复后重新计划"**——这正是既有 `L3` 的定义，已经设计完了。把 L3 说成"离线也能改配置"是既有文档明确反对的表述 `[P]`。
 
 **约束三：证据通道与被管理对象共享命运。**
 这是 `offline-resilience.md` §0 的核心发现，也是"完全浏览器端"在这里显得诱人的原因：网关重启时，**SSR 服务端和网关一起死**，于是面板也打不开。**用户想解决的痛点是真的，而且它恰好是"服务端渲染把 UI 交付和管理 API 合并到了同一个进程"这个架构选择造成的。** 这一点在 §6 里是推荐方案的第二个理由。
 
 ### 0.3 可达的边界（诚实版）
 
-把上面三条合起来，"完全浏览器端"在 Loimi 下能走到的是：
+把上面三条合起来，"完全浏览器端"在 loimi 下能走到的是：
 
 | 能力 | 能否做到"完全在浏览器" | 边界 |
 | --- | --- | --- |
@@ -107,7 +107,7 @@ Leptos 用 **Cargo feature 做条件编译**，不是运行时开关。官方 Fe
 
 ### 1.2 什么代码能同构，什么不能
 
-"同构"经常被当作一个整体形容词，实际上它是**逐项**的。下面这张表把 Loimi 会用到的原语逐条过一遍。
+"同构"经常被当作一个整体形容词，实际上它是**逐项**的。下面这张表把 loimi 会用到的原语逐条过一遍。
 
 | 原语 | CSR | Hydrate | SSR | 同构？ | 依据 |
 | --- | --- | --- | --- | --- | --- |
@@ -200,7 +200,7 @@ SSR 的两个不可替代收益是"首屏 HTML"和"无 JS 也能看"。如果服
 | 认证后的个性化内容 | **不能** |
 | 流式 SSR / `SsrMode` | **不能** |
 
-**对 Loimi 的判定**：预渲染能覆盖"应用外壳 + 静态说明页 + 无数据态骨架"，**不能覆盖"带当前网关状态的业务页"**。所以它是"浏览器端模式"的**首屏补丁**，不是 SSR 的完整替代。这条边界必须写清，否则会得到一个"打开很快但全是空表"的界面，比纯 CSR 更糟。
+**对 loimi 的判定**：预渲染能覆盖"应用外壳 + 静态说明页 + 无数据态骨架"，**不能覆盖"带当前网关状态的业务页"**。所以它是"浏览器端模式"的**首屏补丁**，不是 SSR 的完整替代。这条边界必须写清，否则会得到一个"打开很快但全是空表"的界面，比纯 CSR 更糟。
 
 ---
 
@@ -216,7 +216,7 @@ SSR 的两个不可替代收益是"首屏 HTML"和"无 JS 也能看"。如果服
 | Rust 访问 | `idb` 0.6.5 / `rexie` 0.6.2，均为 futures 封装，成熟可用 | docs.rs 页面 `[P]` |
 | 查询能力 | 有索引与游标，**但没有 SQL、没有聚合、没有 join** | 规范 |
 
-**判定**：IndexedDB **足够承担既有的"视图快照"存储**（`offline-resilience.md` §4.2 的方案）。它**不足以**承担"本地数据库"的野心——因为 Loimi 的视图是"千行级表格 + 服务端排序/筛选/分页"（`view-inventory.md`：V-09 千行、V-17 千行、V-30 千行、V-10 万行），而 IndexedDB 上要重建这些查询语义等于**自己写一个查询引擎**。
+**判定**：IndexedDB **足够承担既有的"视图快照"存储**（`offline-resilience.md` §4.2 的方案）。它**不足以**承担"本地数据库"的野心——因为 loimi 的视图是"千行级表格 + 服务端排序/筛选/分页"（`view-inventory.md`：V-09 千行、V-17 千行、V-30 千行、V-10 万行），而 IndexedDB 上要重建这些查询语义等于**自己写一个查询引擎**。
 
 **这就是"要不要上 SQLite"这个问题的真实形状**：它不是一个存储容量问题（容量从来不是约束，`offline-resilience.md` §4.2 已经算过快照总量在 MB 级），**而是"离线时要不要能查询"的问题**。如果离线只需要"读最后一份快照"，IndexedDB 就够，不需要 SQLite。如果离线要"按条件筛、排序、聚合、跨视图 join"，才需要 SQLite。**这是一个产品决定，不是技术决定**——本文建议按 §0.3 的边界表选前者，理由见 §6.4。
 
@@ -242,16 +242,16 @@ SSR 的两个不可替代收益是"首屏 HTML"和"无 JS 也能看"。如果服
 **Rust 侧可用性**（这是 2026 年才真正成立的一条）：
 
 - `sqlite-wasm-rs` **0.7.0**，面向 `wasm32-unknown-unknown`；默认 VFS 是 **memory**，另有移植自 sqlite-wasm 的 **sahpool** VFS；**多线程不支持**（`-DSQLITE_THREADSAFE=0`）；加密支持经 SQLite3MultipleCiphers 或 SQLCipher `[P]`（[docs.rs](https://docs.rs/sqlite-wasm-rs/latest/sqlite_wasm_rs/)）。
-- `rusqlite` **0.43.0** 的 `ffi-sqlite-wasm-rs` 是**默认特性**：*"switches to using the `sqlite-wasm-rs` crate (instead of `libsqlite3-sys`) on `wasm32-unknown-unknown` builds. This is enabled by default and can be opted out by setting `default-features = false`."* `[P]`（[docs.rs/crate/rusqlite](https://docs.rs/crate/rusqlite/latest)）。**这意味着 Loimi 后端的 `rusqlite` 代码可以原样编到 WASM 里**，这是"数据层同构"的最强论据。
-- 加密那一条对 Loimi **直接相关**：既有 `S-15.7` 要求"秘密材料永不进快照"，但本地库里躺着配置快照本身就是凭据邻接物。`sqlite-wasm-rs` 提供 SQLCipher/SQLite3MultipleCiphers feature，是**唯一能让"本地数据库"满足可接受的静态保密性的路径**——但**本文未验证其在 wasm32 上的实际可用性与密钥管理方式**，标 `[NV]`。
+- `rusqlite` **0.43.0** 的 `ffi-sqlite-wasm-rs` 是**默认特性**：*"switches to using the `sqlite-wasm-rs` crate (instead of `libsqlite3-sys`) on `wasm32-unknown-unknown` builds. This is enabled by default and can be opted out by setting `default-features = false`."* `[P]`（[docs.rs/crate/rusqlite](https://docs.rs/crate/rusqlite/latest)）。**这意味着 loimi 后端的 `rusqlite` 代码可以原样编到 WASM 里**，这是"数据层同构"的最强论据。
+- 加密那一条对 loimi **直接相关**：既有 `S-15.7` 要求"秘密材料永不进快照"，但本地库里躺着配置快照本身就是凭据邻接物。`sqlite-wasm-rs` 提供 SQLCipher/SQLite3MultipleCiphers feature，是**唯一能让"本地数据库"满足可接受的静态保密性的路径**——但**本文未验证其在 wasm32 上的实际可用性与密钥管理方式**，标 `[NV]`。
 
 **软件体积**：SQLite amalgamation 编到 wasm 后约 1 MB 量级（可压缩），叠加 Leptos 运行时。本文**未实测**，标 `[NV]`。这一条足以单独构成一个 spike 项（§6.5）。
 
 ### 2.3 OPFS：不是"另一个存储"，而是 SQLite 的落地方式
 
-OPFS 本身（`FileSystemDirectoryHandle` 系列）可以不经 SQLite 直接用，但对 Loimi 不划算：它给的是**字节/文件**抽象，用来存快照就得自己设计序列化、索引、并发、迁移。**OPFS 的价值在本地是"给 SQLite 提供持久化后端"**，这也是上游文档的定位（persistence.md 整页都在讲 VFS）。
+OPFS 本身（`FileSystemDirectoryHandle` 系列）可以不经 SQLite 直接用，但对 loimi 不划算：它给的是**字节/文件**抽象，用来存快照就得自己设计序列化、索引、并发、迁移。**OPFS 的价值在本地是"给 SQLite 提供持久化后端"**，这也是上游文档的定位（persistence.md 整页都在讲 VFS）。
 
-对 Loimi 唯一独立有价值的 OPFS 用途是：**离线包的本体存储**（一个导出的 `diagnostic-bundle.sqlite`，或若干 JSON/NDJSON 文件）。但即便这样，也建议用 SQLite 封装，理由同上。
+对 loimi 唯一独立有价值的 OPFS 用途是：**离线包的本体存储**（一个导出的 `diagnostic-bundle.sqlite`，或若干 JSON/NDJSON 文件）。但即便这样，也建议用 SQLite 封装，理由同上。
 
 ### 2.4 WASM 内存限制：本地优先路线的第一号风险
 
@@ -276,10 +276,10 @@ OPFS 本身（`FileSystemDirectoryHandle` 系列）可以不经 SQLite 直接用
 
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
-| 浏览器存储配额 | `[P]` | 见 §2.1，配额远大于 Loimi 需求（MB 级快照 vs GiB 级配额） |
+| 浏览器存储配额 | `[P]` | 见 §2.1，配额远大于 loimi 需求（MB 级快照 vs GiB 级配额） |
 | 快照 JSON 体积 | `[NV]` | `offline-resilience.md` 与 `design-framework.md` F-13 均标未实测；**本文也未测**。这是 F-13 至今未闭合的直接原因 |
 | SQLite WASM 读写吞吐 | `[NV]` | 上游有 OPFS 基准页，但本文未跑；且上游明确说"human-level"才无感，批量才见差异 |
-| WASM 二进制体积（含 SQLite） | `[NV]` | 可参考官方 Leptos 数字做下界：全量 hydrate **355 KB 未压缩** `[P]`；Loimi 39 视图远超 demo，`[估]` 全 CSR + SQLite 落在 **0.8–2 MB 未压缩**区间 |
+| WASM 二进制体积（含 SQLite） | `[NV]` | 可参考官方 Leptos 数字做下界：全量 hydrate **355 KB 未压缩** `[P]`；loimi 39 视图远超 demo，`[估]` 全 CSR + SQLite 落在 **0.8–2 MB 未压缩**区间 |
 | 长期运行内存曲线 | `[NV]` | 现方案要求 spike 测（30 分钟 / 200 行每秒）；**本地存储方案下这项风险变大，不是变小** |
 
 **诚实说明**：本节的"可行"结论全部是**能力层面**的（文档说能做），不是**性能层面**的（跑过）。§6.5 列出了把这几项 `[NV]` 变成实测的最小 spike 集。
@@ -337,7 +337,7 @@ OPFS 本身（`FileSystemDirectoryHandle` 系列）可以不经 SQLite 直接用
 
 **首屏性能怎么办**：预渲染补回 HTML，WASM 到货后水合。代价是"HTML 与 WASM 必须同版本"——这条既有文档已经作为硬要求写进 `offline-resilience.md` §4.4，并且给出了版本错配的具体失败形态（*"页面能渲染，但每个动作都 404"*）`[P]`。**预渲染把这个风险从"SW 缓存导致"扩大到"任何构建"，因此版本一致性要求要同步加严。**
 
-**WASM 体积怎么办**：官方三档实测（未压缩）：纯静态 **24 KB** / 单岛 **166 KB** / 全量 hydrate **355 KB** `[P]`。这组数字的含义很精确——**它是"hello world 级 demo"的量级**，但比例关系可用：全量 hydrate 是单岛的约 2.1 倍，是纯静态的约 14.8 倍。Loimi 的 39 视图若是全 CSR，`[估]` 落在 **400 KB – 1 MB 未压缩**；加 SQLite 再叠加。**这不是一个可以忽略的数字**，但也不是不可接受——`offline-resilience` 的既有方案里，SW 预缓存本来就要存 WASM，差别是"能不能离线"变成"离线是默认"。
+**WASM 体积怎么办**：官方三档实测（未压缩）：纯静态 **24 KB** / 单岛 **166 KB** / 全量 hydrate **355 KB** `[P]`。这组数字的含义很精确——**它是"hello world 级 demo"的量级**，但比例关系可用：全量 hydrate 是单岛的约 2.1 倍，是纯静态的约 14.8 倍。loimi 的 39 视图若是全 CSR，`[估]` 落在 **400 KB – 1 MB 未压缩**；加 SQLite 再叠加。**这不是一个可以忽略的数字**，但也不是不可接受——`offline-resilience` 的既有方案里，SW 预缓存本来就要存 WASM，差别是"能不能离线"变成"离线是默认"。
 
 **能用预渲染替代 SSR 吗**：**能，但只对静态部分**（§1.5 表）。**对业务页不能**，因为构建期没有网关状态。这一条是形态 D 的明确边界。
 
@@ -364,7 +364,7 @@ OPFS 本身（`FileSystemDirectoryHandle` 系列）可以不经 SQLite 直接用
 | 降级 | 用 `sqlite3_vfs_find(<vfs 名>)` 检测 VFS 是否装上（空则不可用）→ 退回 IndexedDB 快照 | 上游即以该函数作为 VFS 存在性检测手段 `[P]`；且上游把"数据库神秘消失"列为已知现象 `[P]` |
 
 **与网关的同步协议（关键判断：不是 CRDT）**：
-Loimi 不需要 CRDT。理由：单管理员写入、写路径本来就是"意图 → plan → apply"、且既有设计已经规定**恢复后必须重新 plan、不得自动重放**（`offline-resilience.md` §4.6）。所以同步协议应当是：
+loimi 不需要 CRDT。理由：单管理员写入、写路径本来就是"意图 → plan → apply"、且既有设计已经规定**恢复后必须重新 plan、不得自动重放**（`offline-resilience.md` §4.6）。所以同步协议应当是：
 
 1. **读方向**：按 revision 门控的**快照拉取**（不是增量日志、不是操作合并）。每个视图的快照带 `source_revision` 集（既有 `S-15.2` 已要求），本地按 `view_id + captured_at` 存多份。
 2. **写方向**：**意图队列**，不是操作变换。恢复后逐条丢弃/重新计划。
@@ -374,7 +374,7 @@ Loimi 不需要 CRDT。理由：单管理员写入、写路径本来就是"意�
 
 ### 4.4 PWA 的完整能力：哪些能用，哪些不能用
 
-| 能力 | 状态 | 对 Loimi 的判定 |
+| 能力 | 状态 | 对 loimi 的判定 |
 | --- | --- | --- |
 | 安装（manifest + installability） | ✅ 全面支持 | 可用；不是核心价值 |
 | SW 缓存（`Cache` API） | ✅ 全面支持 | **已有方案的核心**（`offline-resilience.md` §4.1） |
@@ -400,10 +400,10 @@ Loimi 不需要 CRDT。理由：单管理员写入、写路径本来就是"意�
 > **"Offline mode is designed as a failsafe and not a full-fledged feature. We do not check the creation date of each change before updating data. This means that if you make a lot of edits while in offline mode, you could overwrite changes from someone on your team."**
 > — [Linear docs: Download Linear](https://linear.app/docs/get-the-app.md) `[P]`
 
-**为什么这条对 Loimi 特别重要**：
+**为什么这条对 loimi 特别重要**：
 1. **Linear 是被业界当作 local-first 标杆的产品，它自己说离线是 failsafe。** 这直接反驳了"local-first 是先进架构、应该追"的默认假设。
 2. **它明确承认了"会造成覆盖"** —— 即它选择了"简单但不保证"的同步策略，没有实现 CRDT。**这和本文 §4.3 的"不做 CRDT"判断完全一致**，而且来自一个真正做了这件事的团队。
-3. **它的框架与 Loimi 的 L0–L4 恰好同构**：Linear 有"local storage + retry"，对应 L3 的草稿队列；没有声称"离线等价"，对应 L4 的物理条件（第二条不共享失败面的路径）没有满足。**既有分级设计比标杆产品更严格，这是好事，不需要为了"追标杆"而放低。**
+3. **它的框架与 loimi 的 L0–L4 恰好同构**：Linear 有"local storage + retry"，对应 L3 的草稿队列；没有声称"离线等价"，对应 L4 的物理条件（第二条不共享失败面的路径）没有满足。**既有分级设计比标杆产品更严格，这是好事，不需要为了"追标杆"而放低。**
 
 ### 5.2 浏览器应用离线模式：Figma 的专利显示，连它也把浏览器离线做成"预加载 + 重连同步"
 
@@ -419,19 +419,19 @@ Figma 有一项美国专利 **US 12,809,933 B2**《Offline mode for a browser ap
 
 sqlite.org/wasm 官方文档有一节 **In the Wild**，列出第三方使用者 `[P]`：
 
-| 项目 | 说明 | 与 Loimi 的相关性 |
+| 项目 | 说明 | 与 loimi 的相关性 |
 | --- | --- | --- |
 | **SQLime** | 数据库浏览器界面 | 证明"浏览器里跑 SQL 控制台"是可行的 |
 | **Evolu** | *"a local-first platform designed for privacy, ease of use, and no vendor lock-in"* | **唯一的原生 local-first 案例**，但它是"新建应用"，不是"给已有服务端应用加本地副本" |
 | **SQLiteNext** | Next.js 集成 demo | 同构框架 + SQLite WASM 的组合有先例 |
 | **sqlite-wasm-esm** | Vite 工具链 | 构建集成可行 |
-| **sqlite-wasm-http** | *"an SQLite VFS with read-only access to databases which are served directly over HTTP"* | **这一条对 Loimi 直接有用**：只读库走 HTTP 拉取，正好是"离线包从网关下载"的形态 |
+| **sqlite-wasm-http** | *"an SQLite VFS with read-only access to databases which are served directly over HTTP"* | **这一条对 loimi 直接有用**：只读库走 HTTP 拉取，正好是"离线包从网关下载"的形态 |
 
 同一页的 Related Works 还列了 `sql.js`（2012 起）、`wa-sqlite`（首个 OPFS 实现）、`absurd-js`（SQLite 存进 IndexedDB）、`postgres-wasm`、**`sqlite-wasm-rs`（本文 §2.2 的 Rust 绑定，被官方列为相关项目）** `[P]`。
 
 **判定**：**"浏览器里跑真 SQLite"在 2026 年不是实验，是有 14 年历史、被官方收录、有多个生产项目的技术。** 这一条上，用户的直觉是对的，前序研究的沉默是不完整的。
 
-### 5.4 Rust 全客户端应用：有生态，但**缺 Loimi 这种规模的生产案例**
+### 5.4 Rust 全客户端应用：有生态，但**缺 loimi 这种规模的生产案例**
 
 本文检索到的 Rust 侧"浏览器里持久化"的项目（`[S]`，均为 crates.io / GitHub 页面摘要，未逐个 clone 审计）：
 
@@ -441,7 +441,7 @@ sqlite.org/wasm 官方文档有一节 **In the Wild**，列出第三方使用者
 | `sqlite-wasm-rs` | wasm32 SQLite 绑定 | 0.7.0，被 SQLite 官方列为相关项目 `[P]`；**这是最靠谱的一块** |
 | `rusqlite` + `ffi-sqlite-wasm-rs` | 把 rusqlite 编到 wasm32 | 默认特性，随 rusqlite 正常发版 `[P]` |
 
-**诚实结论**：**"Rust + WASM + 浏览器本地数据库"这条链上的每一环都有可用件，但没有一个 Loimi 量级（39 视图、数据密集、长期开着）的生产案例。** 这是 SPIKE 的必要性来源，不是否决理由——因为每一环本身都有第一手支持。
+**诚实结论**：**"Rust + WASM + 浏览器本地数据库"这条链上的每一环都有可用件，但没有一个 loimi 量级（39 视图、数据密集、长期开着）的生产案例。** 这是 SPIKE 的必要性来源，不是否决理由——因为每一环本身都有第一手支持。
 
 ### 5.5 同构框架的纯 CSR 模式：两家都正式支持，但一家的官方文档明确警告
 
@@ -455,12 +455,12 @@ SvelteKit 官方那句警告值得逐字记录，因为它是本文能找到的�
 > *"SPA mode has a large negative performance impact by forcing multiple network round trips (for the blank HTML document, then for the JavaScript, and then for any data needed for the page) before content can be shown. **Unless you are serving the app from a local network** (e.g. a mobile app that wraps a locally-served SPA) this will delay startup ... It also harms SEO ... And finally, it makes your app inaccessible to users if JavaScript fails or is disabled"*
 > — [SvelteKit docs: Single-page apps](https://svelte.dev/docs/kit/single-page-apps) `[P]`
 
-**这条引文对 Loimi 有两层意义，且方向相反**：
+**这条引文对 loimi 有两层意义，且方向相反**：
 
 1. **它是反对纯 CSR 的最强单条证据**：三条代价（多轮往返、SEO、无 JS 不可用）在通用 Web 上都成立。
-2. **但它的豁免条款恰好命中 Loimi**：*"unless you are serving the app from a local network"* —— **Loimi 的 WebUI 就是部署在本地网络上、对一个固定设备的管理面。** 首条代价（往返延迟）在局域网里被大幅削弱；第二条（SEO）对登录后的运维台完全无关；只有第三条（无 JS 不可用）仍然成立，而这恰好可以被 §1.5 的**预渲染**补回来。
+2. **但它的豁免条款恰好命中 loimi**：*"unless you are serving the app from a local network"* —— **loimi 的 WebUI 就是部署在本地网络上、对一个固定设备的管理面。** 首条代价（往返延迟）在局域网里被大幅削弱；第二条（SEO）对登录后的运维台完全无关；只有第三条（无 JS 不可用）仍然成立，而这恰好可以被 §1.5 的**预渲染**补回来。
 
-**这是本文认为"用户的设想有道理"的最硬的外部依据**：通用 Web 社区反对纯 CSR 的三条理由里，两条对 Loimi 不适用，第三条有解。前序研究没有讨论这一层，是一个缺口。
+**这是本文认为"用户的设想有道理"的最硬的外部依据**：通用 Web 社区反对纯 CSR 的三条理由里，两条对 loimi 不适用，第三条有解。前序研究没有讨论这一层，是一个缺口。
 
 ### 5.6 一个必须记录的反面先例：`#[server]` + SW 缓存的组合会产生"看起来能用但每个动作都失败"
 
@@ -501,12 +501,12 @@ SvelteKit 官方那句警告值得逐字记录，因为它是本文能找到的�
 
 ### 6.2 推荐方案里真正"完全浏览器端"的那个形态：离线包（Offline Bundle）
 
-这是本文对用户设想最实质的回应。**"完全浏览器端运行 + 数据完全在浏览器"在 Loimi 下有一个真实成立的形态，但它不是日常管理模式，而是"离线探查模式"：**
+这是本文对用户设想最实质的回应。**"完全浏览器端运行 + 数据完全在浏览器"在 loimi 下有一个真实成立的形态，但它不是日常管理模式，而是"离线探查模式"：**
 
 ```
 网关侧：导出 diagnostic-bundle（SQLite 文件 + 元数据清单）
         ↓  用户下载（File System Access API / <input type=file>）
-浏览器：打开 Loimi 的静态 CSR 产物 → LocalPort 读 bundle → 完全离线探查
+浏览器：打开 loimi 的静态 CSR 产物 → LocalPort 读 bundle → 完全离线探查
 ```
 
 **为什么这个形态值得单独设计**：
@@ -548,7 +548,7 @@ F-13 的形状是"同一份数据被要求'必须内联'与'必须可分离'"（
 | **① 把 SSR 整体废掉、只留纯 CSR** | 33 个视图在纯 CSR 下变复杂：服务端排序/分页/筛选要搬到客户端（`view-inventory.md` 里这些视图的数据量级是千行到万行），全部逻辑进 WASM，命中 §2.4 的内存风险；同时丢掉 islands 的 355KB→166KB 级收益和 no-JS 降级。**这不是保守，是 `ui-framework-selection.md` §3.4.2 的 33/6 分布直接指向的结论。** |
 | **② 把"数据完全在浏览器"理解为"浏览器是权威"** | 范畴错误（§0.2）。会导出一整类错误设计：离线写显示"已保存"、冲突自动择一、界面在拿不到证据时仍然声称——每一条都直撞既有标准（`S-15.2`、`S-15.3`、`P-1`）。**而且业界标杆自己都不这么做（§5.1）。** |
 | **③ 用 `#[server]` + SW 缓存做离线** | 物理不可能：`#[server]` 客户端构建无函数体（§1.1），且默认 POST 不可被 Cache API 缓存（§5.6）。这条路看起来最省事，实际是死路，且失败形态是"看起来能用但每个动作都 404"——最坏的一类。 |
-| **④ 为 local-first 引入 CRDT** | 不需要（§4.3）：单管理员、写路径是"意图→plan→apply"、既有设计已规定不自动重放。引入 CRDT 是把最贵的一致性算法背在身上，换取一个 Loimi 不需要的能力。**去掉它，方案从"研究项目"降为"工程任务"。** |
+| **④ 为 local-first 引入 CRDT** | 不需要（§4.3）：单管理员、写路径是"意图→plan→apply"、既有设计已规定不自动重放。引入 CRDT 是把最贵的一致性算法背在身上，换取一个 loimi 不需要的能力。**去掉它，方案从"研究项目"降为"工程任务"。** |
 | **⑤ 用 memory VFS 承载持久数据** | §2.4：把数据搬进不可回收的 WASM 堆，OOM abort 整个 tab。这是"完全浏览器端"路线里最容易踩的坑，且 `sqlite-wasm-rs` 的默认配置就是 memory `[P]`。 |
 
 ### 6.5 前置 spike（必须做，否则本推荐不成立）
@@ -653,7 +653,7 @@ F-13 的形状是"同一份数据被要求'必须内联'与'必须可分离'"（
 31. Chrome for Developers · From Web SQL to SQLite Wasm（SQLite WASM 性能与 Web SQL 相当的上游基准页）— https://developer.chrome.com/blog/from-web-sql-to-sqlite-wasm
 32. `sqlite-wasm-rs` 上游说明（`wasm32-unknown-unknown` 的两条实现路径：`SQLITE_OS_OTHER` + 外部符号、或包官方 sqlite-wasm）`[S]` — https://sqlite.org/forum/forumpost/f0506a336a8709fd
 
-**Loimi 既有文档（本文的约束与对照源）**
+**loimi 既有文档（本文的约束与对照源）**
 
 33. [`docs/research/ui-framework-selection.md`](./ui-framework-selection.md) — §1 D1–D8 评估维度；§3.4.5 WASM 内存（17→51 MB）；§5.1 首选与条件 1–8（**条件 6 CSR 退路**）；§6.4 ADR-0002 修订的边界
 34. [`docs/ui/offline-resilience.md`](../ui/offline-resilience.md) — §0.2 五个失败拓扑；§1.1 E1–E4；§1.2 SSR 的 HTML 不可预缓存；§2.2 L0–L4；§2.3 三条限制；§4.1 SW 能与不能；§4.2 存储分层与配额；§4.3 壳+快照+渲染器；§4.4 版本错配；§4.6 离线队列；§4.7 `Clear-Site-Data`

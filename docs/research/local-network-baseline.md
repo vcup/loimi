@@ -2,7 +2,7 @@
 
 研究日期：2026-11-16 UTC。阶段：源码与设计核查，**未编译、未执行参考程序或测试、未改变网络或挂载**。最初核查产出本文与[能力矩阵](<../capability-matrix.md>)；后续文档审计只修正设计建议及证据边界，不改写已读源码事实。当前设计依[模型关系合同](<../model-map.md>)与[协议处理合同](<../protocol-processing.md>)解释。本地 checkout 的行为证据不等于生产部署事实，也不构成现有冲突诊断。
 
-依据[已确认需求](<../requirements.md>)，最终范围是完整 Landscape + dae 网络基础，再叠加应用功能；所有 Loimi 自有程序源码包含 eBPF 均为 Rust。C/Go 代码仅作源码参考与未来隔离差分基准，不是最终产品实现。GPL/AGPL 可接受，仍需逐文件、构件及依赖审核。应用身份、提取、记账、应用改写及业务持久化归插件，不应混入网络内核。
+依据[已确认需求](<../requirements.md>)，最终范围是完整 Landscape + dae 网络基础，再叠加应用功能；所有 loimi 自有程序源码包含 eBPF 均为 Rust。C/Go 代码仅作源码参考与未来隔离差分基准，不是最终产品实现。GPL/AGPL 可接受，仍需逐文件、构件及依赖审核。应用身份、提取、记账、应用改写及业务持久化归插件，不应混入网络内核。
 
 ## 1. 精确本地输入与候选比较
 
@@ -21,7 +21,7 @@
 
 ### Landscape
 
-| 资源 / seam | 已读实现 | Loimi 设计影响 |
+| 资源 / seam | 已读实现 | loimi 设计影响 |
 | --- | --- | --- |
 | map space 与 runtime | [EbpfRuntime](</home/vcup/projects/landscape/landscape-ebpf/src/runtime.rs#L1>)明确一个 live runtime 独占 `/sys/fs/bpf/landscape/<space>`；初始化创建 maps、RouteBackbone、XdpAttach；NAT4 更新广播要求调用者重读 repository 后重启 NAT | 保留唯一 owner 的不变量，但不是把依赖 C skeleton 的 runtime 原封不动当全 Rust backend |
 | map ABI 与重启 | [maps](</home/vcup/projects/landscape/landscape-ebpf/src/maps/mod.rs#L240>)检查 type/key/value/max_entries/flags；map-in-map outer 无法核实 inner template，**即使走 ensure 也不复用**。每次启动重建 LAN prefixes、route slots/caches、fragment caches；[启动列表](</home/vcup/projects/landscape/landscape-ebpf/src/maps/mod.rs#L530>)列出持久与 per-boot 初始化 | 对 map 逐项声明 cold-start/reload/restart 的保留、重建、迁移；大小兼容不等于语义兼容，不可在普通策略 reload 重跑 boot initializer |
@@ -29,12 +29,12 @@
 | classic TC | [TcHookProxy](</home/vcup/projects/landscape/landscape-ebpf/src/landscape.rs#L43>)使用 replace=true、handle=1、调用者 priority；Drop 在 query 成功后 detach，无自身 program-ID 比较 | 释放操作须核对自己持有的 identity/generation；不能按位置删“当前程序” |
 | XDP | [XdpAttach](</home/vcup/projects/landscape/landscape-ebpf/src/xdp_attach.rs#L1>)协调 native 路由与 SKB PPPoE fallback；native 尝试前无条件 detach SKB。native detach 带 old_prog_fd，SKB detach 默认 0，可能移除其 bookkeeping 之外的程序 | 外部占用检查及 adopted/owned 身份要进入同一资源计划；完整覆盖 native、TC fallback、PPPoE SKB 模式及切换失败 |
 | mark ABI | [mark.h](</home/vcup/projects/landscape/landscape-ebpf/src/bpf/base/mark.h#L6>)：normal 的 bits 0–7=policy-flow、8–14=action、15=reuse、16–23=trace、24–31=type；HostDirect type=1 时低16位为 chain ID | 不能把低位当任意 bypass bit；HostDirect 会影响 NAT 等后续阶段 |
-| DNS publication | [DnsResultSink](</home/vcup/projects/landscape/landscape-common/src/flow/dns_result_sink.rs#L3>)只有 record/refresh(flow_id, marks) 与 rebuild cache；[实现](</home/vcup/projects/landscape/landscape-ebpf/src/dns_result_sink.rs#L19>)更新 per-flow inner map；[value](</home/vcup/projects/landscape/landscape-ebpf/src/maps/flow_dns/types.rs#L18>)为 mark+priority | 这是候选 seam，不是完备的答案贡献合同：缺 domain、TTL、来源、贡献更新身份及显式失败返回。Loimi由DNS发布答案贡献，网络侧持有路由投影与安装版本，不要求DNS生产者理解全局policy generation |
+| DNS publication | [DnsResultSink](</home/vcup/projects/landscape/landscape-common/src/flow/dns_result_sink.rs#L3>)只有 record/refresh(flow_id, marks) 与 rebuild cache；[实现](</home/vcup/projects/landscape/landscape-ebpf/src/dns_result_sink.rs#L19>)更新 per-flow inner map；[value](</home/vcup/projects/landscape/landscape-ebpf/src/maps/flow_dns/types.rs#L18>)为 mark+priority | 这是候选 seam，不是完备的答案贡献合同：缺 domain、TTL、来源、贡献更新身份及显式失败返回。loimi由DNS发布答案贡献，网络侧持有路由投影与安装版本，不要求DNS生产者理解全局policy generation |
 | zone / WAN link | [change_zone](</home/vcup/projects/landscape/landscape-webserver/src/interfaces.rs#L192>)先移除接口服务、必要时清残留 DHCP 地址，再变 zone；[WanLinkConfig](</home/vcup/projects/landscape/landscape-common/src/wan_link/config.rs#L31>)以 UUID 和 immutable chain slot 管理 v4、PD、NAT、firewall、MSS、health | WAN 应以 link 实体建模，不能退回只有 interface 名的单 WAN 模型；删除、zone 变更、桥成员变化均需依赖排序 |
 
 ### dae
 
-| 资源 / seam | 已读实现 | Loimi 设计影响 |
+| 资源 / seam | 已读实现 | loimi 设计影响 |
 | --- | --- | --- |
 | TC/TCX owner | [tcHookSet](</home/vcup/projects/dae/control/tc_hook_set.go#L271>)封装 namespace、排序、事务/rollback；[选择](</home/vcup/projects/dae/control/tc_hook_set.go#L673>)先检查 classic filters，已有则保留 classic 排序，否则尝试 TCX，仅 ErrNotSupported fallback；TCX 用 link Update/Close | 不能仅按 classic priority 分析全部路径；需记录 attach backend 与排序锚点。源码内部 transaction 不证明整个网络变更全局原子 |
 | classic 清理 | [backend](</home/vcup/projects/dae/control/tc_hook_set.go#L213>)FilterReplace；[deleteTCFiltersByHandle](</home/vcup/projects/dae/control/control_plane_core_routing.go#L18>)删除该 link/parent 上 exact handle 的所有 priority，未比较 program ID | 新 owner 不可照抄这一宽度为普遍清理合同；须覆盖 stale/foreign replacement 场景 |
@@ -56,7 +56,7 @@ Landscape 的[现有 TProxy ingress](</home/vcup/projects/landscape/landscape-eb
 
 dae 的[dae0peer ingress](</home/vcup/projects/dae/control/kern/tproxy.c#L3971>)拒绝没有 `skb->cb[0]=TPROXY_MARK` 的包，设置 delivery mark 与 PACKET_HOST；`cb[1]` 表达需 listener assign 的 L4 协议（UDP/TCP SYN，包括仍有头的首片），已建立 TCP 可交给 local route。其[返回入口](</home/vcup/projects/dae/control/kern/tproxy.c#L4131>)查询 reverse IP-pair 的 redirect_track，依据保存的 MAC、ifindex、from_wan 重写 L2/type，再选择 ingress/egress redirect；查不到则交栈。回程不是“listener 写 socket 后自然相同”这么简单。
 
-**设计建议：**转发与接管 module 的 interface 应按承载交付有类型的流、数据报或包及返送上下文，明确 original tuple、observed/pre/post-NAT tuple、可选来源关联、namespace/interface incarnation、网络安装版本、gateway link、return binding 和失败动作；不把 `client scope` 或全局 policy generation 作为必需公共字段。策略流组、DNS视图及协议工作单位由各自 owner 通过显式合同关联。内部保留 kernel-direct、userspace-direct、proxy、host-local、fallback 路径；是否需要 SNAT、哪个 owner 维护状态及回程必须逐路径定义。dae 的[包路径说明](</home/vcup/projects/dae/docs/en/how-it-works.md>)不承诺提供 direct SNAT；Loimi 网关必须明确承担该职责。不能把两个 TProxy listener 串起来就称为完整整合。
+**设计建议：**转发与接管 module 的 interface 应按承载交付有类型的流、数据报或包及返送上下文，明确 original tuple、observed/pre/post-NAT tuple、可选来源关联、namespace/interface incarnation、网络安装版本、gateway link、return binding 和失败动作；不把 `client scope` 或全局 policy generation 作为必需公共字段。策略流组、DNS视图及协议工作单位由各自 owner 通过显式合同关联。内部保留 kernel-direct、userspace-direct、proxy、host-local、fallback 路径；是否需要 SNAT、哪个 owner 维护状态及回程必须逐路径定义。dae 的[包路径说明](</home/vcup/projects/dae/docs/en/how-it-works.md>)不承诺提供 direct SNAT；loimi 网关必须明确承担该职责。不能把两个 TProxy listener 串起来就称为完整整合。
 
 mark、TC order、DNS 拦截和 NAT/回程都是有源码根据的交互检查点；**没有生产 program/link/rule/map/config 或受影响流的证据，无法给现有部署冲突定因**。
 
@@ -66,7 +66,7 @@ mark、TC order、DNS 拦截和 NAT/回程都是有源码根据的交互检查�
 
 [run_reload](</home/vcup/projects/dae/cmd/run_reload.go#L85>)明确只有两个 routing epoch slots，retiring generation 未停止/关闭前阻止第三次 staged reload；[rollback](</home/vcup/projects/dae/cmd/run_reload.go#L178>)需要分别恢复 process-flow datapath、TC HookSet owner、BPF hook flip、listener 和 DNS。可能返回恢复失败，不能把“有 rollback 函数”升级为不间断或原子保证。[UDP pins](</home/vcup/projects/dae/control/conn_state_pinning.go#L44>)持有连接 tuple 及 redirect refs，最后一个进程 endpoint 释放时才删除相应状态；DNS cache 更新与 routing projection 也跨代协作。
 
-| 状态类 | Loimi 必须明确的合同 | 优先验收 |
+| 状态类 | loimi 必须明确的合同 | 优先验收 |
 | --- | --- | --- |
 | 网络配置 / 安装版本 | 校验→准备→安装/发布→退役；记录本领域revision与兼容性，不定义全产品generation | 无效配置、准备超时/失败、并发stale、双slot退役未完成时拒绝继续staging |
 | listener / captured TCP / UDP | 各运输设施owner与网络安装版本分离；retain/drain/abort显式选择；不统一为应用SessionManager | 长连接、双向half-close、UDP活跃endpoint跨变更；取消不代表内核/异步工作已退出 |
@@ -85,7 +85,7 @@ mark、TC order、DNS 拦截和 NAT/回程都是有源码根据的交互检查�
 3. **Landscape 管理入口。**[OpenAPI builders](</home/vcup/projects/landscape/landscape-webserver/src/openapi.rs#L149>)与[实际 router](</home/vcup/projects/landscape/landscape-webserver/src/main.rs#L589>)交叉检查 method/path/handler/schema/auth；补齐 WebSocket、dump、PTY、system info 等非普通 CRUD。`firewall_rules` 在 init 中存在，但 OpenAPI builder 明确 rules 暂停、只注册 blacklist。未来可在隔离副本使用 [export_openapi_json](</home/vcup/projects/landscape/landscape-webserver/src/openapi.rs#L439>)导出，再与已提交 types/UI 使用路径对账；**本轮没有运行，该 test 会写文件，不可在只读参考原库执行**。
 4. **dae 配置与 CLI。**[Config](</home/vcup/projects/dae/config/config.go#L156>)顶层 global/subscription/node/group/routing/dns/api；include 由 parser/merger 处理，缺省 optional section 也要应用 defaults。[outline exporter](</home/vcup/projects/dae/config/outline.go#L32>)反射字段 mapping/default/required/description，[export outline command](</home/vcup/projects/dae/cmd/export.go#L15>)是未来机器盘点入口。本轮静态读取，未调用 binary。必须另对 parser/patch/validator/optimizer 语义、环境变量和 CLI flags 盘点，outline 不能覆盖所有这些事实。
 5. **dae 管理入口。**[server dispatch](</home/vcup/projects/dae/component/nativeapi/server.go#L445>)→handler→backend interface→cmd implementation 做闭环，记录每个 endpoint 的方法、鉴权、写开关、revision/idempotency、pagination、error、operation 状态、restart/reload 限制。`/geodata/update`、`/runtime/settings`、`/auth` 的[显式 unsupported 前缀](</home/vcup/projects/dae/component/nativeapi/server.go#L553>)也必须进入兼容清单，不能按合同或测试出现名称就算实现。
-6. **协议/内核/外部工具。**[dae protocol 清单](</home/vcup/projects/dae/docs/en/proxy-protocols.md>)分协议×URI×transport×cipher/plugin×TCP/UDP×v4/v6×错误/取消/half-close，追到实际 [outbound replacement](</home/vcup/projects/dae/go.mod#L121>)。所有 BPF SEC、map definition、loader reference、attach call、build feature、env gate 交叉对账，区分生产、disabled、experimental、test/bench。外部 pppd、Docker、WiFi 与 overlay 依赖要分别标注“集成能力”及 Loimi Rust 自有实现的归属，不能把第三方程序算成 Loimi 源码覆盖。
+6. **协议/内核/外部工具。**[dae protocol 清单](</home/vcup/projects/dae/docs/en/proxy-protocols.md>)分协议×URI×transport×cipher/plugin×TCP/UDP×v4/v6×错误/取消/half-close，追到实际 [outbound replacement](</home/vcup/projects/dae/go.mod#L121>)。所有 BPF SEC、map definition、loader reference、attach call、build feature、env gate 交叉对账，区分生产、disabled、experimental、test/bench。外部 pppd、Docker、WiFi 与 overlay 依赖要分别标注“集成能力”及 loimi Rust 自有实现的归属，不能把第三方程序算成 loimi 源码覆盖。
 
 VLAN 的证据目前是[接口类型转换](</home/vcup/projects/landscape/landscape/src/netlink/convert.rs#L179>)与包路径支持线索；已查接口管理 router 未见 VLAN 创建入口。不能由此断言没有任何 VLAN 功能，也不能凭历史文档的 Temporary 标题承诺完整持久 trunk/filtering 管理。overlay 也仍须逐指南辨别外部集成与本体能力。
 
@@ -107,6 +107,6 @@ VLAN 的证据目前是[接口类型转换](</home/vcup/projects/landscape/lands
 - DNS发布合同表达视图、qname/qtype、answer、有效性/stale、producer存在期、贡献身份和更新/撤销顺序；网络消费者按自身规则合并并报告投影安装结果。重启不能沿用另一单调时钟的绝对expiry，丢事件需快照恢复。Landscape sink与dae slot+IP tracker作参考合同，通用缺口优先修上游；保留per-flow隔离和多域OR语义，不建立统一事实库。
 - listener、运输关联、gateway NAT、proxy return binding、DNS缓存/投影分别有owner及存活合同；网络安装、协议处理计划和扩展运行代不共用generation。兼容性、内核静默、排空与恢复失败须有证据，同端口不代表任意配置变化都可复用。
 - 把 TCX、Netkit、sockmap opt-in、DNS TCP/DoH listener、WAN health、geo CLI、DDNS/cert tasks、metrics/PTY 等纳入固定矩阵。支持默认关闭也属于全功能覆盖，既不自动启用，也不因可选就排除。
-- 以矩阵每个固定 ID 的 leaf ledger 为完成判据：配置/管理/CLI入口全部有行为、默认、错误、生命周期与 Loimi owner；实现使用 Rust；正常/边界/故障/更新差分通过；差异明确经认可。任一待核查行不能悄悄变成“不需要”，应用层演示不能替代网络全覆盖。
+- 以矩阵每个固定 ID 的 leaf ledger 为完成判据：配置/管理/CLI入口全部有行为、默认、错误、生命周期与 loimi owner；实现使用 Rust；正常/边界/故障/更新差分通过；差异明确经认可。任一待核查行不能悄悄变成“不需要”，应用层演示不能替代网络全覆盖。
 
 尚未闭合：逐字段/endpoint 语义、resolved protocol forks 与缺失 headers、完整 NAT/fragment/IPv6 state、所有依赖许可、真实内核与性能验证、现有生产冲突证据。本文将关键来源和盘点集合固定下来，不把这些缺口伪报成测试通过。

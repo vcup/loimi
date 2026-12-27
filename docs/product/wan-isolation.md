@@ -66,6 +66,6 @@ cargo build --locked -p loimi --bin loimi --example wan_lab && python3 -B tests/
 
 以下记录来自分拆前的旧命令，未据此推断独立示例的运行结果。
 
-2026-12-13，开发树基线 `b1748f6`，调试版 Loimi 0.3.0，Linux 7.3.8-arch1-1、Python 3.14.10、iproute2 7.3.0。`python3 -B tests/wan_isolation.py` 退出 0。直连七轮完成 18 次 UDP 往返和 3 次预期不可达。
+2026-12-13，开发树基线 `b1748f6`，调试版 loimi 0.3.0，Linux 7.3.8-arch1-1、Python 3.14.10、iproute2 7.3.0。`python3 -B tests/wan_isolation.py` 退出 0。直连七轮完成 18 次 UDP 往返和 3 次预期不可达。
 
 `wan-lab` 三轮 IPv4 主路、断链拒绝、显式备用、恢复后重新提交健康状态并回切，依次为 `0 → 1 → 0`、`1 → 2 → 1`、`2 → 0 → 2`。另验 IPv6 转发与拒绝、外部路由冲突、重复清理。`wan-route` 通过过期确认拒绝、出口重映射与三路并发查询。配额通过告警、硬限阻断、显式备用、监测器退出和重启后保持阻断。未验证自动健康探测、真实 USB 计数或生产网络。

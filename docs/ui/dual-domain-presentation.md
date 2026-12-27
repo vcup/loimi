@@ -210,7 +210,7 @@ P-7 原文（[`design-framework.md:134`](./design-framework.md#L134)）：
 
 （[Kubernetes API concepts](https://kubernetes.io/docs/reference/using-api/api-concepts/)）
 
-这个折中值得抄：**"显示哪些字段"不是数据，但应当集中声明一次**，而不是两套前端各写一份。对 Loimi 的直接含义：A/B 两域的字段集必须来自同一处声明（DD-4）。
+这个折中值得抄：**"显示哪些字段"不是数据，但应当集中声明一次**，而不是两套前端各写一份。对 loimi 的直接含义：A/B 两域的字段集必须来自同一处声明（DD-4）。
 
 **保留了什么一致。** API 约定把"摘要呈现"与"详述呈现"写进**同一字段对的分工**：
 
@@ -227,7 +227,7 @@ P-7 原文（[`design-framework.md:134`](./design-framework.md#L134)）：
 
 > Without further knowledge of the conditions, it is not possible to compute a generic summary of the conditions on a resource.
 
-——"不能算全局摘要"是**数据层**的结论，与呈现无关。它说明"汇总"被禁止的原因是**没有指称对象**，而不是"两侧不一致"。这与 Loimi P-3（不虚构所有者）完全同构。
+——"不能算全局摘要"是**数据层**的结论，与呈现无关。它说明"汇总"被禁止的原因是**没有指称对象**，而不是"两侧不一致"。这与 loimi P-3（不虚构所有者）完全同构。
 
 **同一客户端内的多视图样本：k9s。** 它用 `y` 看 YAML、`d` 看 describe，列表本身是表格；自定义列语法官方明说「Similar to `kubectl -o custom-columns` command」（[k9s](https://github.com/derailed/k9s)）。**锚点始终是当前资源，切换只换渲染**——这是本文 DD-10/SW-1 想要的形态。
 
@@ -237,11 +237,11 @@ P-7 原文（[`design-framework.md:134`](./design-framework.md#L134)）：
 
 并给出极性混乱的原例：`Accepted` 与 `Scheduled` 是"true 为好"，而 `Detached` 是"false 为好"，`Ready` 在 Gateway 有、在 Route 没有（[GEP-1364](https://gateway-api.sigs.k8s.io/geps/gep-1364/)）。**这是词表层的失败（P-7 的领域），不是呈现层的失败**——同一状态词在不同资源上含义相反，用户无法跨资源比较。修法是规范化**词**，不是统一**外观**。
 
-**失败案例二：多维护一个客户端不是免费的。** Kubernetes Dashboard 已被官方标注「Kubernetes Dashboard is deprecated and unmaintained.」（[Web UI Dashboard](https://kubernetes.io/docs/tasks/access-application-cluster/web-ui-dashboard/)）。Loimi 的 A/B 是**同一客户端内的两种组织**，比"再维护一个客户端"便宜，但仍要按 DD-5 证明差异值得。
+**失败案例二：多维护一个客户端不是免费的。** Kubernetes Dashboard 已被官方标注「Kubernetes Dashboard is deprecated and unmaintained.」（[Web UI Dashboard](https://kubernetes.io/docs/tasks/access-application-cluster/web-ui-dashboard/)）。loimi 的 A/B 是**同一客户端内的两种组织**，比"再维护一个客户端"便宜，但仍要按 DD-5 证明差异值得。
 
 **切换机制。** CLI 内靠 flag（`-o`）；客户端之间靠换工具（k9s / Lens 是**独立客户端**）。**这一点很关键**：K8s 生态的"多呈现"是"多客户端"，不是"一个客户端里两套导航树"。
 
-**对 Loimi 的直接含义**：`kubectl get`/`describe` 的关系，与 [`declarative-model.md:97-98`](./declarative-model.md#L97) 已建立的"列表态 / 详情态"映射完全一致。但 Loimi 的 A/B 比它多一层——不是同一页面的两种深度，而是**两种组织原则**。这层是 K8s 没有的，见 §2.8 与 [`webui-design-standards.md:456`](../research/webui-design-standards.md) 的"明确没有先例的部分"。
+**对 loimi 的直接含义**：`kubectl get`/`describe` 的关系，与 [`declarative-model.md:97-98`](./declarative-model.md#L97) 已建立的"列表态 / 详情态"映射完全一致。但 loimi 的 A/B 比它多一层——不是同一页面的两种深度，而是**两种组织原则**。这层是 K8s 没有的，见 §2.8 与 [`webui-design-standards.md:456`](../research/webui-design-standards.md) 的"明确没有先例的部分"。
 
 ### 2.2 数据库工具
 
@@ -267,7 +267,7 @@ DataGrip 的 data editor 文档明确，同一个网格支持 **Table / Tree / T
 
 （[pgAdmin Edit grid](https://www.pgadmin.org/docs/pgadmin4/latest/editgrid.html)）
 
-**结构视图对"无主键"毫无异样，数据视图却只读**。这是"同一对象在两个呈现里能力不同"的合法案例，且它不违反一致性——因为**被限制的能力写在受限的那个视图里**。对应 Loimi：A 可以只读、B 可写，但"A 为什么不能写"必须在 A 里说清（DD-10 ③）。
+**结构视图对"无主键"毫无异样，数据视图却只读**。这是"同一对象在两个呈现里能力不同"的合法案例，且它不违反一致性——因为**被限制的能力写在受限的那个视图里**。对应 loimi：A 可以只读、B 可写，但"A 为什么不能写"必须在 A 里说清（DD-10 ③）。
 
 **失败案例（重要，且是"共享 vs 派生"的经典分歧）。** pgAdmin 的 ERD 工具支持两种来源：**从现有数据库生成图**，以及**保存/重开一份 .pgerd 图文件**：
 
@@ -275,7 +275,7 @@ DataGrip 的 data editor 文档明确，同一个网格支持 **Table / Tree / T
 
 （[pgAdmin ERD Tool](https://www.pgadmin.org/docs/pgadmin4/latest/erd_tool.html)）
 
-于是存在两种"图"：**从 catalog 现算的图**（反映数据库此刻的真实结构）与**保存的图文件**（反映上次编辑的设计）。二者可以合法地不同——这正是"同一对象、两个呈现、两个真相"的教科书案例。工具没有靠"统一外观"解决它，而是靠**让两种来源各自可辨**（打开的是文件还是生成的图）。这对 Loimi 的直接启示：`V-31`（配置层）与 `V-06`（desired）之间也是"文件 vs catalog"的关系，**必须让用户看得出自己在看哪一种**，见 DD-14。
+于是存在两种"图"：**从 catalog 现算的图**（反映数据库此刻的真实结构）与**保存的图文件**（反映上次编辑的设计）。二者可以合法地不同——这正是"同一对象、两个呈现、两个真相"的教科书案例。工具没有靠"统一外观"解决它，而是靠**让两种来源各自可辨**（打开的是文件还是生成的图）。这对 loimi 的直接启示：`V-31`（配置层）与 `V-06`（desired）之间也是"文件 vs catalog"的关系，**必须让用户看得出自己在看哪一种**，见 DD-14。
 
 **术语补充：pgAdmin 自己在源里把这份保存稿叫 `.pgerd` 项目文件**（开发版偏好项原文 "the `.pgerd` project file of the ERD tool"），与 catalog 是两回事。
 
@@ -308,7 +308,7 @@ DataGrip 的 data editor 文档明确，同一个网格支持 **Table / Tree / T
 
 官方还明确三个客户端是**同一套功能的镜像**，而不是三套实现：WinBox「All WinBox interface functions mirror the console functions as closely as possible」，WebFig「an alternative to WinBox, offering a similar layout」（[WinBox](https://manual.mikrotik.com/docs/management-tools/winbox/)、[WebFig](https://manual.mikrotik.com/docs/management-tools/webfig/)）。
 
-一句话同时证明两件事：**四个客户端操作的是同一份配置与同一本历史账**（所以能统一 undo/redo），而它们的**外观完全不同**（终端 / 嵌入 Web / 桌面 GUI）。这正是 Loimi 想要的形态：**写路径与账本唯一，呈现自由**。
+一句话同时证明两件事：**四个客户端操作的是同一份配置与同一本历史账**（所以能统一 undo/redo），而它们的**外观完全不同**（终端 / 嵌入 Web / 桌面 GUI）。这正是 loimi 想要的形态：**写路径与账本唯一，呈现自由**。
 
 **失败案例：`running-config` 与 `startup-config` 分叉。** Cisco 文档直白承认：
 
@@ -316,7 +316,7 @@ DataGrip 的 data editor 文档明确，同一个网格支持 **Table / Tree / T
 
 （[Cisco managing configuration files](https://www.cisco.com/c/en/us/td/docs/IIOT/switches/ie35xx/sw-config-guide/26-1-1/ie3500-262x-cg/managing_configuration_files.html)）
 
-这是运维域最经典的事故源：设备**看起来**配置好了（running），重启后**回到**旧世界（startup）。业界的缓解不是把两者显示成一样，而是**始终并列显示两者、并要求显式保存**。对应到 Loimi 就是 `applied` 与 `actual` 必须并列（S-1.11），以及 §3 例 1 里"计划已发布 ≠ 已生效"的呈现纪律。
+这是运维域最经典的事故源：设备**看起来**配置好了（running），重启后**回到**旧世界（startup）。业界的缓解不是把两者显示成一样，而是**始终并列显示两者、并要求显式保存**。对应到 loimi 就是 `applied` 与 `actual` 必须并列（S-1.11），以及 §3 例 1 里"计划已发布 ≠ 已生效"的呈现纪律。
 
 **Cisco 还给了"同一配置文件、两个视图内容确实不同"的第二例**——注释被投影规则剥掉了：
 
@@ -324,7 +324,7 @@ DataGrip 的 data editor 文档明确，同一个网格支持 **Table / Tree / T
 
 （同上 Cisco 文档。该页对自动抓取返回 403，引文来自官方文档的可检索正文；引用前请人工复核。）
 
-这是最干净的证据：差异不是缓存、不是延迟，而是**视图的定义决定了投影**。文件里有注释，运行配置里没有。对应 Loimi：`desired`（配置里写了什么）与 `effective`（生效的是什么）之间的差异，同样是**投影规则**，必须在界面上可解释（S-4.10 的"这个值来自哪一层"）。
+这是最干净的证据：差异不是缓存、不是延迟，而是**视图的定义决定了投影**。文件里有注释，运行配置里没有。对应 loimi：`desired`（配置里写了什么）与 `effective`（生效的是什么）之间的差异，同样是**投影规则**，必须在界面上可解释（S-4.10 的"这个值来自哪一层"）。
 
 **模型层给了"意图 / 生效 / 运行观测"三分。** NETCONF 的 NMDA 架构（RFC 8342）把数据存储拆成：
 
@@ -334,7 +334,7 @@ DataGrip 的 data editor 文档明确，同一个网格支持 **Table / Tree / T
 
 （[RFC 8342](https://www.rfc-editor.org/rfc/rfc8342.html)）
 
-**这与 Loimi 的 `desired / effective / applied / actual` 四段几乎同构**，且它把"实际被使用的值"定义为一个**独立的、只读的观测面**——不是从配置推导出来的。这是 `declarative-model.md:130` 所说"不能照着 k8s 设计"之外的一个**更强的正面先例**：网络设备行业早就承认"意图"与"运行"是两个必须并列的真相。
+**这与 loimi 的 `desired / effective / applied / actual` 四段几乎同构**，且它把"实际被使用的值"定义为一个**独立的、只读的观测面**——不是从配置推导出来的。这是 `declarative-model.md:130` 所说"不能照着 k8s 设计"之外的一个**更强的正面先例**：网络设备行业早就承认"意图"与"运行"是两个必须并列的真相。
 
 **附带一条：同一个 `down` 有两种含义。** RFC 2863 §3.1.13 规定：
 
@@ -366,7 +366,7 @@ DataGrip 的 data editor 文档明确，同一个网格支持 **Table / Tree / T
 
 （[AWS EC2 tags](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Tags.html)）
 
-这一对引文直接支撑本文 DD-14：**云控制台之所以能做"多视图"，是因为有一个不可变的机器身份（ARN）始终在场**；名称可以重复、可以被组织方式改变，身份不能。Loimi 的对应物是 `L-*`/`op-*`/`if-*` 这类前缀 ID（[`data-contract.md`](./data-contract.md) §R1），而显示名（"启动交付"）只是标签。
+这一对引文直接支撑本文 DD-14：**云控制台之所以能做"多视图"，是因为有一个不可变的机器身份（ARN）始终在场**；名称可以重复、可以被组织方式改变，身份不能。loimi 的对应物是 `L-*`/`op-*`/`if-*` 这类前缀 ID（[`data-contract.md`](./data-contract.md) §R1），而显示名（"启动交付"）只是标签。
 
 **注意 IAM 的双视图会"重排内容"——这是有损表示转换的官方自述。** AWS 明确说：
 
@@ -377,8 +377,8 @@ DataGrip 的 data editor 文档明确，同一个网格支持 **Table / Tree / T
 这段话同时给了三件可用的东西：
 
 1. **"权限不变、文本可变"**——**语义量**必须一致，**表示**可以不同（本文 §1.1 的五槽切分在这里得到工业验证）；
-2. **"不要按字符串比对"**——跨视图一致性检查必须比**语义值**，不是比文本。Loimi 的对应判据是 DD-1 的"比对字段值"而不是"比对渲染产物"；
-3. **"损耗必须被告知"**——用户不能以为两份文本逐字对应。Loimi 的对应场景是 `V-28` 的计划与 `V-30` 的账本：账本是权威、计划是预览，两者内容不必逐字相同，但必须能互相解释（框架 §4.8）。
+2. **"不要按字符串比对"**——跨视图一致性检查必须比**语义值**，不是比文本。loimi 的对应判据是 DD-1 的"比对字段值"而不是"比对渲染产物"；
+3. **"损耗必须被告知"**——用户不能以为两份文本逐字对应。loimi 的对应场景是 `V-28` 的计划与 `V-30` 的账本：账本是权威、计划是预览，两者内容不必逐字相同，但必须能互相解释（框架 §4.8）。
 
 **失败案例：CloudFormation drift——模板与真实资源分叉。** CFN 的 drift 检测给出的正是"两视图冲突"的标准解法：并排列出 `Expected` 与 `Current`，标出增/删/改三类差异：
 
@@ -386,7 +386,7 @@ DataGrip 的 data editor 文档明确，同一个网格支持 **Table / Tree / T
 
 （[CloudFormation drift detection](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/detect-drift-stack.html)）
 
-这是 P-7 的**正解**：冲突**不靠统一呈现掩盖**，而是**保留两个值并标为差异**（对应 Loimi §4.6"冲突必须显示为冲突"）。注意它的 CSS 语义也值得抄：**"多了"标在"现况"侧，"少了"标在"期望"侧，"变了"两侧都标**——差异被归因到**哪一侧造成了它**。
+这是 P-7 的**正解**：冲突**不靠统一呈现掩盖**，而是**保留两个值并标为差异**（对应 loimi §4.6"冲突必须显示为冲突"）。注意它的 CSS 语义也值得抄：**"多了"标在"现况"侧，"少了"标在"期望"侧，"变了"两侧都标**——差异被归因到**哪一侧造成了它**。
 
 CFN 的 change set 则示范了"预览视图与执行视图分离"：预览阶段**不产生副作用**，且诚实声明预览不保证成功：
 
@@ -396,7 +396,7 @@ CFN 的 change set 则示范了"预览视图与执行视图分离"：预览阶�
 
 **设计系统的对应先例：Cloudscape 的 `View as`（表格 / 卡片）与内容密度。** 它给了两条可直接用的边界：
 
-1. **只在数据适合该形态时才提供选项**：「Don't show the *View as* section in the preferences if the data set does not display properly as a card collection」，且内容密度、粘性列、列重排**只在表格视图**下可用。对 Loimi 的意义：**"可以不同"不等于"处处都能不同"**——不合适的容器不给该选项（见 DD-5）。
+1. **只在数据适合该形态时才提供选项**：「Don't show the *View as* section in the preferences if the data set does not display properly as a card collection」，且内容密度、粘性列、列重排**只在表格视图**下可用。对 loimi 的意义：**"可以不同"不等于"处处都能不同"**——不合适的容器不给该选项（见 DD-5）。
 2. **偏好必须由应用持有**：该组件是受控的，「Set the `preferences` property and the `onConfirm` listener to store its value in the state of your application」——**呈现选择是可保存的用户状态，不是视图自己藏起来的**。这正好支撑 SW-3：切换呈现可以写"偏好"，但不得写业务状态。
 
 来源：[Cloudscape collection preferences](https://cloudscape.design/components/collection-preferences/index.html.md)。
@@ -418,7 +418,7 @@ CFN 的 change set 则示范了"预览视图与执行视图分离"：预览阶�
 
 （[IntelliJ Decompiler](https://www.jetbrains.com/help/idea/decompiler.html)）
 
-这是全部先例里**唯一把"呈现 ≠ 本体"写进 UI 文案**的做法，也正是本文 DD-10 ① 的直接依据：用户必须随时知道自己在看哪一种呈现。Loimi 的对应物是**两域各自的模式指示器**（R-162）与"这个值来自第几层"（S-4.10）——前者回答"我在哪个呈现"，后者回答"这个值经了哪层投影"。
+这是全部先例里**唯一把"呈现 ≠ 本体"写进 UI 文案**的做法，也正是本文 DD-10 ① 的直接依据：用户必须随时知道自己在看哪一种呈现。loimi 的对应物是**两域各自的模式指示器**（R-162）与"这个值来自第几层"（S-4.10）——前者回答"我在哪个呈现"，后者回答"这个值经了哪层投影"。
 
 **失败案例**：调试器视图与源码视图的"当前行"若不同步，用户会对着错误的行下判断。IDE 的解法是**双向导航 + 位置守恒**，不是把两个视图做成一样。
 
@@ -440,7 +440,7 @@ CFN 的 change set 则示范了"预览视图与执行视图分离"：预览阶�
 
 （[Jaeger frontend/UI configuration](https://www.jaegertracing.io/docs/2.23/frontend-ui/)）
 
-**失败案例（本节最重要，因为它正是 Loimi 要避免的那一类）。** 同一数据源、**两个视图数字不同**，成因不是"呈现不同"，而是：
+**失败案例（本节最重要，因为它正是 loimi 要避免的那一类）。** 同一数据源、**两个视图数字不同**，成因不是"呈现不同"，而是：
 
 1. 两个视图用了**不同的查询**（Dashboard 变量替换 vs Explore 手写查询）；
 2. 两个视图用了**不同的时间范围**——包括**面板级时间范围覆盖**：「Overrides the relative time range for individual panels, which causes them to be different than what is selected in the dashboard time picker」（[Grafana query/transform](https://grafana.com/docs/grafana/latest/panels-visualizations/query-transform-data/)）；
@@ -450,7 +450,7 @@ CFN 的 change set 则示范了"预览视图与执行视图分离"：预览阶�
 
 Grafana 的对应防线是**显式元信息**：NoData 与 Error 分开（「No data occurs when the alert rule query runs successfully but returns no data points. Error state occurs when the alert rule fails to evaluate its query」——[Grafana NoData/Error](https://grafana.com/docs/grafana/latest/alerting/fundamentals/alert-rule-evaluation/nodata-and-error-states/)），Inspector 的 Data 页签说明「Shows the raw data returned by the query with transformations applied. Field options such as overrides and value mappings are not applied by default.」，并可 **toggle 回 Formatted data**。
 
-**结论**：这些差异**全是合法的、且全是呈现层的元数据**（查询、时间窗、时区、步长、override）。风险不在"两个视图不同"，而在**元数据没随视图一起暴露**。**让用户能追到"这个数字是怎么算出来的"**，是唯一可靠的解法——对应 Loimi 的 S-4.10（每个有效值可归因）与 DD-11（收敛可逆）。
+**结论**：这些差异**全是合法的、且全是呈现层的元数据**（查询、时间窗、时区、步长、override）。风险不在"两个视图不同"，而在**元数据没随视图一起暴露**。**让用户能追到"这个数字是怎么算出来的"**，是唯一可靠的解法——对应 loimi 的 S-4.10（每个有效值可归因）与 DD-11（收敛可逆）。
 
 ### 2.7 失败案例
 
@@ -471,7 +471,7 @@ Grafana 的对应防线是**显式元信息**：NoData 与 Error 分开（「No 
 | 11 | **注释在运行配置里消失**（Cisco） | 文件 vs 生效配置 | 投影规则剥离了注释 | 声明投影规则；把"精确还原"指向显式动作 |
 | 12 | **反编译/字节码被当成源码**（IDE） | 呈现 vs 本体 | 渲染层不可自证 | 界面内横幅**自证身份**（"你正在读反编译结果"） |
 
-**失败 1、9、12 是 Loimi 最该抄的三条**，它们各自对应一类"伪一致"：
+**失败 1、9、12 是 loimi 最该抄的三条**，它们各自对应一类"伪一致"：
 
 - 失败 1（Grafana）：**两个数字不同，因为两处各自算** → 对应 DD-1、SW-2、DD-15；
 - 失败 9（pgAdmin）：**同一对象两个视图能力不同** → 合法，但必须在受限视图里说清 → 对应 DD-10 ③；
@@ -483,21 +483,21 @@ Grafana 的对应防线是**显式元信息**：NoData 与 Error 分开（「No 
 
 ### 2.8 从先例得到的五条结论
 
-1. **"同一对象、不同呈现"是普遍且成熟的形态**，不是 Loimi 的发明。K8s（get/describe/raw/GUI）、RouterOS（CLI/WinBox/WebFig）、DataGrip（Table/Tree/Text/Transpose）、Grafana（Explore/Dashboard/Inspector）、Jaeger（timeline/JSON）都在做。Kubernetes 甚至把这句话写进了 API 约定：「An API may represent a single entity in different ways for different clients」。
+1. **"同一对象、不同呈现"是普遍且成熟的形态**，不是 loimi 的发明。K8s（get/describe/raw/GUI）、RouterOS（CLI/WinBox/WebFig）、DataGrip（Table/Tree/Text/Transpose）、Grafana（Explore/Dashboard/Inspector）、Jaeger（timeline/JSON）都在做。Kubernetes 甚至把这句话写进了 API 约定：「An API may represent a single entity in different ways for different clients」。
 2. **一致性的锚点永远在数据层**：同一个不可变身份（UID / ARN / traceID / YANG 路径）、同一词表、同一取值来源。没有一个先例靠"把布局做成一样"来保证一致。
 3. **偏差一律用"显式并列 + 可追溯"处理，而不是靠统一**：drift 并列 `Expected`/`Current`；running/startup 并列；NoData/Error 分开；`Reason`/`Message` 分给两个深度；反编译要挂横幅。这是本文 DD-10/DD-11 的来源。
 4. **呈现可以裁剪，身份不能改**：Jaeger 的 `traceIdDisplayLength`（默认 7 字符）、IDE 的 Structure 折叠、Cloudscape 的列可见性——**裁的是呈现，不是主键**。
-5. **多视图不是免费的**：Kubernetes Dashboard 已被官方弃用。Loimi 的 A/B 比"再维护一个客户端"便宜（同一客户端、同一批视图、唯一写路径），但差异仍必须按 DD-5 证明值得。
+5. **多视图不是免费的**：Kubernetes Dashboard 已被官方弃用。loimi 的 A/B 比"再维护一个客户端"便宜（同一客户端、同一批视图、唯一写路径），但差异仍必须按 DD-5 证明值得。
 
 **必须先说清的边界（否则会被误读为"业界都这么做，所以随便分"）**：据本次调研范围（六类共 40 余个可引来源，见参考文献），**未见任何产品在同一客户端内提供两套完整的信息架构树**〔调研结论，非某个文档的原文断言〕。我核到的全部形态可归四类：**(a) 不同客户端**（kubectl vs k9s vs Lens；RouterOS 三客户端）；**(b) 同一对象的呈现开关**（IAM Visual/JSON、Jaeger JSON view、Inspector 的 Formatted data、反编译/字节码）；**(c) 集合的视图偏好**（Cloudscape `View as`、DataGrip 四种模式、Project/Packages view）；**(d) 同一数据的另一种遍历**（Project vs Structure、Caller vs Callee、ERD vs 数据网格）。
 
 四类的共同点：**总有一个"当前对象"作锚点**，切换只改变呈现或遍历方向，**不改变"我在看哪个对象"**。
 
-Loimi 的 A/B 是"两套 IA + 同一批视图 + 唯一写路径"，比上述四类都多一层，没有直接先例（[`webui-design-standards.md:456`](../research/webui-design-standards.md)、[`:782`](../research/webui-design-standards.md)）。因此 §4 的规则**不能从先例直接抄，只能从先例的失败模式倒推**。其中最要紧的一条是：**别让"切换呈现"变成"换一棵树重新找一遍"**——这正是 (a)(b)(c)(d) 全都用"当前对象锚点"避免的事，也正是本文 SW-1（深度映射表）要防的事。
+loimi 的 A/B 是"两套 IA + 同一批视图 + 唯一写路径"，比上述四类都多一层，没有直接先例（[`webui-design-standards.md:456`](../research/webui-design-standards.md)、[`:782`](../research/webui-design-standards.md)）。因此 §4 的规则**不能从先例直接抄，只能从先例的失败模式倒推**。其中最要紧的一条是：**别让"切换呈现"变成"换一棵树重新找一遍"**——这正是 (a)(b)(c)(d) 全都用"当前对象锚点"避免的事，也正是本文 SW-1（深度映射表）要防的事。
 
 ---
 
-## 3. Loimi 的具体推演
+## 3. loimi 的具体推演
 
 以下 13 例全部来自本仓文档。每例给出：A 侧呈现、B 侧呈现、必须一致的部分、可以不同的部分，以及**该例特有的分域失败模式**。
 

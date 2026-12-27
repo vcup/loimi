@@ -1,4 +1,4 @@
-# Loimi WebUI 前沿可视化能力研究
+# loimi WebUI 前沿可视化能力研究
 
 状态：**研究文档；v0.7.0 起部分落地（时序图、接口拓扑、DNS 路径、代理流量与 SSE），地图/3D/NAT 会话表未实现；v0.8.0 已按用户指令撤销「图形是第二编码 / 等价表格」定位并落地手写 Canvas 2D / WebGL2 组件库（见 §12）**；研究日期 2026-12-09（Asia/Tokyo）。本文是 [`docs/product/v0.1.0-webui-design.md`](./v0.1.0-webui-design.md) §7「可交互 SVG 拓扑」与 [`docs/ui/`](../ui/) 框架层之外的**增量研究**，为"是否、以及如何把 2D/3D 拓扑、DNS 路径、流量/NAT/路由、地图、时序与实时监控引入管理 WebUI"提供一手证据与可判定的落地建议。v0.7.0 的实际范围与证据见 [v0.7.0 验收](v0.7.0-acceptance.md) §9；**本节以下保留研究时的“未实现”表述作为当时基线，不代表 v0.7.0 现状**。
 
@@ -74,7 +74,7 @@
 
 **渲染与布局库（均为已验证的一手陈述）**
 
-| 库 | 渲染 | 许可 | 与 Loimi 相关的要点 | 证据 |
+| 库 | 渲染 | 许可 | 与 loimi 相关的要点 | 证据 |
 | --- | --- | --- | --- | --- |
 | Cytoscape.js | Canvas | MIT | 内建多种布局；无逐节点 DOM，无障碍需另做 | [intro.md](https://raw.githubusercontent.com/cytoscape/cytoscape.js/72c580c2ba4b1b4e774bf36f5b9030e327b75e1c/documentation/md/intro.md) |
 | Sigma.js + graphology | WebGL | MIT | 官方目标是 "thousands of nodes and edges or more"（目标，不是基准） | [README](https://unpkg.com/sigma@3.0.0-beta.6/README.md) |
@@ -110,7 +110,7 @@
 
 **失败模式与可区分证据**（子代理核验）：SERVFAIL 不专属 DNSSEC；timeout **没有** RCODE/EDE，只能按跳记录；`no reachable authority` = EDE 22；TC 是 header 标志不是 RCODE；stale 最直接的证据是 `cached-stale` 或 EDE 3/19；缓存投毒**没有**单一字段，只能组合证据。
 
-**既有工具**：DNSViz 的图例已公开（zone cluster、RRset 圆角矩形、DNSKEY 椭圆、NSEC/NSEC3 分格；蓝 secure / 红 bogus / 黑 insecure；紫色实线专指 RRSIG 过期或未生效），并可输出 DOT/HTML（[dnsviz-graph.html](https://raw.githubusercontent.com/dnsviz/dnsviz/9368fbbf5194ff50c268e6d02c480976c2b7f188/doc/dnsviz-graph.html)、[README](https://raw.githubusercontent.com/dnsviz/dnsviz/master/README.md)）；`dig +trace` / `+yaml`（[dig.rst](https://raw.githubusercontent.com/isc-projects/bind9/main/bin/dig/dig.rst)）；`delv +vtrace` / `+yaml`（[delv](https://bind9.readthedocs.io/en/latest/manpages.html#delv-dns-lookup-and-validation-utility)）；`kdig +json` / dnstap（[kdig](https://www.knot-dns.cz/docs/latest/html/man_kdig.html)）；Wireshark flow graph 的主机竖线 + 时间行 + 方向箭头（[Flow Graph](https://www.wireshark.org/docs/wsug_html_chunked/ChStatFlowGraph.html)）。**flame graph、cache hit/miss matrix、TTL countdown bar 未找到这些 DNS 工具的原生官方描述**——它们是可设计的新编码，必须标为 Loimi 新设计，不是既有能力。
+**既有工具**：DNSViz 的图例已公开（zone cluster、RRset 圆角矩形、DNSKEY 椭圆、NSEC/NSEC3 分格；蓝 secure / 红 bogus / 黑 insecure；紫色实线专指 RRSIG 过期或未生效），并可输出 DOT/HTML（[dnsviz-graph.html](https://raw.githubusercontent.com/dnsviz/dnsviz/9368fbbf5194ff50c268e6d02c480976c2b7f188/doc/dnsviz-graph.html)、[README](https://raw.githubusercontent.com/dnsviz/dnsviz/master/README.md)）；`dig +trace` / `+yaml`（[dig.rst](https://raw.githubusercontent.com/isc-projects/bind9/main/bin/dig/dig.rst)）；`delv +vtrace` / `+yaml`（[delv](https://bind9.readthedocs.io/en/latest/manpages.html#delv-dns-lookup-and-validation-utility)）；`kdig +json` / dnstap（[kdig](https://www.knot-dns.cz/docs/latest/html/man_kdig.html)）；Wireshark flow graph 的主机竖线 + 时间行 + 方向箭头（[Flow Graph](https://www.wireshark.org/docs/wsug_html_chunked/ChStatFlowGraph.html)）。**flame graph、cache hit/miss matrix、TTL countdown bar 未找到这些 DNS 工具的原生官方描述**——它们是可设计的新编码，必须标为 loimi 新设计，不是既有能力。
 
 ### 3.3 流量 / 代理 / NAT / 路由走向
 
@@ -128,7 +128,7 @@
 
 ### 3.4 世界地图 / 地球 / 网络路径
 
-**渲染器**（子代理核验）：MapLibre GL JS v6 "WebGL1 support has been removed; WebGL2 is now required"，无 WebGL2 时构造 `Map` 抛 `GPUInitializationError`（[v5→v6](https://maplibre.org/maplibre-gl-js/docs/guides/v5-to-v6-migration-guide/)）；deck.gl 是 WebGL2/WebGPU 库，`GlobeView` 仍标 "experimental"（[GlobeView](https://deck.gl/docs/api-reference/core/globe-view)）；当前 three.js 只支持 WebGL2；CesiumJS 核心可回退 WebGL1，但 ion 内容 "may not copy, store, or redistribute … in, or for use in, an offline, disconnected, or local computer environment"（[ion ToS](https://cesium.com/legal/terms-of-service/)）；**D3 `geoPath`、Leaflet、OpenLayers、ECharts 2D `geo`/`lines` 都不需要 WebGL**（[d3-geo/path](https://d3js.org/d3-geo/path)、[Leaflet](https://leafletjs.com/reference-1.9.4.html)、[OpenLayers](https://openlayers.org/workshop/en/webgl/meteorites.html)）。**没有任何 WebGL globe 库描述了自动降级到 2D 的 fallback**——2D 路径必须由 Loimi 自己提供。
+**渲染器**（子代理核验）：MapLibre GL JS v6 "WebGL1 support has been removed; WebGL2 is now required"，无 WebGL2 时构造 `Map` 抛 `GPUInitializationError`（[v5→v6](https://maplibre.org/maplibre-gl-js/docs/guides/v5-to-v6-migration-guide/)）；deck.gl 是 WebGL2/WebGPU 库，`GlobeView` 仍标 "experimental"（[GlobeView](https://deck.gl/docs/api-reference/core/globe-view)）；当前 three.js 只支持 WebGL2；CesiumJS 核心可回退 WebGL1，但 ion 内容 "may not copy, store, or redistribute … in, or for use in, an offline, disconnected, or local computer environment"（[ion ToS](https://cesium.com/legal/terms-of-service/)）；**D3 `geoPath`、Leaflet、OpenLayers、ECharts 2D `geo`/`lines` 都不需要 WebGL**（[d3-geo/path](https://d3js.org/d3-geo/path)、[Leaflet](https://leafletjs.com/reference-1.9.4.html)、[OpenLayers](https://openlayers.org/workshop/en/webgl/meteorites.html)）。**没有任何 WebGL globe 库描述了自动降级到 2D 的 fallback**——2D 路径必须由 loimi 自己提供。
 
 **底图数据与许可**：Natural Earth "All versions … are in the public domain"，"Crediting the authors is unnecessary"（[terms](https://www.naturalearthdata.com/about/terms-of-use/)）；`world-atlas` 是 Natural Earth 4.1.0 的 TopoJSON 再分发，ISC（[README](https://unpkg.com/world-atlas@2.0.2/README.md)）；**`tile.openstreetmap.org` "Offline use is not permitted"，"no SLA or guarantee"**（[tile policy](https://operations.osmfoundation.org/policies/tiles/)）；PMTiles 是单文件归档，支持 Range Requests 与 100% offline（[pmtiles](https://docs.protomaps.com/pmtiles/)、[security-privacy](https://docs.protomaps.com/guide/security-privacy)）；CARTO raster tiles 自 2026-09-25 起必须带 API key（[carto-basemaps](https://docs.carto.com/faqs/carto-basemaps.md)）。
 
@@ -186,8 +186,8 @@
 #### 3.6.4 Leptos 集成与版本
 
 - `NodeRef::get` 返回类型正确的 `web-sys` 元素；effect 在组件渲染后的下一 tick 运行，默认不在服务端运行（[web_sys](https://book.leptos.dev/web_sys.html)、[create_effect](https://book.leptos.dev/reactivity/14_create_effect.html)）；`on_cleanup` 承担卸载清理（[docs.rs](https://docs.rs/leptos/latest/leptos/prelude/fn.on_cleanup.html)）。
-- **`request_animation_frame` 在 Leptos 自己里**（0.6.15 crate 根、0.7.8 / 0.8.23 prelude 均导出，返回可取消的 handle）；`gloo-timers` 的 `callback` 模块在 0.2.6 / 0.3.0 / 0.4.1 **只有 `Interval` 与 `Timeout`**，没有 `AnimationFrame`（`AnimationFrame` 在 `gloo-render`）。→ **Loimi 无需为逐帧循环新增依赖**。
-- 版本：Loimi 锁定的 0.6.15（2024-09-08，MSRV 1.75）是最后一个 0.6.x；当前稳定 0.8.23（2026-10-31，MSRV 1.88）；0.7 的破坏性变更（prelude 重组、`create_*` 改名、`View` enum → 静态类型视图、默认 `SyncStorage`、`batch` 移除）见 [v0.7.0 release](https://api.github.com/repos/leptos-rs/leptos/releases/tags/v0.7.0)；0.8 对纯 CSR 影响很小，且 `--cfg=erase_components` 改善 trunk 编译时间（[v0.8.0 release](https://api.github.com/repos/leptos-rs/leptos/releases/tags/v0.8.0)）。Leptos book **没有**独立 migration 章节（`/upgrade/` 返回 404）。
+- **`request_animation_frame` 在 Leptos 自己里**（0.6.15 crate 根、0.7.8 / 0.8.23 prelude 均导出，返回可取消的 handle）；`gloo-timers` 的 `callback` 模块在 0.2.6 / 0.3.0 / 0.4.1 **只有 `Interval` 与 `Timeout`**，没有 `AnimationFrame`（`AnimationFrame` 在 `gloo-render`）。→ **loimi 无需为逐帧循环新增依赖**。
+- 版本：loimi 锁定的 0.6.15（2024-09-08，MSRV 1.75）是最后一个 0.6.x；当前稳定 0.8.23（2026-10-31，MSRV 1.88）；0.7 的破坏性变更（prelude 重组、`create_*` 改名、`View` enum → 静态类型视图、默认 `SyncStorage`、`batch` 移除）见 [v0.7.0 release](https://api.github.com/repos/leptos-rs/leptos/releases/tags/v0.7.0)；0.8 对纯 CSR 影响很小，且 `--cfg=erase_components` 改善 trunk 编译时间（[v0.8.0 release](https://api.github.com/repos/leptos-rs/leptos/releases/tags/v0.8.0)）。Leptos book **没有**独立 migration 章节（`/upgrade/` 返回 404）。
 - WASM 体积：book 建议 size 优先的 release profile、`lto`、`codegen-units = 1`，生产必须提供压缩 WASM（"typically shrinking to less than 50% its uncompressed size"），`regex` 默认 feature 约 +500 KB（[binary_size](https://book.leptos.dev/deployment/binary_size.html)）。
 - **生态现实**：crates.io 上与 `leptos ^0.6` 兼容的可视化 crate 只有 3 个（`leptos_chart` 0.3.0、`leptos-chartistry` 0.1.7、`leptos-leaflet` 0.8.2）；所有 canvas / GPU 类（`detaxine-charts`、`leptos-bevy-canvas`、`berthacharts-leptos`、`leptos_maplibre`、`leptos-helios`（已归档）…）都要求 `^0.7` 或 `^0.8`。`leptos_three` 只有 0.0.0（2023，依赖 `leptos ^0.4.5`，`repository: null`）——**不可用**。`leptos-echarts` / `leptos-plotly` / `leptos-chartjs` / `leptos-cytoscape` / `leptos-d3` 等 42 个名字在 crates.io 返回 404。`leptos-use` 没有任何 canvas / WebGL helper（只有 `use_raf_fn`、`use_element_size` 等间接积木）。
 - Rust 侧布局：`petgraph` 0.8.3（算法 + DOT，依赖仅 fixedbitset/foldhash/hashbrown）；`force_graph` 0.4.0；`dagre-rs` 0.1.0（**许可字段为 `non-standard`**）；`layout-rs` 0.1.3（Graphviz dot 解析+渲染）；`fdg` / `sugiyama` / `layered-graph` / `force-directed` **不存在**（crates.io 404）。跨 JS↔WASM 边界：`&[T]` 是视图不拷贝，`Box<[T]>` 双向拷贝（[number-slices](https://wasm-bindgen.github.io/wasm-bindgen/reference/types/number-slices.html)）。

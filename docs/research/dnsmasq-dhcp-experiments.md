@@ -11,13 +11,13 @@
 > 证据边界与一次跑通的复现命令见
 > [`harness/dnsmasq/README.md`](<../../harness/dnsmasq/README.md>)。
 
-Status: **experiment record only.** Nothing here is a Loimi reproduction or a
-Loimi bug report. The Loimi repository contains no program implementation
-outside that experiment workspace (see §1), so no Loimi code path exists to
+Status: **experiment record only.** Nothing here is a loimi reproduction or a
+loimi bug report. The loimi repository contains no program implementation
+outside that experiment workspace (see §1), so no loimi code path exists to
 fail. All results below concern **dnsmasq**, a read-only reference checkout,
 executed in an isolated user namespace.
 
-## 1. Loimi has no runnable DHCP path
+## 1. loimi has no runnable DHCP path
 
 Verified 2026-11-25 UTC on `/home/vcup/projects/loimi`, **excluding the
 experiment workspace** (which held a full dnsmasq source copy and would
@@ -47,8 +47,8 @@ an added index entry plus three untracked files (`ROADMAP.md`,
 `docs/research/ipxe-dhcp-integration.md`, `docs/research/dnsmasq-capability-map.md`).
 README self-describes as design/documentation stage with no implementation started.
 
-**Consequence: no red loop can be built against a Loimi symptom.** Nothing in
-this file should be cited as evidence that Loimi misbehaves.
+**Consequence: no red loop can be built against a loimi symptom.** Nothing in
+this file should be cited as evidence that loimi misbehaves.
 
 ## 2. Reference trees: integrity
 
@@ -189,7 +189,7 @@ Run: `cd harness/dnsmasq/cases && ./matrix2.sh` (config `dhcp-match=set:ipxe,175
 
 Correct per the iPXE DHCP guidance, but a **live configuration trap**: matching on
 user-class instead of option 175 silently yields the legacy chainload file and an
-iPXE boot loop. Worth an explicit leaf and diagnostic in the Loimi design.
+iPXE boot loop. Worth an explicit leaf and diagnostic in the loimi design.
 
 ### 5.3 ProxyDHCP: only PXE clients served, no lease assigned
 
@@ -304,7 +304,7 @@ address is cached for `PING_CACHE_TIME = 30`) is untested.
 
 ## 6. What is NOT established
 
-- No Loimi behaviour was observed — there is no Loimi program (§1).
+- No loimi behaviour was observed — there is no loimi program (§1).
 - The user's actual deployment version, config, topology and logs were never
   available; §5.4 is an analogue of **one specific configuration** built in
   isolation, not their incident, and its causal variable was not isolated (§5.4).
@@ -342,8 +342,8 @@ Requested follow-up to the research note
 [`docs/research/dnsmasq-capability-map.md`](<dnsmasq-capability-map.md>)
 §3.6, where the item is explicitly **U** ("awaiting a packet-level A/B capture of
 non-PXE client + option 55 requesting the outer encapsulation number + tag
-match"). This section supplies that capture. It tests dnsmasq only; Loimi still
-has no program implementation (§1), so nothing here is a Loimi result.
+match"). This section supplies that capture. It tests dnsmasq only; loimi still
+has no program implementation (§1), so nothing here is a loimi result.
 
 ## 8.1 Dedicated artifact (new file, nothing overwritten)
 
@@ -479,18 +479,18 @@ packets show the literal is still behaviourally harmful for that one architectur
   trees unmodified (`dnsmasq` and `dae` clean; Landscape shows only its two
   pre-existing untracked scripts from 2026-11-23).
 
-## 8.5 Design consequences (for the Loimi DHCP boot contracts, not dnsmasq)
+## 8.5 Design consequences (for the loimi DHCP boot contracts, not dnsmasq)
 
 1. "PXE-only option" is not a single predicate. On this build the encapsulated
    and non-encapsulated paths disagree for every client whose architecture is not
-   positively known, and the arch-1 case is wrong even when it is. A Loimi
+   positively known, and the arch-1 case is wrong even when it is. A loimi
    `BootDecision` should carry the **matched predicates and their results**
    explicitly (option 60 matched?, option 93 present and what value, tags matched)
    rather than a single `is_pxe` boolean; otherwise it will inherit a class of
    silent mistake that cannot be diagnosed from the reply alone.
 2. The `enable_pxe` coupling is a design lesson worth recording: an "only for
    PXE" option configured **without** enabling the PXE machinery silently behaves
-   as "always". Any Loimi config surface with `-pxe`-scoped options should either
+   as "always". Any loimi config surface with `-pxe`-scoped options should either
    imply the PXE role or reject the config, and must be observable in a status view.
 3. These are candidates for acceptance vectors: non-PXE + outer-number-in-55 +
    encap option; no-option-55 client; arch 1; tag-matched vs tag-unmatched. All

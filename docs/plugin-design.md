@@ -1,4 +1,4 @@
-# Loimi 插件接入合同草案
+# loimi 插件接入合同草案
 
 状态：**proposed；本地指定版本源码已审阅，正式实现与集成探针尚未开始**。依据是本地 around `8b6b79b054bb8a09ff97f2296085246be2ff9a27`，证据与实现差异详见 [around 研究](<research/around.md>)。产品目标见 [requirements](<requirements.md>)，领域及术语分区见本轮并行修订的 [模型关系图](<model-map.md>)、[术语地图](<../GLOSSARY-MAP.md>)，签名信任决定见 [ADR 0001](<adr/0001-trusted-plugin-model.md>)。
 
@@ -8,11 +8,11 @@
 
 ## 1. 建议结论与约束
 
-按用户最新要求，先更新上游 `around-extensions` 及相关宏 crate：把签名准入、代际所有权与延迟回收作为通用缺陷修复/能力补充回流上游，Loimi 再依赖修复后的 crate。Loimi保留各协议SDK、处理计划调度及用例装配，不复制维护私有loader。**不把当前 `commit_reload` 原样包装后称为安全热替换。** 它会删除旧注册项、执行旧 deinit，再安装新版；当前音频 SDK 的实际前置条件是先 drain/shutdown，不能证明在途 HTTP 安全。证据：[commit 实现](</home/vcup/projects/around/crates/around-extensions/src/lib.rs#L1229>)、[SDK 存活合同](</home/vcup/projects/around/crates/around-audio-sdk/src/codec.rs#L210>)。
+按用户最新要求，先更新上游 `around-extensions` 及相关宏 crate：把签名准入、代际所有权与延迟回收作为通用缺陷修复/能力补充回流上游，loimi 再依赖修复后的 crate。loimi保留各协议SDK、处理计划调度及用例装配，不复制维护私有loader。**不把当前 `commit_reload` 原样包装后称为安全热替换。** 它会删除旧注册项、执行旧 deinit，再安装新版；当前音频 SDK 的实际前置条件是先 drain/shutdown，不能证明在途 HTTP 安全。证据：[commit 实现](</home/vcup/projects/around/crates/around-extensions/src/lib.rs#L1229>)、[SDK 存活合同](</home/vcup/projects/around/crates/around-audio-sdk/src/codec.rs#L210>)。
 
 本合同遵守以下已确认范围：
 
-- 所有 Loimi 自有程序源码均为 Rust，包含 eBPF、SDK、原生插件和生命周期适配。Rust `extern "C"` 是调用约定，不是引入 C 实现。
+- 所有 loimi 自有程序源码均为 Rust，包含 eBPF、SDK、原生插件和生命周期适配。Rust `extern "C"` 是调用约定，不是引入 C 实现。
 - 签名认可与社群源码审计构成插件信任；能力声明用于匹配、调度和诊断，不要求强制 capability sandbox。签名不证明插件无错误，声明也不构成隔离保证。
 - 任何协议的提取、标记、路由/出口选择、改写、记账、保存和自动化均可由协议module及应用插件实现；动作受实际可见信息和协议承诺约束，不以HTTP/TLS为门槛。具体凭证、主体映射、业务规则和持久化归各应用插件；核心不替它选择应保存的Cookie、凭证、消息或正文，调试录制独立配置。
 - 网关和透明代理全部能力覆盖仍是整体目标，使用这些基础能力无需安装 CA。“信赖网络”只在 TLS 讨论中表示接受指定 CA 的逻辑范围，不是网络设备的全局类型、独立拓扑或安全等级。TLS 信任是客户端应用信任库与 CA 的关系，与插件签名信任无关。
@@ -71,7 +71,7 @@ TLS是可选分支，位于应用协议处理之外或在其明确升级点插�
 
 本节仅说明对既有端到端HTTP/HTTPS流量作可选检查时的CA条件；显式管理HTTPS、反向代理或其他配置TLS服务端按自己的listener/证书计划accept，无需事先获知每个客户端的信任库。表中TLS relay与终结指被检查流量的该HTTP用例，不限制其他协议的明文/加密组合；不是loader或HTTP的输入类型。TLS信任关系、终结配置、应用/协议兼容性分别由TLS领域表达；入口adapter据此在接手握手前选择relay或调用TLS `accept`，成功后再交付HTTP。网络inventory不拥有“普通/信任客户端”二元类型，HTTP也不检查CA。
 
-同一设备的浏览器信任库可能接受Loimi CA，另一个应用的独立信任库可能拒绝；不能由设备或IP推出两者相同。“信赖网络”保留为TLS用例中接受指定CA的逻辑投影，不分VLAN、不强制agent，也不承诺自动侦测信任库。来源关联不足时保持未知，采用普通relay路径。
+同一设备的浏览器信任库可能接受loimi CA，另一个应用的独立信任库可能拒绝；不能由设备或IP推出两者相同。“信赖网络”保留为TLS用例中接受指定CA的逻辑投影，不分VLAN、不强制agent，也不承诺自动侦测信任库。来源关联不足时保持未知，采用普通relay路径。
 
 | 流量条件 | 请求处理与插件可用输入 |
 | --- | --- |
@@ -234,13 +234,13 @@ HTTP执行器对单Exchange、连接和实例总量分别限制chunk/队列、pe
 
 Around 的 typed IPC 是播放控制，不是插件运行时 RPC；源码只提供播放类命令和engine-coupled response。[类型](</home/vcup/projects/around/crates/around-engine/src/ipc/types.rs#L42>)、[处理器](</home/vcup/projects/around/crates/around-engine/src/ipc/handlers.rs#L290>)。
 
-Loimi管理IPC分别报告runtime发布和每个协议计划更新：runtime操作携带`runtime_operation_id`、package digest和`expected_runtime_revision`；协议操作携带其namespace内operation id、候选描述和expected revision，不创造全局计划revision。HTTP专门命令仍用`chain_operation_id`/`expected_chain_revision`。组装操作可引用两者，但返回runtime prepared/published与chain prepared/active/draining的独立结果；不宣称跨系统事务。长操作进度可查询，取消runtime操作不等于HTTP回调已停止，取消链操作也不等于动态库已卸载。错误指出发生域：signature-rejected、runtime-incompatible、chain-incompatible、stale-runtime、stale-chain、prepare-failed、drain-timeout、quarantined。
+loimi管理IPC分别报告runtime发布和每个协议计划更新：runtime操作携带`runtime_operation_id`、package digest和`expected_runtime_revision`；协议操作携带其namespace内operation id、候选描述和expected revision，不创造全局计划revision。HTTP专门命令仍用`chain_operation_id`/`expected_chain_revision`。组装操作可引用两者，但返回runtime prepared/published与chain prepared/active/draining的独立结果；不宣称跨系统事务。长操作进度可查询，取消runtime操作不等于HTTP回调已停止，取消链操作也不等于动态库已卸载。错误指出发生域：signature-rejected、runtime-incompatible、chain-incompatible、stale-runtime、stale-chain、prepare-failed、drain-timeout、quarantined。
 
 控制协议可借鉴Rust enum + serde/protobuf组织，数据处理仍通过对应协议SDK，不把任意数据正文塞入管理IPC。管理入口有自己的访问认证，与插件签名、TLS客户端信任和业务身份不是同一信任域。实施时要解决有界framing、并发客户端和request correlation，不能复制Around common accept helper的串行长连接行为当作已完成管理实现。[现有连接循环](</home/vcup/projects/around/crates/around-engine/src/ipc/connection.rs#L13>)。
 
-## 10. Around 上游修复与 Loimi 适配范围
+## 10. Around 上游修复与 loimi 适配范围
 
-修复通用缺陷的目标仓库是 Around，不是 Loimi 私有 fork。上游继续只处理 artifact、Slot、entry、generation 和 lease；HTTP、音频、账号和记账不进入 generic framework。runtime manifest 无音频依赖是应当保留的性质；宏生成的 header/filename `probe` 假设也应在上游消除，具体 probe 留给音频 SDK。[framework manifest](</home/vcup/projects/around/crates/around-extensions/Cargo.toml#L13>)、[宏中的 probe](</home/vcup/projects/around/crates/around-extensions-macros/src/lib.rs#L212>)。
+修复通用缺陷的目标仓库是 Around，不是 loimi 私有 fork。上游继续只处理 artifact、Slot、entry、generation 和 lease；HTTP、音频、账号和记账不进入 generic framework。runtime manifest 无音频依赖是应当保留的性质；宏生成的 header/filename `probe` 假设也应在上游消除，具体 probe 留给音频 SDK。[framework manifest](</home/vcup/projects/around/crates/around-extensions/Cargo.toml#L13>)、[宏中的 probe](</home/vcup/projects/around/crates/around-extensions-macros/src/lib.rs#L212>)。
 
 | 上游项 | 最小 change contract | 通用回归测试（待执行） |
 | --- | --- | --- |
@@ -249,11 +249,11 @@ Loimi管理IPC分别报告runtime发布和每个协议计划更新：runtime操�
 | UP3 prepare/publish/retire | standby候选、init-before-factory、分阶段cleanup；runtime独立CAS，consumer登记/admission确认与pre-deinit stop；依赖保活至消费者清理完成 | 非HTTP fixtures覆盖部分init/factory失败/取消、重复完成、并发publish/stale/name/API/依赖冲突；共享依赖不误卸载、候选不产生生产副作用、任务能在deinit前退出、retire后存量consumer仍可见，无提前deinit |
 | UP4 可用生命周期与兼容迁移 | 报告新获取/consumer admission/任务退出/回收各阶段，回调不在注册锁内；旧reload/unload要求quiescent或busy，音频消费者改用lease，更新ABI/package版本 | 撤销与延迟候选发布竞态、consumer未确认、重入/超时均可见；旧interface安全拒绝或drain。保留scan/load等有效行为，修订“有活引用仍立即deinit”的不安全测试期望；音频功能回归 |
 
-UP1/UP2 是阻断式前置项；UP3/UP4 完成后才验收 Loimi 无损在途替换。测试应越过真实公开 interface，使用独立构建的 native fixtures；仅计数 `push_raw/remove_by_meta` 不足以证明 typed allocation 安全。上游不能用裸 `Arc<Library>` 替代 generation 的完整资源所有权，也不能把 release abort 构建宣传为可捕获任意插件崩溃。
+UP1/UP2 是阻断式前置项；UP3/UP4 完成后才验收 loimi 无损在途替换。测试应越过真实公开 interface，使用独立构建的 native fixtures；仅计数 `push_raw/remove_by_meta` 不足以证明 typed allocation 安全。上游不能用裸 `Arc<Library>` 替代 generation 的完整资源所有权，也不能把 release abort 构建宣传为可捕获任意插件崩溃。
 
-Loimi专属范围是各协议SDK与解释module、静态/动态adapter、按协议单位固定的处理计划、typed connector翻译、可选加密/升级用例装配和各域管理命令；HTTP SDK/ChainSnapshot是其中专门分支。StateHandoff的schema与状态含义仍归应用，runtime只保有opaque存活关系。签名认可政策由宿主注入，CA关系由TLS解释；不把两者放进统一trust模型。播放IPC/音频trait不复制到Loimi；跨进程adapter与远程registry不在本次最小修复范围内。
+loimi专属范围是各协议SDK与解释module、静态/动态adapter、按协议单位固定的处理计划、typed connector翻译、可选加密/升级用例装配和各域管理命令；HTTP SDK/ChainSnapshot是其中专门分支。StateHandoff的schema与状态含义仍归应用，runtime只保有opaque存活关系。签名认可政策由宿主注入，CA关系由TLS解释；不把两者放进统一trust模型。播放IPC/音频trait不复制到loimi；跨进程adapter与远程registry不在本次最小修复范围内。
 
-原库持续只读。本轮不复制、不编译、不执行插件。正式实现经阶段授权后，在 `.scratch/extra-src/around/` 建立独立可写上游副本，固定起始 SHA、许可/provenance 与差异补丁，完成上游 generic regression 和音频消费者回归后回流 Around。Loimi 以审查过的 patched upstream commit 为依赖，待包含修复的版本发布再升级到 release；scratch 是贡献工作区，不是长期产品依赖或私有 loader 分叉。若上游尚未合并，也保留同一上游补丁序列与暂时 commit pin，不把通用缺陷修复迁回 Loimi 核心。
+原库持续只读。本轮不复制、不编译、不执行插件。正式实现经阶段授权后，在 `.scratch/extra-src/around/` 建立独立可写上游副本，固定起始 SHA、许可/provenance 与差异补丁，完成上游 generic regression 和音频消费者回归后回流 Around。loimi 以审查过的 patched upstream commit 为依赖，待包含修复的版本发布再升级到 release；scratch 是贡献工作区，不是长期产品依赖或私有 loader 分叉。若上游尚未合并，也保留同一上游补丁序列与暂时 commit pin，不把通用缺陷修复迁回 loimi 核心。
 
 ## 11. 集成探针与验收表（全部待执行）
 
@@ -277,4 +277,4 @@ Loimi专属范围是各协议SDK与解释module、静态/动态adapter、按协�
 
 P10/P11的用例见 [分阶段验收合同](<acceptance.md>)。fixtures至少包含按API key选出口与用量/保存两个插件：HTTP/2同连接不同凭证分别选择出口，同应用共享账号跨设备保持其声明的绑定，不同应用同名账号不被自动合并。connector只见opaque binding，runtime只见lease；来源关联缺失/过期时不补造网络身份。静态handler与真实动态adapter通过同一HTTP合同；显式入口与透明入口均可交付通道，禁用流量HTTP应用处理链/Around时仍保留完整网络能力，包括管理HTTP、DoH及原有反向代理。这些是待执行验收，不因module独立即宣称native崩溃隔离。
 
-若 P1–P4 中任一项失败，保留设计提案与具体失败证据，停止声称 SDK 已稳定或无损动态替换已可用；优先修正上游 Around 通用 implementation 或 Loimi 的领域 adapter，按缺陷归属提交。若 native 同进程无法满足所需可靠性，再对同一领域 interface 比较进程 adapter，不能悄悄用关闭全部连接、禁用动态替换或缩小网络功能目标来宣布完成。
+若 P1–P4 中任一项失败，保留设计提案与具体失败证据，停止声称 SDK 已稳定或无损动态替换已可用；优先修正上游 Around 通用 implementation 或 loimi 的领域 adapter，按缺陷归属提交。若 native 同进程无法满足所需可靠性，再对同一领域 interface 比较进程 adapter，不能悄悄用关闭全部连接、禁用动态替换或缩小网络功能目标来宣布完成。

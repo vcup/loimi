@@ -1,6 +1,6 @@
 # dnsmasq relay / split-relay / 租约持久化 / dhcp-script 隔离报文实验
 
-研究日期：2026-11-25 UTC。范围：只读 checkout `/home/vcup/projects/dnsmasq`（HEAD `cf08eee`）、[`harness/dnsmasq/`](<../../harness/dnsmasq>) 的树外构建与隔离 netns 用例、Loimi 网络/资源/验收合同文档。
+研究日期：2026-11-25 UTC。范围：只读 checkout `/home/vcup/projects/dnsmasq`（HEAD `cf08eee`）、[`harness/dnsmasq/`](<../../harness/dnsmasq>) 的树外构建与隔离 netns 用例、loimi 网络/资源/验收合同文档。
 
 本文只补既有研究的一处空白：**relay、split-relay、租约文件持久化与恢复、`--dhcp-script` 事件**此前只有源码阅读（S），没有 giaddr 拓扑实测。已闭合的 ProxyDHCP 4011 三前提、两 server 同 server-id 的 NAK+ACK（20/20）**没有重跑**，本文一律引用既有结论。
 
@@ -19,7 +19,7 @@
 
 1. **W 不是 RFC 合规判定。** 本文描述"这一份构建 + 这组合成报文 + 这个内核"的行为。观察到 split-relay 剥离 option 82，**不能**推出 dnsmasq 满足 RFC 3046；观察到 server 不丢弃 `giaddr=0` 且带 option 82 的入包，**不能**推出它违反或不违反 RFC 3046 §2.1——本文没有做任何合规评判。
 2. **W 不是真实网络证据。** 拓扑是三个 netns 用 veth 连成的一条链（`client — relay — server`），没有真实交换机、没有广播域边界、没有第三方 relay 设备。真实 relay 设备（交换机 DHCP snooping / option 82 注入）行为仍是 **U**。
-3. **W 不是 Loimi 功能证据。** Loimi 当前无实现；本文只描述 dnsmasq。
+3. **W 不是 loimi 功能证据。** loimi 当前无实现；本文只描述 dnsmasq。
 
 **构建身份（所有 W 共用）**
 
@@ -196,7 +196,7 @@ cd harness/dnsmasq/cases
 
 **W-6（回包 ingress 过滤可用）**：`--dhcp-relay=<local>,<server>,<iface>` 的第三参数确实按到达接口过滤 server 回包：从错误接口到达的应答被丢弃，server 侧日志显示它确实发了两份 OFFER。这对应 man page "controls on which interface DHCP replies from the server will be accepted"，也与 [rfc2131.c:3257](</home/vcup/projects/dnsmasq/src/rfc2131.c#L3257>) 的 `wildcard_match(relay->interface, arrival_interface)` 一致。
 
-**W-7（`giaddr=0` + option 82 的入包不被丢弃）**：O8 实测 server 照样应答并回显 82。**这是负面观察，不是合规判定**：本文没有据此判断 dnsmasq 是否违反 RFC 3046 §2.1，也没有测试这种报文在真实交换机/真实 relay 拓扑下的后果。对 Loimi 的意义见 §6（B-07 要求的"缺 giaddr 的 relay 交互按非法输入拒绝"在 dnsmasq 上**没有**对应行为，不能照抄）。
+**W-7（`giaddr=0` + option 82 的入包不被丢弃）**：O8 实测 server 照样应答并回显 82。**这是负面观察，不是合规判定**：本文没有据此判断 dnsmasq 是否违反 RFC 3046 §2.1，也没有测试这种报文在真实交换机/真实 relay 拓扑下的后果。对 loimi 的意义见 §6（B-07 要求的"缺 giaddr 的 relay 交互按非法输入拒绝"在 dnsmasq 上**没有**对应行为，不能照抄）。
 
 ### 3.4 问题 1 补充：relay 之后的续租路径
 
@@ -409,7 +409,7 @@ man page（`--dhcp-relay` 段）：
 - 本地 server 也用它自己的池回了 OFFER（`10.73.1.105`，落在本地池）；
 - 客户端最终 **ACK 的是本地那条**（`server-id=10.73.1.1`，giaddr=0）。
 
-也就是说"take precedence"在本场景下不是"抑制本地 server"，而是"relay 逻辑照常执行、本地 server 逻辑也照常执行"，客户端收到两个 OFFER 后自选。**这是 man page 措辞强于实测的地方**，不能把 man page 这句当作"配了 relay 就不会本地应答"的依据。这一条对 Loimi 的 R-V17（同接口 `Relay` + `AddressService` 必须报 `Conflict`）是**支持性证据**：dnsmasq 自己在这个组合下产生了双 OFFER，正是需要显式裁决的场景。
+也就是说"take precedence"在本场景下不是"抑制本地 server"，而是"relay 逻辑照常执行、本地 server 逻辑也照常执行"，客户端收到两个 OFFER 后自选。**这是 man page 措辞强于实测的地方**，不能把 man page 这句当作"配了 relay 就不会本地应答"的依据。这一条对 loimi 的 R-V17（同接口 `Relay` + `AddressService` 必须报 `Conflict`）是**支持性证据**：dnsmasq 自己在这个组合下产生了双 OFFER，正是需要显式裁决的场景。
 
 ### 5.2 普通 relay 不剥离 option 82，split relay 才剥离
 
@@ -418,7 +418,7 @@ man page（`--dhcp-relay` 段）：
 - split-relay：`*opt = OPTION_END` 后回传，客户端**收不到** 82；
 - 普通 `--dhcp-relay`：只有 `else if (giaddr == local) return_iface = ...`，没有删除动作，客户端**收到** 82。
 
-引用时必须带模式限定。对 Loimi 的直接含义：不能把"剥离 82"写成 relay 的通用属性（B-07 的措辞需要区分这两种模式，或明确 Loimi 只实现其中一种）。
+引用时必须带模式限定。对 loimi 的直接含义：不能把"剥离 82"写成 relay 的通用属性（B-07 的措辞需要区分这两种模式，或明确 loimi 只实现其中一种）。
 
 ### 5.3 `--dhcp-lease-max` 不是"拒绝 DISCOVER"
 
@@ -432,7 +432,7 @@ man page（`--dhcp-relay` 段）：
 
 ### 5.5 leasequery 依赖 `giaddr=255.255.255.255` 这个非标准约定
 
-源码注释（[dhcp.c:251-257](</home/vcup/projects/dnsmasq/src/dhcp.c#L251-L257>)）说了这是 "Non-standard extension"，但只有实测才看得出它有多硬：**用普通 giaddr 发 leasequery 完全不回**（W-16，L5）。如果 Loimi 要实现 leasequery 互操作，必须按 dnsmasq 的这个约定来，或者明确不支持。
+源码注释（[dhcp.c:251-257](</home/vcup/projects/dnsmasq/src/dhcp.c#L251-L257>)）说了这是 "Non-standard extension"，但只有实测才看得出它有多硬：**用普通 giaddr 发 leasequery 完全不回**（W-16，L5）。如果 loimi 要实现 leasequery 互操作，必须按 dnsmasq 的这个约定来，或者明确不支持。
 
 ### 5.6 `reload_scripts`/事件类型的细节与 man page 表述的差异
 
@@ -440,9 +440,9 @@ man page 说 `old` 是 "a notification of an existing lease when dnsmasq starts 
 
 ---
 
-## 6. 对 Loimi 合同的约束
+## 6. 对 loimi 合同的约束
 
-以下每条都只写"这份 W 支持的约束"，不把 dnsmasq 行为当作 Loimi 应当模仿的目标。
+以下每条都只写"这份 W 支持的约束"，不把 dnsmasq 行为当作 loimi 应当模仿的目标。
 
 ### 6.1 NET-V18 / L-LAN-03（relay 与 option 82）
 
@@ -451,10 +451,10 @@ man page 说 `old` 是 "a notification of an existing lease when dnsmasq starts 
 | 注入 giaddr；应答目的为 giaddr 对应 relay 而非广播 | W-1：`giaddr=10.10.1.1`，server 回包 IP 目的 = giaddr、UDP 67；relay 再广播回客户端 68 | 验收时必须分别记录**四段**：client→relay、relay→server、server→relay、relay→client 的 (IP 源, IP 目的, UDP 端口, giaddr)。只记录"客户端最终拿到 ACK"不足以证明 giaddr 语义 |
 | 按 relay 会话过滤回包 ingress | W-6：第三参数指定的接口外的回包被丢弃，server 侧确有应答 | 过滤必须**可观察**：需要同时留存"server 发了"与"relay 丢了"两侧证据，否则无法区分"没过滤"与"没收到" |
 | boot 策略可按 option82 子选项选择 | W-4：circuit-id/remote-id 精确字节匹配打 tag，tag 决定下发内容 | 子选项匹配语义（精确 / 前缀 / 任意）必须在合同里写死；dnsmasq 是**精确字节** |
-| 缺 giaddr 的 relay 交互按非法输入拒绝 | **W-7 反向**：dnsmasq 照样应答 `giaddr=0`+82 的入包 | **不能**把"拒绝"实现成"跟 dnsmasq 一样"；Loimi 的 B-07 要求比 dnsmasq 严格，这是**有意的偏离**，需要在验收里显式写"与参考实现不同" |
+| 缺 giaddr 的 relay 交互按非法输入拒绝 | **W-7 反向**：dnsmasq 照样应答 `giaddr=0`+82 的入包 | **不能**把"拒绝"实现成"跟 dnsmasq 一样"；loimi 的 B-07 要求比 dnsmasq 严格，这是**有意的偏离**，需要在验收里显式写"与参考实现不同" |
 | reply 过滤与 client 续租路径可达分开验收 | W-8 + W-6 是两次独立实验 | 两条验收项不能合并：回包过滤用错误 ingress 构造；续租可达用"拿到租约后直接单播给 server"构造 |
 
-**B-07 的措辞需要修正一处**：它写"转发给客户端前由添加它的 relay 移除该 option（§2.1），不透传给客户端"。按 W-5，dnsmasq 的**普通** relay 并**不**移除；只有 split-relay 移除。如果 B-07 描述的是 Loimi 要实现的行为（而不是描述 dnsmasq），那没问题；但如果引用 dnsmasq 作为对照，必须注明"仅 split 模式如此"。
+**B-07 的措辞需要修正一处**：它写"转发给客户端前由添加它的 relay 移除该 option（§2.1），不透传给客户端"。按 W-5，dnsmasq 的**普通** relay 并**不**移除；只有 split-relay 移除。如果 B-07 描述的是 loimi 要实现的行为（而不是描述 dnsmasq），那没问题；但如果引用 dnsmasq 作为对照，必须注明"仅 split 模式如此"。
 
 ### 6.2 NET-V17 / L-LAN-03（双地址分配者）
 
@@ -479,9 +479,9 @@ W-12/W-13 直接支持 B-01 的分账要求：
 
 ### 6.5 对 `--dhcp-script` 形态的记账约束
 
-如果 Loimi 要提供类 dnsmasq 的租约事件钩子（W-18/W-19）：
+如果 loimi 要提供类 dnsmasq 的租约事件钩子（W-18/W-19）：
 
-- 事件必须是**四类**（add/old/del + 可选 init），且 `old` 承担"重启通知"与"属性变更"两种语义——这两者混在一个事件里会让消费者难以区分，Loimi 若要更清晰应拆开并记录这是**与参考实现的有意差异**。
+- 事件必须是**四类**（add/old/del + 可选 init），且 `old` 承担"重启通知"与"属性变更"两种语义——这两者混在一个事件里会让消费者难以区分，loimi 若要更清晰应拆开并记录这是**与参考实现的有意差异**。
 - lease 时长用**绝对 epoch** 而不是"剩余秒"，两个都给（`DNSMASQ_LEASE_EXPIRES` + `DNSMASQ_TIME_REMAINING`）比只给一个更可审计。
 - `del` 事件的 `DNSMASQ_TIME_REMAINING` 为空（实测），消费者不能假定该字段恒存在。
 

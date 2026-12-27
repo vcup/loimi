@@ -1,8 +1,8 @@
-# deepseek-harness/cordis 与 Loimi 模块化热重载调研
+# deepseek-harness/cordis 与 loimi 模块化热重载调研
 
-> 本文件包含两条独立支线：§0–11 调研 **deepseek-harness / cordis（Node.js）**；§12 起盘点 **Loimi 自身 Rust/Around 架构**并给出机制映射。二者只共享研究问题，不共享插件运行时，也不把外部框架能力冒充 Loimi 已有能力。
+> 本文件包含两条独立支线：§0–11 调研 **deepseek-harness / cordis（Node.js）**；§12 起盘点 **loimi 自身 Rust/Around 架构**并给出机制映射。二者只共享研究问题，不共享插件运行时，也不把外部框架能力冒充 loimi 已有能力。
 >
-> 研究日期：2026-11-29（UTC）。外部支线全程**未编译、未运行、未执行任何测试**；所有外部结论均为对固定 commit 的静态源码/文档阅读。Loimi 仍处设计阶段，尚无产品代码；本地文档与参考程序证据也不构成 Loimi 的实现或运行证明。外部支线的标记约定如下：
+> 研究日期：2026-11-29（UTC）。外部支线全程**未编译、未运行、未执行任何测试**；所有外部结论均为对固定 commit 的静态源码/文档阅读。loimi 仍处设计阶段，尚无产品代码；本地文档与参考程序证据也不构成 loimi 的实现或运行证明。外部支线的标记约定如下：
 >
 > - **F**＝固定 commit 的一手源码事实（已读原文并给出行号位置）；
 > - **D**＝一手文档声明（README / docs / 注释），非独立重验；
@@ -20,7 +20,7 @@
    - **deepseek-harness 自有**：`boot()` 引导胶水（`mountRootInclude`、`resolveConfigPath`、`loadOptionalPatches`、`renderConfigDump`、`recomposeProfile`、`auditStartupEntries`、`installFailLoud`）、profile/bundle 的 `cordis.patch.yml` 分层、`@deepseek-ai/dsh-hmr` 产品级配置热重载、以及 `@deepseek-ai/*` rescope 与 vendored 本地补丁。
    - **未证实**：任何"已运行验证"的行为结论（本项目未执行代码）；"插件行顺序完全无加载语义"这一强声明仅以文档+局部源码佐证，未穷尽所有路径；热重载失败恢复的端到端行为未运行验证。
 4. **配置加载入口**：产品级入口是 `boot(binName, absoluteConfigPath, patches?, prepare?, bareModuleBaseUrl?)`（`packages/boot/app-boot/src/index.ts`）。它先装 `Loader` 服务，再 `mountRootInclude` 把根配置挂成 `cordis:include` builtin（`id: 'include'`），Include 读文件 → `applyPatches` 叠加 patch 层 → `EntryGroup.update` 装载条目。最小入口两行（**D**，README）：`installFailLoud('dsh')` + `boot('dsh', resolveConfigPath(argv[2], process.env.DSH_SNAPSHOT))`。
-5. **Loimi 的硬要求**：所有已交付模块和功能都必须可热启停；Landscape、dae、dnsmasq 的已纳入重叠角色均由 Loimi 默认接管，用户选择保留外部 provider 时可精确关闭冲突行为。热启停允许受控暂停和在途排空，但不要求进程重启，也不承诺无损或全局原子切换。详见 §12–18。
+5. **loimi 的硬要求**：所有已交付模块和功能都必须可热启停；Landscape、dae、dnsmasq 的已纳入重叠角色均由 loimi 默认接管，用户选择保留外部 provider 时可精确关闭冲突行为。热启停允许受控暂停和在途排空，但不要求进程重启，也不承诺无损或全局原子切换。详见 §12–18。
 
 ---
 
@@ -384,21 +384,21 @@
 
 ---
 
-## 12. Loimi 本地支线：证据状态与开关粒度
+## 12. loimi 本地支线：证据状态与开关粒度
 
 本节使用另一组标记，避免与外部支线的 **D（文档声明）** 混淆：**LF**＝当前仓库中可定位的需求或设计事实；**LD**＝由这些资料形成的候选设计；**LU**＝实施前仍未闭合的决策或验证。LF 只证明文档如此规定，不证明产品已经实现。
 
-**LF**：[需求](../requirements.md#L1-L12)、[主设计](../design.md#L1-L25)、[能力矩阵](../capability-matrix.md#L1-L5)和[路线图](../../ROADMAP.md#L1-L18)均把当前状态限定为设计阶段；Loimi 尚无产品代码、编译或运行结果。下文出现的 interface、状态与验收都是设计输入。
+**LF**：[需求](../requirements.md#L1-L12)、[主设计](../design.md#L1-L25)、[能力矩阵](../capability-matrix.md#L1-L5)和[路线图](../../ROADMAP.md#L1-L18)均把当前状态限定为设计阶段；loimi 尚无产品代码、编译或运行结果。下文出现的 interface、状态与验收都是设计输入。
 
 ### 12.1 默认替代不等于所有可选功能默认开启
 
-**LF（既有文档）**：用户目标是让 Loimi 承担 Landscape、dae、dnsmasq 的相关可观察能力和规范职责，而不是长期并列运行三套 daemon；dnsmasq 的 DNS、DHCP、PXE/iPXE、TFTP、relay/ProxyDHCP 均在替代范围内（[需求](../requirements.md#L24-L50)）。**本轮用户决策（已回流[正式需求](../requirements.md#全能力开关与热重组)）**：默认由 Loimi 完整接管其声明支持的重叠角色，但用户可精确关闭 Loimi 的冲突行为，让外部软件显式承担该角色。
+**LF（既有文档）**：用户目标是让 loimi 承担 Landscape、dae、dnsmasq 的相关可观察能力和规范职责，而不是长期并列运行三套 daemon；dnsmasq 的 DNS、DHCP、PXE/iPXE、TFTP、relay/ProxyDHCP 均在替代范围内（[需求](../requirements.md#L24-L50)）。**本轮用户决策（已回流[正式需求](../requirements.md#全能力开关与热重组)）**：默认由 loimi 完整接管其声明支持的重叠角色，但用户可精确关闭 loimi 的冲突行为，让外部软件显式承担该角色。
 
-**本轮硬要求**：任意已交付模块和功能的开关都必须支持热重载。这里的最低含义是：用户能在 Loimi 进程持续运行时完成启用、停用和再启用，并得到实际状态；允许新工作切换、停接、排空、受控重建或明确的短暂暂停，但**不得用整个进程重启或 `import_on_boot` 代替热开关**。热重载不等于零中断、在途状态必然可迁移或跨领域原子事务。若某项开关只能 restart/import_on_boot，它就没有满足本轮要求，不能用现有参考实现的限制作为完成豁免。上述要求的正式 interface、状态与验收已另在[运行组合合同](../runtime-composition.md)展开；本报告保留研究证据与推导过程。
+**本轮硬要求**：任意已交付模块和功能的开关都必须支持热重载。这里的最低含义是：用户能在 loimi 进程持续运行时完成启用、停用和再启用，并得到实际状态；允许新工作切换、停接、排空、受控重建或明确的短暂暂停，但**不得用整个进程重启或 `import_on_boot` 代替热开关**。热重载不等于零中断、在途状态必然可迁移或跨领域原子事务。若某项开关只能 restart/import_on_boot，它就没有满足本轮要求，不能用现有参考实现的限制作为完成豁免。上述要求的正式 interface、状态与验收已另在[运行组合合同](../runtime-composition.md)展开；本报告保留研究证据与推导过程。
 
 这里必须分开两种“默认”：
 
-- **默认所有权**：已声明支持且需要该角色时，Loimi 是默认 provider；失败应显式报告，不静默启动 dnsmasq 等备用 daemon。
+- **默认所有权**：已声明支持且需要该角色时，loimi 是默认 provider；失败应显式报告，不静默启动 dnsmasq 等备用 daemon。
 - **功能默认状态**：DNSSEC、TLS 终结、EDNS 元数据注入等可选能力仍按各自安全与协议语义决定默认是否开启。例如 DNSSEC 是“可交付的可选运行职能”，不是默认开启承诺；EDNS 客户端元数据改写默认全关（[能力矩阵](../capability-matrix.md#L174-L178)、[DNS 设计](../models/dns/design.md#L185-L232)）。
 
 ### 12.2 开关应落在能力合同上，而非任意源码文件上
@@ -420,20 +420,20 @@
 
 ### 12.3 三个需求库来源都必须进入默认替代范围
 
-**LF**：固定参考版本为 Landscape `22ae6ad93c1e3bfa40c1dd4be9b25d49cbfbbcd1`、dae `460cec77f4365abfd9ea6fae04b66466dd4861cb`、dnsmasq `cf08eeee12b0f76a1259736c7795bfae82e08d2c`。现有[三方对账](./three-way-reconciliation.md#L1-L18)已按“生产者、消费者、资源、合同”比较它们，而非把三份配置直接拼接。下表把该证据进一步映射到本轮“Loimi 默认替代、用户可热停用”的要求；它不是新的完成声明。
+**LF**：固定参考版本为 Landscape `22ae6ad93c1e3bfa40c1dd4be9b25d49cbfbbcd1`、dae `460cec77f4365abfd9ea6fae04b66466dd4861cb`、dnsmasq `cf08eeee12b0f76a1259736c7795bfae82e08d2c`。现有[三方对账](./three-way-reconciliation.md#L1-L18)已按“生产者、消费者、资源、合同”比较它们，而非把三份配置直接拼接。下表把该证据进一步映射到本轮“loimi 默认替代、用户可热停用”的要求；它不是新的完成声明。
 
-| 能力/角色 | Landscape 提供的参照 | dae 提供的参照 | dnsmasq 提供的参照 | Loimi 默认 owner 与外部保留条件 |
+| 能力/角色 | Landscape 提供的参照 | dae 提供的参照 | dnsmasq 提供的参照 | loimi 默认 owner 与外部保留条件 |
 | --- | --- | --- | --- | --- |
-| 链路、WAN/LAN、PD/RA、NAT/FW | 接口/zone、WAN link、IPv4/v6、PD/RA、NAT、firewall、MSS 与生命周期 | 使用网络环境，但不是完整网关管理参照 | DHCPv6/RA 配置面是补充 | Loimi 网络/IPv6/NAT owner 默认承担；保留 Landscape 这些角色时，Loimi 停用同作用域的 link/service/NAT/FW writer，而非只停 UI |
-| 透明接管、出口与回程 | eBPF 路由、VLAN/TProxy、mark、容器交接 | TC/TCX/cgroup、netns、DNS 截获、节点/组/健康、direct/proxy/drop、回程 | 无同形透明代理；其 listener/ipset/nftset 仍共享宿主资源 | Loimi 转发/出口 owner 默认承担；保留 dae 时，Loimi 必须关闭同作用域捕获、出口规则、DNS 截获及重叠 mark/NAT writer |
-| DHCPv4 地址服务 | enrolled-device、per-MAC 配置与地址服务 | 无 DHCP server 专门实现证据，但其数据面可影响 DHCP 包 | client-id/MAC/hostname/tag、动态/静态租约与持久化 | Loimi AddressService 默认唯一分配 owner；保留任一外部 server 时关闭 Loimi 同广播域分配、应答和租约写入，设备目录可继续作为只读输入 |
-| Boot options、PXE/iPXE、ProxyDHCP | 66/67/43 等配置参照，无完整 PXE/4011 证据 | 无专门启动服务证据，通用代理不能替代 BootDecision | 三档 option、PXE menu、ProxyDHCP、4011、通用 iPXE 匹配 | Loimi Boot Coordination 默认承担；保留 dnsmasq Proxy/PXE 时，Loimi 关闭对应 listener/claim，且不得让外部另行抢 AddressService |
-| Relay / split-relay | option 82 可编码不等于 relay | 透明代理不等于 DHCP relay | giaddr、split、option 82、v6 relay | Loimi Relay owner 默认承担；外部 relay 与同接口 Loimi server 不得隐式叠加，须显式选择 client/server-facing 角色 |
-| TFTP / HTTP boot | 无完整 TFTP/HTTP boot server 证据 | 无完整交付 server 证据 | 内置只读 TFTP；HTTP URL 只是指针，不是 HTTP 文件服务 | Loimi 默认提供 TFTP 和新增 HTTP Boot；保留外部 TFTP 时移交 69、传输状态和 boot 引用，不能只关 socket |
-| DNS 全角色 | 隔离 view/cache、local、DoH、加密上游 | routing 关联、as-is/upstream scope、stale、加密上游、可选 listener/透明截获 | 转发/cache、本地名、权威/AXFR、可选 DNSSEC | Loimi DNS owner 默认承担；保留任何外部 DNS 角色时，同时处理其 listener、Loimi listener、透明捕获、RA/DHCP 通告和投影 consumer |
-| DNS→网络投影 | per-flow `(IP,mark,priority)` | cache owner→`{routing slot,IP}` bitmap | ipset/nftset 是另一消费者 | Loimi DNS 发布贡献、网络 owner 安装投影；保留外部投影时关闭 Loimi 同域 writer，三种 key/撤销/失败合同不得直接共写 |
-| listener 与内核资源 | map space、TC/XDP、DNS/DHCP/DoH 等 socket | TC/TCX、cgroup、netns/link、DNS listener 与 port-53 捕获分离 | 53、67、4011、69、DHCPv6/RA 等资源 | Loimi 资源协调默认按 namespace/interface incarnation/AF/bind tuple/role 裁决；`SO_REUSE*` 或 bind 成功不证明角色可竞争 |
-| 管理与配置 | UI/API/CLI、配置/备份及运维入口 | CLI/API、配置 include/reload 与操作记录 | 配置文件与信号/辅助文件更新 | Loimi 管理装配提供统一 typed plan/CAS/receipt；三个来源的管理面是迁移输入，不成为对同一资源的第二隐式控制面 |
+| 链路、WAN/LAN、PD/RA、NAT/FW | 接口/zone、WAN link、IPv4/v6、PD/RA、NAT、firewall、MSS 与生命周期 | 使用网络环境，但不是完整网关管理参照 | DHCPv6/RA 配置面是补充 | loimi 网络/IPv6/NAT owner 默认承担；保留 Landscape 这些角色时，loimi 停用同作用域的 link/service/NAT/FW writer，而非只停 UI |
+| 透明接管、出口与回程 | eBPF 路由、VLAN/TProxy、mark、容器交接 | TC/TCX/cgroup、netns、DNS 截获、节点/组/健康、direct/proxy/drop、回程 | 无同形透明代理；其 listener/ipset/nftset 仍共享宿主资源 | loimi 转发/出口 owner 默认承担；保留 dae 时，loimi 必须关闭同作用域捕获、出口规则、DNS 截获及重叠 mark/NAT writer |
+| DHCPv4 地址服务 | enrolled-device、per-MAC 配置与地址服务 | 无 DHCP server 专门实现证据，但其数据面可影响 DHCP 包 | client-id/MAC/hostname/tag、动态/静态租约与持久化 | loimi AddressService 默认唯一分配 owner；保留任一外部 server 时关闭 loimi 同广播域分配、应答和租约写入，设备目录可继续作为只读输入 |
+| Boot options、PXE/iPXE、ProxyDHCP | 66/67/43 等配置参照，无完整 PXE/4011 证据 | 无专门启动服务证据，通用代理不能替代 BootDecision | 三档 option、PXE menu、ProxyDHCP、4011、通用 iPXE 匹配 | loimi Boot Coordination 默认承担；保留 dnsmasq Proxy/PXE 时，loimi 关闭对应 listener/claim，且不得让外部另行抢 AddressService |
+| Relay / split-relay | option 82 可编码不等于 relay | 透明代理不等于 DHCP relay | giaddr、split、option 82、v6 relay | loimi Relay owner 默认承担；外部 relay 与同接口 loimi server 不得隐式叠加，须显式选择 client/server-facing 角色 |
+| TFTP / HTTP boot | 无完整 TFTP/HTTP boot server 证据 | 无完整交付 server 证据 | 内置只读 TFTP；HTTP URL 只是指针，不是 HTTP 文件服务 | loimi 默认提供 TFTP 和新增 HTTP Boot；保留外部 TFTP 时移交 69、传输状态和 boot 引用，不能只关 socket |
+| DNS 全角色 | 隔离 view/cache、local、DoH、加密上游 | routing 关联、as-is/upstream scope、stale、加密上游、可选 listener/透明截获 | 转发/cache、本地名、权威/AXFR、可选 DNSSEC | loimi DNS owner 默认承担；保留任何外部 DNS 角色时，同时处理其 listener、loimi listener、透明捕获、RA/DHCP 通告和投影 consumer |
+| DNS→网络投影 | per-flow `(IP,mark,priority)` | cache owner→`{routing slot,IP}` bitmap | ipset/nftset 是另一消费者 | loimi DNS 发布贡献、网络 owner 安装投影；保留外部投影时关闭 loimi 同域 writer，三种 key/撤销/失败合同不得直接共写 |
+| listener 与内核资源 | map space、TC/XDP、DNS/DHCP/DoH 等 socket | TC/TCX、cgroup、netns/link、DNS listener 与 port-53 捕获分离 | 53、67、4011、69、DHCPv6/RA 等资源 | loimi 资源协调默认按 namespace/interface incarnation/AF/bind tuple/role 裁决；`SO_REUSE*` 或 bind 成功不证明角色可竞争 |
+| 管理与配置 | UI/API/CLI、配置/备份及运维入口 | CLI/API、配置 include/reload 与操作记录 | 配置文件与信号/辅助文件更新 | loimi 管理装配提供统一 typed plan/CAS/receipt；三个来源的管理面是迁移输入，不成为对同一资源的第二隐式控制面 |
 
 证据入口：三方对账 [R01–R08](./three-way-reconciliation.md#L20-L30) 覆盖地址、启动、交付、relay 与 IPv6，[R09–R12](./three-way-reconciliation.md#L30-L33) 覆盖 DNS、投影、listener 与数据面，[归属判定](./three-way-reconciliation.md#L82-L104)解释为何不能简单相加。Landscape 更完整的网关/管理面盘点见[本地网络基线](./local-network-baseline.md#L79-L90)，dae 的出口和协议范围见[dae 研究](./dae.md#L13-L49)。每一项仍须回到固定能力 ID 的 leaf 总账验收，不能用这张汇总表宣称替代已完成。
 
@@ -446,11 +446,11 @@
 | Landscape × dnsmasq | DHCPv4 地址分配、DNS listener、DHCPv6/RA；同广播域只能有一个地址分配 owner，即使两个 socket 都 bind 成功 | S01/S02 是源码证实的竞争机制；实际双 OFFER、NAK+ACK 或无回复仍需同 xid 抓包 |
 | dae × dnsmasq | dae 的 port-53 透明捕获可绕开/接管发往 dnsmasq socket 的查询；通用 route/drop 还可能影响 DHCP、4011、TFTP/HTTP boot | S05/S06 证实机制；H01/H02 仍是待复现假说，不能宣称用户现场已因此失败 |
 | Landscape × dae | TC/TCX 顺序与终止动作、XDP 清理、mark 位布局、NAT/回程、DNS 投影合同；不能串联两个不兼容 TProxy ABI | S03 证实投影合同不等价；H03/F02 需要真实 namespace、attach、mark/mask、return-path 证据 |
-| 三者共同 | DNS 答案可能分别进入 per-flow mark、slot/IP bitmap 与 ipset/nftset；启动链同时跨 listener、捕获、artifact 与回程 | 必须由 Loimi 显式翻译和协调；直接共写或同时启用不是功能相加，部署结论需 F01–F05 的现场证据 |
+| 三者共同 | DNS 答案可能分别进入 per-flow mark、slot/IP bitmap 与 ipset/nftset；启动链同时跨 listener、捕获、artifact 与回程 | 必须由 loimi 显式翻译和协调；直接共写或同时启用不是功能相加，部署结论需 F01–F05 的现场证据 |
 
 证据分级详见[源码证实项](./three-way-reconciliation.md#L48-L61)、[假说](./three-way-reconciliation.md#L63-L70)和[现场证据要求](./three-way-reconciliation.md#L72-L80)。本报告不把任何一项写成已观察到的生产事故。
 
-## 13. Loimi 依赖与禁用后果
+## 13. loimi 依赖与禁用后果
 
 ### 13.1 数据交接图不是强制加载链
 
@@ -471,7 +471,7 @@
 | 资源依赖 | listener、端口、接口、hook、map、route、namespace 与文件对象 | prepare/reconcile 检测冲突；不得由普通 module 擅删外部对象 |
 | 数据/证据依赖 | DHCP 租约名→DNS Local；DNS 答案→网络投影；DNS 服务地址→RA RDNSS；启动资料→交付 adapter | 来源撤销要传播到对应投影；投影失败与生产者自身结果分报 |
 | 工作单位依赖 | 连接、association、Exchange、callback、任务持有所需处理快照和 lease | 停用先停新工作，再按合同排空/取消；不能任意切换在途解释器 |
-| 外部角色依赖 | 显式选择由 dnsmasq 或其他 daemon 提供 DNS/DHCP/TFTP 等角色 | Loimi 必须释放/不占用对应资源，并停用会截获或改写该角色流量的行为；外部结果不能伪报为 Loimi 效果 |
+| 外部角色依赖 | 显式选择由 dnsmasq 或其他 daemon 提供 DNS/DHCP/TFTP 等角色 | loimi 必须释放/不占用对应资源，并停用会截获或改写该角色流量的行为；外部结果不能伪报为 loimi 效果 |
 
 **LF**：四条现有组合路径已经给出部分具体边：DHCP 启动协调↔资源协调、DNS→网络投影、本地名↔租约、启动交付×出口（[模型关系](../model-map.md#L79-L116)）；DNS 与 RA/DHCP 的四条耦合也必须改成显式合同而非共享内部状态（[DNS 设计](../models/dns/design.md#L311-L322)）。
 
@@ -488,59 +488,59 @@
 
 这样可同时表达“用户意图已持久化，但旧连接尚未排空”和“新模块已加载，但某协议计划尚未发布”。这也符合现有管理模型把 persisted、applied、unknown、needs_recovery 分报的要求（[管理设计](../models/management/design.md#L80-L89)）。
 
-## 14. 外部软件协作与冲突：Loimi 优先的可逆接管
+## 14. 外部软件协作与冲突：loimi 优先的可逆接管
 
 ### 14.1 默认路径
 
-**LD**：默认安装/启用某角色时，由 Loimi 拥有该角色的配置、执行和观察责任，适用于 Landscape、dae、dnsmasq 的全部已纳入重叠能力，而不是只针对 dnsmasq。它应先 `observe` 外部资源，再 `prepare` 接管计划；存在未声明的外国 writer、端口占用或角色互斥时，明确失败，不静默并行写入，也不自动把任意外部 daemon 当 fallback。资源协调只清理自己拥有的对象（[主设计](../design.md#L136-L152)）。
+**LD**：默认安装/启用某角色时，由 loimi 拥有该角色的配置、执行和观察责任，适用于 Landscape、dae、dnsmasq 的全部已纳入重叠能力，而不是只针对 dnsmasq。它应先 `observe` 外部资源，再 `prepare` 接管计划；存在未声明的外国 writer、端口占用或角色互斥时，明确失败，不静默并行写入，也不自动把任意外部 daemon 当 fallback。资源协调只清理自己拥有的对象（[主设计](../design.md#L136-L152)）。
 
 ### 14.2 用户选择保留 Landscape、dae、dnsmasq 的全部或部分角色时
 
-用户关闭的不是一个抽象“兼容模式”，而是 Loimi 的具体冲突行为。例如：
+用户关闭的不是一个抽象“兼容模式”，而是 loimi 的具体冲突行为。例如：
 
-- 保留 **Landscape** 的链路、网关、NAT/FW、DNS 或 DHCP 角色时，Loimi 关闭同作用域的对应服务与 writer；保留其 UI/API 不等于已完成角色移交。Loimi 的 dae 来源能力或应用插件只有在另有兼容入口、资源与回程合同时才可继续，不能借“管理面已统一”绕开数据面冲突。
-- 保留 **dae** 的透明接管、出口、DNS 截获或投影时，Loimi 关闭同作用域的捕获、规则、投影 writer 和重叠网络副作用；不得把 Loimi 与 dae 的 TProxy 串接当默认协作。Loimi 网关/DNS 能否保留，须按实际 listener、捕获、NAT 和回程逐角色验证。
-- 保留 **dnsmasq** 时，可以只选择其 DNS、DHCP、ProxyDHCP、relay 或 TFTP 中的一部分；Loimi 只停用对应冲突角色及其派生配置，不无差别关闭无关能力。
-- 外部 dnsmasq 承担 DNS 时，须关闭相应 Loimi DNS listener/应答职责，并检查透明 DNS 截获、路由投影和 RA/DHCP 通告是否仍把客户端导向 Loimi。
-- 外部承担 DHCP 地址服务时，须关闭同作用域的 Loimi 地址分配和 listener；ProxyDHCP 能否保留要按“只提供启动信息、不拥有租约”单独判断，relay 与 server 不得在同接口隐式争抢。
-- 外部承担 TFTP 时，须移交 UDP 69 及相关启动资料引用；只关 socket 而继续发布指向 Loimi TFTP 的 boot 配置并不是完整交接。
-- 外部网络软件继续管理 TC hook、mark、route 或 NAT 时，须停用/重规划 Loimi 对应 writer；仅改用不同 priority 或名称不能证明无冲突。
+- 保留 **Landscape** 的链路、网关、NAT/FW、DNS 或 DHCP 角色时，loimi 关闭同作用域的对应服务与 writer；保留其 UI/API 不等于已完成角色移交。loimi 的 dae 来源能力或应用插件只有在另有兼容入口、资源与回程合同时才可继续，不能借“管理面已统一”绕开数据面冲突。
+- 保留 **dae** 的透明接管、出口、DNS 截获或投影时，loimi 关闭同作用域的捕获、规则、投影 writer 和重叠网络副作用；不得把 loimi 与 dae 的 TProxy 串接当默认协作。loimi 网关/DNS 能否保留，须按实际 listener、捕获、NAT 和回程逐角色验证。
+- 保留 **dnsmasq** 时，可以只选择其 DNS、DHCP、ProxyDHCP、relay 或 TFTP 中的一部分；loimi 只停用对应冲突角色及其派生配置，不无差别关闭无关能力。
+- 外部 dnsmasq 承担 DNS 时，须关闭相应 loimi DNS listener/应答职责，并检查透明 DNS 截获、路由投影和 RA/DHCP 通告是否仍把客户端导向 loimi。
+- 外部承担 DHCP 地址服务时，须关闭同作用域的 loimi 地址分配和 listener；ProxyDHCP 能否保留要按“只提供启动信息、不拥有租约”单独判断，relay 与 server 不得在同接口隐式争抢。
+- 外部承担 TFTP 时，须移交 UDP 69 及相关启动资料引用；只关 socket 而继续发布指向 loimi TFTP 的 boot 配置并不是完整交接。
+- 外部网络软件继续管理 TC hook、mark、route 或 NAT 时，须停用/重规划 loimi 对应 writer；仅改用不同 priority 或名称不能证明无冲突。
 
-**LD**：这些交接需要“角色 owner + 资源 claim + 配置引用 + 数据路径”四项一起核对。外部 adapter 可以翻译状态和命令，但外部 daemon 不被冒充为 Loimi 的 Rust 实现；已有租约、缓存、NAT、客户端配置能否迁移也必须单独证明，不能假设 dnsmasq 能读取 Loimi 状态。
+**LD**：这些交接需要“角色 owner + 资源 claim + 配置引用 + 数据路径”四项一起核对。外部 adapter 可以翻译状态和命令，但外部 daemon 不被冒充为 loimi 的 Rust 实现；已有租约、缓存、NAT、客户端配置能否迁移也必须单独证明，不能假设 dnsmasq 能读取 loimi 状态。
 
 ### 14.3 外部 provider 的就绪与交接合同
 
 **LD**：选择外部 provider 不会让它自动接管。实现前须区分两种管理模式：
 
-- **用户自行管理**：用户或外部服务管理器负责 daemon 配置、启动、停止和升级；Loimi 只观察声明的外部前置条件与实际资源，不擅自向 dnsmasq 发命令。操作 receipt 应列出需要用户完成的外部步骤及 Loimi 已观察到的证据。
-- **Loimi adapter 管理**：显式授权的 adapter 拥有约定的配置写入和进程/reload 操作，返回外部配置 revision、进程/operation 身份和实际 listener/健康观察；它不能把“进程已启动”当成相应角色已就绪。
+- **用户自行管理**：用户或外部服务管理器负责 daemon 配置、启动、停止和升级；loimi 只观察声明的外部前置条件与实际资源，不擅自向 dnsmasq 发命令。操作 receipt 应列出需要用户完成的外部步骤及 loimi 已观察到的证据。
+- **loimi adapter 管理**：显式授权的 adapter 拥有约定的配置写入和进程/reload 操作，返回外部配置 revision、进程/operation 身份和实际 listener/健康观察；它不能把“进程已启动”当成相应角色已就绪。
 
-两种模式都需要一份交接计划：确认期望 owner 和作用域；观察双方当前资源；校验外部配置与依赖；尽可能在不争用资源的情况下准备外部候选；按资源独占性决定先启动观察还是先停接/释放；停止 Loimi 相应新工作并处理在途工作；只释放 Loimi 拥有的资源；在外部实际就绪后报告 applied。非独占能力可在外部就绪后再撤 Loimi，独占端口则可能需要暂停服务窗口，不能套用同一顺序。
+两种模式都需要一份交接计划：确认期望 owner 和作用域；观察双方当前资源；校验外部配置与依赖；尽可能在不争用资源的情况下准备外部候选；按资源独占性决定先启动观察还是先停接/释放；停止 loimi 相应新工作并处理在途工作；只释放 loimi 拥有的资源；在外部实际就绪后报告 applied。非独占能力可在外部就绪后再撤 loimi，独占端口则可能需要暂停服务窗口，不能套用同一顺序。
 
-若外部启动失败、Loimi 释放失败或双方状态未知，receipt 必须保留已完成步骤、当前服务中断范围和 `needs_recovery` 恢复入口。只有旧 Loimi 实例、配置与资源仍可合法复用时才可尝试恢复；不能把“旧配置还在”当成可回滚证明。外部 adapter 管理的停止/重启也应与 Loimi 的启停操作串行化，避免两个 writer 同时交接同一角色。
+若外部启动失败、loimi 释放失败或双方状态未知，receipt 必须保留已完成步骤、当前服务中断范围和 `needs_recovery` 恢复入口。只有旧 loimi 实例、配置与资源仍可合法复用时才可尝试恢复；不能把“旧配置还在”当成可回滚证明。外部 adapter 管理的停止/重启也应与 loimi 的启停操作串行化，避免两个 writer 同时交接同一角色。
 
 ### 14.4 dnsmasq 的 reload 反例
 
-**LF**：dnsmasq 的 SIGHUP 会清缓存并重读 hosts/ethers/附加 hosts 等，但**不重读主配置文件**；`--servers-file` 是另行说明的例外（[DNS 设计](../models/dns/design.md#L221-L221)）。这说明“支持 SIGHUP/reload”不足以回答某字段是否会运行生效。Loimi 不应复制这种含混的单一 reload 按钮，而应显示变更来源、受影响能力、应用模式和每步结果。
+**LF**：dnsmasq 的 SIGHUP 会清缓存并重读 hosts/ethers/附加 hosts 等，但**不重读主配置文件**；`--servers-file` 是另行说明的例外（[DNS 设计](../models/dns/design.md#L221-L221)）。这说明“支持 SIGHUP/reload”不足以回答某字段是否会运行生效。loimi 不应复制这种含混的单一 reload 按钮，而应显示变更来源、受影响能力、应用模式和每步结果。
 
-## 15. DSH/cordis 机制到 Loimi 的可移植性
+## 15. DSH/cordis 机制到 loimi 的可移植性
 
-| 外部机制 | 可借鉴的设计原则 | Loimi 中不能直接照搬的部分 |
+| 外部机制 | 可借鉴的设计原则 | loimi 中不能直接照搬的部分 |
 | --- | --- | --- |
-| 稳定 entry id、`name/config/disabled` 分离 | 用户意图、对象身份和运行参数分开；嵌套 group 可继承禁用意图 | Loimi 的 id 应映射到具名能力/owner，而不是把任意模块路径当稳定产品合同 |
-| `inject`、provider/consumer 与依赖驱动激活 | 在配置应用前解析依赖，停用 provider 时处理 dependents，不用列表顺序冒充 DAG | cordis 服务名和 Context 不能替代 Loimi 的 typed 领域合同、Around artifact/Slot 闭包或资源依赖 |
-| Include + 有序 patch 层 + 来源索引 | 组合视图保留来源、覆盖关系和有效值；支持基础配置与用户 overlay | 不采用“后写者总是可以覆盖任意字段”代替 owner 校验；Loimi 需要 expected revision、秘密处理和冲突诊断 |
+| 稳定 entry id、`name/config/disabled` 分离 | 用户意图、对象身份和运行参数分开；嵌套 group 可继承禁用意图 | loimi 的 id 应映射到具名能力/owner，而不是把任意模块路径当稳定产品合同 |
+| `inject`、provider/consumer 与依赖驱动激活 | 在配置应用前解析依赖，停用 provider 时处理 dependents，不用列表顺序冒充 DAG | cordis 服务名和 Context 不能替代 loimi 的 typed 领域合同、Around artifact/Slot 闭包或资源依赖 |
+| Include + 有序 patch 层 + 来源索引 | 组合视图保留来源、覆盖关系和有效值；支持基础配置与用户 overlay | 不采用“后写者总是可以覆盖任意字段”代替 owner 校验；loimi 需要 expected revision、秘密处理和冲突诊断 |
 | watcher 与 Include `refresh()` 分离 | 文件检测、读取/解析、配置重组、运行应用是可独立失败的阶段 | 文件通知不是持久化或应用成功；还要处理重复/丢失事件、半写文件、并发编辑与重启对账 |
-| schema 校验、启动审计、required/optional 条目 | 在副作用前做候选校验；按能力声明必选组合和可接受降级 | “required”须来自 Loimi 的用例与依赖，不复制 DSH 的全局条目表；校验通过不证明端口、eBPF、远端或业务迁移成功 |
-| Fiber 状态机与 dependents 先卸载 | 状态显式化，卸载顺序和失败可见 | Loimi 还需独立的 candidate、consumer admission、在途工作、资源回收和业务恢复状态，不能只用一个 Fiber 状态概括 |
+| schema 校验、启动审计、required/optional 条目 | 在副作用前做候选校验；按能力声明必选组合和可接受降级 | “required”须来自 loimi 的用例与依赖，不复制 DSH 的全局条目表；校验通过不证明端口、eBPF、远端或业务迁移成功 |
+| Fiber 状态机与 dependents 先卸载 | 状态显式化，卸载顺序和失败可见 | loimi 还需独立的 candidate、consumer admission、在途工作、资源回收和业务恢复状态，不能只用一个 Fiber 状态概括 |
 | schema 候选拒绝与 HMR 失败恢复 | 非破坏候选失败时尽量继续旧运行代；模块恢复与配置校验分别报告 | DSH 也只对特定 schema 路径明确保留旧实例，模块替换可能已停旧代码；已抢占独占资源或完成不可逆迁移后更不能承诺恢复；Around 当前 reload 不能原样称为安全热替换 |
 | `disabled: !!js` 动态表达式 | 开关可依赖明确上下文，而不是只有静态布尔 | 不把 `new Function/eval` 移植为默认配置能力；若确有动态条件，优先使用 typed、可校验、可诊断的输入与表达式 |
 | `isolate`/`intercept` | 显式表达服务实例作用域与替代关系 | 它不是 native 内存/崩溃沙箱，也不替代 Around 签名、ABI、lease 和延迟回收 |
-| vendored `cordis-plugin-hmr` | 模块缓存、重导入与回滚是需要专门证据的另一条路径 | Node ESM/CJS 缓存语义不适用于 Rust 动态库；Loimi 动态路径必须走 Around 的 prepare/publish/retire 与协议计划发布 |
+| vendored `cordis-plugin-hmr` | 模块缓存、重导入与回滚是需要专门证据的另一条路径 | Node ESM/CJS 缓存语义不适用于 Rust 动态库；loimi 动态路径必须走 Around 的 prepare/publish/retire 与协议计划发布 |
 
-**LD**：可复用的是配置系统的分层与可观察性，不是 Node.js 运行时。Loimi 仍遵守全 Rust、Around 上游优先、各模型自治和显式用例组合（[插件合同](../plugin-design.md#L9-L43)、[ADR 0004](../adr/0004-separate-models-explicit-composition.md)）。
+**LD**：可复用的是配置系统的分层与可观察性，不是 Node.js 运行时。loimi 仍遵守全 Rust、Around 上游优先、各模型自治和显式用例组合（[插件合同](../plugin-design.md#L9-L43)、[ADR 0004](../adr/0004-separate-models-explicit-composition.md)）。
 
-## 16. Loimi 热重载应有的完整链路
+## 16. loimi 热重载应有的完整链路
 
 **LD**：以下是**非破坏候选可并存主路径**；它适用于新旧候选能够同时准备、旧资源无需先移交的变更。一个变更只有经过适用阶段并留下结果，才可称为相应范围的“热应用完成”：
 
@@ -575,7 +575,7 @@
 - 已接手 TLS 握手后的失败不能保证同一连接无损回到 relay；TLS 范围更新也不能原地翻转在途模式。
 - 有状态 parser 不能按任意 chunk/数据报换版；合法 STARTTLS/HTTP Upgrade 只能由协议状态机在指定点交接。
 - 独占 listener、schema 迁移或不可逆业务 handoff 失败后，旧指针仍存在不证明旧业务可继续。
-- dae 参考中部分管理配置需 restart、部分接口 role 变化需 cold start；双 routing slot 未退役时不能继续 staging（[主设计](../design.md#L149-L152)）。这些是技术约束和反例，不是 Loimi 开关的完成豁免；Loimi 必须通过模块级停接、排空、重建或其他可验证路径满足热启停，而不能预先把这些限制抹掉或原样接受。
+- dae 参考中部分管理配置需 restart、部分接口 role 变化需 cold start；双 routing slot 未退役时不能继续 staging（[主设计](../design.md#L149-L152)）。这些是技术约束和反例，不是 loimi 开关的完成豁免；loimi 必须通过模块级停接、排空、重建或其他可验证路径满足热启停，而不能预先把这些限制抹掉或原样接受。
 - 配置已保存、远端结果未知、操作记录重启后过期、旧 native 任务不退出等情况必须保留 unknown/needs_recovery，而非显示统一成功或失败。
 
 ## 17. 实施前的决策与验证清单
@@ -583,19 +583,19 @@
 本轮不冻结配置语法或 Rust trait。进入实现前应按以下顺序闭合：
 
 1. **能力总账**：把固定能力 ID 映射到实际 owner、配置项、provider/consumer、资源 claim 和外部角色；区分模块开关、运行职能、策略与兼容选项。
-2. **默认与冲突矩阵**：逐项记录 Loimi 默认是否接管、可并存的外部角色、必须互斥的资源、用户关闭后的数据路径和恢复方式；默认失败不自动 fallback。
+2. **默认与冲突矩阵**：逐项记录 loimi 默认是否接管、可并存的外部角色、必须互斥的资源、用户关闭后的数据路径和恢复方式；默认失败不自动 fallback。
 3. **依赖 DAG 与反向依赖**：覆盖服务、artifact/Slot、数据贡献、资源、工作单位和外部 provider；定义环、缺 provider、共享 provider 与停用竞争。
 4. **每能力热启停合同**：明确 live、new_work、pause_drain、handoff 的路径，及缓存/NAT/租约/连接/业务状态的保留、迁移或失效规则。若只能 restart/import_on_boot，就登记为未满足本轮要求的实现缺口；不得把它保留为最终开关方案。
 5. **配置组合合同**：选择格式、来源优先级、稳定 id、秘密处理、CAS、并发写与 watcher 开关；不得从 cordis 直接继承任意 JS 求值。
 6. **操作与恢复**：持久化、运行效果、补偿和 unknown 分报；同 operation key 重查而非盲重放，跨重启对账实际资源。
 7. **Around 与协议探针**：验证签名/ABI、共享依赖、consumer 停接、callback/任务排空、无法退出时保活，以及动态发布和协议计划发布的独立失败。
-8. **外部接管实验**：分别在隔离环境覆盖 Loimi↔Landscape、Loimi↔dae、Loimi↔dnsmasq 及必要的三方组合，而不只测 dnsmasq；包含 Landscape 的网关/NAT/DNS/DHCP、dae 的捕获/出口/DNS/投影、dnsmasq 的 DNS/DHCP/TFTP 等代表角色。分别测用户自行管理与 adapter 管理，核对外部配置 revision、进程/端口实际就绪、hook/mark/NAT/回程、独占资源暂停窗口、外国进程抢占、relay/ProxyDHCP 并存、透明 DNS 与路由投影，以及交接中途失败后的实际状态和恢复。
+8. **外部接管实验**：分别在隔离环境覆盖 loimi↔Landscape、loimi↔dae、loimi↔dnsmasq 及必要的三方组合，而不只测 dnsmasq；包含 Landscape 的网关/NAT/DNS/DHCP、dae 的捕获/出口/DNS/投影、dnsmasq 的 DNS/DHCP/TFTP 等代表角色。分别测用户自行管理与 adapter 管理，核对外部配置 revision、进程/端口实际就绪、hook/mark/NAT/回程、独占资源暂停窗口、外国进程抢占、relay/ProxyDHCP 并存、透明 DNS 与路由投影，以及交接中途失败后的实际状态和恢复。
 9. **失败注入**：候选非法、保存成功但 apply 失败、补偿失败、watcher 重复/丢事件、在途工作未排空、重启后 operation unknown、外部副作用已发生但响应丢失。
 
-最小验收应逐项执行“启用→停用→再启用”，证明 Loimi 进程持续运行、effective 状态与实际资源随操作变化；同时证明：关闭可选应用处理不影响网关；保留 Landscape、dae 或 dnsmasq 的任一选定角色时，Loimi 对应冲突服务和隐藏 writer 均已停用，外部角色可独立承担；停用共享 provider 不会误删其他 consumer；非法候选不破坏非破坏旧计划；旧连接、NAT、租约和业务状态均按各自合同处理。只能 restart/import_on_boot 的能力开关判为不合格，而不是改报成功后豁免。
+最小验收应逐项执行“启用→停用→再启用”，证明 loimi 进程持续运行、effective 状态与实际资源随操作变化；同时证明：关闭可选应用处理不影响网关；保留 Landscape、dae 或 dnsmasq 的任一选定角色时，loimi 对应冲突服务和隐藏 writer 均已停用，外部角色可独立承担；停用共享 provider 不会误删其他 consumer；非法候选不破坏非破坏旧计划；旧连接、NAT、租约和业务状态均按各自合同处理。只能 restart/import_on_boot 的能力开关判为不合格，而不是改报成功后豁免。
 
 ## 18. 总结
 
-DSH/cordis 证明了一种有价值的配置组织方式：稳定条目、显式禁用、依赖驱动生命周期、分层 patch、独立 watcher、候选校验和失败审计。但它并没有替 Loimi 解决 Rust 动态库、内核资源、协议在途状态、外部 daemon 接管或不可逆业务迁移。
+DSH/cordis 证明了一种有价值的配置组织方式：稳定条目、显式禁用、依赖驱动生命周期、分层 patch、独立 watcher、候选校验和失败审计。但它并没有替 loimi 解决 Rust 动态库、内核资源、协议在途状态、外部 daemon 接管或不可逆业务迁移。
 
-因此 Loimi 的合理方向是：**统一管理入口，能力 owner 分责；默认 Loimi 接管，用户可精确停用并选择外部 provider；配置组合与运行应用分层；依赖、资源、工作单位和恢复结果全部显式。**“任意模块和功能可开关”必须落实为所有已交付能力都有可解释、可在进程运行中执行的启停合同；热重载是硬要求，但承诺的是可验证的运行中切换，而不是任意变更都瞬时、无损、全局原子地生效。
+因此 loimi 的合理方向是：**统一管理入口，能力 owner 分责；默认 loimi 接管，用户可精确停用并选择外部 provider；配置组合与运行应用分层；依赖、资源、工作单位和恢复结果全部显式。**“任意模块和功能可开关”必须落实为所有已交付能力都有可解释、可在进程运行中执行的启停合同；热重载是硬要求，但承诺的是可验证的运行中切换，而不是任意变更都瞬时、无损、全局原子地生效。

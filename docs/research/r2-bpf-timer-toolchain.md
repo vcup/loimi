@@ -3,12 +3,12 @@
 > 历史记录。R2 的 TCX ingress、map-in-map 和 `bpf_timer` 独立探针均已退役，相关路径与命令仅适用于当时的源码。
 
 **研究日期**：2026-12-08
-**研究问题**：Loimi R2 的定时驱动数据面（周期性刷新、按 tick 采样）能否用 Aya 0.16.0 / aya-ebpf 0.3.0 的**裸 helper** 在本机内核跑通——`bpf_timer_init` / `set_callback` / `start` / `cancel` 的正确调用形状、callback 签名与 verifier 约束、map value 的 BTF 布局、TC classifier 作为控制入口、ticks 增长与 cancel 后冻结。
+**研究问题**：loimi R2 的定时驱动数据面（周期性刷新、按 tick 采样）能否用 Aya 0.16.0 / aya-ebpf 0.3.0 的**裸 helper** 在本机内核跑通——`bpf_timer_init` / `set_callback` / `start` / `cancel` 的正确调用形状、callback 签名与 verifier 约束、map value 的 BTF 布局、TC classifier 作为控制入口、ticks 增长与 cancel 后冻结。
 **上游文档**：[`r2-aya-toolchain.md`](./r2-aya-toolchain.md)（固定版本与构建 flags）、[`r2-aya-tc-probe-run.md`](./r2-aya-tc-probe-run.md)（探针一）、[`r2-map-in-map-toolchain.md`](./r2-map-in-map-toolchain.md)（探针二）、[`../adr/0003-upstream-first.md`](../adr/0003-upstream-first.md)。
 
 **证据等级**：`[P]` 本机实际执行并观察（编译、`BPF_PROG_LOAD` verifier 输出、`BPF_MAP_CREATE`、TCX attach、真实流量、helper 返回码、ticks 读数）· `[S]` 本机 crate 源码核对（`~/.cargo/registry/src/.../aya-0.16.0`、`aya-ebpf-0.3.0`、`aya-ebpf-bindings-0.3.0`、`aya-obj-0.6.0`）· `[NV]` 未验证。
 
-**范围声明**：本文是**工具链与 API 可行性实测**，不是产品实现。实验代码只存在于仓库外的临时 workspace（`/var/tmp/r2timer/`），未改动 Loimi 的 `crates/`、`Cargo.toml`、`Makefile`、`mk/`。
+**范围声明**：本文是**工具链与 API 可行性实测**，不是产品实现。实验代码只存在于仓库外的临时 workspace（`/var/tmp/r2timer/`），未改动 loimi 的 `crates/`、`Cargo.toml`、`Makefile`、`mk/`。
 
 ---
 

@@ -2,7 +2,7 @@
 
 本研究回答：应用插件怎样从可见协议输入完成自己的业务闭环，而不是仅返回一个“账号”或记录一次“成功”？本文件集中研究这一问题；它不是所有插件共用的 Account、Session、账目或自动化 schema。每个应用分别拥有模型、命名空间、持久化与恢复合同。
 
-**F** 表示已核查来源；**D** 表示 Loimi 候选设计或具名 fixture 应用合同；**U** 表示未核查或待运行验证。示例业务字段、阈值和存储策略均是 D，不冒充真实供应商接口、用户已选参数或已有实现。所有向量待执行。沿用[应用术语](<GLOSSARY.md>)、[业务归属要求](<../../requirements.md#L44>)和[状态交接合同](<../../plugin-design.md#L209>)。
+**F** 表示已核查来源；**D** 表示 loimi 候选设计或具名 fixture 应用合同；**U** 表示未核查或待运行验证。示例业务字段、阈值和存储策略均是 D，不冒充真实供应商接口、用户已选参数或已有实现。所有向量待执行。沿用[应用术语](<GLOSSARY.md>)、[业务归属要求](<../../requirements.md#L44>)和[状态交接合同](<../../plugin-design.md#L209>)。
 
 ## 1. F：依据与研究限度
 
@@ -16,7 +16,7 @@
 | [RFC 7252 §4.4](<https://www.rfc-editor.org/rfc/rfc7252#section-4.4>)、[§5.2.2](<https://www.rfc-editor.org/rfc/rfc7252#section-5.2.2>)、[§5.3](<https://www.rfc-editor.org/rfc/rfc7252#section-5.3>) | CoAP Message ID+端点关联 ACK/RST；同端点在 EXCHANGE_LIFETIME 内不复用 MID。Token+端点关联请求/响应；空 ACK 后另发 separate response，空 ACK 本身没有业务结果码 |
 | [RFC 7252 §5.4.6](<https://www.rfc-editor.org/rfc/rfc7252#section-5.4.6>) | option 的 critical、unsafe-to-forward、cache-key 属性由 option number 决定；不能把未知选项当任意可删除的业务字段 |
 
-本地参考读取时 HEAD 已固定、工作树干净；未改动、编译或执行参考项目。当前 Loimi 未发现 Rust 实现文件，也没有可执行的这四个应用 adapter。规范均实际读取官方内容；MQTT 官方 HTML 按其页面字符编码处理。引用证明协议语义，不证明 Loimi 已实现 SDK、数据库、MQTT/CoAP stack 或供应商认证。后文的候选应用数据不是从这些规范“推导出的统一业务格式”。
+本地参考读取时 HEAD 已固定、工作树干净；未改动、编译或执行参考项目。当前 loimi 未发现 Rust 实现文件，也没有可执行的这四个应用 adapter。规范均实际读取官方内容；MQTT 官方 HTML 按其页面字符编码处理。引用证明协议语义，不证明 loimi 已实现 SDK、数据库、MQTT/CoAP stack 或供应商认证。后文的候选应用数据不是从这些规范“推导出的统一业务格式”。
 
 ## 2. D：两个独立 HTTP 插件及专用合作合同
 

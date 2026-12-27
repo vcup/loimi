@@ -1,8 +1,8 @@
-# Loimi 配置手册 · schema 1
+# loimi 配置手册 · schema 1
 
-Loimi 只读取 KDL v2 用户配置。配置路径按 `-c/--config`、`LOIMI_CONFIG`、当前目录的 `loimi.kdl` 依次选取。命令行完整语法见 [CLI 命令参考](cli.md)。首次运行与远程部署见[试用与部署](gateway-quickstart.md)。代理规则与订阅见 [LAN 透明代理](proxy.md)。v0.7.0 的远程管理验收见 [v0.7.0 验收](v0.7.0-acceptance.md)。
+loimi 只读取 KDL v2 用户配置。配置路径按 `-c/--config`、`LOIMI_CONFIG`、当前目录的 `loimi.kdl` 依次选取。命令行完整语法见 [CLI 命令参考](cli.md)。首次运行与远程部署见[试用与部署](gateway-quickstart.md)。代理规则与订阅见 [LAN 透明代理](proxy.md)。v0.7.0 的远程管理验收见 [v0.7.0 验收](v0.7.0-acceptance.md)。
 
-**Loimi 通常无头运行，管理员在主机之外操作。** 日常管理以嵌入式 WebUI 为主，远程 CLI 使用 `--server` 与 TLS；不再要求“本机浏览器、本机终端或本机 CLI”。本文件描述部署期需要写入配置文件的字段；运行期的登录、会话、引导、维护窗口与订阅管理应通过 WebUI、管理 API 或远程 CLI 完成，而不是靠编辑配置并重启。
+**loimi 通常无头运行，管理员在主机之外操作。** 日常管理以嵌入式 WebUI 为主，远程 CLI 使用 `--server` 与 TLS；不再要求“本机浏览器、本机终端或本机 CLI”。本文件描述部署期需要写入配置文件的字段；运行期的登录、会话、引导、维护窗口与订阅管理应通过 WebUI、管理 API 或远程 CLI 完成，而不是靠编辑配置并重启。
 
 ## 一份可远程管理的配置
 
@@ -14,7 +14,7 @@ schema 1
 management {
     listen "0.0.0.0:8787"
     token "EXAMPLE_ONLY_REPLACE_BEFORE_USE_0000"
-    state-dir "/var/lib/loomi/management"
+    state-dir "/var/lib/loimi/management"
     public-url "https://gw.example:8787"
     tls {
         server-name "gw.example"
@@ -27,7 +27,7 @@ dns {
 }
 
 network {
-    state-path "/var/lib/loomi/network-state.toml"
+    state-path "/var/lib/loimi/network-state.toml"
 }
 ```
 
@@ -37,7 +37,7 @@ network {
 proxy {
     default "reject"
     manage-subscriptions #true
-    subscription-store "/var/lib/loomi/subscriptions.kdl"
+    subscription-store "/var/lib/loimi/subscriptions.kdl"
 }
 ```
 
@@ -52,11 +52,11 @@ loimi --config /etc/loimi/loimi.kdl serve
 
 ## 看懂配置
 
-- 第一行 `schema 1` 选择 Loimi 配置规则，不是产品版本，也不是 KDL 语法版本。文件采用 KDL v2。
+- 第一行 `schema 1` 选择 loimi 配置规则，不是产品版本，也不是 KDL 语法版本。文件采用 KDL v2。
 - 每行写一个节点。字符串用双引号，数值直接写，开关用 `#true`、`#false`。用 `//` 写行注释。
 - 花括号表示归属。`dns` 只写一次；增加解析器就在它里面另写一行 `upstream`，不写数组，也不重复整个块。不要依赖重复单值的“最后一项生效”。`dns.upstream` 可省略：网关照常启动，需要外部解析的管理查询或 LAN 查询会在查询时返回具名失败/拒绝；只有确实使用 DNS 时再配置上游。
-- `network` 的 `state-path` 指向单独的状态文件。它仍可用 `.toml` 后缀；租约账本、转发记录与 WebUI 工作副本也不是用户配置。管理端单独保存 WAN 覆盖项和网络状态，不会改写 `loomi.kdl`。
-- PPPoE 由 Loimi 托管拨号：在 `wan`（或每条 `uplink` 的 `wan`）中写 `interface`、`mode "pppoe"`、`device`、`username`、`password`；没有 `peer` 字段，也无需手写 pppd 对端配置或 secrets 文件。`device` 是物理以太网接口，`interface` 是逻辑 PPP 接口，两者必须不同。`password` 只写：API/CLI 读回与 WebUI 不显示已保存值，WebUI/API 写入时留空表示保留已保存密码。详见[有线 PPPoE 托管拨号](pppoe.md)。
+- `network` 的 `state-path` 指向单独的状态文件。它仍可用 `.toml` 后缀；租约账本、转发记录与 WebUI 工作副本也不是用户配置。管理端单独保存 WAN 覆盖项和网络状态，不会改写 `loimi.kdl`。
+- PPPoE 由 loimi 托管拨号：在 `wan`（或每条 `uplink` 的 `wan`）中写 `interface`、`mode "pppoe"`、`device`、`username`、`password`；没有 `peer` 字段，也无需手写 pppd 对端配置或 secrets 文件。`device` 是物理以太网接口，`interface` 是逻辑 PPP 接口，两者必须不同。`password` 只写：API/CLI 读回与 WebUI 不显示已保存值，WebUI/API 写入时留空表示保留已保存密码。详见[有线 PPPoE 托管拨号](pppoe.md)。
 - `management.state-dir` 保存账号、会话、TLS 自签证书与 bootstrap 文件；`proxy.subscription-store` 保存 WebUI/远程 CLI 可写的订阅片段。二者都不应放在只读的 systemd 凭据副本目录。
 - 排查文件与实际线路不符时，也要检查[多线路和本地 DNS](gateway-quickstart.md#多线路和本地-dns)。
 
@@ -64,7 +64,7 @@ loimi --config /etc/loimi/loimi.kdl serve
 | --- | --- | --- |
 | 换管理端口 | `management` → `listen` | 远程客户端要同步更新 `--server`；端口不能为 0 |
 | 允许远程管理 | `management` → `listen` 与 `tls` | 非回环监听必须有 `tls`；不要为了排查连接问题直接对外开放明文 |
-| 指定管理状态目录 | `management` → `state-dir` | 必须是绝对路径；目录 0700、文件 0600；systemd 部署放在 `/var/lib/loomi` 下 |
+| 指定管理状态目录 | `management` → `state-dir` | 必须是绝对路径；目录 0700、文件 0600；systemd 部署放在 `/var/lib/loimi` 下 |
 | 指定外部证书 | `management` → `tls { cert-file; key-file; }` | 两者必须成对；只读文件即可 |
 | 设置自签证书名与客户端校验名 | `management` → `tls { server-name; }` | 同时作为自签 SAN 与客户端 SNI/校验名 |
 | 让 WebUI 能写订阅 | `proxy` → `manage-subscriptions #true` 与 `subscription-store` | store 必须绝对路径且可写；主配置与 include 片段仍只读 |
@@ -80,9 +80,9 @@ loimi --config /etc/loimi/loimi.kdl serve
 | 设置 | 省略时 | 限制 |
 | --- | --- | --- |
 | `management/tls` | 未启用 | 块存在即启用 TLS；回环监听也可启用 |
-| `management/state-dir` | 优先 `network.state-path` 绝对父目录下 `management`；否则配置父目录下 `.loomi-state`（相对 `network.state-path` 按配置目录解析） | 若设置必须为绝对路径 |
+| `management/state-dir` | 优先 `network.state-path` 绝对父目录下 `management`；否则配置父目录下 `.loimi-state`（相对 `network.state-path` 按配置目录解析） | 若设置必须为绝对路径 |
 | `management/public-url` | 由请求 scheme 与 Host 推导 | 仅 `http(s)`，不得含用户凭据、query 或 fragment；用于打印 bootstrap URL |
-| `network/state-path` | `loomi-state.toml` | 指向文件 |
+| `network/state-path` | `loimi-state.toml` | 指向文件 |
 | `proxy/subscription-store` | 未设置 | 若设置必须为绝对路径；内容仅含 `subscription` 节点；与主配置重名报错。仅在启用 `lan`/`proxy` 的配置中有效；安装器的最小起始配置不含 `proxy`，启用代理时再加入 |
 | `dns/timeout-ms` | 2000 毫秒 | 1 到 60000 |
 | `dns/cache-entries` | 1024 | 最大 65536 |
@@ -102,15 +102,15 @@ loimi --config /etc/loimi/loimi.kdl serve
 
 | 字段 | 作用 | 规则 |
 | --- | --- | --- |
-| `cert-file` / `key-file` | 使用外部证书与私钥 | 必须同时给出；路径非空；启动时读取；Loimi 不修改外部文件 |
+| `cert-file` / `key-file` | 使用外部证书与私钥 | 必须同时给出；路径非空；启动时读取；loimi 不修改外部文件 |
 | `server-name` | 自签证书 SAN、客户端 SNI 与证书校验名 | 主机名或 IP；非空 |
 | `ca-file` | 客户端信任锚 | 可选；提供时客户端只信任该锚，否则使用内置公共根（自签场景跨主机访问需 `--ca`） |
 
-- 未提供 `cert-file`/`key-file` 时，Loimi 在 state dir 生成自签 DER 证书与私钥（文件 0600、目录 0700），SAN 包含监听 IP（非通配/组播时）、`localhost`/`127.0.0.1`/`::1`、`server-name`、`public-url` 主机名与系统 hostname，并在到期前 30 天自动轮换（证书有效期 365 天）。
+- 未提供 `cert-file`/`key-file` 时，loimi 在 state dir 生成自签 DER 证书与私钥（文件 0600、目录 0700），SAN 包含监听 IP（非通配/组播时）、`localhost`/`127.0.0.1`/`::1`、`server-name`、`public-url` 主机名与系统 hostname，并在到期前 30 天自动轮换（证书有效期 365 天）。
 - 远程客户端（CLI）使用 `--server https://<主机>:<端口>` 与 `--ca <文件>`；SNI 与校验名取 `tls.server-name`（未设置时取 URL 主机名），`Host` 取 URL 主机与端口。客户端拒绝非回环明文 HTTP，且没有 `--insecure` 或跳过校验的选项。
 - 本机 CLI 在 `--server` 缺省时从配置的 `listen` 与 `tls` 推导 scheme 与地址；同一主机可自动信任 state dir 中的自签证书（`tls-self-signed.cert.der`）。跨主机使用自签证书时必须显式提供 `--ca` 或配置 `tls.ca-file`；显式 `--ca` 会替换内置公共根集合。
-- 外部证书与 `ca-file` 由部署方负责签发、续期与权限；Loimi 只读取并在启动时校验可用性。
-- Loimi 不读取 `X-Forwarded-Proto`；放在反向代理后时请设置 `management.public-url` 为外部 `https://` 地址，或让后端也启用 `management.tls`，否则浏览器 `Origin` 与后端推导的 scheme 不一致会被拒绝（`origin_invalid`）。
+- 外部证书与 `ca-file` 由部署方负责签发、续期与权限；loimi 只读取并在启动时校验可用性。
+- loimi 不读取 `X-Forwarded-Proto`；放在反向代理后时请设置 `management.public-url` 为外部 `https://` 地址，或让后端也启用 `management.tls`，否则浏览器 `Origin` 与后端推导的 scheme 不一致会被拒绝（`origin_invalid`）。
 - `config check` 不泄露令牌、私钥或订阅凭据；它校验配置结构（含 `tls` 字段成对、非空、非目录等），并在 `tls` 使用外部证书/私钥时解析文件内容：文件存在但格式损坏或证书/私钥不配对，以 `stage=config_tls` 失败（退出 1）；证书/私钥/CA 文件**尚未部署或不可读**时只报 `warnings`，不阻断预检。自签证书仍只在 `serve` 首次启动时生成/轮换，`config check` 只解析 state dir 路径。
 
 ## 预检警告
@@ -130,7 +130,7 @@ loimi --config /etc/loimi/loimi.kdl serve
 
 ## 地址池推导与源校验
 
-- `lan.pool-start` 与 `lan.pool-end` 同时省略时，Loimi 从 `lan.address` 推导：可取地址为子网内 `network+1 ..= broadcast-1` 去掉网关自身；网关两侧都有地址时取地址较多的一侧（例如 `10.14.0.1/24` 得到 `10.14.0.2`–`10.14.0.254`，`10.14.0.100/24` 得到 `10.14.0.101`–`10.14.0.254`）。`/31`、`/32` 在排除网络、广播与网关后没有可租地址，预检以 `config_lan` 拒绝；`/30` 得到仅含一个地址的池。显式值优先，仍须排除网络、广播与网关。
+- `lan.pool-start` 与 `lan.pool-end` 同时省略时，loimi 从 `lan.address` 推导：可取地址为子网内 `network+1 ..= broadcast-1` 去掉网关自身；网关两侧都有地址时取地址较多的一侧（例如 `10.14.0.1/24` 得到 `10.14.0.2`–`10.14.0.254`，`10.14.0.100/24` 得到 `10.14.0.101`–`10.14.0.254`）。`/31`、`/32` 在排除网络、广播与网关后没有可租地址，预检以 `config_lan` 拒绝；`/30` 得到仅含一个地址的池。显式值优先，仍须排除网络、广播与网关。
 - `lan.source-validation "off"` 与 `lan.wan-interface` 同时出现不再是矛盾：接口列表按配置保留并显示在状态中，策略解析为 `off`、`strict=false`。未知策略词、显式空列表、把 LAN 接口或 `lo` 写进 `wan-interface` 仍被拒绝。
 
 ## 订阅存储
@@ -138,13 +138,13 @@ loimi --config /etc/loimi/loimi.kdl serve
 `proxy.manage-subscriptions #true` 授权管理端新增、完整替换和删除订阅。没有 `subscription-store` 时，订阅编辑仍作用于 `--config` 指定的主配置文件；设置 `subscription-store` 后，WebUI、管理 API 与远程 CLI 的 `proxy subscription list/put/delete` 改为操作该可写片段，并与主配置及 include 片段中的订阅合并：
 
 - store 是只含 `subscription` 节点的 KDL 片段；与主配置重名是配置错误，不静默覆盖。
-- 主配置和 include 片段保持只读；systemd 的 `%d/loomi.kdl` 是只读凭据副本，不能作为订阅写入目标。
+- 主配置和 include 片段保持只读；systemd 的 `%d/loimi.kdl` 是只读凭据副本，不能作为订阅写入目标。
 - store 保存后，运行中的代理需显式重载（WebUI 或 `loimi proxy reload`）；重载失败保留旧运行配置，磁盘变更仍保留。
 - store 路径必须为绝对路径，父目录须对服务用户可写；文件权限为 `0600`。
 
 ## 管理状态目录与账号文件
 
-`management.state-dir` 是管理面的可写状态位置（目录 0700、文件 0600、原子写并 fsync），不写 `loomi.kdl`：
+`management.state-dir` 是管理面的可写状态位置（目录 0700、文件 0600、原子写并 fsync），不写 `loimi.kdl`：
 
 | 文件 | 内容 |
 | --- | --- |
@@ -155,7 +155,7 @@ loimi --config /etc/loimi/loimi.kdl serve
 | `auth.lock` | 账号/会话/引导状态写入的串行锁 |
 | `tls-self-signed.cert.der`、`tls-self-signed.key.der`、`tls-self-signed.json` | 未提供外部证书时自动生成的自签证书、私钥与元数据（到期时间/名称）；文件 0600，到期前 30 天轮换 |
 
-上述文件由 Loimi 通过 WebUI、管理 API 或 `loimi admin` 维护；不要手工编辑，也不要放入只读的 systemd 凭据副本目录。备份 `state-dir` 与订阅 store 即可保留管理员账号、会话、TLS 与订阅配置。
+上述文件由 loimi 通过 WebUI、管理 API 或 `loimi admin` 维护；不要手工编辑，也不要放入只读的 systemd 凭据副本目录。备份 `state-dir` 与订阅 store 即可保留管理员账号、会话、TLS 与订阅配置。
 
 ## 修改并验证配置
 

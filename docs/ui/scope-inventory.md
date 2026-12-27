@@ -1,4 +1,4 @@
-# Loimi 管理 Web UI：范畴总账
+# loimi 管理 Web UI：范畴总账
 
 状态：**v0.8.0 重构的范畴基线；实现覆盖按能力逐条登记**。本文从仓库原始设计文档出发，把「Web UI 必须覆盖什么」逐项落到固定能力 ID 上。它是后续信息架构、页面设计、组件库的范畴依据（唯一的**覆盖分母**；不是交互规范，交互规范另文）。
 
@@ -144,34 +144,34 @@ A-APP-01 业务|主体|账目  A-ASSIST-01 协作任务|执行授权|MCP|Agent
 | 权威 DNS 与转发 DNS 是**独立运行职能**，不共享 `CacheIdentity` | [capability-matrix L-DNS-04](../capability-matrix.md#L50)；[dns design F21](../models/dns/design.md#L88) | DNS 界面要区分"转发"与"权威"两类区 |
 | 配置来源分层：内置默认 → bundle → 本地基础 → 用户 overlay，每层带 revision | [runtime-composition §2「配置层与覆盖」](../runtime-composition.md#L54-L56) | 每个有效值要能回答"它来自哪一层" |
 | **masked secret 只保留引用**，不作为真实值写回 | [runtime-composition §2](../runtime-composition.md#L58)；[management §3](../models/management/design.md#L84) | 秘密字段的 UI 必须区分"引用"与"值" |
-| 全部 Loimi 源码为 Rust，**含 UI** | [requirements §已确认的实现约束](../requirements.md#L164)；[design.md §9](../design.md#L232)；[ROADMAP §2](../../ROADMAP.md#L22) | 组件与状态模型按易实现设计，不复制上游 TS 产品源码 |
+| 全部 loimi 源码为 Rust，**含 UI** | [requirements §已确认的实现约束](../requirements.md#L164)；[design.md §9](../design.md#L232)；[ROADMAP §2](../../ROADMAP.md#L22) | 组件与状态模型按易实现设计，不复制上游 TS 产品源码 |
 
 ---
 
 ## 2. 声明式系统类比：它的边界在哪里
 
-> **定位纠正。** 本节是**给设计者看的框架说明**，用它决定"哪些信息该常驻、哪些该收进详情"。它**不是**要塞进每一屏的 UI 文案，也不是要教用户理解 Loimi 宇宙观的产品叙事。用户已明确：这类实践取舍属于**边界声明**，默认用户理解，计划用单独文档深入浅出地介绍（该文档尚未创建——见 §7）。
+> **定位纠正。** 本节是**给设计者看的框架说明**，用它决定"哪些信息该常驻、哪些该收进详情"。它**不是**要塞进每一屏的 UI 文案，也不是要教用户理解 loimi 宇宙观的产品叙事。用户已明确：这类实践取舍属于**边界声明**，默认用户理解，计划用单独文档深入浅出地介绍（该文档尚未创建——见 §7）。
 
 ### 2.1 为什么这个类比成立
 
-Loimi 的五视图不是"诚实哲学"的修辞，它就是一个**声明式配置系统**的标准形态：意图（desired）与观察（actual）分离，中间要过解析（effective）与发布确认（applied），每次变更有独立账本（operation）。这与 Kubernetes 的 spec/status 同构，因此设计可以复用成熟惯例，而不必为每个状态发明一套解释。
+loimi 的五视图不是"诚实哲学"的修辞，它就是一个**声明式配置系统**的标准形态：意图（desired）与观察（actual）分离，中间要过解析（effective）与发布确认（applied），每次变更有独立账本（operation）。这与 Kubernetes 的 spec/status 同构，因此设计可以复用成熟惯例，而不必为每个状态发明一套解释。
 
 ### 2.2 映射表（修正版）
 
-| Loimi 概念 | K8s 近似 | **类比在哪里断裂（不可照着 K8s 设计）** | UI 含义 |
+| loimi 概念 | K8s 近似 | **类比在哪里断裂（不可照着 K8s 设计）** | UI 含义 |
 | --- | --- | --- | --- |
 | `desired` | `spec` | — | 用户写的意图；改了立即显示新值，标"未生效" |
-| `effective` | **不等同于"准入后的 spec"** | K8s 的准入只做默认值填充与策略校验，产出仍是**一份**对象。Loimi 的 effective 是**多个 owner 各自校验后求解出的组合结果**（[§3 L64-66](../runtime-composition.md#L64-L66)），没有单一写者能给出全局 effective | 显示"**各 owner 分别**会把这件事执行成什么"；一个 effective 值必须能追到 owner，不能显示成一个全局结论 |
-| `applied` | **不是** `observedGeneration` 追上前的 status | K8s 里 `applied` 与 `actual` 是同一 controller 的先后两跳。Loimi 的 applied 是"**owner 已确认发布的运行计划**"，且**明确写着「尚未证明全部资源观察一致」**（[§3 L66-67](../runtime-composition.md#L66)）。它是一份**已发布的计划快照**，不是 status 的一部分 | applied 需要显示为"已发布计划 + revision"，可与 actual **并列不一致**；它有一个 K8s 没有的第三种形态：**计划已发布但 owner 声明该资源不可观察**，此时 applied 有值、actual 是 `unknown`，两者都不是错误 |
-| `actual` | `status` 的实测字段 | K8s 的 status 由单一 controller 写。Loimi 的 actual 只能由**所属 owner 的观察证据**确认，跨模型不可代填（[§2 inspect](../runtime-composition.md#L52)） | 只能由观察证据写，不可推测；不同 owner 的 actual 不可相加 |
-| `operation` | Job / Events | **最大的一处失真**。K8s 的 Job 是被 spec 管理的对象。Loimi 的 operation 是**在首个副作用前建立的独立账本**（[§2 apply](../runtime-composition.md#L46)），它记录不可逆点、补偿、`needs_recovery`，并且**不能由客户端超时或 404 推断"未执行"**（[§6 L128](../runtime-composition.md#L128)）。它不是 spec 的派生物 | operation 必须是**独立一级对象**，有独立 URL、独立保留期、独立查询入口；不能做成某一行下面的日志 |
-| `plan` | dry-run + admission | K8s 的 dry-run 不承诺稍后可执行。Loimi 的 plan 带**有效期**，外部状态或 revision 变化后必须重新 plan（[§2 L38](../runtime-composition.md#L38)） | 计划必须有"过期"状态，且过期不是失败 |
+| `effective` | **不等同于"准入后的 spec"** | K8s 的准入只做默认值填充与策略校验，产出仍是**一份**对象。loimi 的 effective 是**多个 owner 各自校验后求解出的组合结果**（[§3 L64-66](../runtime-composition.md#L64-L66)），没有单一写者能给出全局 effective | 显示"**各 owner 分别**会把这件事执行成什么"；一个 effective 值必须能追到 owner，不能显示成一个全局结论 |
+| `applied` | **不是** `observedGeneration` 追上前的 status | K8s 里 `applied` 与 `actual` 是同一 controller 的先后两跳。loimi 的 applied 是"**owner 已确认发布的运行计划**"，且**明确写着「尚未证明全部资源观察一致」**（[§3 L66-67](../runtime-composition.md#L66)）。它是一份**已发布的计划快照**，不是 status 的一部分 | applied 需要显示为"已发布计划 + revision"，可与 actual **并列不一致**；它有一个 K8s 没有的第三种形态：**计划已发布但 owner 声明该资源不可观察**，此时 applied 有值、actual 是 `unknown`，两者都不是错误 |
+| `actual` | `status` 的实测字段 | K8s 的 status 由单一 controller 写。loimi 的 actual 只能由**所属 owner 的观察证据**确认，跨模型不可代填（[§2 inspect](../runtime-composition.md#L52)） | 只能由观察证据写，不可推测；不同 owner 的 actual 不可相加 |
+| `operation` | Job / Events | **最大的一处失真**。K8s 的 Job 是被 spec 管理的对象。loimi 的 operation 是**在首个副作用前建立的独立账本**（[§2 apply](../runtime-composition.md#L46)），它记录不可逆点、补偿、`needs_recovery`，并且**不能由客户端超时或 404 推断"未执行"**（[§6 L128](../runtime-composition.md#L128)）。它不是 spec 的派生物 | operation 必须是**独立一级对象**，有独立 URL、独立保留期、独立查询入口；不能做成某一行下面的日志 |
+| `plan` | dry-run + admission | K8s 的 dry-run 不承诺稍后可执行。loimi 的 plan 带**有效期**，外部状态或 revision 变化后必须重新 plan（[§2 L38](../runtime-composition.md#L38)） | 计划必须有"过期"状态，且过期不是失败 |
 | `receipt` | `status.conditions` | conditions 是单一对象的字段集合。receipt 是**跨 owner 的结果向量**，含 `accepted/persisted/effective/applied/actual` 五段各自结果（[§2 L48](../runtime-composition.md#L48)） | 结果向量，不是布尔 |
-| `unknown` | `Unknown` condition | **关键**：K8s 的 Unknown 是 condition 的一个值，会被 controller 重试覆盖。Loimi 的 unknown 是**证据缺失的终态之一**，须由人决定下一步，且**不得自动重发非幂等动作**（[§6 L128](../runtime-composition.md#L128)） | 不等于失败，也不等于成功，且**不能靠等待自动收敛** |
-| `needs_recovery` | 需要人工介入的 Degraded | K8s 里 Degraded 通常仍可自愈。Loimi 的 `needs_recovery` 是"部分完成/结果不明"，**保留已知效果**，只有 owner 证明旧状态仍有效才可回退（[§6 L127](../runtime-composition.md#L127)） | 必须给下一步，且不可承诺回滚 |
-| `foreign/conflict` | 资源被他人占用 | K8s 里冲突通常由 controller 重试解决。Loimi **明确禁止自动抢占/detach/stop**，必须显式失败并等用户处置（[§1 L9](../runtime-composition.md#L9)） | 不抢占，只报告，且**没有"重试即可"这个出路** |
-| `provider handoff` | 控制器移交 | **第二大失真**。K8s 没有"同一逻辑角色由外部自治程序承担"的等价物。Loimi 的 handoff 是**两条独立路径**（Loimi 停新工作并退休自己的对象；provider 以自己的接口确认接管/释放），且 **scope 是逐角色枚举的**——`roles: [pxe_boot]` 不隐含 lease/TFTP/HTTP artifact（[§4 L101](../runtime-composition.md#L101)、[§7 示例 L154](../runtime-composition.md#L154)） | 交接界面必须是**逐角色勾选 + 双向确认**，不是一个"移交"按钮 |
-| （无 K8s 对应） | — | Loimi 的 **owner 是多个自治模型**，不是单一 controller。没有 `observedGeneration` 那种"总体收敛指标"可看 | **禁止**设计一个"全局配置版本"或"整体健康度"指标（[model-map §4 L144](../model-map.md#L144)、[design.md §4](../design.md#L126)） |
+| `unknown` | `Unknown` condition | **关键**：K8s 的 Unknown 是 condition 的一个值，会被 controller 重试覆盖。loimi 的 unknown 是**证据缺失的终态之一**，须由人决定下一步，且**不得自动重发非幂等动作**（[§6 L128](../runtime-composition.md#L128)） | 不等于失败，也不等于成功，且**不能靠等待自动收敛** |
+| `needs_recovery` | 需要人工介入的 Degraded | K8s 里 Degraded 通常仍可自愈。loimi 的 `needs_recovery` 是"部分完成/结果不明"，**保留已知效果**，只有 owner 证明旧状态仍有效才可回退（[§6 L127](../runtime-composition.md#L127)） | 必须给下一步，且不可承诺回滚 |
+| `foreign/conflict` | 资源被他人占用 | K8s 里冲突通常由 controller 重试解决。loimi **明确禁止自动抢占/detach/stop**，必须显式失败并等用户处置（[§1 L9](../runtime-composition.md#L9)） | 不抢占，只报告，且**没有"重试即可"这个出路** |
+| `provider handoff` | 控制器移交 | **第二大失真**。K8s 没有"同一逻辑角色由外部自治程序承担"的等价物。loimi 的 handoff 是**两条独立路径**（loimi 停新工作并退休自己的对象；provider 以自己的接口确认接管/释放），且 **scope 是逐角色枚举的**——`roles: [pxe_boot]` 不隐含 lease/TFTP/HTTP artifact（[§4 L101](../runtime-composition.md#L101)、[§7 示例 L154](../runtime-composition.md#L154)） | 交接界面必须是**逐角色勾选 + 双向确认**，不是一个"移交"按钮 |
+| （无 K8s 对应） | — | loimi 的 **owner 是多个自治模型**，不是单一 controller。没有 `observedGeneration` 那种"总体收敛指标"可看 | **禁止**设计一个"全局配置版本"或"整体健康度"指标（[model-map §4 L144](../model-map.md#L144)、[design.md §4](../design.md#L126)） |
 
 ### 2.3 由此得到的四条设计规则
 
@@ -445,7 +445,7 @@ Loimi 的五视图不是"诚实哲学"的修辞，它就是一个**声明式配�
 | **foreign 资源不自动抢占**：不自动 detach/stop，须显式失败并报告冲突 | [runtime-composition §1 L9](../runtime-composition.md#L9) | 冲突状态的唯一出路是"提交显式交接计划"，没有"强制接管"按钮 |
 | **资源报告六态**：`available/claimed/foreign/conflict/drift/recovery` | [runtime-composition §4 L99](../runtime-composition.md#L99) | claim 详情必须能区分"被我自己占"/"被他人占"/"漂移" |
 | **交接 scope 逐角色枚举**：`roles: [pxe_boot]` 不隐含 lease / TFTP listener / HTTP boot artifact | [runtime-composition §4 L101](../runtime-composition.md#L101)、[§7 L147-154](../runtime-composition.md#L154) | 交接界面必须逐角色勾选并逐项显示 ready/inspect 证据，不能一个总开关 |
-| **provider 两种管理模式**：用户自行管理（Loimi 只观察，不发命令）vs adapter 管理（需精确授权） | [runtime-composition §4 L105](../runtime-composition.md#L105) | 同一角色的两种模式下，可执行动作集合不同，UI 必须按模式变灰而非统一禁用 |
+| **provider 两种管理模式**：用户自行管理（loimi 只观察，不发命令）vs adapter 管理（需精确授权） | [runtime-composition §4 L105](../runtime-composition.md#L105) | 同一角色的两种模式下，可执行动作集合不同，UI 必须按模式变灰而非统一禁用 |
 | **共享 provider 停用需精确 cascade 清单**；可选 consumer 只报 absent/degraded，不自动级联 | [runtime-composition §3 L86](../runtime-composition.md#L86) | 停用对话框必须列出受影响 consumer 且可逐项确认 |
 | **一次 reload/restart 影响多个角色**：同一 provider instance 的操作须串行，每个受影响角色分别记 receipt | [runtime-composition §4 L107](../runtime-composition.md#L107) | 必须能预览"这次操作会打断哪些角色"，不能只显示目标角色 |
 | **DNS 交接还须处理派生指向**：RA RDNSS/DNSSL、DHCPv6 option 23/24 的撤销或替换未完成前，handoff 不得成功 | [runtime-composition §4 L101](../runtime-composition.md#L101)；[model-map §3 L100](../model-map.md#L100) | 交接清单里必须有"派生通告"这一类，它的 ready 证据来自别的 owner |
@@ -485,7 +485,7 @@ Loimi 的五视图不是"诚实哲学"的修辞，它就是一个**声明式配�
 
 | 约束 | 出处 | UI 后果 |
 | --- | --- | --- |
-| **四个 TLS 验证方向互不代用**：客户端→Loimi、Loimi→源站、Loimi→出口节点、服务端→客户端 | [model-map §2 L41](../model-map.md#L41) | 信任关系必须是"方向 × 应用 × CA"三维，一维二维都是错的 |
+| **四个 TLS 验证方向互不代用**：客户端→loimi、loimi→源站、loimi→出口节点、服务端→客户端 | [model-map §2 L41](../model-map.md#L41) | 信任关系必须是"方向 × 应用 × CA"三维，一维二维都是错的 |
 | **未知/未配置信任不得触发试探**；不得显示"已检测到客户端信任" | [design.md §3 L112](../design.md#L112)；[model-map §2 L43](../model-map.md#L43) | 客户端信任状态的合法取值包含"不可观察"，且没有"立即探测"动作 |
 | **终结范围撤销 ≠ 撤销网关接入**；配置不任意翻转在途连接 | [design.md §3 L120](../design.md#L120) | 关掉终结的确认框必须说明"在途连接按其合同处理" |
 | **证书材料与签发操作分离**：Processing 不等于旧材料失效 | [design.md §3 L116](../design.md#L116)；[management §2 L63](../models/management/design.md#L63) | 证书列表必须有两列：当前可服务材料 / 进行中的签发操作 |
@@ -494,7 +494,7 @@ Loimi 的五视图不是"诚实哲学"的修辞，它就是一个**声明式配�
 | **旧代未退出前不得卸载**；quarantined 不等于已清理 | [runtime-composition §6 L129](../runtime-composition.md#L129) | quarantine 状态必须显示"仍占用的资源" |
 | **工作单位绑定协议状态**：新连接用新快照，旧连接保持旧快照；不得按 chunk/包换代 | [runtime-composition §2 L24](../runtime-composition.md#L24)、[§5 L121](../runtime-composition.md#L121) | 处理链版本变化必须能显示"当前在途单位各自用哪个版本"，不是一个"当前版本"字段 |
 | **探测预算耗尽须保留已读内容并原样 relay** | [design.md §4 L135](../design.md#L135) | 未知协议会话要显示"已探测字节/上限"与后续去向 |
-| **默认关闭仍属覆盖**：DNSSEC、EDNS 改写、TLS 终结、offload 不得因 Loimi 接管而自动开启 | [runtime-composition §1 L10](../runtime-composition.md#L10)；[requirements L132](../requirements.md#L132) | 默认值与"能力是否存在"分开；"默认关"不得显示成"未实现" |
+| **默认关闭仍属覆盖**：DNSSEC、EDNS 改写、TLS 终结、offload 不得因 loimi 接管而自动开启 | [runtime-composition §1 L10](../runtime-composition.md#L10)；[requirements L132](../requirements.md#L132) | 默认值与"能力是否存在"分开；"默认关"不得显示成"未实现" |
 | **offload 故障回退不得算作 offload 通过**；在途转换需进度/引用证明 | [capability-matrix D-OFFLOAD-01 L87](../capability-matrix.md#L87) | offload 状态必须能表达"新流禁用 + 在途按连接合同结束"这种混合态 |
 
 ### 6.6 观测、诊断与协作

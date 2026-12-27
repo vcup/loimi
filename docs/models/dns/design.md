@@ -2,8 +2,8 @@
 
 状态：研究与设计，未实现、编译或运行。本文深入 `L-DNS-01/02/03`、`D-DNS-01/02/03` 的代表行为，并补齐 dnsmasq DNS 角色在同一组 ID 下的参考事实与转换合同（§1.6、§2.4），不替代[完整能力矩阵](<../../capability-matrix.md>)的逐字段覆盖。约束继承[需求](<../../requirements.md>)、[主设计](<../../design.md>)及[模型关系合同](<../../model-map.md>)；词汇见[名称解析词汇](<GLOSSARY.md>)。
 
-- **F**：固定参考源码已读事实，不表示已测试或 Loimi 已支持。
-- **D**：Loimi 设计合同；数值仅在标明“参考默认”或“向量输入”时使用，不冒充已决定的产品默认。
+- **F**：固定参考源码已读事实，不表示已测试或 loimi 已支持。
+- **D**：loimi 设计合同；数值仅在标明“参考默认”或“向量输入”时使用，不冒充已决定的产品默认。
 - **U**：未闭合的实现、规范或差分问题；保留原功能范围，不以研究未覆盖删功能。
 
 **规范默认与显式策略分别说明。** 参考行为和测试只证明基准事实；默认解析按实际职能及适用规范工作。用户也可为特定视图配置过滤、发现抑制或受限兼容/实验行为，须说明目的、作用范围、来源和代价，结果不冒充正常权威答案或已完成的标准能力。SHOULD 的偏离须记录理由与影响，MUST 的冲突不能靠命名“兼容”消除；配置可表达受限服务，验证报告同时指出不能成立的合规声称。未核验项列 U，既不无条件复制参考行为，也不以修正默认为由删除有意配置的能力。
@@ -33,7 +33,7 @@
 
 **F3. 参考默认。** Landscape cache capacity=4096、容器保留 TTL=86400 秒、negative TTL=120 秒，监听 TCP 默认启用，DoH 端口=6053；默认上游 plaintext `1.0.0.1:53`。dae optimistic=true、stale window=60 秒、stale reply TTL=30 秒、max cache=65536；stale window=0 在相应配置下可无限陈旧保留并靠容量淘汰，reply TTL=0 则保留原 packed TTL。以上分别来自常量、配置默认与消费路径，不能合并为一个“DNS 默认 TTL”。[L4] [L5] [D4] [D6]
 
-**U1.** 两者均有为性能将多条 RR TTL 收敛到缓存最短寿命的路径；dae packed TTL 允许近似更新，不能直接宣称严格逐秒、逐 RRset 保真。本轮未差分 DNSSEC、CNAME 链、各类 Authority/Additional 组合。Loimi 默认采用何种缓存保真/兼容策略，须在这些 fixture 后确定，而不是复制某个数字。
+**U1.** 两者均有为性能将多条 RR TTL 收敛到缓存最短寿命的路径；dae packed TTL 允许近似更新，不能直接宣称严格逐秒、逐 RRset 保真。本轮未差分 DNSSEC、CNAME 链、各类 Authority/Additional 组合。loimi 默认采用何种缓存保真/兼容策略，须在这些 fixture 后确定，而不是复制某个数字。
 
 ### 1.3 监听、上游运输与信息损失
 
@@ -45,7 +45,7 @@
 
 **D.** 一个 `ResolutionAnswer` 必须保留 `rcode`、相关 flags、question、Answer/Authority/Additional、截断状态、来源、有效性及验证状态；`AnswerContribution` 只是从中提取的名称关联，不是完整答案的替代。加密 DNS 上游使用该方向的证书验证，不要求网关设备安装 CA，也不经过应用流量检查用的 TLS 终结。
 
-**U2.** 补全 Landscape 通用 answer envelope 是上游 DNS seam 工作，不在 Loimi 私有复制 resolver；TC/SOA、UDP→TCP、DoH/DoQ wire 保真需要真实 fixture。dae 的 as-is TCP 入口与当前 synthesized UDP 目标之间的完整行为、所有 transport 的 ID/来源地址匹配、DoH3/DoQ 生命周期和 resolved QUIC 依赖尚未全部追完，保留能力而不宣布全通过。
+**U2.** 补全 Landscape 通用 answer envelope 是上游 DNS seam 工作，不在 loimi 私有复制 resolver；TC/SOA、UDP→TCP、DoH/DoQ wire 保真需要真实 fixture。dae 的 as-is TCP 入口与当前 synthesized UDP 目标之间的完整行为、所有 transport 的 ID/来源地址匹配、DoH3/DoQ 生命周期和 resolved QUIC 依赖尚未全部追完，保留能力而不宣布全通过。
 
 ### 1.4 本地域名与 mDNS 的准确范围
 
@@ -59,7 +59,7 @@
 
 **F12.** 用户报告此前抓取失败来自 Landscape 网关的空答案，此为现场报告，未由作者抓包复现。固定版本的精确 `ipv4only.arpa` apex 分支忽略 QTYPE，返回 Local+空 records；`A` 也成为 NOERROR/空答案，现有测试明确断言此结果。无 redirect 提前回答时，local 的 Some 阻止继续上游。这不是所有 `.arpa` 均空答：其他分支含 NXDOMAIN、LAN记录及 public PTR fallthrough。[L3] [L20] [L21] [L22]
 
-**F / D.** 已取得 [RFC 7050](https://www.rfc-editor.org/rfc/rfc7050)与更新它的 [RFC 8880 §7.1](https://www.rfc-editor.org/rfc/rfc8880.html#section-7.1)：普通 forwarding resolver **SHOULD NOT** 特殊处理此名/子域，Loimi 以透传保留上游 DNS64 告知前缀的路径；API/library 的查询 **MUST** 使用目标接口获知的 resolver，不以手工/VPN覆盖替代；显式配套 NAT64 的 DNS64 resolver 才 **MUST** 本地权威回答 A=`192.0.0.170/171`、AAAA=实际前缀合成、其他类型 NOERROR/空（DS普通解析例外）、子域 NXDOMAIN。无 DNS64 的正常路径 AAAA NODATA 并非错误，不能伪造前缀使所有查询正答。这些运行职能与§1.1的业务解析用途角色是不同维度。
+**F / D.** 已取得 [RFC 7050](https://www.rfc-editor.org/rfc/rfc7050)与更新它的 [RFC 8880 §7.1](https://www.rfc-editor.org/rfc/rfc8880.html#section-7.1)：普通 forwarding resolver **SHOULD NOT** 特殊处理此名/子域，loimi 以透传保留上游 DNS64 告知前缀的路径；API/library 的查询 **MUST** 使用目标接口获知的 resolver，不以手工/VPN覆盖替代；显式配套 NAT64 的 DNS64 resolver 才 **MUST** 本地权威回答 A=`192.0.0.170/171`、AAAA=实际前缀合成、其他类型 NOERROR/空（DS普通解析例外）、子域 NXDOMAIN。无 DNS64 的正常路径 AAAA NODATA 并非错误，不能伪造前缀使所有查询正答。这些运行职能与§1.1的业务解析用途角色是不同维度。
 
 **D.** 配置和 interface 必须能区分这些运行职能；接口定向查询携带目标接口存在期及配置来源，缓存/合并不得跨接口混用 Pref64。按 [RFC 8880 §5](https://www.rfc-editor.org/rfc/rfc8880.html#section-5)保留 insecure delegation、特殊 AAAA 不验证 DNSSEC 与 DS正常查询；不扩大成关闭其他名称验证。PTR 要区分 API/library 的本地响应建议、recursive 的默认不特殊处理、DNS64可选提供反向服务与自行合成客户端的强制反向处理。完整适用条件、源码反例及上游修复归属见[专项核查](<../../research/ipv4only-arpa.md>)；本轮未实现完整 DNS64/NAT64，也不发送该域名地址的连通性探针。
 
@@ -81,11 +81,11 @@
 
 **F18. 负答案默认要求带 SOA。** `find_soa()` 从 authority 段取 SOA，负缓存寿命取 `min(SOA TTL, SOA MINIMUM)`，并把 SOA 自身作为 RR 缓存（[M6] L519-L650）。无 SOA 时只有在配置 `--neg-ttl` 的情况下才缓存（[M6] L1092-L1105；[M17] L83-L88）；`--no-negcache` 关闭负缓存（[M6] L1080-L1081；[M17] L848）。NXDOMAIN 可对任意 qtype 复用，NODATA 只绑定被问 qtype（[M6] L1068-L1076）。命中负缓存时把缓存 SOA 按已耗时间递减后放回 authority 段（[M6] L2312-L2335）。SERVFAIL/REFUSED 不进负缓存，超时也不改写为否定答案（[M4] L781-L788）。另有一条捷径：当 `filter_rr` 将要过滤被问类型、而该名字已有别类型缓存时，直接答 NODATA 而不发上游（[M6] L2279-L2298）。**W（D3）确认负缓存寿命确实取 SOA MINIMUM 而非 SOA TTL**：刻意为两者设不同值（300 vs 2），3 秒后再问上游调用数增加，证明缓存 2 秒即失效；回放里 SOA 的 RR TTL 仍 300，不能靠该字段判断负缓存寿命。
 
-**F19. 陈旧答案默认关闭，且回复 TTL 为 0。** `--use-stale-cache` 未配置时不服务陈旧数据；开启后默认只允许过期不到 `STALE_CACHE_EXPIRY=86400` 秒的条目，参数 0 在内部存为 -1 表示无限陈旧（[M1] L70、[M10] L5332-L5348；[M17] L871-L877）。判定在 `is_expired()`：窗口内的过期条目视为可用，但 DS/DNSKEY 永不借用（[M5] L464-L486）。**回复时 `crec_ttl()` 对过期条目返回 0**（[M6] L1597-L1599），并置 `EDE_STALE`(3)（[M4] L1957-L1959、L2724-L2726）。刷新时机：UDP 路径先答复客户端、再以 `fd=-1` 发起一次上游刷新（[M4] L1991-L2014）；TCP 路径在发出 stale 答复后**关闭该连接**再刷新（[M4] L2758-L2777）。参考实现没有独立的“失败重查定时器”，每次 stale 命中都触发刷新；这与 RFC 8767 §5 的示例方法（四个定时器）不同，属实现选择而非规范义务。**W（D5）确认 stale 返回 TTL=0 + EDE 3，且每次都触发上游刷新**；这是 [RFC 8767 §4 MUST（过期记录 TTL 必须 >0）](https://www.rfc-editor.org/rfc/rfc8767.txt) 的规范冲突，Loimi 的 `ReplyTTL` 必须 >0 并在验收断言 `TTL≠0`（关键缺陷，见 DNS-28）。
+**F19. 陈旧答案默认关闭，且回复 TTL 为 0。** `--use-stale-cache` 未配置时不服务陈旧数据；开启后默认只允许过期不到 `STALE_CACHE_EXPIRY=86400` 秒的条目，参数 0 在内部存为 -1 表示无限陈旧（[M1] L70、[M10] L5332-L5348；[M17] L871-L877）。判定在 `is_expired()`：窗口内的过期条目视为可用，但 DS/DNSKEY 永不借用（[M5] L464-L486）。**回复时 `crec_ttl()` 对过期条目返回 0**（[M6] L1597-L1599），并置 `EDE_STALE`(3)（[M4] L1957-L1959、L2724-L2726）。刷新时机：UDP 路径先答复客户端、再以 `fd=-1` 发起一次上游刷新（[M4] L1991-L2014）；TCP 路径在发出 stale 答复后**关闭该连接**再刷新（[M4] L2758-L2777）。参考实现没有独立的“失败重查定时器”，每次 stale 命中都触发刷新；这与 RFC 8767 §5 的示例方法（四个定时器）不同，属实现选择而非规范义务。**W（D5）确认 stale 返回 TTL=0 + EDE 3，且每次都触发上游刷新**；这是 [RFC 8767 §4 MUST（过期记录 TTL 必须 >0）](https://www.rfc-editor.org/rfc/rfc8767.txt) 的规范冲突，loimi 的 `ReplyTTL` 必须 >0 并在验收断言 `TTL≠0`（关键缺陷，见 DNS-28）。
 
 **F20. 本地名来源与 TTL 语义。** 来源包括 `/etc/hosts`（`HOSTSFILE`，[M1] L49）、`--addn-hosts`/`--hostsdir`（inotify 自动重读，[M17] L52-L66）、`--host-record`（[M17] L689-L705）、`--interface-name`/`--dynamic-host`（应答时按当前接口地址生成，[M6] L1937-L1995）、`--synth-domain`（合成 A/AAAA 与 PTR，[M17] L765-L774）、DHCP 租约名（`cache_add_dhcp_entry()`，[M5] L1748-L1832）、以及 CNAME/TXT/MX/SRV/NAPTR/CAA/`--dns-rr` 等配置记录（[M17] L653-L745）。**本地/配置/租约应答 TTL 默认为 0**（[M17] L71-L80；代码上 `local_ttl` 仅在被选项赋值时非零，[M10] L3538-L3548），`--local-ttl`/`--dhcp-ttl` 才给非零值。`--localise-queries` 只对 **IPv4** 且只对 hosts/interface-name/dynamic-host 这类本地数据按“查询目的地址所在子网”裁剪（[M17] L335；[M6] L1959-L1978、L2006-L2078）。为使“本地存在”不被上游 NXDOMAIN 遮住，本地名会额外生成父级空条目（`make_non_terminals()`，[M5] L1834-L1905），这正是 F16 那次 NXDOMAIN→NODATA 改写的前提。
 
-**F21. 权威角色默认编入，但不等同完整权威服务器。** `--auth-server`/`--auth-zone` 指定的接口或地址上的查询直接由 `answer_auth()` 回答（[M12] L99-L140；路由分支 [M4] L1836-L1858，[M17] L262-L276、L969-L1030），zone cut 的 DS 查询例外、仍走父区解析。AXFR 只有在配置 `--auth-sec-servers` 或 `--auth-peer` 时才受理，否则 `answer_auth()` 返回 0 后**控制流落回普通转发路径**，把 AXFR 当普通查询发给上游（W：D9 实测未授权 AXFR 被泄漏给上游，客户端收到上游答复而非无应答）；`auth-peer` 存在时来源不匹配才只记日志返回 0。源码自述权威侧“can't do DNSSEC”（[M4] L1839-L1842），且应答中 AD 被清（[M12] L866-L867）。作者未在代码或 man 中承诺权威角色的 DNSSEC 签名，故“参考实现可做权威 + DNSSEC”不成立。Loimi 已裁定纳入权威角色（2026-11-25），因此 AXFR 拒绝必须在本职能内终结（显式 REFUSED），不能“return 不处理”就让报文落到转发路径。
+**F21. 权威角色默认编入，但不等同完整权威服务器。** `--auth-server`/`--auth-zone` 指定的接口或地址上的查询直接由 `answer_auth()` 回答（[M12] L99-L140；路由分支 [M4] L1836-L1858，[M17] L262-L276、L969-L1030），zone cut 的 DS 查询例外、仍走父区解析。AXFR 只有在配置 `--auth-sec-servers` 或 `--auth-peer` 时才受理，否则 `answer_auth()` 返回 0 后**控制流落回普通转发路径**，把 AXFR 当普通查询发给上游（W：D9 实测未授权 AXFR 被泄漏给上游，客户端收到上游答复而非无应答）；`auth-peer` 存在时来源不匹配才只记日志返回 0。源码自述权威侧“can't do DNSSEC”（[M4] L1839-L1842），且应答中 AD 被清（[M12] L866-L867）。作者未在代码或 man 中承诺权威角色的 DNSSEC 签名，故“参考实现可做权威 + DNSSEC”不成立。loimi 已裁定纳入权威角色（2026-11-25），因此 AXFR 拒绝必须在本职能内终结（显式 REFUSED），不能“return 不处理”就让报文落到转发路径。
 
 **F22. DNSSEC 是本 commit 的编译可选项（默认关闭）。** 打开 `HAVE_DNSSEC` 后：缺信任锚直接 `die`，且缓存不得小于默认 150（[M11] L205-L209；[M17] L885-L960）；校验入口 `dnssec_validate_by_ds()`/`prove_non_existence_nsec3()`/`dnssec_validate_reply()`（[M13] L716、L1554-L1600、L1974-L1990）；开 `--dnssec` 时自动启用快速重试（[M10] L6115-L6121）。`--proxy-dnssec` 只复制上游 AD 而不校验，man 明确“缓存 AD 在技术上不可能总是正确”并建议配 `--cache-size=0`（[M17] L945-L952）。默认（未编译 DNSSEC）时 `process_reply()` 会清掉非签名的 AD（[M4] L762-L764）。
 
@@ -96,11 +96,11 @@
 **F25. “按客户端来源改变答案”的实际范围比 requirements 措辞更窄，且“四类来源相关性”不完整。** 全树检索显示 `match_netid()`/`option_filter()`/`run_tag_if()` 只被 `dhcp*.c`/`rfc2131.c`/`rfc3315.c`/`radv.c` 调用，**DNS 应答路径没有任何 tag 匹配**（阴性检索，对照 `dhcp-common.c`）。dnsmasq DNS 侧真实存在的来源相关性是**五类**（不是四类）：
 
 - (a) 按监听地址/接口分监听器（`create_listeners()` 每接口地址各建 UDP+TCP 一对 socket；同一监听器内不做来源区分）。
-- (b) `--local-service[=net|host]` 的源网段/本机限制：不匹配时 UDP/TCP 都**静默丢弃、无任何响应**（UDP 侧只告警一次）。**`=host` 走的是“只监听 lo + NOWILD”而不是准入检查**：`OPT_LOCALHOST_SERVICE` 在 `forward.c` 中**从未被读取**（全树仅定义/置位/复位/日志 4 处，无准入判定）；并且当配置了 `interface`/`except-interface`/`listen-address`/`auth-server` 任一项时，`local-service` 被**静默 reset**（</home/vcup/projects/dnsmasq/src/option.c#L6303-L6315>）——安全策略无声消失。Loimi 必须把“未配置即安全”的默认姿态显式声明为策略而非常量，且来源不匹配必须登记客户端可见差异（不是静默丢弃）。
+- (b) `--local-service[=net|host]` 的源网段/本机限制：不匹配时 UDP/TCP 都**静默丢弃、无任何响应**（UDP 侧只告警一次）。**`=host` 走的是“只监听 lo + NOWILD”而不是准入检查**：`OPT_LOCALHOST_SERVICE` 在 `forward.c` 中**从未被读取**（全树仅定义/置位/复位/日志 4 处，无准入判定）；并且当配置了 `interface`/`except-interface`/`listen-address`/`auth-server` 任一项时，`local-service` 被**静默 reset**（</home/vcup/projects/dnsmasq/src/option.c#L6303-L6315>）——安全策略无声消失。loimi 必须把“未配置即安全”的默认姿态显式声明为策略而非常量，且来源不匹配必须登记客户端可见差异（不是静默丢弃）。
 - (c) `--localise-queries` 对本地数据做 IPv4 子网裁剪；裁剪依据是**查询目的地址所在子网**，不是客户端源地址（W：D7）；且开启后抑制 auth-zone 直达。
 - (d) ECS/MAC 注入改变**上游可见**元数据（F23）。
 - (e) **（新增第五类）RA 通告面的 tag 选择**：RDNSS/DNSSL 复用 DHCPv6 `dhcp_opts6` 并经 `option_filter(parm.tags, …)` 按 tag 过滤（</home/vcup/projects/dnsmasq/src/radv.c#L454-L470>、</home/vcup/projects/dnsmasq/src/radv.c#L297-L300>），即 DHCPv6 的 `dns-server`/`domain-search` 一旦带 tag，RA 通告内容就随接口名 + range tag 变化。这是“客户端从 dnsmasq 得到的 DNS 配置”的一部分，不是 DNS 应答，但属于 DNS 服务面。
-- **（另记）conntrack mark 准入**：`connmark-allowlist` 按入向 conntrack mark 决定是否服务 DNS（</home/vcup/projects/dnsmasq/src/forward.c#L1906-L1914>），是**唯一能在 DNS 侧按外部标记改变服务与否的机制**，但需 `HAVE_CONNTRACK`（默认未编译）。它是否属 Loimi 视图选择输入须单独判定（U8）。
+- **（另记）conntrack mark 准入**：`connmark-allowlist` 按入向 conntrack mark 决定是否服务 DNS（</home/vcup/projects/dnsmasq/src/forward.c#L1906-L1914>），是**唯一能在 DNS 侧按外部标记改变服务与否的机制**，但需 `HAVE_CONNTRACK`（默认未编译）。它是否属 loimi 视图选择输入须单独判定（U8）。
 
 因此“把 dnsmasq 的 tag/子网选择上游或应答内容转成视图规则”需先纠正前提：**DNS 应答本身并不按 tag 变化**（tag 条件属于 DHCP option 发放以及 RA 的 RDNSS/DNSSL 选择）；DNS 侧的等价物是“监听器/源网段/目的地址 → 视图”的装配映射。方向与[需求第 28 行](<../../requirements.md#L28>)“dnsmasq 特有的配置化匹配方式（如按 tag/子网选择上游或应答内容）须转换为解析视图规则语义”一致，但要求按实际机制而非名称迁移。
 
@@ -109,15 +109,15 @@
 | 名称/条款 | 规范原文要求 | 本 commit 默认行为 | 判定 |
 | --- | --- | --- | --- |
 | `ipv4only.arpa.`，普通转发器 | RFC 8880 §7.1 / RFC 7050：转发解析器 SHOULD NOT 特殊处理（§1.5） | 无任何特殊分支，按普通名字转发/缓存 | **默认符合**；这同时是 §1.5 正常路径的第三个交叉证据：Landscape 在该名上返回空答（§1.5 F12）、dnsmasq 与 dae 都不特殊处理。dae 侧本轮另做阴性检索：对固定 HEAD `460cec7` 的 605 个 `.go` 文件检索 `ipv4only`、`dns64`、`pref64`、`64:ff9b` 四个词（不区分大小写）无命中（[dae 仓库](</home/vcup/projects/dae>)） |
-| 无 SOA 否定应答 | RFC 2308 §5：“Negative responses without SOA records SHOULD NOT be cached” | 默认不缓存，需 `--neg-ttl` 显式开启（F18） | 默认符合；`--neg-ttl` 是显式兼容项，不得变成 Loimi 默认 |
+| 无 SOA 否定应答 | RFC 2308 §5：“Negative responses without SOA records SHOULD NOT be cached” | 默认不缓存，需 `--neg-ttl` 显式开启（F18） | 默认符合；`--neg-ttl` 是显式兼容项，不得变成 loimi 默认 |
 | 负缓存 TTL 与回放 | RFC 2308 §3/§6：TTL 取 `min(SOA TTL, MINIMUM)`；回放时递减并附 SOA | 同（F18） | 符合 |
 | SERVFAIL 缓存 | RFC 2308 §7.1：MAY 缓存，但“MUST NOT cache it for longer than five (5) minutes”，按 `<query name, type, class, server IP>` | 不缓存 | 符合（选择了 MAY 中的“不缓存”） |
-| 陈旧应答 TTL | RFC 8767 §4：“MUST set the TTL of each expired record in the message to a value greater than 0, with a RECOMMENDED value of 30 seconds” | 过期条目回复 TTL=0（F19） | **规范冲突**：不可照搬；Loimi 的 `ReplyTTL` 须显式且 >0，并在验收中记录该差异 |
+| 陈旧应答 TTL | RFC 8767 §4：“MUST set the TTL of each expired record in the message to a value greater than 0, with a RECOMMENDED value of 30 seconds” | 过期条目回复 TTL=0（F19） | **规范冲突**：不可照搬；loimi 的 `ReplyTTL` 须显式且 >0，并在验收中记录该差异 |
 | `localhost.` | RFC 6761 §6.3-4：缓存服务器 SHOULD 对地址类查询给环回、其他类型给否定 | 无特殊分支，依赖 `/etc/hosts` 等本地数据（阴性检索） | 默认不满足 SHOULD；是否由部署的 hosts 兜住属 **U** |
 | `invalid.` | RFC 6761 §6.4-4：SHOULD 直接给 NXDOMAIN（该条**未**要求提供开关） | 无特殊分支，默认转发上游 | 默认不满足 SHOULD；`--local=/invalid/` 可手工表达 |
 | `test.` | RFC 6761 §6.2-4：SHOULD 直接给否定，并 SHOULD 提供**默认关闭**的上游解析开关 | 无特殊分支，默认转发上游 | 默认不满足 SHOULD；“默认关闭的开关”无对应物，只能在导入时显式造一条规则 |
 | 私有地址反向域 | RFC 6761 §6.1-4：SHOULD 默认直接应答并提供默认关闭的上游解析开关 | 默认转发；`--bogus-priv`（默认关闭）对 `private_net()`/`private_net6()` 列出的非全局路由前缀给 NXDOMAIN（[M17] L346-L350、[M6] L1924-L1932、L410-L445） | 只满足“提供开关”一半，默认行为不与 SHOULD 对齐 |
-| `.onion` | RFC 7686 §2-4：缓存服务器“MUST generate NXDOMAIN for all such queries” | 无特殊分支，默认转发上游 | **默认不满足 MUST**（除非部署显式配置 `--server=/onion/` 类规则）；Loimi 须按角色显式实现并在报告中区分“默认不满足”与“显式策略” |
+| `.onion` | RFC 7686 §2-4：缓存服务器“MUST generate NXDOMAIN for all such queries” | 无特殊分支，默认转发上游 | **默认不满足 MUST**（除非部署显式配置 `--server=/onion/` 类规则）；loimi 须按角色显式实现并在报告中区分“默认不满足”与“显式策略” |
 
 **U6.** 上述 RFC 6761/7686 判定只针对“未加配置的默认行为”，不评价用户现有部署是否已用 `--server=`/`--local=` 补齐；现场配置仍需核对。**U7.** `--use-stale-cache` 与 NXDOMAIN/NODATA 的交互（过期否定答案是否可服务、是否置 EDE 19）本轮未逐路径确认；`EDE_STALE_NXD` 在代码中只出现在 EDE 名称表（[M5] L2286），不能据此断言行为。
 
@@ -174,7 +174,7 @@ contributions(SnapshotRequest | ResumeCursor) -> ContributionStream
 
 **最小正常路径。** 网络策略流组 G1→view V1、G2→V2；两者都声明 forwarding。V1 缺省 Normal，V2 仅对 `ipv4only.arpa. AAAA` 选择 FilterTypes/PolicyEmpty。入口先选 view 并固定 revision：V1 的 A/AAAA 发给其正确上游，返回固定 A、有效合成 AAAA 或真实 NODATA；V2 的 AAAA 本地返回策略空答且不发上游，V2 的 A/DS 仍按 Normal。每次查询返回决定/来源和 wire 结果，管理面显示 V2 抑制的是该发现路径；网络投影不从策略空答生成地址，也不宣称 V2 网络不存在 NAT64。策略复用同一 `resolve/configure` interface，caller 不重建特殊域名判断链。
 
-**wire、缓存与贡献。** 策略空答不伪造权威 SOA/NSEC、签名、验证成功或非授权的 AA；本候选策略响应 AD=0，保留真正上游否定答案的独立来源与有效期。策略生成的 NOERROR/空 Answer 同时记录内部 PolicyEmpty，不能伪装超时/SERVFAIL或把名字不存在当作过滤证据；正常上游的同形响应仍按其真实来源分类。候选的合成空答不放入上游负缓存，也不捏造 negative TTL；默认不缓存此策略结果，只重用有版本的规则决定。若后续需要缓存策略结果，必须另定可见寿命和失效合同，不能借原负答 TTL 延长策略。内部决定的有效期不是 wire negative caching TTL；空 Answer 本身没有可供设置的 RR TTL，也不能靠清 Loimi cache 清掉客户端缓存。普通客户端仍可能把 NOERROR/空 Answer 当成 NODATA，EDE 可能被丢弃或忽略；内部 provenance/日志不使这种响应语义无损。客户自身可能缓存/重试，恢复配置不承诺能清远端缓存。
+**wire、缓存与贡献。** 策略空答不伪造权威 SOA/NSEC、签名、验证成功或非授权的 AA；本候选策略响应 AD=0，保留真正上游否定答案的独立来源与有效期。策略生成的 NOERROR/空 Answer 同时记录内部 PolicyEmpty，不能伪装超时/SERVFAIL或把名字不存在当作过滤证据；正常上游的同形响应仍按其真实来源分类。候选的合成空答不放入上游负缓存，也不捏造 negative TTL；默认不缓存此策略结果，只重用有版本的规则决定。若后续需要缓存策略结果，必须另定可见寿命和失效合同，不能借原负答 TTL 延长策略。内部决定的有效期不是 wire negative caching TTL；空 Answer 本身没有可供设置的 RR TTL，也不能靠清 loimi cache 清掉客户端缓存。普通客户端仍可能把 NOERROR/空 Answer 当成 NODATA，EDE 可能被丢弃或忽略；内部 provenance/日志不使这种响应语义无损。客户自身可能缓存/重试，恢复配置不承诺能清远端缓存。
 
 **F / D：EDE 可解释而不授权改写。** 本轮已读 [RFC 8914 §§2–3、4.16–4.19、6](https://www.rfc-editor.org/rfc/rfc8914.txt)：请求含 OPT 时可带 EDE；15 对应运营者安全阻断、17 对应客户端请求过滤、18 对应未授权客户端的 REFUSED，不能仅因动作名叫 Filter 就选17。EDE 不改变 RCODE 处理，也不证明答案认证或客户端已识别策略。D：只有原因确实匹配已核查代码语义时附加 EDE，否则不强配一个代码；保留本地诊断，必要时给不泄露私密配置的简短说明。可选 EDE 不能把违反特殊名称基线的空答变成标准正常回答。
 
@@ -195,7 +195,7 @@ contributions(SnapshotRequest | ResumeCursor) -> ContributionStream
 | tag/子网匹配→视图规则、不得移植术语 | F15、F25 | §2.4 前两行 + “装配与迁移”段 | DNS-29、DNS-33 |
 | 权威与 DNSSEC 角色（参考具备，需求未列；**2026-11-25 用户已裁定「均纳入」**） | F21、F22 | §2.4 两行；按新增职能维度处理 | DNS-39（权威/AXFR，仅参考侧 W）；DNSSEC 尚无向量（U8 仍含该项） |
 
-§1.6 的事实如何进入本模型，逐条给出落点。**全部是待实现合同**，不表示 Loimi 已具备任一项。原则：覆盖单位是**可观察行为 + 规范验收**，不是逐 flag 复刻；参考行为只证明基准，不证明正确。凡与规范冲突处按 F26 显式记录差异，不静默照搬。
+§1.6 的事实如何进入本模型，逐条给出落点。**全部是待实现合同**，不表示 loimi 已具备任一项。原则：覆盖单位是**可观察行为 + 规范验收**，不是逐 flag 复刻；参考行为只证明基准，不证明正确。凡与规范冲突处按 F26 显式记录差异，不静默照搬。
 
 | 参考行为（F） | 在本模型中的落点 | 明确不承诺 |
 | --- | --- | --- |
@@ -203,42 +203,42 @@ contributions(SnapshotRequest | ResumeCursor) -> ContributionStream
 | 按域名后缀选上游（F15） | 编译为 `DnsView` 内有序 `DnsRule`：最长后缀优先、标签边界匹配、通配需显式；字节级 `server`/`local`/`address` 语法不进入配置面，导入时翻译为规则并保留来源 | 不承诺 `#`（回到标准服务器）这类专有语法；其语义须表达为“引用视图默认上游”并单独验收 |
 | 字面应答与“本地即 NODATA”（F15、F16） | 归入 `Local` 与 `PolicyEmpty` 两类具名结果，按 §2.3 记录 `matched rule / reason / baseline difference` | 不复制“上游 NXDOMAIN 改写为 NOERROR+AA”的隐式转换；若需等价效果，须作为显式规则并在报告中标为本地答案 |
 | 负答案要求 SOA（F18） | Negative 结果必须保留 authority 段 SOA 与原 rcode；`--neg-ttl` 等价能力只作**显式配置**，默认保持“无 SOA 不缓存” | 不把 `neg_ttl` 设为产品默认；不因参考可配就把它当成 RFC 2308 允许的默认 |
-| 陈旧答案回复 TTL=0（F19） | `ReplyTTL` 独立于 `StaleServeUntil`；**Loimi 的 stale 回复 TTL 必须 > 0**（RFC 8767 §4 MUST），并在报告中记录与参考的差异 | 不复刻 TTL=0；不因参考行为把 stale 当新鲜事实或延长贡献有效期 |
+| 陈旧答案回复 TTL=0（F19） | `ReplyTTL` 独立于 `StaleServeUntil`；**loimi 的 stale 回复 TTL 必须 > 0**（RFC 8767 §4 MUST），并在报告中记录与参考的差异 | 不复刻 TTL=0；不因参考行为把 stale 当新鲜事实或延长贡献有效期 |
 | 每次 stale 命中即刷新（F19） | 刷新去重与失败重查按 §3 状态机与 §4 预算执行；“每次命中都刷新”只是参考实现选择 | 不承诺与参考相同的上游请求数量；也不承诺 stale 命中必然产生一次上游请求 |
 | EDE 仅在客户端带 OPT 时附加（F16、F23） | 按 §2.3“原因确凿才附加”的合同；EDE 不改变 RCODE，也不作为策略授权证据 | 不把参考的 EDE 码表当语义清单；不对无 OPT 客户端伪造 EDE |
 | `--stop-dns-rebind` 清空答案但保留 NOERROR（F16） | 可作为视图内显式 `FilterTypes`/受限策略，来源与代价必须记录；**默认不开** | 不把“空答案 NOERROR + EDE 15”当作标准拒绝语义，不称其为 REFUSED 等价物 |
-| 元数据注入使答案不可缓存（F23） | 若要 ECS/MAC 注入，这些字段必须进入 `CacheIdentity`，或显式拒绝缓存（§2.1 已取“无可靠规范化则绕过共享缓存”） | 不以“参考不缓存”替代 Loimi 自己的 key 合同；参考的不缓存只是回避问题 |
+| 元数据注入使答案不可缓存（F23） | 若要 ECS/MAC 注入，这些字段必须进入 `CacheIdentity`，或显式拒绝缓存（§2.1 已取“无可靠规范化则绕过共享缓存”） | 不以“参考不缓存”替代 loimi 自己的 key 合同；参考的不缓存只是回避问题 |
 | 本地名默认 TTL=0（F20） | `Local` 答案的有效期须显式声明；0 表示下游不应缓存，不等于永久有效，也不生成长期地址贡献（§5.1） | 不把本地名答案塞进上游缓存冒充新鲜目录状态；不默认沿用参考的 0 |
-| 接口/监听器粒度的来源相关性（F25） | `ResolutionContext` 携带 listener/接口存在期与来源网段事实，由**装配**映射到 `ViewId`；DNS 不用 flow ID 或设备身份。第五类（RA 面 RDNSS/DNSSL 的 tag 选择）与 conntrack mark 准入单独判定是否属 DNS 视图选择输入（U8） | 不承诺“按客户端 tag 改变 DNS 应答”；参考无此能力，Loimi 若需要须先定义新的视图选择输入与验收 |
+| 接口/监听器粒度的来源相关性（F25） | `ResolutionContext` 携带 listener/接口存在期与来源网段事实，由**装配**映射到 `ViewId`；DNS 不用 flow ID 或设备身份。第五类（RA 面 RDNSS/DNSSL 的 tag 选择）与 conntrack mark 准入单独判定是否属 DNS 视图选择输入（U8） | 不承诺“按客户端 tag 改变 DNS 应答”；参考无此能力，loimi 若需要须先定义新的视图选择输入与验收 |
 | 权威角色（F21，**2026-11-25 裁定纳入**，待实现） | 作为独立 DNS 运行职能（authoritative）在视图中表达；zone cut 的 DS 例外、AXFR 授权条件、拒绝方式都要显式 | 不把权威角色与转发角色混进同一 `CacheIdentity`；不承诺权威侧 DNSSEC 签名（参考亦不提供）；未授权 AXFR 不得落回转发路径（W：参考会泄漏给上游），须在本职能内终结为 REFUSED |
-| DNSSEC 校验器（F22，**2026-11-25 裁定纳入**，待实现） | 作为可选运行职能（参考实现编译默认关闭，承诺为能力可交付）；缓存与验证状态必须进入身份；验证失败与“未验证”在结果中可区分 | 不因参考有该开关就宣称 Loimi 默认校验；不把 AD 位当验证证据（§1.3 D） |
+| DNSSEC 校验器（F22，**2026-11-25 裁定纳入**，待实现） | 作为可选运行职能（参考实现编译默认关闭，承诺为能力可交付）；缓存与验证状态必须进入身份；验证失败与“未验证”在结果中可区分 | 不因参考有该开关就宣称 loimi 默认校验；不把 AD 位当验证证据（§1.3 D） |
 | 计数器 + 文本日志（F24） | 由诊断/观测模型按 `contribution_id` 与查询关联；DNS 只发布结构化事件 | 不以进程内计数器满足 §5 的贡献追溯；不承诺跨重启对账 |
 
-**准入、满槽与 framing 的差异必须显式。** 参考对畸形 UDP 报文、源端口 0、超范围来源一律**静默丢弃**（F14）；TCP 满槽时**不 accept**（连接在 backlog 排队）；超长帧直接断开。Loimi 的 wire adapter 必须为每个入口选定并声明一种可观察策略（丢弃／断开／返回 FORMERR 等），在验收中逐项记录；不得混用而不说明，也不得把“参考丢弃”写成“协议要求静默丢弃”。同理 `TCP_MAX_QUERIES=100`、`CHILD_LIFETIME=150`、`MAX_PROCS=20`、`TCP_BACKLOG=32`、`FTABSIZ=150` 均为**参考默认**，只能作差分输入。
+**准入、满槽与 framing 的差异必须显式。** 参考对畸形 UDP 报文、源端口 0、超范围来源一律**静默丢弃**（F14）；TCP 满槽时**不 accept**（连接在 backlog 排队）；超长帧直接断开。loimi 的 wire adapter 必须为每个入口选定并声明一种可观察策略（丢弃／断开／返回 FORMERR 等），在验收中逐项记录；不得混用而不说明，也不得把“参考丢弃”写成“协议要求静默丢弃”。同理 `TCP_MAX_QUERIES=100`、`CHILD_LIFETIME=150`、`MAX_PROCS=20`、`TCP_BACKLOG=32`、`FTABSIZ=150` 均为**参考默认**，只能作差分输入。
 
-**TTL 钳制的转换。** 参考有 `--max-ttl`（入缓存与出回复都生效）、`--max-cache-ttl`/`--min-cache-ttl`（仅入缓存）、以及 `--min-cache-ttl ≤ 3600` 的硬顶（F17）。Loimi 不得把它们合并为“一个 TTL 上限”：`ReplyTTL`（出回复）、`CacheTTL`（入缓存）、`ContributionValidity`（§5.1）是三个独立量，允许配置成相同值但不得共享同一可变字段；任何“抬升 TTL”的选项都必须显式说明其违反上游声明寿命的代价（[M17] L91-L105 亦有同类警告）。
+**TTL 钳制的转换。** 参考有 `--max-ttl`（入缓存与出回复都生效）、`--max-cache-ttl`/`--min-cache-ttl`（仅入缓存）、以及 `--min-cache-ttl ≤ 3600` 的硬顶（F17）。loimi 不得把它们合并为“一个 TTL 上限”：`ReplyTTL`（出回复）、`CacheTTL`（入缓存）、`ContributionValidity`（§5.1）是三个独立量，允许配置成相同值但不得共享同一可变字段；任何“抬升 TTL”的选项都必须显式说明其违反上游声明寿命的代价（[M17] L91-L105 亦有同类警告）。
 
-**装配与迁移。** 导入既有 dnsmasq 配置时，`interface`/`listen-address` 与 `server`/`local`/`address` 分别映射为“监听器→视图”和“视图内规则”；同一监听器命中多个视图的冲突必须在 prepare 阶段报错而非择一。参照 man 的记录：SIGHUP 清缓存并重读 hosts/ethers/附加 hosts 等文件、但**不重读配置文件**（[M17] L2359-L2374），`--servers-file` 例外、会随 SIGHUP 重读（[M17] L2299-L2304）——这两个不同层级的“热更新”必须在 Loimi 的 `DnsChange` 里分开表达，不能合成一个 reload。
+**装配与迁移。** 导入既有 dnsmasq 配置时，`interface`/`listen-address` 与 `server`/`local`/`address` 分别映射为“监听器→视图”和“视图内规则”；同一监听器命中多个视图的冲突必须在 prepare 阶段报错而非择一。参照 man 的记录：SIGHUP 清缓存并重读 hosts/ethers/附加 hosts 等文件、但**不重读配置文件**（[M17] L2359-L2374），`--servers-file` 例外、会随 SIGHUP 重读（[M17] L2299-L2304）——这两个不同层级的“热更新”必须在 loimi 的 `DnsChange` 里分开表达，不能合成一个 reload。
 
 导入报告按**四类**逐条产出，每类都必须可判定（不静默丢弃、不把参考默认冒充产品默认）。下表按 DNS 族（97 项）与全局/平台族（22 项）分列，并给代表例：
 
 | 类 | DNS 族示例 | 全局/平台族示例 | 处理要求 |
 | --- | --- | --- | --- |
-| **可表达**（语义直接落入 Loimi 配置面） | `port=53`、`interface`/`listen-address`（监听器装配输入）、`server=/d/ip`（视图内规则）、`no-resolv`、`domain-needed`、`expand-hosts`、`cache-rr`、`no-negcache`、`no-round-robin`、`host-record`/`cname`/`txt-record`/`srv-host`/`ptr-record`/`naptr-record`/`caa-record`、`addn-hosts`/`hostsdir`、`no-hosts`、`strict-order`/`all-servers`、`rebind-domain-ok`、`bogus-nxdomain`、`localmx`/`selfmx`/`mx-host`/`mx-target` | `conf-dir`（确定性排序装配）、`log-facility`、`log-queries`、`log-debug`、`dumpfile`/`dumpmask`（pcap 离线复现）、`test`（语法检查与运行分离）、`version`/`help`（能力发现） | 翻译为 `DnsRule`/装配/诊断能力，保留来源，逐项验收 |
-| **需转换**（可观察语义保留，语法/内部形态改变） | `server`/`local`/`address` 的字节语法（`/*x/`、`//`、`#`、`.domain` 历史等价形式）→ `DnsRule`；`rev-server` 展开为反向域规则；`filter-A/AAAA/rr` 的“缓存侧再裁一次”须改为进入 `CacheIdentity` 或显式不缓存；`localise-queries` 的答案级裁剪改为“目的地址/接口 → 视图”装配；`stop-dns-rebind` 的“空答案 NOERROR+EDE 15”改为显式 `FilterTypes`/受限策略并默认不开；`no-0x20-encode`/`do-0x20-encode` 两个反向开关合为单个三态枚举；`interface-name`/`dynamic-host` 绑定到接口存在期；`dns-loop-detect` 的主动探针改为显式开关并计入噪音账；`auth-*` 全族（**2026-11-25 已裁定纳入**，转入独立运行职能 `authoritative` 表达；在实现前导入器须报“目标可表达、Loimi 尚无实现”，不得报“该配置无法在 Loimi 表达”，也不得忽略） | `no-daemon`（一个开关改 6 类行为）拆为 `foreground`/`privilege-drop`/`log-destination`/`tcp-isolation`/`debug-dumpable`；`keep-in-foreground` 只保留“不后台化”语义；`conf-script` 的 `popen` 生成配置改为 Loimi 自身校验/生成合同；`pid-file` 改为管理模型实例身份；`enable-dbus`/`enable-ubus` 的“运行期可变更面”（上游/策略位）转为 `DnsChange` 语义而非宿主总线 | 语法不进配置面；转换时记录来源与行为差异 |
-| **无法表达**（须报错或明确降级，不得静默丢弃） | `tag:`/`set:`/`encap:`/`vendor:` 等 DHCP 专有构造（同一份配置里会出现）；`alias`（应答内改写地址，与视图规则不同层）；`synth-domain`（合成答案，若承诺须标 EDE 29）；`umbrella`（私有商业标识，**明确不支持**，理由已登记：复刻单一厂商私有编号等于绑定某家上游；厂商中立的“上游可见客户端标识”才是 Loimi 的交付形态目标） | `enable-dbus`/`enable-ubus`（宿主总线）、`log-malloc`（C 分配器追踪，Rust 无对应物）、`pid-file`/`user`/`group`（进程模型，须转管理模型） | 报错或具名降级；绝不自动映射 |
-| **参考默认已知，产品默认另决** | `cache-size`(150)、`neg-ttl`(未设)、`max-cache-ttl`/`min-cache-ttl`(未设)、`edns-packet-max`(1232)、`local-ttl`(0)、`dns-forward-max`(150)、`use-stale-cache`(关) | `max-tcp-connections`(20)、`auth-ttl`(600) | 报告分别写 `reference_resolved_default` 与 Loimi 默认；空配置可准确显示参考解析值，不得称其为 unknown，也不得未经决定就把参考数值当产品默认 |
+| **可表达**（语义直接落入 loimi 配置面） | `port=53`、`interface`/`listen-address`（监听器装配输入）、`server=/d/ip`（视图内规则）、`no-resolv`、`domain-needed`、`expand-hosts`、`cache-rr`、`no-negcache`、`no-round-robin`、`host-record`/`cname`/`txt-record`/`srv-host`/`ptr-record`/`naptr-record`/`caa-record`、`addn-hosts`/`hostsdir`、`no-hosts`、`strict-order`/`all-servers`、`rebind-domain-ok`、`bogus-nxdomain`、`localmx`/`selfmx`/`mx-host`/`mx-target` | `conf-dir`（确定性排序装配）、`log-facility`、`log-queries`、`log-debug`、`dumpfile`/`dumpmask`（pcap 离线复现）、`test`（语法检查与运行分离）、`version`/`help`（能力发现） | 翻译为 `DnsRule`/装配/诊断能力，保留来源，逐项验收 |
+| **需转换**（可观察语义保留，语法/内部形态改变） | `server`/`local`/`address` 的字节语法（`/*x/`、`//`、`#`、`.domain` 历史等价形式）→ `DnsRule`；`rev-server` 展开为反向域规则；`filter-A/AAAA/rr` 的“缓存侧再裁一次”须改为进入 `CacheIdentity` 或显式不缓存；`localise-queries` 的答案级裁剪改为“目的地址/接口 → 视图”装配；`stop-dns-rebind` 的“空答案 NOERROR+EDE 15”改为显式 `FilterTypes`/受限策略并默认不开；`no-0x20-encode`/`do-0x20-encode` 两个反向开关合为单个三态枚举；`interface-name`/`dynamic-host` 绑定到接口存在期；`dns-loop-detect` 的主动探针改为显式开关并计入噪音账；`auth-*` 全族（**2026-11-25 已裁定纳入**，转入独立运行职能 `authoritative` 表达；在实现前导入器须报“目标可表达、loimi 尚无实现”，不得报“该配置无法在 loimi 表达”，也不得忽略） | `no-daemon`（一个开关改 6 类行为）拆为 `foreground`/`privilege-drop`/`log-destination`/`tcp-isolation`/`debug-dumpable`；`keep-in-foreground` 只保留“不后台化”语义；`conf-script` 的 `popen` 生成配置改为 loimi 自身校验/生成合同；`pid-file` 改为管理模型实例身份；`enable-dbus`/`enable-ubus` 的“运行期可变更面”（上游/策略位）转为 `DnsChange` 语义而非宿主总线 | 语法不进配置面；转换时记录来源与行为差异 |
+| **无法表达**（须报错或明确降级，不得静默丢弃） | `tag:`/`set:`/`encap:`/`vendor:` 等 DHCP 专有构造（同一份配置里会出现）；`alias`（应答内改写地址，与视图规则不同层）；`synth-domain`（合成答案，若承诺须标 EDE 29）；`umbrella`（私有商业标识，**明确不支持**，理由已登记：复刻单一厂商私有编号等于绑定某家上游；厂商中立的“上游可见客户端标识”才是 loimi 的交付形态目标） | `enable-dbus`/`enable-ubus`（宿主总线）、`log-malloc`（C 分配器追踪，Rust 无对应物）、`pid-file`/`user`/`group`（进程模型，须转管理模型） | 报错或具名降级；绝不自动映射 |
+| **参考默认已知，产品默认另决** | `cache-size`(150)、`neg-ttl`(未设)、`max-cache-ttl`/`min-cache-ttl`(未设)、`edns-packet-max`(1232)、`local-ttl`(0)、`dns-forward-max`(150)、`use-stale-cache`(关) | `max-tcp-connections`(20)、`auth-ttl`(600) | 报告分别写 `reference_resolved_default` 与 loimi 默认；空配置可准确显示参考解析值，不得称其为 unknown，也不得未经决定就把参考数值当产品默认 |
 
-**U8：覆盖闭合待办（owner = DNS 模型）**。范围已定（权威与 DNSSEC 于 2026-11-25 裁定**均纳入**），仍待补齐的是**证据与验收**，不是范围：每种参考默认在 §6 有对应向量；`--hostsdir`/inotify 的原子性与失败可见性；TCP 满槽在 Loimi 侧选定的策略及其客户端可观察结果；`--auth-zone` 的子网/排除与反向区生成完整语义；DNSSEC 打开后负答案与 NSEC3 覆盖；ECS/MAC 注入下的 key 方案；“参考丢弃 vs Loimi 显式分类”的逐条差异表。这些记录**不改变覆盖目标**（[需求 §dnsmasq 功能覆盖范围](<../../requirements.md#L24-L36>)），只标记证据与验收状态。
+**U8：覆盖闭合待办（owner = DNS 模型）**。范围已定（权威与 DNSSEC 于 2026-11-25 裁定**均纳入**），仍待补齐的是**证据与验收**，不是范围：每种参考默认在 §6 有对应向量；`--hostsdir`/inotify 的原子性与失败可见性；TCP 满槽在 loimi 侧选定的策略及其客户端可观察结果；`--auth-zone` 的子网/排除与反向区生成完整语义；DNSSEC 打开后负答案与 NSEC3 覆盖；ECS/MAC 注入下的 key 方案；“参考丢弃 vs loimi 显式分类”的逐条差异表。这些记录**不改变覆盖目标**（[需求 §dnsmasq 功能覆盖范围](<../../requirements.md#L24-L36>)），只标记证据与验收状态。
 
 **U8 进展（本轮 surface 总账 + W 实测后的收口）：**
 
 - “每种参考默认在 §6 有对应向量” → **已补 DNS-34 起**（见 §6），覆盖缓存命中/TTL 递减、负答 SOA MINIMUM、`neg-ttl`、`local-ttl=0`、`localise-queries`、rebind、权威 AXFR、EDNS add-mac/add-subnet、`max-tcp-connections` 满槽。
-- “TCP 满槽在 Loimi 侧选定的策略及其客户端可观察结果” → 参考侧满槽**未取得报文级证据**（`-d`=OPT_DEBUG 下 TCP 不 fork，满槽路径不可达；W：D12 只观察到串行/排队/关闭后服务）。Loimi 仍须自选策略（快速失败/排队/REFUSED），且**不得**把“-d 下串行”当满槽语义。
+- “TCP 满槽在 loimi 侧选定的策略及其客户端可观察结果” → 参考侧满槽**未取得报文级证据**（`-d`=OPT_DEBUG 下 TCP 不 fork，满槽路径不可达；W：D12 只观察到串行/排队/关闭后服务）。loimi 仍须自选策略（快速失败/排队/REFUSED），且**不得**把“-d 下串行”当满槽语义。
 - “`--auth-zone` 子网/排除与反向区生成” → 仍未闭合（W：D9 只测正向区与 AXFR 条件）。
 - “DNSSEC 打开后负答案与 NSEC3 覆盖” → 未执行（`dhcpv4pxe` 不含 DNSSEC；`full` 仅可构建未跑用例）。
 - “ECS/MAC 注入下的 key 方案” → 已取得上游可见字节（65001/ECS 8）与“注入即不缓存”事实，key 方案仍待设计。
-- “参考丢弃 vs Loimi 显式分类的逐条差异表” → 新增三条可入表：rebind 空答案+EDE 15、0x20 不匹配丢弃（客户端超时）、AXFR 未授权落回转发。
+- “参考丢弃 vs loimi 显式分类的逐条差异表” → 新增三条可入表：rebind 空答案+EDE 15、0x20 不匹配丢弃（客户端超时）、AXFR 未授权落回转发。
 
 ## 3. D：缓存与更新的状态机
 
@@ -306,20 +306,20 @@ Snapshot = {producer_id, incarnation, watermark, complete_contributions}
 
 **F11.** Landscape `DnsResultSink` 只有 flow_id+marks 与全量 refresh/rebuild 调用，没有贡献身份、TTL、来源、续接点或失败返回。dae tracker 按 owner 保留 IP 集合，合并各 owner bitmap；kernel key 为 slot+IP，删除旧 key 后更新新 key，只有成功后才提交 tracker 状态，map 满单独返回。[L14] [D10]
 
-**U4.** Landscape 自动 expiry/eviction 与 marks 撤销、旧 snapshot 迟到 lookup 的端到端竞争尚未验证；dae batch 部分成功后的恢复也不能由内存 tracker 未提交推断内核未变。通用修复需向上游提供版本化答案/贡献 seam 与失败结果；Loimi 的 view→网络规则映射留本项目，不私有复制通用 resolver。
+**U4.** Landscape 自动 expiry/eviction 与 marks 撤销、旧 snapshot 迟到 lookup 的端到端竞争尚未验证；dae batch 部分成功后的恢复也不能由内存 tracker 未提交推断内核未变。通用修复需向上游提供版本化答案/贡献 seam 与失败结果；loimi 的 view→网络规则映射留本项目，不私有复制通用 resolver。
 
 ### 5.3 D：dnsmasq“有机结合”的四条跨职能消费关系（DNS 侧落点）
 
-参考实现里有四条**已经存在的跨职能耦合**，说明这些交互确实存在；但参考的实现方式是共享进程内状态（同一 `struct crec` 表、同一 `daemon->dhcp_opts6`、DNS 进程直接写内核集合）。Loimi 必须把它们改成**显式合同**，DNS 不读租约文件、不直接写内核、不共享 cache 行：
+参考实现里有四条**已经存在的跨职能耦合**，说明这些交互确实存在；但参考的实现方式是共享进程内状态（同一 `struct crec` 表、同一 `daemon->dhcp_opts6`、DNS 进程直接写内核集合）。loimi 必须把它们改成**显式合同**，DNS 不读租约文件、不直接写内核、不共享 cache 行：
 
-| # | 参考中的耦合（S/W） | Loimi 侧的消费关系 | 必须走显式合同而非共享内部状态 |
+| # | 参考中的耦合（S/W） | loimi 侧的消费关系 | 必须走显式合同而非共享内部状态 |
 | --- | --- | --- | --- |
-| 1 | **DHCP 租约名 → DNS 本地名**：`lease_update_dns()` 把租约写进同一张 cache，`cache_add_dhcp_entry()` [M5] L1748-L1826 被 [lease.c:583-605](</home/vcup/projects/dnsmasq/src/lease.c#L583-L605>) 调用；`OPT_DHCP_FQDN` 决定是否只发 FQDN | 设备目录（DHCP 租约）→ DNS `Local` 答案来源；租约撤销须撤销对应 `AnswerContribution` | 参考是“同一个 `struct crec` 表 + `F_DHCP` 标志”。Loimi 须由 DHCP 模型通过**具名目录 adapter** 提供“当前租约名→地址”快照（带 revision 与有效期），DNS 不读租约文件、不共享 cache 行。撤销租约必须触发贡献撤销而不是覆盖 cache |
-| 2 | **DNS 本地名 → DHCP/PXE 应答字段**：`a_record_from_hosts()` [M5] L1715-L1730 被 rfc2131 多处调用（[rfc2131.c:1011](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1011>)、[rfc2131.c:2701](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2701>) 等）把 hosts 里的 A 记录填进 `siaddr` | 本地名目录 → 启动协调模块（填 `siaddr`/`next server`） | 参考是“DHCP 直接查 DNS 的 cache”。Loimi 须由启动协调模块**显式请求**“某名字的 A 记录”并记录该次查询的来源与结果；DHCP 应答失败与 DNS 查名失败必须分报（[需求](<../../requirements.md#L20>) 已要求启动结果分账） |
-| 3 | **DNS 答案 → 内核集合**：`--ipset`/`--nftset` 在 `extract_addresses()` 里直接写内核集合（[rfc1035.c:1010-1027](</home/vcup/projects/dnsmasq/src/rfc1035.c#L1010-L1027>)），TCP 子进程经管道回父进程（`cache_send_ipset()`） | `AnswerContribution` → 网络消费者的路由投影 | 参考让 DNS 进程持有内核写权限并直接写。Loimi 的 DNS **不写内核**：它发布带视图/有效期/来源的贡献，由网络 owner 决定投影与安装，并各自报告失败（§5.1/§5.2） |
-| 4 | **DNS 配置 ↔ RA 通告**：RA 复用 `daemon->dhcp_opts6` 发 RDNSS/DNSSL（[radv.c:455-524](</home/vcup/projects/dnsmasq/src/radv.c#L455-L524>)），且 `port==53` 时默认通告自己（[radv.c:527-535](</home/vcup/projects/dnsmasq/src/radv.c#L527-L535>)）；W：RDNSS/DNSSL 寿命取接口 preferred lifetime | DNS owner 发布带 revision 的解析服务地址贡献；**RA owner** 拥有 RDNSS/DNSSL 的 tag 选择、寿命与实际通告，**DHCPv6 owner** 拥有 option 23/24；后两者只在显式配置同一来源时消费该贡献 | DNS 监听面或 provider 交接触发 RA/DHCPv6 按新 revision 撤销或替换派生通告；旧 RDNSS/DNSSL 仍指向已停用 listener 时 handoff 不得成功。参考共享 option 表只证明耦合存在，不决定 Loimi 共享状态 |
+| 1 | **DHCP 租约名 → DNS 本地名**：`lease_update_dns()` 把租约写进同一张 cache，`cache_add_dhcp_entry()` [M5] L1748-L1826 被 [lease.c:583-605](</home/vcup/projects/dnsmasq/src/lease.c#L583-L605>) 调用；`OPT_DHCP_FQDN` 决定是否只发 FQDN | 设备目录（DHCP 租约）→ DNS `Local` 答案来源；租约撤销须撤销对应 `AnswerContribution` | 参考是“同一个 `struct crec` 表 + `F_DHCP` 标志”。loimi 须由 DHCP 模型通过**具名目录 adapter** 提供“当前租约名→地址”快照（带 revision 与有效期），DNS 不读租约文件、不共享 cache 行。撤销租约必须触发贡献撤销而不是覆盖 cache |
+| 2 | **DNS 本地名 → DHCP/PXE 应答字段**：`a_record_from_hosts()` [M5] L1715-L1730 被 rfc2131 多处调用（[rfc2131.c:1011](</home/vcup/projects/dnsmasq/src/rfc2131.c#L1011>)、[rfc2131.c:2701](</home/vcup/projects/dnsmasq/src/rfc2131.c#L2701>) 等）把 hosts 里的 A 记录填进 `siaddr` | 本地名目录 → 启动协调模块（填 `siaddr`/`next server`） | 参考是“DHCP 直接查 DNS 的 cache”。loimi 须由启动协调模块**显式请求**“某名字的 A 记录”并记录该次查询的来源与结果；DHCP 应答失败与 DNS 查名失败必须分报（[需求](<../../requirements.md#L20>) 已要求启动结果分账） |
+| 3 | **DNS 答案 → 内核集合**：`--ipset`/`--nftset` 在 `extract_addresses()` 里直接写内核集合（[rfc1035.c:1010-1027](</home/vcup/projects/dnsmasq/src/rfc1035.c#L1010-L1027>)），TCP 子进程经管道回父进程（`cache_send_ipset()`） | `AnswerContribution` → 网络消费者的路由投影 | 参考让 DNS 进程持有内核写权限并直接写。loimi 的 DNS **不写内核**：它发布带视图/有效期/来源的贡献，由网络 owner 决定投影与安装，并各自报告失败（§5.1/§5.2） |
+| 4 | **DNS 配置 ↔ RA 通告**：RA 复用 `daemon->dhcp_opts6` 发 RDNSS/DNSSL（[radv.c:455-524](</home/vcup/projects/dnsmasq/src/radv.c#L455-L524>)），且 `port==53` 时默认通告自己（[radv.c:527-535](</home/vcup/projects/dnsmasq/src/radv.c#L527-L535>)）；W：RDNSS/DNSSL 寿命取接口 preferred lifetime | DNS owner 发布带 revision 的解析服务地址贡献；**RA owner** 拥有 RDNSS/DNSSL 的 tag 选择、寿命与实际通告，**DHCPv6 owner** 拥有 option 23/24；后两者只在显式配置同一来源时消费该贡献 | DNS 监听面或 provider 交接触发 RA/DHCPv6 按新 revision 撤销或替换派生通告；旧 RDNSS/DNSSL 仍指向已停用 listener 时 handoff 不得成功。参考共享 option 表只证明耦合存在，不决定 loimi 共享状态 |
 
-**共享配置面的一致性要求（D）。** 同一份“解析服务地址”配置同时流入 DHCPv6 option 23 与 RA RDNSS 时，两者必须是同一 revision 的同一事实，不能各自读一次配置文件；`--local-service` 式的“仅在无显式接口配置时生效”的后置改写（[option.c:6304-6315](</home/vcup/projects/dnsmasq/src/option.c#L6304-L6315>)）不得复制到 Loimi，因为它会让“配置写了什么”与“实际生效什么”分离。以上四条都不新增能力 ID，只把参考的共享内部状态改为 §2.4 与 §5.1 已声明的具名合同。
+**共享配置面的一致性要求（D）。** 同一份“解析服务地址”配置同时流入 DHCPv6 option 23 与 RA RDNSS 时，两者必须是同一 revision 的同一事实，不能各自读一次配置文件；`--local-service` 式的“仅在无显式接口配置时生效”的后置改写（[option.c:6304-6315](</home/vcup/projects/dnsmasq/src/option.c#L6304-L6315>)）不得复制到 loimi，因为它会让“配置写了什么”与“实际生效什么”分离。以上四条都不新增能力 ID，只把参考的共享内部状态改为 §2.4 与 §5.1 已声明的具名合同。
 
 ## 6. D：输入 → 可观察预期向量
 
@@ -363,7 +363,7 @@ Snapshot = {producer_id, incarnation, watermark, complete_contributions}
 | DNS-24 / D-DNS-02/03、M-05 | 同名V的r1 Normal有地址贡献/在途查询；r2过滤AAAA发布，随后r3恢复Normal；另将同名view由forwarding改DNS64或目标接口I改J | r2推进barrier并撤受影响旧贡献，其他view owner保留；r1迟到不写cache/贡献，旧回复按声明admission边界处理。r3重查或仅用语义/寿命可证正常缓存；不同职能/接口不共享cache或singleflight。已发响应、client缓存及既有NAT不因本地撤销可收回 |
 | DNS-25 / L-DNS-01/03 | DNS64有真实前缀，同时配置AAAA空答且声明“必须提供标准前缀发现”；另明确选择受限服务，再撤销过滤 | 首个组合报告能力冲突且不发布；受限配置可发布并显示discovery-suppressed及规则来源，NAT64数据面另报，不把空答算发现成功。恢复时重新核验前缀/接口和缓存身份；满足Normal合同才恢复相应服务声称，不以EDE豁免MUST |
 
-以下 8 项把 §1.6 的参考默认与 §2.4 的转换合同变成可判定向量。全部**未运行**；“预期”是 Loimi 的目标行为，与参考默认不同处已显式标注，不把参考行为当预期。
+以下 8 项把 §1.6 的参考默认与 §2.4 的转换合同变成可判定向量。全部**未运行**；“预期”是 loimi 的目标行为，与参考默认不同处已显式标注，不把参考行为当预期。
 
 | 向量 / 能力 | 输入与前提 | 预期可观察输出 |
 | --- | --- | --- |
@@ -373,23 +373,23 @@ Snapshot = {producer_id, incarnation, watermark, complete_contributions}
 | DNS-29 / L-DNS-01、L-DNS-03 | 三个 view：V1 配 `local=/internal/`、V2 把 `internal/x` 指向专用上游、V3 无规则；分别问 `x.internal A`、`y.example A`、以及 `#`（回退标准上游）语义的导入配置 | V1 对 `internal` 子树本地答或策略空答且不上游；V2 走其专用上游；V3 走默认上游。最长后缀胜出、标签边界不被截断（`notinternal/` 不匹配 `internal/`）；导入 `#` 的候选要么报“无法表达”、要么显式映射为“引用默认上游”并有独立断言，不静默丢弃 |
 | DNS-30 / L-DNS-01、D-DNS-01 | UDP 上游对 `z.example A` 返回 TC=1 且答案不全；TCP 完整成功 / TCP 失败各一次；另一路径让上游回 REFUSED 与 SERVFAIL | UDP 截断时按配置升级 TCP 并记录新的原子尝试；TCP 失败保留明确截断/错误而不伪装完整；REFUSED/SERVFAIL 触发换服务器重试（受总预算约束），两次都失败则返回可解释失败，**不**把这三种情况统一成本地空答或 NXDOMAIN |
 | DNS-31 / L-DNS-01、L-DNS-03 | 监听器 L1 限本机子网、L2 全域；从域外地址分别查询两者；另在同一监听器上发畸形报文（短于 DNS 头、源端口 0、QR=1）与超长 TCP 帧 | 域外查询在 L1 上按其声明策略被丢弃（参考实现即丢弃），L2 正常回答；畸形报文与超长帧各按该入口**已声明**的策略处理并在报告中列出，同类输入不得在不同入口得到未说明的不同结果。策略是显式配置项而非“参考怎样就怎样” |
-| DNS-32 / D-DNS-03、L-DNS-03 | 视图内 `--host-record` 等价本地名、DHCP 租约名、`/etc/hosts` 同名三类来源各一条；另让上游对这些名字回 NXDOMAIN | 三类都是具名 `Local` 答案，来源分列、TTL 按显式声明；若采用参考默认 0，其含义是“下游不应缓存”，**不等于**永久有效，参考 `reference_resolved_default=0` 已知，Loimi 产品默认是否采用仍为 U；**不**生成长期地址贡献冒充新鲜上游数据；上游 NXDOMAIN 不得把本地名改写为空白 NOERROR（该改写只是参考行为，不是合同）。撤销本地记录后对应贡献按 §5 撤销 |
-| DNS-33 / L-DNS-03、L-DNS-02 | 导入一份含 `tag:`/`set:`、`#`、`--neg-ttl`、`--use-stale-cache`、`--filter-rr` 的既有 dnsmasq 配置 | 导入报告逐条列出：无法表达的 DHCP 专有语法、被翻译的 `server/local/address` 规则及其来源、语义变化的项（stale TTL、`local-ttl=0`）、以及 `reference_resolved_default` 已知的项（`cache-size`、`neg-ttl`）与 Loimi 产品默认之间的差异。不把参考默认未经决定地写入产品默认；同一监听器命中多视图时在 prepare 阶段报错而非择一 |
+| DNS-32 / D-DNS-03、L-DNS-03 | 视图内 `--host-record` 等价本地名、DHCP 租约名、`/etc/hosts` 同名三类来源各一条；另让上游对这些名字回 NXDOMAIN | 三类都是具名 `Local` 答案，来源分列、TTL 按显式声明；若采用参考默认 0，其含义是“下游不应缓存”，**不等于**永久有效，参考 `reference_resolved_default=0` 已知，loimi 产品默认是否采用仍为 U；**不**生成长期地址贡献冒充新鲜上游数据；上游 NXDOMAIN 不得把本地名改写为空白 NOERROR（该改写只是参考行为，不是合同）。撤销本地记录后对应贡献按 §5 撤销 |
+| DNS-33 / L-DNS-03、L-DNS-02 | 导入一份含 `tag:`/`set:`、`#`、`--neg-ttl`、`--use-stale-cache`、`--filter-rr` 的既有 dnsmasq 配置 | 导入报告逐条列出：无法表达的 DHCP 专有语法、被翻译的 `server/local/address` 规则及其来源、语义变化的项（stale TTL、`local-ttl=0`）、以及 `reference_resolved_default` 已知的项（`cache-size`、`neg-ttl`）与 loimi 产品默认之间的差异。不把参考默认未经决定地写入产品默认；同一监听器命中多视图时在 prepare 阶段报错而非择一 |
 
-以下 8 项（DNS-34 起）把本轮 surface 总账 + W 实测新增的参考事实变成可判定向量，编号不复用 DNS-26～DNS-33。全部**未运行**；“预期”是 Loimi 目标行为，参考行为只作差分输入。
+以下 8 项（DNS-34 起）把本轮 surface 总账 + W 实测新增的参考事实变成可判定向量，编号不复用 DNS-26～DNS-33。全部**未运行**；“预期”是 loimi 目标行为，参考行为只作差分输入。
 
 | 向量 / 能力 | 输入与前提 | 预期可观察输出 |
 | --- | --- | --- |
 | DNS-34 / L-DNS-01、D-DNS-02 | 同 view 冷缓存 `n.example A` TTL=30，第 10 秒再问；另让 TTL=0 的答案、以及 `--min-cache-ttl=70`（>3600 被钳到 3600）各跑一遍 | 第 10 秒回复剩余 20、缓存按 30 计龄；TTL=0 默认不入缓存（开 stale 才入但立即过期）；`ReplyTTL`/`CacheTTL`/`ContributionValidity` 三量独立变化。参考“TTL 递减量与经过时间一致”是 W（D2）确认的差分臂 |
 | DNS-35 / L-DNS-01、D-DNS-02 | 上游 NXDOMAIN 带 SOA（TTL=300、MINIMUM=2）；3 秒后再问；另无 SOA + `neg-ttl=45`、`no-negcache` | 负缓存寿命取 SOA **MINIMUM**（2 秒失效），回放 SOA RR TTL 仍 300，不能靠 SOA RR TTL 判断负缓存寿命；无 SOA 默认不缓存，`NegTTL` 才缓存并标兼容；`no-negcache` 每次都上游。参考 W（D3）确认此差分 |
-| DNS-36 / L-DNS-03、D-DNS-02 | `host-record` 本地名缺省 / `local-ttl=77` / `local-ttl=0` 三变体 | 回复 TTL 分别 0 / 77 / 0，三者都不上游；`local-ttl=0` 语义是“下游不应缓存”，**不等于永久有效**，也不生成长期地址贡献。参考 W（D6）确认；参考 `reference_resolved_default=0` 已知，Loimi 产品默认是否采用仍为 U |
-| DNS-37 / L-DNS-03、D-DNS-02 | 同一名字两条 host-record 分别落在 `10.10.0.0/24` 与 `10.20.0.0/24`；查询发往两个不同监听目的地址；再测不配 `localise-queries` | 裁剪依据是**查询目的地址所在子网**（不是客户端源地址）；配 `localise-queries` 只回目的地址同子网那条，不配则两条都回。Loimi 若用作视图选择必须显式说明输入是目的地址。参考 W（D7）确认 |
-| DNS-38 / L-DNS-01、D-DNS-02 | 上游对 `private.example` 回私网地址；`rebind-domain-ok` 里的名字回私网地址；有 OPT / 无 OPT 客户端各查一次 | 拒绝形态是**空答案 + 保留 NOERROR + EDE 15**，不是 REFUSED；EDE 15 只在客户端带 OPT 时出现，无 OPT 拿到同样的空答案 NOERROR 但无 EDE。Loimi 须显式选定拒绝语义并记录（参考的“空答案+EDE”不是标准 REFUSED 等价物） |
-| DNS-39 / L-DNS-01、D-DNS-03 | `auth-server`/`auth-zone` 配正向区；未配 `auth-peer`/`auth-sec-servers` 发 AXFR；配 `auth-peer` 后发 AXFR | 未授权 AXFR 参考**落回转发路径**（W：D9 客户端收到上游答复）；Loimi 必须在本职能内终结为显式 REFUSED，不泄漏给上游。配 `auth-peer` 后 TCP AXFR 返回区数据 |
-| DNS-40 / L-DNS-01、D-DNS-02 | `do-0x20-encode` 开启，上游原样回显 vs 回全小写；另测 `no-0x20-encode` | 上游大小写不匹配时参考**丢弃答复并记告警**（客户端超时）；Loimi 须给出可诊断失败（而非静默丢弃），并把两个反向开关合为单三态枚举。参考 W（D10/D10b）确认 |
-| DNS-41 / L-DNS-01、D-DNS-01 | `add-mac`（option 65001）与 `add-subnet`（ECS option 8）各测一例，同名再查 | 上游可见字节正确；注入后查询**不缓存**（同名再查仍走上游）。Loimi 须把这些字段纳入 `CacheIdentity` 或显式 bypass，参考的“不缓存”只是回避。参考 W（D11）确认；loopback 上无 65001（需 L2 可见） |
-| DNS-42 / L-DNS-01、D-DNS-02 | `max-tcp-connections=20` 打满后发第 21 个连接 | 参考在 `-d`（OPT_DEBUG）下 TCP 不 fork，满槽路径不可达，只观察到串行/排队/关闭后服务（W：D12）；Loimi 须**自选**满槽策略（快速失败/排队/REFUSED）并给出可观察结果，不得把“-d 下串行”当满槽语义，也不得照搬参考的“不 accept 静默排队” |
-| DNS-43 / L-DNS-06 | 分别配置固定地址 `add-subnet` 与 `add-cpe-id`，同 view 同名查询两次；另以 `add-mac`、源地址 ECS 作对照 | 固定地址 ECS 与 CPE-ID 不置参考的不可缓存位，第二次可命中；MAC 与源地址 ECS 的对照组不缓存。Loimi 逐项记录 cache 决策与来源，不把“全部注入不缓存”当通用规则；隐私 default-off 与缓存命中不是同一维度 |
+| DNS-36 / L-DNS-03、D-DNS-02 | `host-record` 本地名缺省 / `local-ttl=77` / `local-ttl=0` 三变体 | 回复 TTL 分别 0 / 77 / 0，三者都不上游；`local-ttl=0` 语义是“下游不应缓存”，**不等于永久有效**，也不生成长期地址贡献。参考 W（D6）确认；参考 `reference_resolved_default=0` 已知，loimi 产品默认是否采用仍为 U |
+| DNS-37 / L-DNS-03、D-DNS-02 | 同一名字两条 host-record 分别落在 `10.10.0.0/24` 与 `10.20.0.0/24`；查询发往两个不同监听目的地址；再测不配 `localise-queries` | 裁剪依据是**查询目的地址所在子网**（不是客户端源地址）；配 `localise-queries` 只回目的地址同子网那条，不配则两条都回。loimi 若用作视图选择必须显式说明输入是目的地址。参考 W（D7）确认 |
+| DNS-38 / L-DNS-01、D-DNS-02 | 上游对 `private.example` 回私网地址；`rebind-domain-ok` 里的名字回私网地址；有 OPT / 无 OPT 客户端各查一次 | 拒绝形态是**空答案 + 保留 NOERROR + EDE 15**，不是 REFUSED；EDE 15 只在客户端带 OPT 时出现，无 OPT 拿到同样的空答案 NOERROR 但无 EDE。loimi 须显式选定拒绝语义并记录（参考的“空答案+EDE”不是标准 REFUSED 等价物） |
+| DNS-39 / L-DNS-01、D-DNS-03 | `auth-server`/`auth-zone` 配正向区；未配 `auth-peer`/`auth-sec-servers` 发 AXFR；配 `auth-peer` 后发 AXFR | 未授权 AXFR 参考**落回转发路径**（W：D9 客户端收到上游答复）；loimi 必须在本职能内终结为显式 REFUSED，不泄漏给上游。配 `auth-peer` 后 TCP AXFR 返回区数据 |
+| DNS-40 / L-DNS-01、D-DNS-02 | `do-0x20-encode` 开启，上游原样回显 vs 回全小写；另测 `no-0x20-encode` | 上游大小写不匹配时参考**丢弃答复并记告警**（客户端超时）；loimi 须给出可诊断失败（而非静默丢弃），并把两个反向开关合为单三态枚举。参考 W（D10/D10b）确认 |
+| DNS-41 / L-DNS-01、D-DNS-01 | `add-mac`（option 65001）与 `add-subnet`（ECS option 8）各测一例，同名再查 | 上游可见字节正确；注入后查询**不缓存**（同名再查仍走上游）。loimi 须把这些字段纳入 `CacheIdentity` 或显式 bypass，参考的“不缓存”只是回避。参考 W（D11）确认；loopback 上无 65001（需 L2 可见） |
+| DNS-42 / L-DNS-01、D-DNS-02 | `max-tcp-connections=20` 打满后发第 21 个连接 | 参考在 `-d`（OPT_DEBUG）下 TCP 不 fork，满槽路径不可达，只观察到串行/排队/关闭后服务（W：D12）；loimi 须**自选**满槽策略（快速失败/排队/REFUSED）并给出可观察结果，不得把“-d 下串行”当满槽语义，也不得照搬参考的“不 accept 静默排队” |
+| DNS-43 / L-DNS-06 | 分别配置固定地址 `add-subnet` 与 `add-cpe-id`，同 view 同名查询两次；另以 `add-mac`、源地址 ECS 作对照 | 固定地址 ECS 与 CPE-ID 不置参考的不可缓存位，第二次可命中；MAC 与源地址 ECS 的对照组不缓存。loimi 逐项记录 cache 决策与来源，不把“全部注入不缓存”当通用规则；隐私 default-off 与缓存命中不是同一维度 |
 
 ## 7. U：范围、修复归属与关闭门槛
 
@@ -408,7 +408,7 @@ Snapshot = {producer_id, incarnation, watermark, complete_contributions}
 
 **U5b：以下结论仍为推断，不得升格。** (a) `man/dnsmasq.8` 头部日期为 `2025-02-05`，可能落后于本 commit 的代码，凡 man 与代码不一致时以代码为准并记差异；(b) 发行版的编译开关、补丁与打包默认值未知，故 DNSSEC/conntrack/nftset/`--filter-rr` 等不能按源码默认推断为现场可用；(c) 全部 §1.6 条目均为静态阅读，没有编译、启动、抓包或延迟测量，性能类数字（如 `--dns-forward-max` 调优建议）只作 man 原文引用，不作测量结论。
 
-**其他仍在推进的项。** Landscape 通用分类应提供正确的角色/QTYPE 默认及可表达的显式策略扩展，测试分别覆盖正常规范、策略效果与兼容差异；修正默认不等于必须删除全部空答用途。Loimi 保留角色/接口/视图与网络装配，通用 Rust 库缺口优先回上游。RFC 8880/8914 已读，§2.3 的策略编码、响应细节和组合验证仍待实现，不将历史动机假说或 EDE 可选支持升格为已完成。§1.6/§2.4 新增的验收向量见 §6 DNS-26～DNS-42，全部未运行（DNS-34 起为本轮 surface 总账 + W 实测新增）。
+**其他仍在推进的项。** Landscape 通用分类应提供正确的角色/QTYPE 默认及可表达的显式策略扩展，测试分别覆盖正常规范、策略效果与兼容差异；修正默认不等于必须删除全部空答用途。loimi 保留角色/接口/视图与网络装配，通用 Rust 库缺口优先回上游。RFC 8880/8914 已读，§2.3 的策略编码、响应细节和组合验证仍待实现，不将历史动机假说或 EDE 可选支持升格为已完成。§1.6/§2.4 新增的验收向量见 §6 DNS-26～DNS-42，全部未运行（DNS-34 起为本轮 surface 总账 + W 实测新增）。
 
 ## 8. 一手源码索引
 

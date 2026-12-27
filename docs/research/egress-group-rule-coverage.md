@@ -1,12 +1,12 @@
-# 代理组、选择策略、健康检查与自定义路由规则：dae 能力盘点与 Loimi 覆盖度
+# 代理组、选择策略、健康检查与自定义路由规则：dae 能力盘点与 loimi 覆盖度
 
-研究日期：2026-12-11 UTC。本文回答一个问题：**dae 的组/选择/健康/规则到底有多丰富，Loimi 设计覆盖到什么程度，哪些是真实缺口。**
+研究日期：2026-12-11 UTC。本文回答一个问题：**dae 的组/选择/健康/规则到底有多丰富，loimi 设计覆盖到什么程度，哪些是真实缺口。**
 
-固定只读源码为 dae `460cec77f4365abfd9ea6fae04b66466dd4861cb`（`git status --short` 空，与[能力矩阵](../capability-matrix.md#L22)固定 SHA 一致）；Loimi 侧读 `1bd4c0a6e7409fc5040a7113b99bef2597dc2437` 的文档与 `crates/loimi-core/src/config.rs`。本文**只做静态源码与文档阅读**：未编译、未启动 dae、未抓包、未执行任何探针或选择；`dae` 的两个 headers submodule 仍未初始化，不影响本文引用的 Go 路径。
+固定只读源码为 dae `460cec77f4365abfd9ea6fae04b66466dd4861cb`（`git status --short` 空，与[能力矩阵](../capability-matrix.md#L22)固定 SHA 一致）；loimi 侧读 `1bd4c0a6e7409fc5040a7113b99bef2597dc2437` 的文档与 `crates/loimi-core/src/config.rs`。本文**只做静态源码与文档阅读**：未编译、未启动 dae、未抓包、未执行任何探针或选择；`dae` 的两个 headers submodule 仍未初始化，不影响本文引用的 Go 路径。
 
-**证据等级**（沿用本仓惯例）：`[P]` 一手已验证——本文实际打开并读到原文（dae 固定 checkout 的源码行、Loimi 本仓文档行）；`[S]` 需跨文件推断或依赖他人转述；`[U]` 未验证（明确说明未验证的是什么）。`[P]` 只证明"该行代码/该段文字如此写"，**不证明运行通过，也不证明 Loimi 已实现**。
+**证据等级**（沿用本仓惯例）：`[P]` 一手已验证——本文实际打开并读到原文（dae 固定 checkout 的源码行、loimi 本仓文档行）；`[S]` 需跨文件推断或依赖他人转述；`[U]` 未验证（明确说明未验证的是什么）。`[P]` 只证明"该行代码/该段文字如此写"，**不证明运行通过，也不证明 loimi 已实现**。
 
-**本文未验证的内容（[U]）**：①没有运行 dae，因此"探针每 cycle 跑 4 个""阈值 1/3/10/50""tolerance 判定式"全部是**读代码得出的静态结论**，它们的实际触发条件（例如 `check()` 的 2 次重试与 `markUnavailable` 的计数器如何相互作用）没有实测；②没有做 dae 与 Loimi 的差分测试——Loimi 侧连产品代码都没有（`crates/loimi-core/src/config.rs` 无出口字段），差分无从谈起；③Loimi 侧被本文当作"设计"引用的 `DnsRule`（[dns/design.md:163](<../models/dns/design.md#L163>)）本身也只是"D 候选语义"，不是已定稿合同；④`docs/models/egress/design.md` 的 16 条 `EG-*` 向量无一执行，本文只核对了它们"是否给出具名可观察输出"这一形式属性。
+**本文未验证的内容（[U]）**：①没有运行 dae，因此"探针每 cycle 跑 4 个""阈值 1/3/10/50""tolerance 判定式"全部是**读代码得出的静态结论**，它们的实际触发条件（例如 `check()` 的 2 次重试与 `markUnavailable` 的计数器如何相互作用）没有实测；②没有做 dae 与 loimi 的差分测试——loimi 侧连产品代码都没有（`crates/loimi-core/src/config.rs` 无出口字段），差分无从谈起；③loimi 侧被本文当作"设计"引用的 `DnsRule`（[dns/design.md:163](<../models/dns/design.md#L163>)）本身也只是"D 候选语义"，不是已定稿合同；④`docs/models/egress/design.md` 的 16 条 `EG-*` 向量无一执行，本文只核对了它们"是否给出具名可观察输出"这一形式属性。
 
 ---
 
@@ -18,7 +18,7 @@
 | `config.rs` grep `egress｜proxy｜node｜subscription｜outbound｜group` 无命中 | **成立，且比你说的更彻底** [P] | 逐词单独 grep 全部为 0；大小写不敏感也全为 0；连 `routing`/`rule` 也是 0。`Config` 只有五个字段 `version/management/dns/network/lan`（[config.rs:9-17](/home/vcup/projects/loimi/crates/loimi-core/src/config.rs#L9-L17)） |
 | `docs/models/egress/design.md` 存在 250 行，含 §1.1/§1.2/§1.3/§4.1/§5.2 与"不存在一把通用 pool key" | **成立** [P] | §1.1 在 L11、§1.2 在 L21、§1.3 在 L29、§4.1 在 L111、§5.2 在 L166（[design.md:166](<../models/egress/design.md#L166>)）；文件恰好 250 行 |
 
-**需要修正的一处框架**：不能说"设计文档已覆盖 §1.1，所以组能力属 A 类待实现"。`design.md` 的 §1 几乎全是 **F（参考事实）**——`F1`–`F12` 一共 12 条在描述 dae 怎么做的；真正承接成 Loimi 合同的 **D** 段落一共 9 段（L19/L27/L33/L45/L81/L107/L138/L151/L168），分别落在 `SelectionResult`、健康记录字段、三种「粘住」、Provider/Node/Group 状态、`ChannelDescriptor`、模块深度检验、UDP association 状态机、UDP 归属可知范围与 `ReuseIdentity` 上；另有 §2.2 的失败分类表与 §3 的 8 步主路径属同类承接。**没有一段 D 承接"组策略枚举""过滤表达式""探针配置""规则语言"**。所以真实缺口比"待实现"更靠前：**部分是"没设计"，不是"设计好了没写代码"**。
+**需要修正的一处框架**：不能说"设计文档已覆盖 §1.1，所以组能力属 A 类待实现"。`design.md` 的 §1 几乎全是 **F（参考事实）**——`F1`–`F12` 一共 12 条在描述 dae 怎么做的；真正承接成 loimi 合同的 **D** 段落一共 9 段（L19/L27/L33/L45/L81/L107/L138/L151/L168），分别落在 `SelectionResult`、健康记录字段、三种「粘住」、Provider/Node/Group 状态、`ChannelDescriptor`、模块深度检验、UDP association 状态机、UDP 归属可知范围与 `ReuseIdentity` 上；另有 §2.2 的失败分类表与 §3 的 8 步主路径属同类承接。**没有一段 D 承接"组策略枚举""过滤表达式""探针配置""规则语言"**。所以真实缺口比"待实现"更靠前：**部分是"没设计"，不是"设计好了没写代码"**。
 
 三条需要更正的技术细节（不影响你的结论，但影响对照表的准确性）：
 
@@ -30,17 +30,17 @@
 
 ## 1. 能力对照表
 
-| 能力 | dae 实现位置 | dae 语义摘要 | Loimi 设计覆盖 | 缺口分类 |
+| 能力 | dae 实现位置 | dae 语义摘要 | loimi 设计覆盖 | 缺口分类 |
 | --- | --- | --- | --- | --- |
-| 组策略枚举 | [dialer_selection_policy.go:21-82](/home/vcup/projects/dae/component/outbound/dialer_selection_policy.go#L21-L82)、[dialer.go:24-39](/home/vcup/projects/dae/common/consts/dialer.go#L24-L39) | 六种：`random`/`min`/`min_avg10`/`min_moving_avg` 无参；`fixed(n)` 必须恰一个裸整数；`select([n])` 可省参默认 0；`policy` 字段 `required`，无默认值 | 仅以 F1 罗列 dae 支持哪些（[design.md:13](<../models/egress/design.md#L13>)）；D 段只要求"保留显式 pin/单节点兼容行为"（L19），未规定 Loimi 支持哪几种、默认值、越界错误 | **B** |
+| 组策略枚举 | [dialer_selection_policy.go:21-82](/home/vcup/projects/dae/component/outbound/dialer_selection_policy.go#L21-L82)、[dialer.go:24-39](/home/vcup/projects/dae/common/consts/dialer.go#L24-L39) | 六种：`random`/`min`/`min_avg10`/`min_moving_avg` 无参；`fixed(n)` 必须恰一个裸整数；`select([n])` 可省参默认 0；`policy` 字段 `required`，无默认值 | 仅以 F1 罗列 dae 支持哪些（[design.md:13](<../models/egress/design.md#L13>)）；D 段只要求"保留显式 pin/单节点兼容行为"（L19），未规定 loimi 支持哪几种、默认值、越界错误 | **B** |
 | 策略运行时分支与边界 | [dialer_group.go:710-781](/home/vcup/projects/dae/component/outbound/dialer_group.go#L710-L781) | random → 均匀随机；fixed → 忽略 health 与 excluded，越界报错；select → 按 TCP/UDP 槽取运行时索引；min\* → 取排序延迟最小 | 无对应合同；EG-02 只覆盖"fixed/select 遇 unhealthy 与硬约束"，未覆盖越界、两槽、空组 | **B** |
 | 单节点可用性下限 | [dialer_group.go:697-706](/home/vcup/projects/dae/component/outbound/dialer_group.go#L697-L706)、[dialer_group.go:330-335](/home/vcup/projects/dae/component/outbound/dialer_group.go#L330-L335) | 自动策略在全无健康候选且组只有 1 个成员时，强制按 `fixed(0)` 选它，上报延迟固定 `Timeout`(=10s) | EG-03 明确要求该兼容行为且要求标"未证实健康"（[design.md:195](<../models/egress/design.md#L195>)） | **A** |
 | 跨地址族回退 | [dialer_group.go:685-693](/home/vcup/projects/dae/component/outbound/dialer_group.go#L685-L693) | `strictIpVersion=false` 时翻转到另一 family 再选一次；注释明确不得因此绕过单节点下限 | F3 一句"宽松 family 可换、严格不走"（L17）+ EG-08 要求逐候选重验约束（L200） | **A** |
 | 过滤表达式 | [filter.go:229-327](/home/vcup/projects/dae/component/outbound/filter.go#L229-L327) | 输入域只有 `name`/`subtag`；`name` 支持 `regex`/`keyword`/无 key 全等，`subtag` 支持 `regex`/全等；**函数内参数 OR**（L246/284 注释）、**函数间 AND**（L240）、**过滤行之间 OR**（L342 `// Hit any`）；无 filter 纳入全部（L230-233） | 仅 F1 一句话描述（L13）；D 段完全没有承接，无配置面、无输入域定义、无组合优先级 | **B**（描述）/ 配置面 **C** |
-| 首个命中行 annotation | [filter.go:329-360](/home/vcup/projects/dae/component/outbound/filter.go#L329-L360) | 逐行顺序试，命中行即带上该行的 annotation 并 `continue nextDialerLoop`（L348-356），后续行不再参与 | 仅 F1 半句"首个命中行的 annotation 生效"（L13），无 Loimi 合同 | **B** |
+| 首个命中行 annotation | [filter.go:329-360](/home/vcup/projects/dae/component/outbound/filter.go#L329-L360) | 逐行顺序试，命中行即带上该行的 annotation 并 `continue nextDialerLoop`（L348-356），后续行不再参与 | 仅 F1 半句"首个命中行的 annotation 生效"（L13），无 loimi 合同 | **B** |
 | `add_latency` 注入 | [annotation.go:15-41](/home/vcup/projects/dae/component/outbound/dialer/annotation.go#L15-L41)、[alive_dialer_set.go:76-80](/home/vcup/projects/dae/component/outbound/dialer/alive_dialer_set.go#L76-L80) | 唯一 annotation key；**只有第一个 `add_latency` 生效**（L33-35，且 0 视为未设）；未知 key 报错 | F3 一句"ranking 带 `add_latency` offset"（L17）；未规定"首次生效"、未规定它也是 data-UDP 唯一排序权重 | **B** |
 | 六健康域 | [health_domain.go:10-143](/home/vcup/projects/dae/component/outbound/dialer/health_domain.go#L10-L143)、[connectivity_check.go:161-183](/home/vcup/projects/dae/component/outbound/dialer/connectivity_check.go#L161-L183) | `TCP / DNS-UDP / data-UDP × IPv4/IPv6`；TCP DNS 与普通 TCP 共用 collection（[dialer.go:301-302](/home/vcup/projects/dae/component/outbound/dialer/dialer.go#L301-L302)）；UDP 拆成 DNS 与 data 两个独立域 | F4 完整覆盖六域与借用次序（L23），D 段给出健康记录字段与状态枚举（L27），EG-01/EG-12 给出可观察输出 | **A** |
-| 探针配置与默认 | [config.go:27-31](/home/vcup/projects/dae/config/config.go#L27-L31)、[config.go:109-113](/home/vcup/projects/dae/config/config.go#L109-L113) | 全局 5 项：`tcp_check_url`（URL + 字面 IP 列表）、`tcp_check_http_method`（HEAD）、`udp_check_dns`（host:port + IP 列表）、`check_interval`（30s）、`check_tolerance`（0）；组可覆盖同名 5 项 | F12 只列默认值并声明"不在此指定 Loimi 新默认"（[design.md:187](<../models/egress/design.md#L187>)）；egress 文档 `tcp_check_url`/`udp_check_dns` 出现 **0 次** | **C**（配置面） |
+| 探针配置与默认 | [config.go:27-31](/home/vcup/projects/dae/config/config.go#L27-L31)、[config.go:109-113](/home/vcup/projects/dae/config/config.go#L109-L113) | 全局 5 项：`tcp_check_url`（URL + 字面 IP 列表）、`tcp_check_http_method`（HEAD）、`udp_check_dns`（host:port + IP 列表）、`check_interval`（30s）、`check_tolerance`（0）；组可覆盖同名 5 项 | F12 只列默认值并声明"不在此指定 loimi 新默认"（[design.md:187](<../models/egress/design.md#L187>)）；egress 文档 `tcp_check_url`/`udp_check_dns` 出现 **0 次** | **C**（配置面） |
 | 组级探针覆盖语义 | [control_plane_parse.go:36-64](/home/vcup/projects/dae/control/control_plane_parse.go#L36-L64) | 逐字段覆盖；`CheckInterval`/`CheckTolerance` 仅当 `!= 0` 时覆盖（L51-58）——**因此 `check_tolerance: 0` 无法覆盖非零全局值**，且覆盖会克隆每个 dialer（[control_plane.go:704-717](/home/vcup/projects/dae/control/control_plane.go#L704-L717)） | 无任何承接，`check_tolerance` 在 egress 文档仅作为 F12 默认值出现 | **C** |
 | 探针调度与失败阈值 | [connectivity_check.go:663-774](/home/vcup/projects/dae/component/outbound/dialer/connectivity_check.go#L663-L774)、[connectivity_check.go:1159-1180](/home/vcup/projects/dae/component/outbound/dialer/connectivity_check.go#L1159-L1180) | 每 cycle 跑 4 个探针（TCP4/TCP6/DNS-UDP4/DNS-UDP6）；data-UDP 无探针，只由真实流量驱动；连续失败阈值：默认 1、UDP 探针 3、TCP 流量 10、UDP 流量 50；每次探针最多重试 2 次；组最小检查间隔 = min(dialer interval)，下限 2s，空组 30s（[dialer_group.go:508-522](/home/vcup/projects/dae/component/outbound/dialer_group.go#L508-L522)） | F5 只覆盖"探针设施失败不惩罚节点"与"过期通知不吃掉新成功"；阈值、调度、2s 下限、空组默认均无 | **B/C** |
 | alive set 更新语义 | [alive_dialer_set.go:313-644](/home/vcup/projects/dae/component/outbound/dialer/alive_dialer_set.go#L313-L644) | 收到通知先回读 dialer 当前状态，过时 bool 被忽略（L348-360）；alive 追加 / dead 交换删除；最佳变化与 tolerance 判定（L461-476）；`calcMinLatency` 复算（L579-597） | F5 一句"重新读当前状态"（L25） + D 段字段（L27）+ EG-12 可观察输出（L204） | **A**（语义）/ **B**（tolerance 算术） |
@@ -52,9 +52,9 @@
 | 规则求值顺序与 must 三态 | [tproxy.c:1885-1955](/home/vcup/projects/dae/control/kern/tproxy.c#L1885-L1955)、[patch.go:71-95](/home/vcup/projects/dae/config/patch.go#L71-L95)、[routing_matcher_userspace.go:311-322](/home/vcup/projects/dae/control/routing_matcher_userspace.go#L311-L322) | 首个命中行即出结果；`must_rules` **只置位 must 并继续匹配**（tproxy.c L1918-1919；userspace L311-313）；`X(must)`/`must_X` = 命中即停但豁免 DNS 接管；DNS 查询在非 must 时被改投控制面（L1924-1936） | 一句"规则顺序、must/mark 与 DNS 特例按原能力保留"（[network/design.md:229](<../models/network/design.md#L229>)）——无定义、无向量 | **B** |
 | outbound `mark` | [matcher_builder.go:104-130](/home/vcup/projects/dae/component/routing/matcher_builder.go#L104-L130)、[routing.md:161-181](/home/vcup/projects/dae/docs/en/configuration/routing.md#L161-L181) | 出口可带 `mark: 0x800` 写 fwmark，供 ip rule 分流；与 must 参数并列解析，其它参数报错 | 同上，仅"保留"一句；D-MARK-01 讲的是内部 mark 布局，不是用户可写 mark | **B/C** |
 | fallback 与规则数上限 | [routing_matcher_builder.go:702-725](/home/vcup/projects/dae/control/routing_matcher_builder.go#L702-L725)、[routing_matcher_builder.go:1013-1016](/home/vcup/projects/dae/control/routing_matcher_builder.go#L1013-L1016)、[ebpf.go:57](/home/vcup/projects/dae/common/consts/ebpf.go#L57) | fallback 必须最后一条（否则构建失败）；规则数上限 `MaxMatchSetLen = 32×32 = 1024`；自定义出口上限 `0xFB = 251`（[control_plane.go:737-748](/home/vcup/projects/dae/control/control_plane.go#L737-L748)） | 无 | **C** |
-| 负号规则不可合并 | [optimizer.go:84-113](/home/vcup/projects/dae/component/routing/optimizer.go#L84-L113)、[routing.md:249-261](/home/vcup/projects/dae/docs/en/configuration/routing.md#L249-L261) | 只有单函数且非取反的同出口规则才合并；`!f(a)->X OR !f(b)->X ≠ !f(a,b)->X` | 无（Loimi 没有优化器概念，也没有"合并改变语义"的合同） | **C** |
+| 负号规则不可合并 | [optimizer.go:84-113](/home/vcup/projects/dae/component/routing/optimizer.go#L84-L113)、[routing.md:249-261](/home/vcup/projects/dae/docs/en/configuration/routing.md#L249-L261) | 只有单函数且非取反的同出口规则才合并；`!f(a)->X OR !f(b)->X ≠ !f(a,b)->X` | 无（loimi 没有优化器概念，也没有"合并改变语义"的合同） | **C** |
 | 内外一致（run/validate 同源） | [routing_matcher_builder.go:197-200](/home/vcup/projects/dae/control/routing_matcher_builder.go#L197-L200)、[routing_matcher_builder.go:290-295](/home/vcup/projects/dae/control/routing_matcher_builder.go#L290-L295) | 一份 `registerRoutingProgramParsers` 同时装到运行与校验两条路径，注释写明"任何新函数必须加在这里，否则 validate 会接受 run 拒绝的配置" | 无；能力矩阵把"parser/optimizer 等价逐条验"列为义务（[capability-matrix.md:78](<../capability-matrix.md#L78>)），无设计 | **B**（义务）/ **C**（设计） |
-| 组内成员索引稳定性 | [filter.go:159-197](/home/vcup/projects/dae/component/outbound/filter.go#L159-L197) | 按 provider tag 排序后顺序建 dialer，使 `fixed(n)`/`select(n)` 的 n 在多次启动/reload 间指向同一节点（L166-176 注释说明这是为修 bug 而加的） | **Loimi 明确反向**：`DialIntent.selection` 要求"不能按列表位置或显示名复用旧凭据"（[design.md:75](<../models/egress/design.md#L75>) 表格 `selection` 行） | **冲突，需裁决** |
+| 组内成员索引稳定性 | [filter.go:159-197](/home/vcup/projects/dae/component/outbound/filter.go#L159-L197) | 按 provider tag 排序后顺序建 dialer，使 `fixed(n)`/`select(n)` 的 n 在多次启动/reload 间指向同一节点（L166-176 注释说明这是为修 bug 而加的） | **loimi 明确反向**：`DialIntent.selection` 要求"不能按列表位置或显示名复用旧凭据"（[design.md:75](<../models/egress/design.md#L75>) 表格 `selection` 行） | **冲突，需裁决** |
 | geo/geosite/geoip/ext 展开 | [optimizer.go:266-360](/home/vcup/projects/dae/component/routing/optimizer.go#L266-L360) | `geosite:`/`geoip:`/`ext:"file.dat:tag"` 在 lowering 前展开成裸值参数，展开后规则数量可暴涨 | 只有"规则数据源 module 拥有 source/snapshot/cache"（[management/design.md:61](<../models/management/design.md#L61>)）；**不说展开结果如何进入规则编译**，也不说展开后的规则上限 | **B/C** |
 
 ---
@@ -63,11 +63,11 @@
 
 **枚举与参数形态** [P]：`random`/`min`/`min_avg10`/`min_moving_avg` 走同一个 case 分支，**不接受任何参数、也不接受 `!`**（[dialer_selection_policy.go:30-37](/home/vcup/projects/dae/component/outbound/dialer_selection_policy.go#L30-L37)）；`fixed(n)` 要求恰好一个参数、key 必须为空、必须能 `Atoi`，且显式拒绝 `!fixed()`（L38-54）；`select` 允许 0 参（默认索引 0）或 1 个裸整数（L56-77）；`policy` 必须是**恰好一个函数**（L26-28），未知名字报 `unexpected policy`（L79-81）。
 
-**没有默认策略** [P]：`Group.Policy` 带 `required:""`（[config.go:107](/home/vcup/projects/dae/config/config.go#L107)），缺省即启动失败。这点在 Loimi 侧没有任何对应说法——不存在"默认策略"合同。
+**没有默认策略** [P]：`Group.Policy` 带 `required:""`（[config.go:107](/home/vcup/projects/dae/config/config.go#L107)），缺省即启动失败。这点在 loimi 侧没有任何对应说法——不存在"默认策略"合同。
 
 **边界一：组为空仍被容忍** [P]。构建时只在 `select` 且成员非空时校验索引越界（[control_plane.go:718-725](/home/vcup/projects/dae/control/control_plane.go#L718-L725)），空组被显式允许（注释：filter 可能在下一次订阅更新后重新匹配）。但运行时空组任何策略都返回 `no dialer in this group`（[dialer_group.go:711-713](/home/vcup/projects/dae/component/outbound/dialer_group.go#L711-L713)）。**构建成功 ≠ 可路由**。
 
-**边界二：`fixed` 与 `select` 完全不过健康门槛** [P]。策略层就把它们标为 `IgnoresDialerHealth`（[dialer.go:44-46](/home/vcup/projects/dae/common/consts/dialer.go#L44-L46)），因此**不为它们建 alive set**（`policyNeedsAliveState` 返回 false，[dialer_group.go:1025-1026](/home/vcup/projects/dae/component/outbound/dialer_group.go#L1025-L1026)），探针也就不会被激活。组对外公布时按"乐观存活"处理（[dialer_group.go:975-984](/home/vcup/projects/dae/component/outbound/dialer_group.go#L975-L984)），`_select` 里直接返回而不看 excluded（[dialer_group.go:734-755](/home/vcup/projects/dae/component/outbound/dialer_group.go#L734-L755)）。把这两条串起来可推出（**[S]** 跨两处源码推断）**`fixed`/`select` 组里的节点永远不健康检查，也永远不被判死** ——Loimi 的 EG-02 只说"保留显式选择尝试及理由"，没有说"该组不产生健康证据"。
+**边界二：`fixed` 与 `select` 完全不过健康门槛** [P]。策略层就把它们标为 `IgnoresDialerHealth`（[dialer.go:44-46](/home/vcup/projects/dae/common/consts/dialer.go#L44-L46)），因此**不为它们建 alive set**（`policyNeedsAliveState` 返回 false，[dialer_group.go:1025-1026](/home/vcup/projects/dae/component/outbound/dialer_group.go#L1025-L1026)），探针也就不会被激活。组对外公布时按"乐观存活"处理（[dialer_group.go:975-984](/home/vcup/projects/dae/component/outbound/dialer_group.go#L975-L984)），`_select` 里直接返回而不看 excluded（[dialer_group.go:734-755](/home/vcup/projects/dae/component/outbound/dialer_group.go#L734-L755)）。把这两条串起来可推出（**[S]** 跨两处源码推断）**`fixed`/`select` 组里的节点永远不健康检查，也永远不被判死** ——loimi 的 EG-02 只说"保留显式选择尝试及理由"，没有说"该组不产生健康证据"。
 
 **边界三：pin 与 select 是两套机制** [P]。`select` 改的是 `indexes` 槽；自动策略的 pin 改的是 `overrides` 槽（[dialer_group.go:98-104](/home/vcup/projects/dae/component/outbound/dialer_group.go#L98-L104)），pin 只对 `random`/`min*` 生效（`SupportsOverride`，[dialer.go:50-60](/home/vcup/projects/dae/common/consts/dialer.go#L50-L60)）。两者都只在内存里，reload 从配置重建（[dialer_group.go:166-172](/home/vcup/projects/dae/component/outbound/dialer_group.go#L166-L172)）。
 
@@ -152,11 +152,11 @@
 
 **data-UDP 的排序输入是借来的** [P]：`snapshotLatencyForPolicy` 对 data-UDP 换用同族 DNS-UDP 的 collection（[connectivity_check.go:278-288](/home/vcup/projects/dae/component/outbound/dialer/connectivity_check.go#L278-L288)），并叠加大者惩罚（L299-309）；没有延迟时 `add_latency` 是**唯一**排序信号（L546-558 的注释明说）。
 
-**惩罚项不在这些度量里，但会加进去** [P]：`getBackoffPenaltyForType` → `getBackoffPenaltyByIndex`（[dialer.go:864-873](/home/vcup/projects/dae/component/outbound/dialer/dialer.go#L864-L873)），在 `snapshotLatencyForPolicy` 末尾加到 `rawLatency` 上（L299-306）。Loimi 的 F3 只说"带 offset 与 tolerance"，**没有提惩罚项**——所以即便未来实现 offset 与 tolerance，排序结果也不会与 dae 一致。
+**惩罚项不在这些度量里，但会加进去** [P]：`getBackoffPenaltyForType` → `getBackoffPenaltyByIndex`（[dialer.go:864-873](/home/vcup/projects/dae/component/outbound/dialer/dialer.go#L864-L873)），在 `snapshotLatencyForPolicy` 末尾加到 `rawLatency` 上（L299-306）。loimi 的 F3 只说"带 offset 与 tolerance"，**没有提惩罚项**——所以即便未来实现 offset 与 tolerance，排序结果也不会与 dae 一致。
 
 ---
 
-## 7. Loimi 覆盖度：哪些段落真的构成可验收合同
+## 7. loimi 覆盖度：哪些段落真的构成可验收合同
 
 ### 7.1 已经可验收的（A 类）
 
@@ -174,18 +174,18 @@
 ### 7.2 只有一句话的（B 类）
 
 - **`add_latency` 与 tolerance**：F3 一句"latency ranking 带 `add_latency` offset 与 tolerance"（[design.md:17](<../models/egress/design.md#L17>)）。没有算术、没有"只有第一个 annotation 生效"、没有容差失效条件、没有惩罚项。**无法据此写出一个会失败的测试**，因为任何排序结果都能解释成"带了 offset 和 tolerance"。
-- **六种策略本身**：只在 F1 里作为**参考事实**列出（[design.md:13](<../models/egress/design.md#L13>)），D 段落（L19）只承接"pin/单节点兼容"。既没说 Loimi 要支持六种，也没说默认值，更没说 `fixed(9)` 在只有 3 个成员时应该报错还是截断。
+- **六种策略本身**：只在 F1 里作为**参考事实**列出（[design.md:13](<../models/egress/design.md#L13>)），D 段落（L19）只承接"pin/单节点兼容"。既没说 loimi 要支持六种，也没说默认值，更没说 `fixed(9)` 在只有 3 个成员时应该报错还是截断。
 - **过滤表达式**：同样只有 F1 一句"函数内 OR / 函数间 AND / 行之间 OR / 首命中 annotation"。D 段落完全没提 filter，"展开候选"里只有"按 filter 结果……选候选"（[design.md:99](<../models/egress/design.md#L99>)）这一句过程描述。
-- **探针参数**：F12 说"参考默认和 group override 的具体组合**按源配置导入**，不在此指定 Loimi 新默认"（[design.md:187](<../models/egress/design.md#L187>)）。这句把配置面推给"导入"，既不定义 Loimi 自己的配置 schema，也不定义导入后如何表达"0 表示继承"这类语义。
-- **网络规则的顺序与 must**：`规则顺序、must/mark 与 DNS 特例按原能力保留`（[network/design.md:229](<../models/network/design.md#L229>)）。这是本文找到的、Loimi 对 dae 规则语义的**唯一**正面表述，且不可证伪。
+- **探针参数**：F12 说"参考默认和 group override 的具体组合**按源配置导入**，不在此指定 loimi 新默认"（[design.md:187](<../models/egress/design.md#L187>)）。这句把配置面推给"导入"，既不定义 loimi 自己的配置 schema，也不定义导入后如何表达"0 表示继承"这类语义。
+- **网络规则的顺序与 must**：`规则顺序、must/mark 与 DNS 特例按原能力保留`（[network/design.md:229](<../models/network/design.md#L229>)）。这是本文找到的、loimi 对 dae 规则语义的**唯一**正面表述，且不可证伪。
 
 ### 7.3 一句话都没有的（C 类）
 
-1. **组的配置面**：§2 声明了所有权——"出口拥有本域配置 schema、版本校验及状态恢复合同"（[design.md:65](<../models/egress/design.md#L65>)）——但**从不列字段**。实测：`tcp_check_url`/`udp_check_dns`/`tcp_check_http_method` 在 `egress/design.md` 各出现 **0 次**，`check_interval`/`check_tolerance` 各出现 **1 次**（都在 F12 的默认值句，[design.md:187](<../models/egress/design.md#L187>)），`add_latency` 也出现 **1 次**（F3 的举例，[design.md:17](<../models/egress/design.md#L17>)）——全部是「参考这样」的陈述，没有一条是 Loimi 的配置字段定义。对照组：`crates/loimi-core/src/config.rs` 的 `Config` 只有 `version/management/dns/network/lan`（[config.rs:9-17](/home/vcup/projects/loimi/crates/loimi-core/src/config.rs#L9-L17)），连 `routing`/`rule` 都不存在。
+1. **组的配置面**：§2 声明了所有权——"出口拥有本域配置 schema、版本校验及状态恢复合同"（[design.md:65](<../models/egress/design.md#L65>)）——但**从不列字段**。实测：`tcp_check_url`/`udp_check_dns`/`tcp_check_http_method` 在 `egress/design.md` 各出现 **0 次**，`check_interval`/`check_tolerance` 各出现 **1 次**（都在 F12 的默认值句，[design.md:187](<../models/egress/design.md#L187>)），`add_latency` 也出现 **1 次**（F3 的举例，[design.md:17](<../models/egress/design.md#L17>)）——全部是「参考这样」的陈述，没有一条是 loimi 的配置字段定义。对照组：`crates/loimi-core/src/config.rs` 的 `Config` 只有 `version/management/dns/network/lan`（[config.rs:9-17](/home/vcup/projects/loimi/crates/loimi-core/src/config.rs#L9-L17)），连 `routing`/`rule` 都不存在。
 2. **规则语言**：见 §9，全仓零落点。
-3. **规则/出口数量上限**：无。dae 的两个 1024/251 是硬上限，超出即构建失败；Loimi 既没有上限也没有"超限如何失败"的合同。
-4. **注释式 annotation 的可扩展性**：dae 只有一个 `add_latency`；Loimi 既没说继承这一个，也没说允许扩展，也没有"未知 annotation 报错"的合同。
-5. **组内成员索引稳定性**（**[S]** 解读，非源码事实）：这是**主动冲突**而不是遗漏——Loimi 要求 `NodeRef` 不得按列表位置复用（[design.md:75](<../models/egress/design.md>)），而 dae 的 `fixed(n)`/`select(n)` 语义**就是**位置索引，且 dae 专门排序以保证位置稳定（[filter.go:166-176](/home/vcup/projects/dae/component/outbound/filter.go#L166-L176)）。两者不能同时成立：要么 Loimi 放弃 dae 的 `fixed(n)` 兼容（需要登记为"明确不支持"），要么 Loimi 的节点身份必须能承载"位置"这一维度。**本文只指出冲突，不替 Lead 裁决。**
+3. **规则/出口数量上限**：无。dae 的两个 1024/251 是硬上限，超出即构建失败；loimi 既没有上限也没有"超限如何失败"的合同。
+4. **注释式 annotation 的可扩展性**：dae 只有一个 `add_latency`；loimi 既没说继承这一个，也没说允许扩展，也没有"未知 annotation 报错"的合同。
+5. **组内成员索引稳定性**（**[S]** 解读，非源码事实）：这是**主动冲突**而不是遗漏——loimi 要求 `NodeRef` 不得按列表位置复用（[design.md:75](<../models/egress/design.md>)），而 dae 的 `fixed(n)`/`select(n)` 语义**就是**位置索引，且 dae 专门排序以保证位置稳定（[filter.go:166-176](/home/vcup/projects/dae/component/outbound/filter.go#L166-L176)）。两者不能同时成立：要么 loimi 放弃 dae 的 `fixed(n)` 兼容（需要登记为"明确不支持"），要么 loimi 的节点身份必须能承载"位置"这一维度。**本文只指出冲突，不替 Lead 裁决。**
 
 ---
 
@@ -207,7 +207,7 @@
 
 **纯 B**（有句子，但句子里没有任何数值/状态/错误名）：
 
-1. 组策略枚举——F1 罗列 dae 有哪六种（[design.md:13](<../models/egress/design.md#L13>)），不说 Loimi 要支持哪些、默认是什么。
+1. 组策略枚举——F1 罗列 dae 有哪六种（[design.md:13](<../models/egress/design.md#L13>)），不说 loimi 要支持哪些、默认是什么。
 2. 策略运行时分支与边界——无任何承接。
 3. 首个命中行 annotation——F1 半句"首个命中行的 annotation 生效"。
 4. `add_latency` 注入——F3 半句"ranking 带 offset"。
@@ -233,11 +233,11 @@
 
 ### 冲突项（1 项，需裁决）
 
-组内成员索引稳定性：dae 的 `fixed(n)`/`select(n)` 是位置索引，且 dae 专门排序保证位置稳定；Loimi 的 `DialIntent.selection` 要求不得按列表位置复用身份（[design.md:75](<../models/egress/design.md#L75>)）。二者不能同时成立。
+组内成员索引稳定性：dae 的 `fixed(n)`/`select(n)` 是位置索引，且 dae 专门排序保证位置稳定；loimi 的 `DialIntent.selection` 要求不得按列表位置复用身份（[design.md:75](<../models/egress/design.md#L75>)）。二者不能同时成立。
 
 ---
 
-## 9. 专项：用户写的"自定义规则"，Loimi 有没有配置面
+## 9. 专项：用户写的"自定义规则"，loimi 有没有配置面
 
 **结论：没有。** 存在四样东西，没有一样是语义设计。
 
@@ -250,8 +250,8 @@
 
 **能不能自定义匹配条件和动作？** 按当前文档：**不能，而且不是"还没实现"的问题，是"还没定义"**。因为：
 
-1. 没有匹配域清单。dae 的十个流量匹配器（`domain`(suffix/keyword/regex/full)、`ip`、`sip`、`port`、`sport`、`l4proto`、`ipversion`、`mac`、`pname`、`dscp`）在 Loimi 全仓只以散文形式出现在能力矩阵那一行（`domain/IP/port/MAC/process/DSCP/geo`，[capability-matrix.md:78](<../capability-matrix.md#L78>)），**没有一份文档把它们列成可配置的匹配域**：`docs/models/` 下 `qname`/`pname`/`l4proto`/`dport`/`dscp` 全部零命中；`qtype` 在 `docs/models/` 只出现 2 次，一次是 DNS 负缓存规则里的 DNS 记录类型（[dns/design.md:82](<../models/dns/design.md#L82>)），一次是答案贡献字段（[dns/design.md:281](<../models/dns/design.md#L281>)），都不是流量匹配器。
-2. 没有动作集。dae 的动作是"出口"（direct/block/组名/`must_rules`/`X(must)`）+ 可写 `mark`。Loimi 的"网络规则"输出了四类结果（转发/接管/拒绝/出口约束，[design.md:31](<../models/network/design.md#L31>)），但没有一个名字、没有一个错误码、没有"哪个结果可被用户配置"。
+1. 没有匹配域清单。dae 的十个流量匹配器（`domain`(suffix/keyword/regex/full)、`ip`、`sip`、`port`、`sport`、`l4proto`、`ipversion`、`mac`、`pname`、`dscp`）在 loimi 全仓只以散文形式出现在能力矩阵那一行（`domain/IP/port/MAC/process/DSCP/geo`，[capability-matrix.md:78](<../capability-matrix.md#L78>)），**没有一份文档把它们列成可配置的匹配域**：`docs/models/` 下 `qname`/`pname`/`l4proto`/`dport`/`dscp` 全部零命中；`qtype` 在 `docs/models/` 只出现 2 次，一次是 DNS 负缓存规则里的 DNS 记录类型（[dns/design.md:82](<../models/dns/design.md#L82>)），一次是答案贡献字段（[dns/design.md:281](<../models/dns/design.md#L281>)），都不是流量匹配器。
+2. 没有动作集。dae 的动作是"出口"（direct/block/组名/`must_rules`/`X(must)`）+ 可写 `mark`。loimi 的"网络规则"输出了四类结果（转发/接管/拒绝/出口约束，[design.md:31](<../models/network/design.md#L31>)），但没有一个名字、没有一个错误码、没有"哪个结果可被用户配置"。
 3. 没有顺序语义。全仓唯一写"首个匹配"的是 DNS 设计（[dns/design.md:17](<../models/dns/design.md#L17>)、[dns/design.md:173](<../models/dns/design.md#L173>)）——**网络规则侧没有对应句子**，只有"规则顺序按原能力保留"。这恰好说明本仓有能力写清这个合同（DNS 侧就写了 `DnsView` + 有序 `DnsRule` + 首个匹配终结），只是网络侧没写。
 4. 没有验证/编译合同。matrix 把 "kernel-user agreement" 写进了 ID 名字，但没有任何文档说"运行路径与校验路径必须共用同一份解析器"（dae 用一份 `registerRoutingProgramParsers` 强制了这件事，[routing_matcher_builder.go:197-200](/home/vcup/projects/dae/control/routing_matcher_builder.go#L197-L200)、[routing_matcher_builder.go:290-295](/home/vcup/projects/dae/control/routing_matcher_builder.go#L290-L295)）。
 5. 没有验收向量。`docs/acceptance.md` 对 `D-RULE-01` 的引用数为 **0**；对 `L-ROUTE-01`/`D-GROUP-01`/`D-PATH-01`/`D-SNIFF-01`/`D-NODE-01`/`D-SUB-01` 也都是 0。网络模型的 34 条 `NET-V` 向量里没有一条测规则匹配、顺序、must 或 mark（NET-V08 是 NAT/黑名单，NET-V09 是 dae **内部** `skb->cb[0]` 交接合同，不是用户规则）。
@@ -269,5 +269,5 @@
 1. **组/选择/健康的"结果语义"设计得比预期好**：六健康域、借用准入、`fixed`/`select` 无视健康、单节点下限、双槽 revision、六态健康记录，都有具名值 + 验收向量（EG-01/02/03/05/12），属 A 类。这部分可以直接开工。
 2. **组/选择/健康的"配置面与算术"几乎空白**：七个 group key 一个都没进配置面；`add_latency`+tolerance 只有一句话；探针阈值、2s 下限、10s 固定超时、group override 的 `!=0` 陷阱全部没写。这部分属 B/C 类，**不能靠"实现 A 类"顺手带出来**。
 3. **自定义路由规则几乎全是 C 类，只有 must/顺序一句话是 B**：没有匹配器清单、没有动作集、没有"首个匹配"的正面表述（只有"规则顺序按原能力保留"）、没有 `must_rules`/`X(must)`/普通出口的三态定义、没有用户可写 `mark`、没有上限、没有验证/编译合同、没有验收向量。全仓对它的全部内容是"一个 ID 名 + 一句按原能力保留"。DNS 侧已经有 `DnsRule` 的有序首个匹配合同，**网络侧缺的正是同一层东西**——所以这不是"做不到"，是"还没做"。
-4. **一处真实冲突需要裁决**：dae 的 `fixed(n)`/`select(n)` 是位置索引并专门维护位置稳定，而 Loimi 要求节点身份不得按列表位置复用。二者不能同时成立，必须先定"是否保留 dae 的位置索引兼容"。
+4. **一处真实冲突需要裁决**：dae 的 `fixed(n)`/`select(n)` 是位置索引并专门维护位置稳定，而 loimi 要求节点身份不得按列表位置复用。二者不能同时成立，必须先定"是否保留 dae 的位置索引兼容"。
 5. **一条给规划的建议**（不改变任何结论）：如果目标是"L/D 全能力替代"，则 `D-GROUP-01` 至少需要一次与 DNS 设计同粒度的下钻——把七个配置键、六种策略的参数形态与越界行为、过滤表达式的三层组合、探针默认值与边界写成带数值的合同，并为每条配一个可失败的向量；`D-RULE-01` 需要一份独立设计文档（匹配器/动作/顺序/must 三态/上限/校验一致性），否则它只能停留在"按原能力保留"这句话上，而这句话无法验收。

@@ -72,7 +72,7 @@
 | 普通设备无需CA、无拓扑分离 | [TLS关系](./model-map.md#2-信赖网络是关系视图)、M-02/M-07及TLS场景 | 无CA不排除明文或其他协议高级能力，未知信任不触发试探终结 |
 | 模型自治与显式组合 | [模型映射](./model-map.md)、M-01–12、T-01/T-13/T-15 | 独立接口不等于native崩溃隔离或全局原子事务 |
 | 动态插件、签名与在途安全 | [插件合同](./plugin-design.md)的UP1–4/P1–11与协议N系列 | 当前around源码不能直接证明目标签名/热替换能力 |
-| 全部Loimi源码Rust含eBPF及UI | [Rust决定](./adr/0002-rust-source-and-reference-reuse.md)、G0–G6、F阶段UI覆盖 | Cargo版本、编译或已有BTF不证明CO-RE生产链/内核运行 |
+| 全部loimi源码Rust含eBPF及UI | [Rust决定](./adr/0002-rust-source-and-reference-reuse.md)、G0–G6、F阶段UI覆盖 | Cargo版本、编译或已有BTF不证明CO-RE生产链/内核运行 |
 | 通用缺口修上游、原库只读 | [上游决定](./adr/0003-upstream-first.md)、UP/G回归；贡献副本和暂时commit pin | 副本不是永久私有框架；技术缺口不能静默回退C/Go |
 | GPL/AGPL与派生来源 | [Rust研究](./research/rust-dataplane.md)、[around许可](./research/around.md#license-and-rust-reuse-inventory)、F阶段构件清单 | 接受许可证类别不证明每个依赖/链接组合均已核查 |
 | 业务逻辑及保存归各应用插件 | [需求](./requirements.md)、P7/N4/N10、T-11/T-15及H示例 | 核心诊断不是统一记账、身份或业务存储政策 |
@@ -128,7 +128,7 @@
 | 业务记录、协议确认、保存成功与远端提交不同 | 两个独立HTTP插件及MQTT/CoAP具名子集补正常业务闭环、去重依据、unknown保存和主动操作恢复 |
 | 证书续期状态可能影响仍有效材料；导入/配置保存、实际引擎和记录完整性各有不同结果 | TLS分开签发operation与active material；管理分开下次启动导入与实时应用；诊断区分requested/effective后端和各阶段缺口 |
 
-上述来源事实仍是固定版本的静态证据，Loimi合同仍是待实现提案。字段/默认/错误传播不足要向所属上游提出通用修复；不能借修复之名静默改变兼容模式或降低完整能力范围。
+上述来源事实仍是固定版本的静态证据，loimi合同仍是待实现提案。字段/默认/错误传播不足要向所属上游提出通用修复；不能借修复之名静默改变兼容模式或降低完整能力范围。
 
 ### 6.2 交叉复核与结构检查
 
@@ -148,7 +148,7 @@
 
 ## 7. ipv4only.arpa与规范优先修订
 
-用户随后报告：先前`web_fetch`的`ipv4only.arpa`错误源于Landscape网关返回空Answer，并要求Loimi符合规范。此为用户提供的现场原因；先前§6.2的工具恢复检查不否定该原因，也不证明网关已修复。共享任务36核RFC 7050、更新RFC 8880及固定源码，任务37整合总体要求。§5、§6的文件数、向量数与检查结论保留为各自快照。
+用户随后报告：先前`web_fetch`的`ipv4only.arpa`错误源于Landscape网关返回空Answer，并要求loimi符合规范。此为用户提供的现场原因；先前§6.2的工具恢复检查不否定该原因，也不证明网关已修复。共享任务36核RFC 7050、更新RFC 8880及固定源码，任务37整合总体要求。§5、§6的文件数、向量数与检查结论保留为各自快照。
 
 [专项研究](./research/ipv4only-arpa.md)与[DNS内部设计](./models/dns/design.md)记录A固定地址、AAAA及forwarder/DNS64的不同职责。固定Landscape的精确`ipv4only.arpa.`分支返回空记录，其单测也期待A为空；这是已读静态行为，未独立复现用户部署。参考代码或测试引用RFC的注释不能代替条款核对。
 
@@ -204,6 +204,6 @@
 
 共享任务1核查 DSH/Cordis 一手源码，任务2生成热组合初稿，任务3由非作者进行三轮反例审查与修复复核，任务4由另一非作者复核 Cordis 终稿。实际发现包括：Include 的上游 watch 机制及 HMR pin 被误写；module 目标、启停持久化顺序、依赖激活、共享 provider、外部 daemon 实例级影响、秘密轮换和派生通告缺少合同；既有启动/PXE/relay/DNS 文档还存在若干规范或同步矛盾。发现被逐项修复为可观察判据，而非只改措辞。演进因果见[第19步](./design-evolution.md#19-从可开关走向可恢复的热组合)。
 
-本轮实际执行：固定版本一手源码/官方文档抽查；`git diff --check`；所有变更 Markdown 的本地目标与标题锚点检查；固定 `opts[]` 与两份 leaf 表的归属提取。后者确认 DHCP 76 + DNS/全局 119 = 195，无重复、无遗漏；历史 77 记录只在演进日志中保留并注明更正。没有把参考 daemon 的静态阅读写成 Loimi 运行证据，也没有执行 Loimi 编译、热启停、真实内核、协议、外部 provider 或生产冲突验收。
+本轮实际执行：固定版本一手源码/官方文档抽查；`git diff --check`；所有变更 Markdown 的本地目标与标题锚点检查；固定 `opts[]` 与两份 leaf 表的归属提取。后者确认 DHCP 76 + DNS/全局 119 = 195，无重复、无遗漏；历史 77 记录只在演进日志中保留并注明更正。没有把参考 daemon 的静态阅读写成 loimi 运行证据，也没有执行 loimi 编译、热启停、真实内核、协议、外部 provider 或生产冲突验收。
 
-**审查与验证边界。** 文档结构检查不证明外部 URL 的内容始终不变，也不证明设计可无损实现。Cordis 的 HMR 恢复、Include 并发写、Loimi 的 Around/native 退休及所有 RC-01–RC-10 仍须各自运行验证。后续实现若只能 restart/import_on_boot，或管理 disabled 与真实 listener/hook/外部行为不一致，对应能力保持未通过。
+**审查与验证边界。** 文档结构检查不证明外部 URL 的内容始终不变，也不证明设计可无损实现。Cordis 的 HMR 恢复、Include 并发写、loimi 的 Around/native 退休及所有 RC-01–RC-10 仍须各自运行验证。后续实现若只能 restart/import_on_boot，或管理 disabled 与真实 listener/hook/外部行为不一致，对应能力保持未通过。

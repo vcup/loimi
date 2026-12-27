@@ -5,7 +5,7 @@
 **v0.7.0 实现状态（2026-12-17）**：管理认证/引导/会话/TLS/远程 CLI/维护完成/运维列表已进入实现；本文仍保留设计层的语义合同与未闭合项。引导与恢复的具体机制见 [UI 引导](../../ui/bootstrap.md)；v0.7.0 的可判定验收向量见 [v0.7.0 验收](../../product/v0.7.0-acceptance.md)。**无头部署下“本地命令是唯一恢复路径”不成立**：远程恢复经 TLS + Bearer 管理令牌调用 `/api/v1/admin/*`，本地命令保留为逃生路径。
 
 - **F**：固定版本一手源码或已取得规范可直接支持的事实；静态路径分析不等于运行结果。
-- **D**：Loimi 的语义合同；包括对参考行为的有意改进，不冒充上游已有能力。
+- **D**：loimi 的语义合同；包括对参考行为的有意改进，不冒充上游已有能力。
 - **U**：未读完的 leaf、依赖或尚待运行证明的事项；不是删除能力的许可。
 
 ## 1. 证据基线与研究范围
@@ -28,11 +28,11 @@
 | MF-10 时间同步 | `sync_now`只发送唤醒，disabled时报错；配置更新归time模块。[time handler](</home/vcup/projects/landscape/landscape-webserver/src/system/time_config.rs#L19-L82>)、[time sync:108–145](</home/vcup/projects/landscape/landscape-core/src/time/sync.rs#L108-L145>)。成功NTP查询后每次都调用set_time；threshold只决定action标签；clock_settime失败不记成功，指数退避5至300秒。[action:173–180](</home/vcup/projects/landscape/landscape-core/src/time/sync.rs#L173-L180>)、[loop:319–398](</home/vcup/projects/landscape/landscape-core/src/time/sync.rs#L319-L398>) | `sync_now`200不是时间已同步；不能把`step_threshold_ms`解释成低于阈值不改时钟 |
 | MF-11 Geo阶段 | IP/site均有CRUD/batch、cache lookup/detail/search、DAT/snapshot下载、上传/refresh/task/cancel入口。[IP router](</home/vcup/projects/landscape/landscape-webserver/src/geo/ips.rs#L21-L38>)、[site router](</home/vcup/projects/landscape/landscape-webserver/src/geo/sites.rs#L21-L38>)。IP路径raw先持久化，再子进程build snapshot，最后apply；build失败可留新raw，apply失败以日志报告。[pipeline:77–185](</home/vcup/projects/landscape/landscape/src/geo/ip_service/snapshot_pipeline.rs#L77-L185>) | “fetch完成”“snapshot可用”“规则数据已发布”是三个结果；未据IP路径推断site全部格式语义 |
 | MF-12 DDNS任务 | 配置ID、WAN link/device与PD来源、zone/provider/TTL/records独立建模；手动sync重复占用报冲突，自动trigger忙时mark pending，finish可继续下一轮；cancel只是token请求。[config:20–159](</home/vcup/projects/landscape/landscape-common/src/ddns/config.rs#L20-L159>)、[registry:35–118,156–172](</home/vcup/projects/landscape/landscape/src/ddns/task_registry.rs#L35-L118>)、[取消](</home/vcup/projects/landscape/landscape/src/ddns/task_registry.rs#L156-L172>)。远端清理由profile+zone+name+family定位，失败留局部runtime；缺profile不删除远端。[cleanup:80–173](</home/vcup/projects/landscape/landscape/src/ddns/job_sync.rs#L80-L173>) | 取消/删除本地配置不证明远端记录消失；一个job的IPv4成功不代表IPv6也成功 |
-| MF-13 Docker | 容器run先create再start；start失败返回错误但该路径未删除已创建容器；remove使用force=true、v=false、link=false。[containers:104–129,200–211](</home/vcup/projects/landscape/landscape-webserver/src/docker/mod.rs#L104-L129>)、[remove](</home/vcup/projects/landscape/landscape-webserver/src/docker/mod.rs#L200-L211>)。images有pull/task/delete，networks是inspect入口。[images:16–35,62–68](</home/vcup/projects/landscape/landscape-webserver/src/docker/image.rs#L16-L35>)、[pull](</home/vcup/projects/landscape/landscape-webserver/src/docker/image.rs#L62-L68>)、[networks:12–30](</home/vcup/projects/landscape/landscape-webserver/src/docker/network.rs#L12-L30>) | Docker管理不等于透明流量交接；create/start不是一个远端原子操作；外部Docker集成不允许用其程序源码代替Loimi Rust实现 |
+| MF-13 Docker | 容器run先create再start；start失败返回错误但该路径未删除已创建容器；remove使用force=true、v=false、link=false。[containers:104–129,200–211](</home/vcup/projects/landscape/landscape-webserver/src/docker/mod.rs#L104-L129>)、[remove](</home/vcup/projects/landscape/landscape-webserver/src/docker/mod.rs#L200-L211>)。images有pull/task/delete，networks是inspect入口。[images:16–35,62–68](</home/vcup/projects/landscape/landscape-webserver/src/docker/image.rs#L16-L35>)、[pull](</home/vcup/projects/landscape/landscape-webserver/src/docker/image.rs#L62-L68>)、[networks:12–30](</home/vcup/projects/landscape/landscape-webserver/src/docker/network.rs#L12-L30>) | Docker管理不等于透明流量交接；create/start不是一个远端原子操作；外部Docker集成不允许用其程序源码代替loimi Rust实现 |
 
 ### 1.2 字段、默认与缺省含义
 
-**F**：以下是参考默认，不自动成为Loimi新安装默认。**D**：兼容导入必须携带来源profile；新产品默认或有意差异须显式确定，不能借迁移静默改变行为。
+**F**：以下是参考默认，不自动成为loimi新安装默认。**D**：兼容导入必须携带来源profile；新产品默认或有意差异须显式确定，不能借迁移静默改变行为。
 
 | 输入 | 已核查缺省/验证 | 来源 |
 | --- | --- | --- |
@@ -47,7 +47,7 @@
 | dae操作记录 | 终态retention默认3600s、replay key预算1024、记录淘汰目标4096；未完成记录不淘汰，所以不是无条件硬封顶；容量淘汰可能早于retention | [provider:21–22](</home/vcup/projects/dae/component/nativeapi/provider.go#L21-L22>)、[store:25–46,313–360](</home/vcup/projects/dae/component/nativeapi/operation_store.go#L25-L46>)、[prune](</home/vcup/projects/dae/component/nativeapi/operation_store.go#L313-L360>) |
 | PTY | shell默认bash；尺寸缺失/不可解析归零；输出WS lag被忽略 | [web_pty:24–52](</home/vcup/projects/landscape/landscape-webserver/src/websocket/web_pty.rs#L24-L52>)、[output:114–136](</home/vcup/projects/landscape/landscape-webserver/src/websocket/web_pty.rs#L114-L136>) |
 
-**F（规范）**：[RFC 9110 §13.1.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1)要求If-Match使用强比较、在执行方法前检查，条件false不得执行；字段语法允许`*`或entity-tag列表。已取得[官方正文](https://www.rfc-editor.org/rfc/rfc9110.txt)该节。dae已读路径把去引号后的值作为单hash比较，不能据它直接宣称支持规范全部形式。**D**：Loimi HTTP adapter遵守规范；若某管理资源只接受一个精确revision，明确接口限制并拒绝不支持输入，而不是把格式错误解释成有效版本。
+**F（规范）**：[RFC 9110 §13.1.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1)要求If-Match使用强比较、在执行方法前检查，条件false不得执行；字段语法允许`*`或entity-tag列表。已取得[官方正文](https://www.rfc-editor.org/rfc/rfc9110.txt)该节。dae已读路径把去引号后的值作为单hash比较，不能据它直接宣称支持规范全部形式。**D**：loimi HTTP adapter遵守规范；若某管理资源只接受一个精确revision，明确接口限制并拒绝不支持输入，而不是把格式错误解释成有效版本。
 
 ## 2. 职责与能力去向
 
@@ -67,7 +67,7 @@
 | L-OBS-01、D-OBS-01、D-CLI-01 trace/sysdump/pprof | [诊断owner](<../diagnostics/design.md>)负责指标、日志、事件、录制、profile与受控复现；管理负责认证、配置和用户发起的operation | 计数不是业务账目；观察证据不拥有对象寿命 |
 | L-OPS-01备份/DB/config、D-CFG/RELOAD/CLI、D-API/UI/UNSUP、L-UI-01 | 管理装配与各owner共同提供validate、import/export、schema迁移/恢复、reload/suspend/resume、CLI输出、认证、UI偏好、OpenAPI、PTY及能力发现。Rust实现UI与CLI，保留等价功能，不复制TS/Go产品代码 | 普通配置保存不暗示schema迁移；PTY是显式系统管理能力，不是插件sandbox，也不由诊断自动执行 |
 
-**D**：证书、DNS provider、订阅等专用module只接收所需引用及具名结果；没有传入所有store的万能context。业务插件的credential/subject/usage和业务保存仍归插件。通用Rust库缺陷优先更新上游；Loimi保留装配合同及领域翻译，不私有复制上游通用框架。
+**D**：证书、DNS provider、订阅等专用module只接收所需引用及具名结果；没有传入所有store的万能context。业务插件的credential/subject/usage和业务保存仍归插件。通用Rust库缺陷优先更新上游；loimi保留装配合同及领域翻译，不私有复制上游通用框架。
 
 ## 3. 深module的interface与数据合同
 
@@ -88,9 +88,9 @@
 | 操作标识 | `installation_id / operation_owner / opaque_operation_id`是记录身份；request_id标识一次传输请求；幂等key标识某个作用域中的重复意图。可关联，不能代用 |
 | 操作receipt | 已受理/是否持久可查、保留策略及预计过期、每owner目标与步骤、旧/期望/观察revision、效果证据、warning/error、补偿和恢复事项。终态不是唯一一个success bool |
 | 执行结果 | 配置持久化状态与运行效果分别报告；`applied_revision`只在owner确认后赋值；无法观察为unknown，尚未执行为not_started，明确无需执行为not_applicable |
-| 能力描述 | schema、稳定能力ID/作用域、支持的method/动作/模式、依赖与资源claim、`live/new_work/pause_drain/handoff`热切换路径、可查询期限、可取消阶段、需要的外部daemon/数据源。unsupported、配置disabled、暂时unavailable分别表示；参考的restart-only行为可作迁移说明，不是Loimi能力开关的合格实现 |
+| 能力描述 | schema、稳定能力ID/作用域、支持的method/动作/模式、依赖与资源claim、`live/new_work/pause_drain/handoff`热切换路径、可查询期限、可取消阶段、需要的外部daemon/数据源。unsupported、配置disabled、暂时unavailable分别表示；参考的restart-only行为可作迁移说明，不是loimi能力开关的合格实现 |
 
-**D：管理身份只用于本次入口操作归属。** 不从它推导网络设备或应用主体。兼容adapter保留参考认证行为的可观察合同；Loimi原生新安装不默默采用`root/root`或开放地址。引导方案由 [UI 引导](../../ui/bootstrap.md) 给出：单管理员、一次性 bootstrap token 只用于首次建号、不自动登录、可选 TOTP/恢复码；浏览器使用服务端会话 cookie + CSRF，管理令牌保留为 Bearer 的 CLI/break-glass 凭据。读取/错误/日志不得因query token、source path或provider credential泄露而改变默认隐私预期；这属于管理接口和诊断输出，不构成强制插件权限系统。
+**D：管理身份只用于本次入口操作归属。** 不从它推导网络设备或应用主体。兼容adapter保留参考认证行为的可观察合同；loimi原生新安装不默默采用`root/root`或开放地址。引导方案由 [UI 引导](../../ui/bootstrap.md) 给出：单管理员、一次性 bootstrap token 只用于首次建号、不自动登录、可选 TOTP/恢复码；浏览器使用服务端会话 cookie + CSRF，管理令牌保留为 Bearer 的 CLI/break-glass 凭据。读取/错误/日志不得因query token、source path或provider credential泄露而改变默认隐私预期；这属于管理接口和诊断输出，不构成强制插件权限系统。
 
 ## 4. 正常端到端流程
 
@@ -110,7 +110,7 @@
 
 **D**：导出manifest列产品版本、每owner schema/revision、包含/排除对象、秘密材料是否完整及一致性级别。若不能取跨owner一致快照，返回revision集合并标注区间快照，不能宣称“一时刻全机备份”。配置与业务数据分开；插件可提供自己的备份/迁移合同，不由管理设施决定业务保存。
 
-导入先完成格式、版本、引用及秘密完整性验证。兼容Landscape模式分别提供：仅验证；保存为下次启动导入。receipt明确`persisted_for_boot`及当前active revision不变。当前生效导入如作为Loimi新增能力，必须独立声明依赖步骤、停接范围、备份和恢复，不复用原200假装已有能力。
+导入先完成格式、版本、引用及秘密完整性验证。兼容Landscape模式分别提供：仅验证；保存为下次启动导入。receipt明确`persisted_for_boot`及当前active revision不变。当前生效导入如作为loimi新增能力，必须独立声明依赖步骤、停接范围、备份和恢复，不复用原200假装已有能力。
 
 启动读取操作账本与各owner实际状态，逐项对账：配置已保存但未apply的可幂等计划由owner重做；外部请求可能已执行却未记结果的先查询；不可确认的保留unknown。数据库schema迁移归该store owner，记录已完成migration，不跨内核或插件业务库作总回滚。备份存在不证明可恢复，未来必须演练恢复与重启后重查询。
 
@@ -137,7 +137,7 @@ Docker创建后以实际容器ID继续start；start失败保留`created=true, st
 | 请求取消/截止时间到 | cancel_requested或deadline_exceeded；执行结果可仍running/unknown | 等owner确认停点；非合作native或远端操作不能强制当未执行 |
 | 重启/operation记录过期/远端结果不明 | unknown或record_expired；说明可查询覆盖与现有资源证据 | 查询各owner、比对输入/资源；缺证据不能自动重做非幂等动作 |
 
-**D：作用域与保留。** 幂等key的命名空间为installation与管理调用者；key首次准入后绑定领域owner、目标、操作种类及完整语义输入摘要。同一命名空间重用key但绑定不同则冲突；不同调用者不能借相同key读到对方结果。跨owner子操作使用各自返回的ID，不继承一个全局执行版本。管理写操作在首个副作用前保存最小operation账本（输入摘要、目标、预期版本、执行阶段、owner引用），不保存无关业务正文。receipt说明是否可跨重启查询、保留时间/容量和淘汰策略；Loimi数值未定，不借dae常量冒充决定。未完成操作不能因环形日志淘汰而丢失恢复责任；预算用准入拒绝/背压兑现。已完成replay窗口结束后返回明确覆盖信息；即使只剩unknown，也不能把记录消失变成“安全重试”。
+**D：作用域与保留。** 幂等key的命名空间为installation与管理调用者；key首次准入后绑定领域owner、目标、操作种类及完整语义输入摘要。同一命名空间重用key但绑定不同则冲突；不同调用者不能借相同key读到对方结果。跨owner子操作使用各自返回的ID，不继承一个全局执行版本。管理写操作在首个副作用前保存最小operation账本（输入摘要、目标、预期版本、执行阶段、owner引用），不保存无关业务正文。receipt说明是否可跨重启查询、保留时间/容量和淘汰策略；loimi数值未定，不借dae常量冒充决定。未完成操作不能因环形日志淘汰而丢失恢复责任；预算用准入拒绝/背压兑现。已完成replay窗口结束后返回明确覆盖信息；即使只剩unknown，也不能把记录消失变成“安全重试”。
 
 **D：执行与记录间仍有裂隙。** 操作账本不是exactly-once魔法：效果已发生但完成记录未写入时，必须由owner查验资源、对端去重令牌或幂等语义恢复；无此证据只报告结果未知。管理客户端对unknown先query/inspect，不自动换key重发。所有owner确认都保留其来源revision；一域修改不使其他域revision同步增长。
 
@@ -162,7 +162,7 @@ Docker创建后以实际容器ID继续start；start失败保留`created=true, st
 | MG-09 Geo分阶段 | fetch成功但snapshot格式/转换失败 → raw产物可追踪、旧已发布数据不误标新；修复后从验证/构建继续，consumer应用单独确认 | L-GEO-01 |
 | MG-10 时间命令与效果 | enabled=false时sync_now拒绝；enabled后查询成功但set_time失败 → accepted与clock error分报，不更新成功证据；UI timezone变化不改变时钟 | L-OPS-01 |
 | MG-11 事件lag/reconnect | Docker任务WS lag或断连 → gap/coverage unknown可见，随后query task/inspect重建；不从漏掉终态推断任务仍运行或已完成 | L-UI-01、L-DOCKER-01 |
-| MG-12 参考restart-only与unsupported | 导入/差分修改dae式管理listener时，报告参考的restart_required；请求未支持能力则报告unsupported，API禁用与功能不存在分开。另对任一Loimi能力执行启用→停用→再启用：若实现只给restart/import_on_boot，则热开关验收失败，不得借本向量豁免 | D-API-01、D-UNSUP-01、D-RELOAD-01 |
+| MG-12 参考restart-only与unsupported | 导入/差分修改dae式管理listener时，报告参考的restart_required；请求未支持能力则报告unsupported，API禁用与功能不存在分开。另对任一loimi能力执行启用→停用→再启用：若实现只给restart/import_on_boot，则热开关验收失败，不得借本向量豁免 | D-API-01、D-UNSUP-01、D-RELOAD-01 |
 | MG-13 非原子备份 | 导出途中另一个owner变更 → manifest注明revision集合/非同点快照或重试取一致导出；不把混合快照宣称可原子恢复 | L-OPS-01 |
 | MG-14 证书续期展示 | 旧有效材料仍可用且签发操作Processing → 管理分别显示active与issuance，不将处理中改为“所有TLS已停”；TLS owner决定发布/过期/撤销 | L-CERT-01、L-GW-01 |
 
@@ -170,6 +170,6 @@ Docker创建后以实际容器ID继续start；start失败保留`created=true, st
 
 **U**：以上代表链路已下钻，但不是所有endpoint/field parity完成。仍需逐leaf核查Docker run_cmd参数/注册协议与daemon版本、全部DNS provider/错误分类/TTL约束、site格式与geo cache事务、UI每页/locale/主题、全部CLI兼容输出、DB migration runner及schema降级保证、init导出跨表一致性、文件rename后目录耐久性、认证轮换/WS会话撤销和host/origin保护的完整组合。不得因列U删除这些能力。
 
-**U**：Loimi管理引导认证、operation持久格式及保留预算、跨owner备份一致性级别和导入迁移格式尚未锁定；默认值、性能和崩溃恢复需探针/差分证据。所有Loimi自有源码包含UI/eBPF必须Rust；外部集成单列许可及支持范围；通用缺口上游优先。无强制sandbox前提，无业务数据集中到core的提案。
+**U**：loimi管理引导认证、operation持久格式及保留预算、跨owner备份一致性级别和导入迁移格式尚未锁定；默认值、性能和崩溃恢复需探针/差分证据。所有loimi自有源码包含UI/eBPF必须Rust；外部集成单列许可及支持范围；通用缺口上游优先。无强制sandbox前提，无业务数据集中到core的提案。
 
 **D：删除测试。** 去掉管理module后，认证后多个adapter会重复实现CAS、操作去重、保存/运行分报与恢复呈现，因此它有Depth；删掉某领域owner却要求管理还能解释其规则，则是越责。正常网关无需CA/HTTP应用插件，管理功能仍完整；诊断停止也不改变配置owner及业务存储归属。

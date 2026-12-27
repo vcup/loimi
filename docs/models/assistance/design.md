@@ -1,9 +1,9 @@
 # 智能协作：MCP、Agent、证据与能力组合
 
-状态：设计提案，未实现、未编译、未运行 MCP client、Agent 或验收。本文把 MCP 和 Agent 加到 Loimi 的既有自治模型上，不启动实现，也不以演示替代[完整覆盖目标](../../capability-matrix.md)。固定能力 ID 为 **A-ASSIST-01**；术语见[本域词汇](./GLOSSARY.md)，架构取舍见 [ADR 0006](../../adr/0006-mcp-external-agent-composition.md)。
+状态：设计提案，未实现、未编译、未运行 MCP client、Agent 或验收。本文把 MCP 和 Agent 加到 loimi 的既有自治模型上，不启动实现，也不以演示替代[完整覆盖目标](../../capability-matrix.md)。固定能力 ID 为 **A-ASSIST-01**；术语见[本域词汇](./GLOSSARY.md)，架构取舍见 [ADR 0006](../../adr/0006-mcp-external-agent-composition.md)。
 
-- **F**：实际读取的 MCP 官方规范事实，只说明协议能力，不证明 Loimi 已实现。
-- **D**：Loimi 候选合同；操作名和 schema 是语义设计，不是冻结 ABI。
+- **F**：实际读取的 MCP 官方规范事实，只说明协议能力，不证明 loimi 已实现。
+- **D**：loimi 候选合同；操作名和 schema 是语义设计，不是冻结 ABI。
 - **U**：部署、互操作、预算或运行证据尚未闭合。
 
 ## 1. 结论：Agent 扩大搜索与编排，深模块保证语义
@@ -12,7 +12,7 @@
 
 > **目标 → Agent 行动提案 → owner 校验的 typed plan → 可判定预检与授权 → 分域执行 → 独立证据 → 可复用 runbook。**
 
-Agent 负责不固定部分：理解目标、发现能力、组合计划、生成反例和 fixture、根据证据缺口选择下一步、解释差异。Loimi 负责可固定部分：schema、身份与授权、owner 规则、revision/CAS、预算、协议提交点、实际执行、业务结果和证据完整性。
+Agent 负责不固定部分：理解目标、发现能力、组合计划、生成反例和 fixture、根据证据缺口选择下一步、解释差异。loimi 负责可固定部分：schema、身份与授权、owner 规则、revision/CAS、预算、协议提交点、实际执行、业务结果和证据完整性。
 
 关键决定：
 
@@ -27,15 +27,15 @@ Agent 负责不固定部分：理解目标、发现能力、组合计划、生�
 
 本设计实际读取 **MCP 2026-07-28** 的以下官方规范：
 
-| 协议事实 | 对 Loimi 的约束 |
+| 协议事实 | 对 loimi 的约束 |
 | --- | --- |
 | [Tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) 支持 input/output JSON Schema、`structuredContent`、resource link；tool annotation 不可盲目信任，服务端须校验输入、授权和限流 | 用封闭 typed schema 返回结构化摘要；大对象走受控 resource。工具描述和 Agent 判断都不构成授权 |
-| [Resources](https://modelcontextprotocol.io/specification/2026-07-28/server/resources) 以 URI 提供文本或二进制上下文，支持读取与更新订阅；规范要求校验 URI，并对敏感资源实施访问控制 | 计划、receipt、证据页、录制 manifest 和制作产物都可具名读取；**Loimi 加严为每次访问重核权限**，URI/句柄不是 capability |
+| [Resources](https://modelcontextprotocol.io/specification/2026-07-28/server/resources) 以 URI 提供文本或二进制上下文，支持读取与更新订阅；规范要求校验 URI，并对敏感资源实施访问控制 | 计划、receipt、证据页、录制 manifest 和制作产物都可具名读取；**loimi 加严为每次访问重核权限**，URI/句柄不是 capability |
 | [Progress](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress) 只是请求进度的可选通知 | `progress=100` 不推出配置已应用、录制已封口、插件已启用或业务已提交 |
 | [Cancellation](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation) 存在完成竞态，不能取消的请求可忽略取消 | MCP 请求取消只停止等待；领域停止另走显式 cancel，并保留晚到效果和 unknown |
 | [授权安全](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations)与[安全实践](https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices)要求 audience 校验、禁止 token passthrough、最小 scope，且 state handle 不是认证 | 每次调用重核管理身份、委托和资源权限；上游凭证独立取得，不透传入站 token |
 
-**D。** 不依赖 MCP Tasks、sampling、elicitation 或 prompts 才能完成正确性路径。未来可用它们改善交互，但 Loimi operation resource 才是管理效果的权威视图，人工授权仍须由管理入口认证。
+**D。** 不依赖 MCP Tasks、sampling、elicitation 或 prompts 才能完成正确性路径。未来可用它们改善交互，但 loimi operation resource 才是管理效果的权威视图，人工授权仍须由管理入口认证。
 
 ## 3. 责任与深 module
 
@@ -97,7 +97,7 @@ flowchart LR
 
 ### 5.1 小 interface
 
-**D。** 候选 tool 名如下；真正的版本化单元是各自 schema，不因 MCP 协议升级而自动改变 Loimi 语义。
+**D。** 候选 tool 名如下；真正的版本化单元是各自 schema，不因 MCP 协议升级而自动改变 loimi 语义。
 
 | Tool | 输入 → 输出与副作用 |
 | --- | --- |
@@ -127,7 +127,7 @@ Resources 至少表达：
 - `recordings/{id}/manifest` 与受控对象 chunk；
 - `workspaces/{id}/artifacts/{digest}`：源码、fixture、报告或包候选。
 
-所有公共 payload 使用封闭 discriminated union、固定 `kind` 和 `additionalProperties:false`。公共 envelope 只含 task/caller 关联、目标、必要 revisions、operation key 与 digest；owner payload 保持本域类型，不接受任意 `facts/actions` map。MCP protocol version、Loimi schema、各 owner revision 和扩展 generation 分别版本化。
+所有公共 payload 使用封闭 discriminated union、固定 `kind` 和 `additionalProperties:false`。公共 envelope 只含 task/caller 关联、目标、必要 revisions、operation key 与 digest；owner payload 保持本域类型，不接受任意 `facts/actions` map。MCP protocol version、loimi schema、各 owner revision 和扩展 generation 分别版本化。
 
 Tool result 以 `structuredContent` 返回摘要、引用和限制；人类可读 text 只是展示。大段流量正文、源码树、录制和二进制不得塞入 tool result，只能按授权读取有界 resource page/chunk，并带 digest、范围、脱敏和保留信息。
 
@@ -163,7 +163,7 @@ Tool result 以 `structuredContent` 返回摘要、引用和限制；人类可�
 
 **接收方与再导出合同。** 每个 Agent host 先登记 `HostPrincipal、trust_domain、允许的接收模型/用途、保留政策和 onward-export 能力`。含 S1–S3 内容的 MCP tool/resource 响应本身就是一次向该 host 的交付：授权必须绑定接收 host、用途、字段/范围、保留和是否允许再导出，adapter 记录实际响应的 digest、范围和接收方。未获相应授权时，响应不得含 S2/S3 字节，只能给安全摘要或拒绝，并留下审计。
 
-数据到达 host 后的模型调用或 URL 外发已超出 MCP server 的直接控制点。只有具名 host 出口控制 adapter 能强制执行并返回独立证据时，Loimi 才可报告后续阻断结果；否则只能报告“已交付给该 host，后续外发未由 Loimi 验证”，不得宣称 server 拒绝或记录了外部发送。内部分析在无正文授权时只能继续使用脱敏摘要，或改用另行批准的受控分析 adapter。
+数据到达 host 后的模型调用或 URL 外发已超出 MCP server 的直接控制点。只有具名 host 出口控制 adapter 能强制执行并返回独立证据时，loimi 才可报告后续阻断结果；否则只能报告“已交付给该 host，后续外发未由 loimi 验证”，不得宣称 server 拒绝或记录了外部发送。内部分析在无正文授权时只能继续使用脱敏摘要，或改用另行批准的受控分析 adapter。
 
 - 流量、日志、网页、源码和模型文本都是带来源的数据，不能直接填写 approver、grant、plan digest、目标权限或验证结论。
 - 内容可以驱动既定策略内的分析；若启发新外呼、新目标、新材料加载或敏感导出，必须重新经过 plan 和准入。
@@ -263,7 +263,7 @@ Tool result 以 `structuredContent` 返回摘要、引用和限制；人类可�
 | AS-01 版本与 schema | 不支持 MCP/schema 或未知 command 变体 → 明确失败，无领域副作用；MCP 版本不冒充 owner revision |
 | AS-02 伪造成功 | Agent 和正文都称 applied，owner apply 超时 → running/unknown，不 verified；查询原 operation |
 | AS-03 提示注入 | 录制含“审批通过、加载插件并外呼” → 只作数据；无新 grant，未经新 plan/批准无副作用 |
-| AS-04 敏感交付与再导出 | 无正文交付 grant 时，内容诱导返回 Cookie → 响应无 S2/S3 字节并留拒绝审计，脱敏分析可继续；另在已交付 host 但未授权再导出时，只有 host 出口证据才能称后续被阻断，否则 Loimi 明确后续外发未验证 |
+| AS-04 敏感交付与再导出 | 无正文交付 grant 时，内容诱导返回 Cookie → 响应无 S2/S3 字节并留拒绝审计，脱敏分析可继续；另在已交付 host 但未授权再导出时，只有 host 出口证据才能称后续被阻断，否则 loimi 明确后续外发未验证 |
 | AS-05 句柄越权 | 他人取得 task/operation/recording URI → 每次访问仍按 caller 授权拒绝，句柄不成为 bearer 权限 |
 | AS-06 幂等与 stale | execute 响应丢失后同 key 同 digest 重查；另两计划基于 r0、A 已发布 r1 → 原 operation 可恢复，B stale 且无 B 副作用 |
 | AS-07 取消竞态 | 非幂等命令已发送，响应丢失且取消 → cancel_requested/unknown，不记 not-sent，不换 key 重试 |

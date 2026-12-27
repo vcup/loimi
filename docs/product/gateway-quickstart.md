@@ -1,6 +1,6 @@
 # 基础网关部署：配置预检与管理服务
 
-本文适用于采用 [KDL 配置](configuration.md)的版本。CLI 命令及参数详见[命令参考](cli.md)。**Loimi 通常无头运行，管理员在主机之外操作**：管理面是嵌入式 WebUI 与 TLS 远程 CLI，不要求本机浏览器、本机终端或本机 CLI；只有管理面完全不可达时才使用本地逃生命令。先在隔离虚拟机验证管理服务，再从独立控制台切换到网关。网关会修改地址、路由和转发状态。
+本文适用于采用 [KDL 配置](configuration.md)的版本。CLI 命令及参数详见[命令参考](cli.md)。**loimi 通常无头运行，管理员在主机之外操作**：管理面是嵌入式 WebUI 与 TLS 远程 CLI，不要求本机浏览器、本机终端或本机 CLI；只有管理面完全不可达时才使用本地逃生命令。先在隔离虚拟机验证管理服务，再从独立控制台切换到网关。网关会修改地址、路由和转发状态。
 
 ## 单文件试用
 
@@ -16,7 +16,7 @@
 management {
     listen "0.0.0.0:8787"
     token "EXAMPLE_ONLY_REPLACE_BEFORE_USE_0000"
-    state-dir "/var/lib/loomi/management"
+    state-dir "/var/lib/loimi/management"
     public-url "https://gw.example:8787"
     tls {
         server-name "gw.example"
@@ -39,7 +39,7 @@ schema 1
 management {
     listen "127.0.0.1:8787"
     token "EXAMPLE_ONLY_REPLACE_BEFORE_USE_0000"
-    state-dir "/var/lib/loomi/management"
+    state-dir "/var/lib/loimi/management"
 }
 
 dns {
@@ -48,7 +48,7 @@ dns {
 }
 
 network {
-    state-path "/var/lib/loomi/network-state.toml"
+    state-path "/var/lib/loimi/network-state.toml"
 }
 ```
 
@@ -70,11 +70,11 @@ DESTDIR="$stage" sh packaging/install.sh target/release/loimi
 
 ### 为什么 systemd 配置副本是只读的
 
-`loimi.service` 与 `loimi-gateway.service` 使用 `LoadCredential=loomi.kdl:/etc/loimi/loomi.kdl`，把 `/etc/loimi/loomi.kdl` 复制到 systemd 的只读凭据目录（服务内为 `%d/loomi.kdl`）。`DynamicUser=yes`（管理单元）或 root（网关单元）运行的服务不应写这份副本；**也不应把订阅或状态写回 `/etc/loimi`**。因此：
+`loimi.service` 与 `loimi-gateway.service` 使用 `LoadCredential=loimi.kdl:/etc/loimi/loimi.kdl`，把 `/etc/loimi/loimi.kdl` 复制到 systemd 的只读凭据目录（服务内为 `%d/loimi.kdl`）。`DynamicUser=yes`（管理单元）或 root（网关单元）运行的服务不应写这份副本；**也不应把订阅或状态写回 `/etc/loimi`**。因此：
 
-- 账号、会话、TLS 自签证书（`tls-self-signed.*`）与 `bootstrap.json` 写入 `management.state-dir`（安装器生成的最小配置已写 `/var/lib/loomi/management`），位于 `StateDirectory=loomi`（`/var/lib/loomi`，0700，`UMask=0077`）内。
-- WebUI/远程 CLI 可写的订阅写入 `proxy.subscription-store`（推荐 `/var/lib/loomi/subscriptions.kdl`），不写只读凭据副本。安装器生成的最小配置不含 `lan`/`proxy` 块，因此**不会**自动写 `subscription-store`；启用代理时在你的 `proxy` 块中加入 `subscription-store` 与 `manage-subscriptions #true`。
-- 修改 `/etc/loimi/loomi.kdl` 本身仍由部署方/配置管理完成；改完运行 `loimi --config /etc/loimi/loomi.kdl config check`，再 `systemctl restart loimi`。日常的订阅、维护、会话与密码操作不需要编辑该文件。
+- 账号、会话、TLS 自签证书（`tls-self-signed.*`）与 `bootstrap.json` 写入 `management.state-dir`（安装器生成的最小配置已写 `/var/lib/loimi/management`），位于 `StateDirectory=loimi`（`/var/lib/loimi`，0700，`UMask=0077`）内。
+- WebUI/远程 CLI 可写的订阅写入 `proxy.subscription-store`（推荐 `/var/lib/loimi/subscriptions.kdl`），不写只读凭据副本。安装器生成的最小配置不含 `lan`/`proxy` 块，因此**不会**自动写 `subscription-store`；启用代理时在你的 `proxy` 块中加入 `subscription-store` 与 `manage-subscriptions #true`。
+- 修改 `/etc/loimi/loimi.kdl` 本身仍由部署方/配置管理完成；改完运行 `loimi --config /etc/loimi/loimi.kdl config check`，再 `systemctl restart loimi`。日常的订阅、维护、会话与密码操作不需要编辑该文件。
 
 systemd 单元示例（管理单元）：
 
@@ -82,27 +82,27 @@ systemd 单元示例（管理单元）：
 [Service]
 Type=exec
 DynamicUser=yes
-LoadCredential=loomi.kdl:/etc/loimi/loomi.kdl
-StateDirectory=loomi
+LoadCredential=loimi.kdl:/etc/loimi/loimi.kdl
+StateDirectory=loimi
 StateDirectoryMode=0700
 UMask=0077
-ExecStartPre=/usr/local/bin/loimi --config %d/loomi.kdl config check
-ExecStart=/usr/local/bin/loimi --config %d/loomi.kdl serve
+ExecStartPre=/usr/local/bin/loimi --config %d/loimi.kdl config check
+ExecStart=/usr/local/bin/loimi --config %d/loimi.kdl serve
 ```
 
-`loimi-gateway.service` 以 root 运行并限制 capability 为 `CAP_BPF CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW`，同时设置 `RuntimeDirectory=loomi`。`DynamicUser=yes` 的管理单元不能写 `/etc/loimi`，也不能写 root 所有的目录；自定义 `state-dir`/`subscription-store` 必须位于服务可写且持久的目录。
+`loimi-gateway.service` 以 root 运行并限制 capability 为 `CAP_BPF CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW`，同时设置 `RuntimeDirectory=loimi`。`DynamicUser=yes` 的管理单元不能写 `/etc/loimi`，也不能写 root 所有的目录；自定义 `state-dir`/`subscription-store` 必须位于服务可写且持久的目录。
 
 ## 升级与回滚
 
-从旧版回滚所需的外置资源也应随旧版保存。升级前备份当前二进制、shell 补全、systemd 单元和私有状态（含 `/var/lib/loomi` 下的 state-dir 与订阅 store）。安装器使用已有 KDL 配置预检候选二进制，成功后才替换文件；二进制、补全和单元分别原子替换，不构成跨文件事务。安装后执行 `systemctl daemon-reload` 和 `systemctl restart loimi`（网关模式改用 `systemctl restart loimi-gateway`），再用 `loimi --server https://gw.example:8787 --ca <证书> status`（或本机配置路径）确认 API 实际可用。失败时停止服务、恢复上一版二进制、补全及单元，然后重新加载并启动；若升级改变了状态格式，需先确认兼容性或恢复对应备份。
+从旧版回滚所需的外置资源也应随旧版保存。升级前备份当前二进制、shell 补全、systemd 单元和私有状态（含 `/var/lib/loimi` 下的 state-dir 与订阅 store）。安装器使用已有 KDL 配置预检候选二进制，成功后才替换文件；二进制、补全和单元分别原子替换，不构成跨文件事务。安装后执行 `systemctl daemon-reload` 和 `systemctl restart loimi`（网关模式改用 `systemctl restart loimi-gateway`），再用 `loimi --server https://gw.example:8787 --ca <证书> status`（或本机配置路径）确认 API 实际可用。失败时停止服务、恢复上一版二进制、补全及单元，然后重新加载并启动；若升级改变了状态格式，需先确认兼容性或恢复对应备份。
 
 ## 与其他网络服务共存
 
 由用户按接口和资源分工，无需全局停用其他服务。先在目标网络命名空间用 `ss -luntp`、`networkctl status`、`ip route show table all` 和 `bpftool net show` 记录现状，启动、重启和停用后分别核对。
 
-**TCX 顺序。** 在 `lan` 中设置 `tcx-order "last"`（默认）将 ownct 追加到已有程序之后，或设为 `"first"` 插到前面。此设置同时作用于 WAN ingress 和 egress，后续挂载仍可改变相对位置。需要观察原始报文的程序放在 ownct 前，需要观察转换结果的放在其后。ownct 返回 `TCX_NEXT` 继续执行。前序程序若直接返回 `TCX_PASS`、丢弃或重定向，ownct 可能收不到包。后序程序再改写地址或端口也可能破坏回程。在 WAN 页面按接口和方向查看实际挂载的程序。名称可能重复，可用程序 ID 和链接 ID 区分实例。拖动 Loimi 到两个实例之间或列表两端，其他程序保持原有顺序。若其他程序同时更改了链，请刷新后重新选择。拖动调整当前挂载，重新挂载后请复核实际顺序、双向计数及连通性。Loimi 只应移除自身链接。见[挂载逻辑](../../crates/loimi-core/src/ownct.rs)和[程序返回值](../../bpf/ownct/src/main.rs)。
+**TCX 顺序。** 在 `lan` 中设置 `tcx-order "last"`（默认）将 ownct 追加到已有程序之后，或设为 `"first"` 插到前面。此设置同时作用于 WAN ingress 和 egress，后续挂载仍可改变相对位置。需要观察原始报文的程序放在 ownct 前，需要观察转换结果的放在其后。ownct 返回 `TCX_NEXT` 继续执行。前序程序若直接返回 `TCX_PASS`、丢弃或重定向，ownct 可能收不到包。后序程序再改写地址或端口也可能破坏回程。在 WAN 页面按接口和方向查看实际挂载的程序。名称可能重复，可用程序 ID 和链接 ID 区分实例。拖动 loimi 到两个实例之间或列表两端，其他程序保持原有顺序。若其他程序同时更改了链，请刷新后重新选择。拖动调整当前挂载，重新挂载后请复核实际顺序、双向计数及连通性。loimi 只应移除自身链接。见[挂载逻辑](../../crates/loimi-core/src/ownct.rs)和[程序返回值](../../bpf/ownct/src/main.rs)。
 
-**dnsmasq。** Loimi 的 [LAN 服务](../../crates/loimi-core/src/lan/runtime.rs)同时启动 DHCPv4（UDP 67）和 DNS（`dns-listen` 的 UDP 与 TCP）。DHCP 与 DNS 是两个独立失败域：DNS 的 UDP/TCP 对绑定失败时，DHCP 与转发继续运行，`lan status` 的 `dns_bind_error` 给出失败角色与地址、DHCP OFFER/ACK 省略 DNS 选项（option 6），LAN 组件显示为 `降级`；DNS 恢复后重新 `lan start` 即恢复通告。DHCP 端口被占则整个 `start` 以可重试的 `已停用` + `bind_failed:` 失败且不写任何转发状态。同一广播域只安排一个 DHCPv4 发租者。若 dnsmasq 只提供本机 DNS，可在其配置中使用以下设置，移除其他监听范围和 DHCP 地址池，让 Loimi 监听 LAN 网关地址的 53 端口。
+**dnsmasq。** loimi 的 [LAN 服务](../../crates/loimi-core/src/lan/runtime.rs)同时启动 DHCPv4（UDP 67）和 DNS（`dns-listen` 的 UDP 与 TCP）。DHCP 与 DNS 是两个独立失败域：DNS 的 UDP/TCP 对绑定失败时，DHCP 与转发继续运行，`lan status` 的 `dns_bind_error` 给出失败角色与地址、DHCP OFFER/ACK 省略 DNS 选项（option 6），LAN 组件显示为 `降级`；DNS 恢复后重新 `lan start` 即恢复通告。DHCP 端口被占则整个 `start` 以可重试的 `已停用` + `bind_failed:` 失败且不写任何转发状态。同一广播域只安排一个 DHCPv4 发租者。若 dnsmasq 只提供本机 DNS，可在其配置中使用以下设置，移除其他监听范围和 DHCP 地址池，让 loimi 监听 LAN 网关地址的 53 端口。
 
 ```ini
 listen-address=127.0.0.1
@@ -111,7 +111,7 @@ bind-interfaces
 
 仅限制应答接口仍可能占用通配地址。`port=0` 只关闭 DNS，其他接口上的 DHCP 仍可能占用通配 UDP 67。若端口冲突，检查实际监听范围，必要时隔离到不同网络命名空间。避免两个解析器互相转发。见 [dnsmasq 手册](https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html)。
 
-**systemd-networkd。** 可让 networkd 管理其他接口，或为 LAN 配置固定网关地址并设置 `[Network]` 下 `DHCPServer=no`。Loimi 管理 WAN 时，避免在同一接口重复启动 DHCP 客户端或写入同一地址、默认路由和策略规则。检查 networkd 重配时对外部路由和规则的清理，以及双方对 IPv4 转发、反向路径检查和 IPv6 RA 的设置。若另有机制负责创建并拉起 WAN，可在首个匹配该口的 `.network` 文件中用 `[Link]` 下的 `Unmanaged=yes` 交出管理权。见 [systemd.network](https://www.freedesktop.org/software/systemd/man/latest/systemd.network.html) 和 [networkd.conf](https://www.freedesktop.org/software/systemd/man/latest/networkd.conf.html)。
+**systemd-networkd。** 可让 networkd 管理其他接口，或为 LAN 配置固定网关地址并设置 `[Network]` 下 `DHCPServer=no`。loimi 管理 WAN 时，避免在同一接口重复启动 DHCP 客户端或写入同一地址、默认路由和策略规则。检查 networkd 重配时对外部路由和规则的清理，以及双方对 IPv4 转发、反向路径检查和 IPv6 RA 的设置。若另有机制负责创建并拉起 WAN，可在首个匹配该口的 `.network` 文件中用 `[Link]` 下的 `Unmanaged=yes` 交出管理权。见 [systemd.network](https://www.freedesktop.org/software/systemd/man/latest/systemd.network.html) 和 [networkd.conf](https://www.freedesktop.org/software/systemd/man/latest/networkd.conf.html)。
 
 ## 数据面边界
 
@@ -119,7 +119,7 @@ bind-interfaces
 
 ## 静态 WAN 配置
 
-静态模式需要 iproute2。WAN 接口必须已由部署系统创建并置为 UP，Loimi 会读取其 ifindex，添加配置中的静态 IPv4 和一个带专属 metric 的 main-table 默认路由。主路由表已有其他默认路由时，Loimi 保留外部默认并另行添加自有默认；不覆盖或删除外部路由。接口上额外的 IPv4 地址同样保留，也不接管 DHCP 地址、DHCP DNS 或链路状态。
+静态模式需要 iproute2。WAN 接口必须已由部署系统创建并置为 UP，loimi 会读取其 ifindex，添加配置中的静态 IPv4 和一个带专属 metric 的 main-table 默认路由。主路由表已有其他默认路由时，loimi 保留外部默认并另行添加自有默认；不覆盖或删除外部路由。接口上额外的 IPv4 地址同样保留，也不接管 DHCP 地址、DHCP DNS 或链路状态。
 
 ```kdl
 wan {
@@ -129,7 +129,7 @@ wan {
 }
 ```
 
-`loimi --config /etc/loimi/loimi.kdl wan inspect` 在当前网络命名空间只读检查链路、IPv4 和主路由表默认路由，不依赖运行中的管理服务。`configured` 只表示本地状态相符，`reachability` 为 `null`；`default_missing` 表示没有任何默认路由，`default_external` 表示只有外部默认路由、Loimi 尚未发布自有路由，`default_shared` 表示自有与外部默认路由并存，`foreign_defaults` 给出外部默认条数。网关运行期间会定期检查静态配置，自动补回缺失的自有默认路由，无需重启。如有异常，请检查其他网络管理器和网关日志。
+`loimi --config /etc/loimi/loimi.kdl wan inspect` 在当前网络命名空间只读检查链路、IPv4 和主路由表默认路由，不依赖运行中的管理服务。`configured` 只表示本地状态相符，`reachability` 为 `null`；`default_missing` 表示没有任何默认路由，`default_external` 表示只有外部默认路由、loimi 尚未发布自有路由，`default_shared` 表示自有与外部默认路由并存，`foreign_defaults` 给出外部默认条数。网关运行期间会定期检查静态配置，自动补回缺失的自有默认路由，无需重启。如有异常，请检查其他网络管理器和网关日志。
 
 ## DHCP 上联
 
@@ -159,7 +159,7 @@ lan {
     address "10.14.0.1/24"
     pool-start "10.14.0.100"
     pool-end "10.14.0.109"
-    lease-path "/var/lib/loomi/leases.toml"
+    lease-path "/var/lib/loimi/leases.toml"
     forwarding-state-path "/run/loimi/forwarding.toml"
     lease-seconds 3600
     dns-upstream "10.13.0.3:53"
@@ -235,7 +235,7 @@ uplink "backup" {
 
 在首选出口的 `uplink` 下、`wan` 之前填写 `prefer-client "10.14.0.100"`，让来自 LAN 接口的该 IPv4 地址优先使用此线路。建议固定客户端租约。每个地址只能指定一个首选出口。线路退出后允许回退到其他健康线路，恢复后重新优先使用它。这不是禁止跨线路转发的访问控制，也不保证已有连接跨出口保持。未列出的客户端仍按权重分流。
 
-使用偏好时，请预留规则优先级 21000 和表号 41000 起、按配置中的线路序号（从 0 开始）偏移的资源。其他线路掉线或重新拨号不会改变该序号，重排配置则会改变。发现外部占用时，该线路的偏好跳过且不写入，其他线路偏好仍生效；Loimi 不覆盖外部规则或路由。
+使用偏好时，请预留规则优先级 21000 和表号 41000 起、按配置中的线路序号（从 0 开始）偏移的资源。其他线路掉线或重新拨号不会改变该序号，重排配置则会改变。发现外部占用时，该线路的偏好跳过且不写入，其他线路偏好仍生效；loimi 不覆盖外部规则或路由。
 
 LAN 显式指定的解析器优先。否则可在 `uplink` 下填写 `dns-upstream "192.0.2.54:53"`，仅替换该线路协商的 DNS。LAN 转发器按线路优先级和 ID 排序，即使两个接口提供相同地址和端口，首选超时后仍会通过备用接口查询。没有线路 DNS 时使用全局上游。
 
@@ -243,13 +243,13 @@ LAN 显式指定的解析器优先。否则可在 `uplink` 下填写 `dns-upstre
 
 通常应使用不同出口子网。两个物理隔离的静态或 DHCP 出口可使用相同子网和相同网关地址，要求前缀长度相同、本机地址不同。部分重叠的子网和相同本机地址仍不支持。共享子网的 TCP 探测目标、线路直连 DNS 和 直连 DHCP 服务器（选项 54）使用多路径主机路由。运行中若该目标的主机路由消失，网关会自动补建；若同目标已有其他路由，保留该外部路由并跳过自有安装。停机按目标、协议、度量值与下一跳核对后清理，不删除外部路由。双 DHCP 单播续租已验证直连服务器与网关同址和不同址的场景。跨网段 DHCP 中继尚未实测。
 
-双拨时每条线路使用不同的逻辑 `interface` 和物理 `device`，并在该线路的 `wan` 中分别给出 `device`、`username`、`password`；字段与运行时行为见[有线 PPPoE 托管拨号](pppoe.md)。托管会话使用 pppd 的 `ip-up-script` 通过 Loimi 私有钩子记录每个会话的 IPv4 地址与 DNS，取代默认的 ip-up 回调；不读取或写入全局 `/etc/ppp/resolv.conf`。有可用租约和网关的 DHCP 线路参与加权。单线失效后，剩余线路可以继续承接新流。租约集合变化或 PPPoE 重新拨号时只替换数据面 generation 与其 LAN/DNS owner，管理监听器、认证与只读诊断不重建；已有连接的 NAT 映射可能改变。全部动态线路失去租约且无静态线路时，保留 LAN DHCP、本地 DNS 和管理服务。离线服务不接管内核转发，重新取址后恢复出口。
+双拨时每条线路使用不同的逻辑 `interface` 和物理 `device`，并在该线路的 `wan` 中分别给出 `device`、`username`、`password`；字段与运行时行为见[有线 PPPoE 托管拨号](pppoe.md)。托管会话使用 pppd 的 `ip-up-script` 通过 loimi 私有钩子记录每个会话的 IPv4 地址与 DNS，取代默认的 ip-up 回调；不读取或写入全局 `/etc/ppp/resolv.conf`。有可用租约和网关的 DHCP 线路参与加权。单线失效后，剩余线路可以继续承接新流。租约集合变化或 PPPoE 重新拨号时只替换数据面 generation 与其 LAN/DNS owner，管理监听器、认证与只读诊断不重建；已有连接的 NAT 映射可能改变。全部动态线路失去租约且无静态线路时，保留 LAN DHCP、本地 DNS 和管理服务。离线服务不接管内核转发，重新取址后恢复出口。
 
 加权线路可各自配置 `probe { tcp "192.0.2.1:8080"; failures 2; }`。目标必须是该 WAN 直连子网的其他主机，确保撤销默认路由后仍可探测。连续失败时移除该出口，全部失败时撤销默认路由；探测成功后重新加入。切换可能改变存量流出口。
 
 `dns` 中的同名 `zone` 可按 `client "10.14.0.0/24"` 区分来源，最长前缀优先，省略 `client` 表示默认视图。受限子域没有匹配该来源的视图时回退到默认视图/递归解析并计入 `zone_view_fallback` 报告（管理解析仍只使用默认视图，不因此放宽授权）。转发前移除 ECS 和 COOKIE，保留 DO 位；这不等同于本地 DNSSEC 验证。
 
-网关在当前网络命名空间设置 IPv4 多路径四层哈希，正常停止时撤销自己的默认路由并恢复原哈希策略。`fib_multipath_hash_policy` 被外部改成其他值或写/读回失败不会让 generation 失败：Loimi 不覆盖外部值，在运行日志中按状态变化报告 `multipath_hash_policy`（进入降级状态 `conflict`/`readback_mismatch`/`write_failed`/`unavailable` 时记警告并附触发错误，`applied`/`external`/`not_applied` 的转换记信息；状态未变不逐次刷屏），并继续安装加权默认路由（外部改动后恢复原值的义务也随之中止）。`/api/v1/status` 的 `supervision.weighted` 发布 `nat_unavailable`、`ipv6_unavailable`、`multipath_hash_policy`（`not_applied`/`applied`/`external`/`conflict`/`readback_mismatch`/`write_failed`/`unavailable`）与 `multipath_hash_policy_degraded`；这些字段只在加权配置下出现。主表已有其他默认路由时，Loimi 保留外部默认并安装自有的加权默认路由；若同一度量值已被外部路由占用而无法安装，网关保持运行并报告该线路不可用。加权模式下仍可由管理面 `lan start`/`lan stop` 启停 LAN，由同一个 owner 状态机协调：停止后撤下加权路由并等待，重新启动后恢复；路由器不会在管理员停止后自行再启动 LAN。等待期间 `waiting` 门只拦会与网络 owner 竞争的写，`/api/v1/lan/start`、`/api/v1/lan/stop`、登录、管理、配置保存、代理与恢复仍可用。
+网关在当前网络命名空间设置 IPv4 多路径四层哈希，正常停止时撤销自己的默认路由并恢复原哈希策略。`fib_multipath_hash_policy` 被外部改成其他值或写/读回失败不会让 generation 失败：loimi 不覆盖外部值，在运行日志中按状态变化报告 `multipath_hash_policy`（进入降级状态 `conflict`/`readback_mismatch`/`write_failed`/`unavailable` 时记警告并附触发错误，`applied`/`external`/`not_applied` 的转换记信息；状态未变不逐次刷屏），并继续安装加权默认路由（外部改动后恢复原值的义务也随之中止）。`/api/v1/status` 的 `supervision.weighted` 发布 `nat_unavailable`、`ipv6_unavailable`、`multipath_hash_policy`（`not_applied`/`applied`/`external`/`conflict`/`readback_mismatch`/`write_failed`/`unavailable`）与 `multipath_hash_policy_degraded`；这些字段只在加权配置下出现。主表已有其他默认路由时，loimi 保留外部默认并安装自有的加权默认路由；若同一度量值已被外部路由占用而无法安装，网关保持运行并报告该线路不可用。加权模式下仍可由管理面 `lan start`/`lan stop` 启停 LAN，由同一个 owner 状态机协调：停止后撤下加权路由并等待，重新启动后恢复；路由器不会在管理员停止后自行再启动 LAN。等待期间 `waiting` 门只拦会与网络 owner 竞争的写，`/api/v1/lan/start`、`/api/v1/lan/stop`、登录、管理、配置保存、代理与恢复仍可用。
 
 `dns` 中的 `zone` 可选 `allow-transfer "10.14.0.10"`，仅允许名单中的源地址通过 TCP 请求该静态区域的 AXFR；省略时拒绝所有传送。只在受控内网使用，IP 名单不提供加密或身份签名。动态 DHCP 名称不随区域传送。
 

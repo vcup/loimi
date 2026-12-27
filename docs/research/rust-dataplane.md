@@ -6,13 +6,13 @@
 
 ## 结论与约束
 
-Loimi 自有程序源码全部采用 Rust，**包括 eBPF**。保留 Landscape 的 C BPF object、在 Rust loader 下装载上游 C object、用 Go dae 作为最终用户态，都不能满足要求。目标仍是完整网关、透明代理及后续应用插件，不能用一个 TC/XDP 转发示例或代理 MVP 代替全部能力。依据是已确认的 [requirements](<../requirements.md>)、[ADR 0002](<../adr/0002-rust-source-and-reference-reuse.md>)；本文细化 [design](<../design.md>) 的数据面部分，完整覆盖目标和待补索引由 [capability matrix](<../capability-matrix.md>) 管理，不声称已穷尽接口或验证行为。
+loimi 自有程序源码全部采用 Rust，**包括 eBPF**。保留 Landscape 的 C BPF object、在 Rust loader 下装载上游 C object、用 Go dae 作为最终用户态，都不能满足要求。目标仍是完整网关、透明代理及后续应用插件，不能用一个 TC/XDP 转发示例或代理 MVP 代替全部能力。依据是已确认的 [requirements](<../requirements.md>)、[ADR 0002](<../adr/0002-rust-source-and-reference-reuse.md>)；本文细化 [design](<../design.md>) 的数据面部分，完整覆盖目标和待补索引由 [capability matrix](<../capability-matrix.md>) 管理，不声称已穷尽接口或验证行为。
 
-构件审计区分 Loimi 自有/生成程序、基准程序、第三方库、系统及构建工具。Rust FFI 不是 C 源码，但 Rust wrapper、vendor 路径或嵌入预编译 C BPF 均不改变产品实现来源；不能借依赖名义保留被排除的 C/Go 数据面。全部自有程序含管理/UI、各协议和应用插件须 Rust；第三方依赖语言与链接关系另行登记，不能从“全 Rust”推导 Linux/LLVM 等依赖也均为 Rust。[ADR 0002](<../adr/0002-rust-source-and-reference-reuse.md>)记录这一边界，不据此选定新的非 Rust 产品依赖。
+构件审计区分 loimi 自有/生成程序、基准程序、第三方库、系统及构建工具。Rust FFI 不是 C 源码，但 Rust wrapper、vendor 路径或嵌入预编译 C BPF 均不改变产品实现来源；不能借依赖名义保留被排除的 C/Go 数据面。全部自有程序含管理/UI、各协议和应用插件须 Rust；第三方依赖语言与链接关系另行登记，不能从“全 Rust”推导 Linux/LLVM 等依赖也均为 Rust。[ADR 0002](<../adr/0002-rust-source-and-reference-reuse.md>)记录这一边界，不据此选定新的非 Rust 产品依赖。
 
 建议以 **Rust eBPF + Aya Rust loader + 普通 maps 优先**作为待验证主方案。这里的“普通 maps”仍包括 LPM、map-in-map、PROG_ARRAY、SOCKMAP/SOCKHASH；不是去掉网关、DNS、进程规则、offload 或热更新。上游内在算法可以改写，外部语义、配置表达力、默认行为、故障恢复和效率目标分别验收。
 
-用户进一步明确：不适应需求的上游 crate 应更新，采用 **upstream-first**。所选路径确实需要的通用 loader、typed-map、BTF、TCX 或工具链缺口应在对应上游修复并增加回归测试；Loimi 不长期维护独立 loader 来绕过缺陷。普通 maps 可满足行为与效率时无需保留 arena 算法；确需 arena 或 CO-RE 时则推进相应上游能力，不删功能。本文仅规划这些工作，不提交上游修改；未来需要改参考源码时使用 `.scratch/extra-src` 副本。
+用户进一步明确：不适应需求的上游 crate 应更新，采用 **upstream-first**。所选路径确实需要的通用 loader、typed-map、BTF、TCX 或工具链缺口应在对应上游修复并增加回归测试；loimi 不长期维护独立 loader 来绕过缺陷。普通 maps 可满足行为与效率时无需保留 arena 算法；确需 arena 或 CO-RE 时则推进相应上游能力，不删功能。本文仅规划这些工作，不提交上游修改；未来需要改参考源码时使用 `.scratch/extra-src` 副本。
 
 有四项不能提前宣布可行：
 
@@ -30,7 +30,7 @@ Loimi 自有程序源码全部采用 Rust，**包括 eBPF**。保留 Landscape �
 | Aya 源码 | GitHub `aya-rs/aya` main 在读取时解析到 `cbda27857dbcb91dd5a53bedf807427bae6c0a64` | 通过 GitHub Contents API 只读取正文，引用固定 commit。该树 manifest 写 `aya=0.16.0`、`aya-ebpf=0.3.0`，**不表示已选择发布版本或验证过这一组合**。[A8] |
 | Aya 官方 book | 2026-11-16 获取；CO-RE 页面自述状态检查日为 2026-10-19 | 能证实文档所述生产者/消费者区别；不能替代锁定 rustc、LLVM、bpf-linker 后的产物验证。[A1] [A9] |
 
-部分 docs.rs、docs.aya-rs.dev、raw.githubusercontent.com 和 kernel 文档抓取出现 DNS 错误；Aya 源码改由可访问的 GitHub Contents API 读取，并未将源码下载到仓库。引用的本地源文件均是上述 SHA 的只读工作树；第三方网页与注释是研究证据，不是本轮测试结果。首次研究时 Loimi 目录不含可用 Git repository，`git status` 返回 128；本文不将该历史结果当成当前仓库状态，也不声称当时有 Git diff 验证或初始化过仓库。
+部分 docs.rs、docs.aya-rs.dev、raw.githubusercontent.com 和 kernel 文档抓取出现 DNS 错误；Aya 源码改由可访问的 GitHub Contents API 读取，并未将源码下载到仓库。引用的本地源文件均是上述 SHA 的只读工作树；第三方网页与注释是研究证据，不是本轮测试结果。首次研究时 loimi 目录不含可用 Git repository，`git status` 返回 128；本文不将该历史结果当成当前仓库状态，也不声称当时有 Git diff 验证或初始化过仓库。
 
 ## 2. 本地代码实际上要求什么
 
@@ -80,7 +80,7 @@ Loimi 自有程序源码全部采用 Rust，**包括 eBPF**。保留 Landscape �
 | map-in-map | 当前树 userspace 导出 ArrayOfMaps/HashOfMaps，eBPF `btf_maps` 亦有；不是声称任何旧 Aya release 都有。[A2] [A3] | inner template/flags/size、BTF `.maps` 产物、复用现存 FD、失效/切换、typed map value 与内核共享访问规则 |
 | TC、TCX、XDP、cgroup sock/sock_addr、socket filter、sk_reuseport、sk_skb、fentry/kprobe | program exports 有对应入口；TC 实现提供明确 Netlink/TCX 模式与 order。[A4] | 全部 attach subtype、replace/rollback、跨 netns 所有权、设备模式与实际包路径；TC 的 Auto/TCX attach 失败不会自动回退 netlink，不可沿用 dae fallback 假设 |
 | tail call | ProgramArray 的 Rust `tail_call` helper 存在；其文档明确失败返回 caller、无法区分几类失败。[A6] | 与上游 static tail-call 的 codegen/性能区别、栈与链长、空 slot、错误类型、fallback、热替换顺序 |
-| timer / loop / socket helpers | 生成 bindings 包含 timer init/callback/start/cancel、loop、sk_lookup、sk_assign；bindings 还有 `bpf_timer` 结构。[A5] | 正确 callback ABI、BTF type identity、callback subprogram relocation、允许的 program type、栈与 verifier 复杂度；尚无 Loimi 实测结果 |
+| timer / loop / socket helpers | 生成 bindings 包含 timer init/callback/start/cancel、loop、sk_lookup、sk_assign；bindings 还有 `bpf_timer` 结构。[A5] | 正确 callback ABI、BTF type identity、callback subprogram relocation、允许的 program type、栈与 verifier 复杂度；尚无 loimi 实测结果 |
 | BTF 与 CO-RE loader | `aya-obj` 有 `relocate_btf`；官方描述 loader 支持 CO-RE。[A7] [A1] | Rust 端需要真实 relocation producer；仅 BTF 或 aya-tool 生成内核 struct 不能自动产生字段重定位 |
 | Arena | `BPF_MAP_TYPE_ARENA` 在 enum conversion 出现，但 userspace `Map` 分支为 Unsupported；未在核查的 eBPF map exports 看到 arena adapter。[A2] [A3] | 不能从“有数字 33/枚举”推导 `.addr_space.1`、特殊 cast、arena mmap/relocation、跨 program 共享均支持；若保留需专门 Rust adapter/toolchain 工作 |
 
@@ -89,17 +89,17 @@ Loimi 自有程序源码全部采用 Rust，**包括 eBPF**。保留 Landscape �
 | 路线 | 判断 | 取舍与退出条件 |
 | --- | --- | --- |
 | A. Rust eBPF + Aya；WAN dispatch 改普通 maps；内核字段读取有单独适配 | **优先验证** | 避开未经证明的 arena 地址空间链，保留完整行为。G1–G3 任一必需语义没有纯 Rust 路径即停在设计/探针阶段，不进入大规模功能移植 |
-| B. 向 Aya/aya-obj/aya-ebpf 及必要工具链贡献 Rust 能力补齐 | A 遇到真实通用缺口时的必经路径 | 将缺口分配至正确上游，附独立最小复现、修复和跨内核回归；Loimi 消费锁定的修复版本。临时 patch 也保留上游提交关联与移除条件，不形成长期自有 loader |
+| B. 向 Aya/aya-obj/aya-ebpf 及必要工具链贡献 Rust 能力补齐 | A 遇到真实通用缺口时的必经路径 | 将缺口分配至正确上游，附独立最小复现、修复和跨内核回归；loimi 消费锁定的修复版本。临时 patch 也保留上游提交关联与移除条件，不形成长期自有 loader |
 | C. Rust eBPF ELF + libbpf-rs 装载 | 仅记录技术比较，**不作为当前选定或绕开上游修复的备用实施路线** | 第三方 libbpf 是 C 库，不能解决 Rust arena/CO-RE **生成**问题；原 C skeleton 也不能证明 Rust 产物兼容。优先修复所选 Aya 路线，当前不引入这一额外依赖取舍 |
 | D. 保留/封装上游 C BPF 或 Go daemon | **排除为最终实现** | 可以作为只读行为基准或未来隔离测试 oracle；不成为产品备选退出方案 |
 
 本轮没有锁定 rustc/nightly、LLVM、bpf-linker 组合，也没有安装工具链。正式实施先记录精确版本/commit、编译 flags、目标 CPU/架构、BTF hash、license string 与所有 artifact hash；LLVM 版本匹配和 BTF emission 依据官方说明，但最终以产物检查为准。[A1]
 
-### 通用改进与 Loimi 领域策略的归属
+### 通用改进与 loimi 领域策略的归属
 
 下表是待验证后的工作归属，**不是已确认每项都有 bug，也不是已提交或已合并的上游修复**。
 
-| 通用能力或缺口 | 首选上游归属与回归要求 | Loimi 保留的领域职责 |
+| 通用能力或缺口 | 首选上游归属与回归要求 | loimi 保留的领域职责 |
 | --- | --- | --- |
 | map-in-map 创建/FD 复用/模板校验、typed map 安全 interface、pin 生命周期 | Aya/aya-obj/aya-ebpf 对应层；有效/无效 inner template、BTF map、共享访问和 FD/pin 生命周期回归 | 哪些 map 随策略换代、哪些连接状态保留、owner 与 schema manifest、拒绝 foreign object 的策略 |
 | arena typed interface、mmap/section/relocation | 如普通 maps 无法满足已冻结目标，再向 Aya/aya-obj 提出通用支持；跨程序共享和失败清理回归 | WAN key 编码、root 分派、配置语义和性能预算；不把 WAN trie 写进 Aya |
@@ -130,7 +130,7 @@ Loimi 自有程序源码全部采用 Rust，**包括 eBPF**。保留 Landscape �
 
 尽量使用稳定 BPF context/UAPI 与 packet bytes，减少对内核私有结构布局的依赖；这对 TC/XDP 大部分逻辑有效，不能消除进程名或 offload accounting 的真实需求。
 
-对于有清晰字段集合的 `task_struct/mm_struct`、`neighbour/net_device`、`sk_buff`，评估 **通过 Aya/aya-obj 的 Rust interface 读取目标 BTF，按路径解析字段并在 load 前注入只读 offset/size/feature 常量；Rust BPF 用合适的 probe-read helper 读取**。缺失的通用解析/注入能力按上一节贡献上游；Loimi 只声明领域字段需求，不实现永久独立 BTF loader。这属于受控字段读取方案，不称为已具备完整 Rust CO-RE。必须检查类型/指针链、位域、符号别名、字段存在性、大小、字节序、内核 BTF 身份及 helper 可用性；每个内核字段清单可审查，遇到无法解释的类型应拒绝该 capability。禁止随便扫描指令中的数字偏移并替换。
+对于有清晰字段集合的 `task_struct/mm_struct`、`neighbour/net_device`、`sk_buff`，评估 **通过 Aya/aya-obj 的 Rust interface 读取目标 BTF，按路径解析字段并在 load 前注入只读 offset/size/feature 常量；Rust BPF 用合适的 probe-read helper 读取**。缺失的通用解析/注入能力按上一节贡献上游；loimi 只声明领域字段需求，不实现永久独立 BTF loader。这属于受控字段读取方案，不称为已具备完整 Rust CO-RE。必须检查类型/指针链、位域、符号别名、字段存在性、大小、字节序、内核 BTF 身份及 helper 可用性；每个内核字段清单可审查，遇到无法解释的类型应拒绝该 capability。禁止随便扫描指令中的数字偏移并替换。
 
 另一路是针对目标内核 BTF 生成 Rust 类型并构建与 BTF hash 绑定的 artifact；它牺牲通用二进制的部署便利，必须在版本错配时拒绝加载。原生 Rust CO-RE 只有锁定生产者并在两种真实不同布局上验证后才可接替这两条路线。[A1]
 
@@ -158,7 +158,7 @@ interface 必须包含以下合同：
 - 接管向**对应入口 adapter**交付有类型的 `CapturedFlow`（本文旧称 `FlowHandoff`）：包、双向字节流或数据报的拥有权，原始及转换后地址、协议/方向、必需回程信息、netns/接口身份、网络决定与安装版本、可追踪网络流 ID，以及可选来源证据。字节流保留各方向顺序及实际读写进度，不自带应用消息边界；数据报/包保留自身边界、捕获层、长度/截断和实际可得时序，不冒充完整应用消息或原始线速包。设备身份可未知；代理回程不重新猜 NAT 前地址。HTTP 仅是一个入口例证；未知/歧义输入依配置走原始表示处理、透明转发或显式拒绝，只有适用的专用 module 才解释协议。有界探测须精确交接已预读内容，不能制造“已识别”事实。ID 与 event 编码版本属于网络交接合同；内部 map layout、业务账号和插件运行代不跨入对方模型。
 - DNS 发布带视图、来源和有效性的答案贡献；网络侧唯一投影 owner 合并、撤销并在丢事件后 resync。DNS 不直接拥有路由 maps，资源协调不解释答案；多个贡献指向同 IP 不能互相误删，到期不默认销毁现存连接。
 
-module 隐藏 ELF/BTF、map templates、TC/TCX/XDP 排序、self-capture marks、网络回滚和旧网络安装版本回收，产生实际 depth。若删除它，这些内核不变量会散落在网关、代理、名称路由投影和 offload 调用者；它不因此成为跨模型状态 owner。Linux Rust adapter 和隔离内核/差分 harness 跨同一个 interface；纯网络规则 oracle 只验证决策，不能替代真实 attach。C 基准在隔离拓扑中运行，不与 Loimi adapter 争写同一资源，也不作为生产 runtime adapter。
+module 隐藏 ELF/BTF、map templates、TC/TCX/XDP 排序、self-capture marks、网络回滚和旧网络安装版本回收，产生实际 depth。若删除它，这些内核不变量会散落在网关、代理、名称路由投影和 offload 调用者；它不因此成为跨模型状态 owner。Linux Rust adapter 和隔离内核/差分 harness 跨同一个 interface；纯网络规则 oracle 只验证决策，不能替代真实 attach。C 基准在隔离拓扑中运行，不与 loimi adapter 争写同一资源，也不作为生产 runtime adapter。
 
 Landscape 已有 `NatDataplane`/`FlowRuleDataplane` 等较小 trait，可借鉴调用方向，但部分操作返回 `()`，无法表达网络安装失败/代际语义，需要适配或深化。不能把所有现有 trait 原样搬入再额外包一个总 facade。[L16] [L17]
 
@@ -168,7 +168,7 @@ Landscape 已有 `NatDataplane`/`FlowRuleDataplane` 等较小 trait，可借鉴�
 
 ## 6. ABI 与 state generations
 
-拟将 Loimi 网络用户态/BPF ABI 收入共同的 `no_std` Rust schema，采用显式 `repr(C)`、固定宽度整数、显式 padding、明确 host/network byte order；跨该 seam 不使用 Rust 默认布局、指针、usize、未定 discriminant enum。共用源码仍需独立验证不同 target 的 size/alignment/offset、BTF type、序列化 golden bytes，以及与只读参考 fixture 的差分；共享 Rust 类型不能消除大小端、非对齐和并发安全问题。[L11] [D1] [D10]
+拟将 loimi 网络用户态/BPF ABI 收入共同的 `no_std` Rust schema，采用显式 `repr(C)`、固定宽度整数、显式 padding、明确 host/network byte order；跨该 seam 不使用 Rust 默认布局、指针、usize、未定 discriminant enum。共用源码仍需独立验证不同 target 的 size/alignment/offset、BTF type、序列化 golden bytes，以及与只读参考 fixture 的差分；共享 Rust 类型不能消除大小端、非对齐和并发安全问题。[L11] [D1] [D10]
 
 该 schema 不是全产品领域模型。下表区分网络内部身份与相关模型的独立版本；没有跨网络、DNS、TLS、HTTP、扩展及业务的全局 Generation 或统一 SessionManager。跨模型变更只协调显式依赖、各自 revision、失败补偿和不可逆点，详见 [独立生命周期合同](<../model-map.md#4-独立生命周期及必要协调>)。
 
@@ -194,14 +194,14 @@ Landscape 已有 `NatDataplane`/`FlowRuleDataplane` 等较小 trait，可借鉴�
 
 下列既有 gates 保留；G6 的 TLS/HTTP/API-key 组合是具体探针，不限制高级能力的协议范围。任意协议的新增架构与验收由 [模型关系合同](<../model-map.md>)及[验收合同](<../acceptance.md>)管理，不能用 HTTP 探针代替其验证。
 
-验证路径先从高风险组合开始，再扩展到完整网关与代理。每个 gate 保存精确输入/版本、实际日志、失败原因与结果；“源码有测试”标记为参考 fixture，不记作 Loimi 已通过。
+验证路径先从高风险组合开始，再扩展到完整网关与代理。每个 gate 保存精确输入/版本、实际日志、失败原因与结果；“源码有测试”标记为参考 fixture，不记作 loimi 已通过。
 
-每个 gate 的记录至少包含：能力/配置分支与目标支持矩阵、Rust artifact hash 和生成来源、工具链/crate/内核/BTF/架构身份、执行前后资源与状态、预期/实测结果及日志、失败/跳过原因。G1 特别区分 BTF 类型信息与 CO-RE relocation 的生成和消费；G2–G5 关联 verifier/attach 与真实包、引用、计数证据；G6 固定负载和数值预算。缺权限、缺依赖或未运行记为 skipped/未验证，不能计为通过；对用户要求的目标平台，记不支持也不等于完成该项。通用补丁需同时有上游回归及 Loimi 集成结果，上游合入本身不证明任一 gate 通过。
+每个 gate 的记录至少包含：能力/配置分支与目标支持矩阵、Rust artifact hash 和生成来源、工具链/crate/内核/BTF/架构身份、执行前后资源与状态、预期/实测结果及日志、失败/跳过原因。G1 特别区分 BTF 类型信息与 CO-RE relocation 的生成和消费；G2–G5 关联 verifier/attach 与真实包、引用、计数证据；G6 固定负载和数值预算。缺权限、缺依赖或未运行记为 skipped/未验证，不能计为通过；对用户要求的目标平台，记不支持也不等于完成该项。通用补丁需同时有上游回归及 loimi 集成结果，上游合入本身不证明任一 gate 通过。
 
 | Gate | 下一阶段工作与可检查产物 | 通过条件 | 失败退出/后续动作 |
 | --- | --- | --- | --- |
-| G0：范围与可重现来源 | 固定功能矩阵、参考 SHA/submodule、许可证与 source provenance；锁 rustc/LLVM/bpf-linker/Aya、BPF flags/target；扫描产品构建输入与 object 来源 | 所有 Loimi 程序与 BPF 来自 Rust；基准 C/Go 仅在测试材料；不漏可选/诊断功能 | 发现产品仍编译/嵌入上游 C BPF即不合格；先修构建来源，不能称“Rust wrapper 完成” |
-| G1：产物/loader/ABI 与上游补齐 | Inspect Rust ELF/BTF/relocations 与 license；最小但**代表真实需求**的 map-in-map、timer callback、loop、tailcall、socket assign/release、reuseport/migrate、sk_skb、BTF字段读取；通用缺口形成对应上游复现/修复/回归与版本跟踪 | 每个 primitive 有预期 map/section、目标字段布局、callback、常量写入；错误布局/缺 BTF/缺 feature 被明确拒绝；上游补丁通过本身回归及 Loimi 集成，不留永久私有 loader | Arena先验证普通map等价；确需的通用能力修上游；CO-RE producer缺口推进对应工具链，同时评估上游BTF interface/目标构建；无可验收纯Rust路径则暂停必需功能依赖 |
+| G0：范围与可重现来源 | 固定功能矩阵、参考 SHA/submodule、许可证与 source provenance；锁 rustc/LLVM/bpf-linker/Aya、BPF flags/target；扫描产品构建输入与 object 来源 | 所有 loimi 程序与 BPF 来自 Rust；基准 C/Go 仅在测试材料；不漏可选/诊断功能 | 发现产品仍编译/嵌入上游 C BPF即不合格；先修构建来源，不能称“Rust wrapper 完成” |
+| G1：产物/loader/ABI 与上游补齐 | Inspect Rust ELF/BTF/relocations 与 license；最小但**代表真实需求**的 map-in-map、timer callback、loop、tailcall、socket assign/release、reuseport/migrate、sk_skb、BTF字段读取；通用缺口形成对应上游复现/修复/回归与版本跟踪 | 每个 primitive 有预期 map/section、目标字段布局、callback、常量写入；错误布局/缺 BTF/缺 feature 被明确拒绝；上游补丁通过本身回归及 loimi 集成，不留永久私有 loader | Arena先验证普通map等价；确需的通用能力修上游；CO-RE producer缺口推进对应工具链，同时评估上游BTF interface/目标构建；无可验收纯Rust路径则暂停必需功能依赖 |
 | G2：verifier 与内核矩阵 | 在隔离 VM/namespace、目标发行版内核及至少两种不同 BTF 布局上 load；包含配置 switches 组合、strict-alignment、支持架构/JIT/attach modes；记录 verifier processed insns、stack、load time | 所有声明支持的强制程序加载/挂载；可选能力 unavailable 明确且不破坏主路径；callback/helper按 program type被允许 | 一个内核通过不外推全部；不支持的平台从可发布支持矩阵标未验证/不支持，不从产品功能清单删除 |
 | G3：包与状态差分 | BPF test-run 支持的路径做 packet fixture；真实 namespace/VM 流量验证 helper side effects。与固定参考程序在相同输入、独立资源下比较 | 双栈 TCP/UDP/ICMP、NAT 静态动态、fragment/ICMP embedded、IPv6 extensions、checksum/offload、MTU/MSS、PPPoE/VLAN、host/LAN/WAN/回环/namespace 回程、DNS role/作用域/TTL、进程规则与默认拒绝等逐项一致或已有明确等价说明 | 普通maps若破坏语义则修算法；不得用“全部交userspace/全放行/禁用IPv6”通过；测试run不覆盖的路径必须实流验证 |
 | G4：reload/故障/回收 | 持续 TCP 与 UDP、NAT端口压力下连续策略/程序更新；在 stage/load/attach/publish/cleanup各步注入失败；崩溃重启、foreign pin、接口重建；kernel reader/timer静默证据独立保存 | 无错误代际读、端口ABA、旧owner误删、双计费/漏计、未授权策略穿透；已有流按合同存活；失败可诊断与恢复；引用有界 | 不能证明安全回收就停止自动热切换并保留旧代/受控冷切换方案，不能用延时假装 drain；未达既定热更新合同仍是未完成项 |
@@ -215,7 +215,7 @@ G0–G2 是大规模移植前的 go/no-go；G3–G6 是功能交付门槛。尚�
 ## 8. 复用裁决与给 lead 的推进建议
 
 - **可评估复用的 Rust 源码/设计：** Landscape 的配置/领域类型、纯规则计算、网络协议用户态逻辑、普通数据结构 builder/reference lookup、既有 capability seam。比如 [common manifest][L18] 本身不依赖 landscape-ebpf，适合作为检查依赖方向的起点，但仍须逐 crate 追踪 build scripts、FFI 与许可证，不能宣布整个 workspace 纯 Rust 可直接搬用。
-- **需要抽离后适配：** map 编解码/layout checks、配置到规则编译、Rust chain/resource lifecycle 思路；移除 C skeleton 类型与 build coupling，换成 Loimi ABI与所有权合同。WAN builder 的纯 reference LPM 可用作算法 oracle，arena mmap 发布器不能当作普通安全 Rust库直接采用。[L4] [L11] [L15]
+- **需要抽离后适配：** map 编解码/layout checks、配置到规则编译、Rust chain/resource lifecycle 思路；移除 C skeleton 类型与 build coupling，换成 loimi ABI与所有权合同。WAN builder 的纯 reference LPM 可用作算法 oracle，arena mmap 发布器不能当作普通安全 Rust库直接采用。[L4] [L11] [L15]
 - **不能作为产品直接复用：** 上游 C BPF、其生成 object/skeleton 的构建链、dae Go control plane。设计或代码翻译仍需记录派生来源；语言改成 Rust不会自动消除 GPL/AGPL义务。Landscape crate 标 GPL-2.0-only、部分 C header 有 GPL-2.0-or-later；dae C 源文件 SPDX AGPL-3.0-only，而内核 license section 又是 Dual BSD/GPL，二者用途不同，不能用 kernel license string 当整份源码授权。[L0] [L5] [D2] [D7]
 
 建议 lead 先确认**验证顺序而非预先确认实现可行**：把 G1 的 Rust timer + BTF字段读取 + map-in-map generation 原型工作放在正式实施第一批；同时冻结全部网络能力清单。WAN dispatch 采用普通 map 作为首个候选，不要求保留 arena 内在算法。代理、网关、各协议和插件团队按具名交接合同协作：有类型接管交给对应入口 adapter，各协议 connector 显式组合网络约束与出站选择，各模型保有自身版本；内核资源 claim 统一协调，避免重复 owner。若有一个强制功能的纯 Rust 路径失败，明确保持该 gate 未通过，重新研究等价算法；最终退出方案不会是 C artifact、Go sidecar 或缩减版代理。

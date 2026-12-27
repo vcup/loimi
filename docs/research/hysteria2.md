@@ -8,7 +8,7 @@
 2. TCP 每个目标独占双向 QUIC 流。按 [QUIC varint](https://www.rfc-editor.org/rfc/rfc9000#section-16) 发送 0x401、地址长度、host:port 字节、填充长度、填充。响应为单字节状态、消息长度、消息、填充长度、填充。完整读取后仅状态 0 允许转发，错误时关闭流。官方 [Go 编解码器](https://github.com/apernet/hysteria/blob/503144aae7d52c82f4ae5e765b9c9a36bfdc9523/core/internal/protocol/proxy.go) 限制非空地址至 2048 字节、消息至 2048、填充至 4096。
 3. UDP 使用原生 QUIC DATAGRAM。字段依次为大端会话号 u32、包号 u16、片号 u8、片数 u8、地址长度 varint、地址和剩余负载。每个 UDP 会话独立编号，无显式关闭帧。未分片时片数为 1。超限可丢弃或分片，分片从 0 开始，同包共享包号，必须收齐再投递。见[官方分片规则](https://v2.hysteria.network/docs/developers/Protocol/)和[实现](https://github.com/apernet/hysteria/blob/503144aae7d52c82f4ae5e765b9c9a36bfdc9523/core/internal/protocol/proxy.go)。
 
-## Loimi 接入建议
+## loimi 接入建议
 
 - 以真实代理节点的 TLS 身份验证证书链和主机名，认证 authority 单独设置。禁用认证的 0-RTT，避免重放。认证头和服务端回显都不进入日志。拒绝未实现的跳端口、混淆和证书策略。参见 [QUIC TLS](https://www.rfc-editor.org/rfc/rfc9001#section-9.2)。
 - 复用前核验网卡、源地址、节点身份和凭据。UDP 同时检查协商能力、会话号和目标地址。限制并发重组数、总字节和存活时间。丢弃越界及冲突片，禁止将残片作为完整回复。

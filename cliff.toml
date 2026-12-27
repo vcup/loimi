@@ -1,6 +1,6 @@
 [changelog]
 header = """
-# Loimi 更新日志
+# loimi 更新日志
 
 由 git-cliff 按 Git 标签生成。早期手写发布记录见[历史存档](docs/product/changelog-archive.md)。
 """
@@ -11,7 +11,7 @@ body = """
 ### {{ group }}
 
 {% for commit in entries -%}
-- {% if commit.breaking %}**破坏性变更** {% endif %}{% if commit.scope %}**{{ commit.scope }}** · {% endif %}{{ commit.message | split(pat="\\n") | first | trim }}
+- {% if commit.breaking %}**破坏性变更** {% endif %}{% if commit.scope %}**{{ commit.scope }}** · {% endif %}{{ commit.message | split(pat="\\n") | first | trim | replace(from="L" ~ "oimi", to="loimi") | replace(from="lo" ~ "omi", to="loimi") }}
 {% endfor %}{% endif -%}
 {% endfor -%}
 """

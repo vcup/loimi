@@ -1,4 +1,4 @@
-# Loimi WebUI v0.8.0 完整重构：设计基线
+# loimi WebUI v0.8.0 完整重构：设计基线
 
 状态：**v0.8.0 重写已实现、通过集成验证并已本地提交（有意未签名，见 §10.2）**。本文是 v0.8.0 重构的公开基线：用户六条硬要求、技术决策、信息架构与路由、视觉语言、组件与可视化库、状态、文案预算、缺口政策、生成源与验证证据。验收证据见 §10.1–§10.2（由 lead 实际运行后填写）。
 
@@ -37,7 +37,7 @@
 | 构建 | `webui/design-tokens.json` → `webui/build_tokens.py` → `design-tokens.css`；`webui/css/*.css` → `webui/build_css.py` → `style.css`；`webui/views.json` + `webui/capabilities.json` → `webui/build_views.py` → `webui/src/{view_meta,catalog}.rs` + `docs/ui/{view-design,capability-ledger}.md` |
 | 产物 | Trunk 产出 `design-tokens-*.css` + `style-*.css`（以及 JS/Wasm）；**`webui/charts.css` 已删除**；`webui/style.css` 是 `webui/css/*.css` 的合成结果 |
 | 网络 | **零第三方请求**；只同源 `/api/*`；无外部字体/图片/地图瓦片 |
-| 认证 | 沿用 v0.7.0 合同：服务端会话 Cookie（`loimi_session`）+ CSRF（`loimi_csrf` → `X-Loimi-CSRF`）+ `Origin` 校验；bootstrap 一次性入口；TOTP/恢复码；本地与 `--remote` 恢复（[`bootstrap.md`](./bootstrap.md)） |
+| 认证 | 沿用 v0.7.0 合同：服务端会话 Cookie（`loimi_session`）+ CSRF（`loimi_csrf` → `X-loimi-CSRF`）+ `Origin` 校验；bootstrap 一次性入口；TOTP/恢复码；本地与 `--remote` 恢复（[`bootstrap.md`](./bootstrap.md)） |
 | 主题 | 深色为主设计基线 + 浅色；`html[data-theme="system|light|dark"]`；首屏前内联脚本；`localStorage["loimi.theme"]`；`light-dark()` 令牌 |
 | 字体 | 系统实际安装的 `Noto Sans CJK SC` / `Noto Sans Mono CJK SC`（与 Adwaita、system-ui 回退）；不使用 Inter / JetBrains Mono |
 

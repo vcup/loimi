@@ -1,6 +1,6 @@
 # UI 框架选型（重估）
 
-状态：**本文是重估提案，不改变任何已接受决定**。它只回答一个问题：在"组件库成熟度不作否决理由、可以自建组件库、要前卫激进但只认简单有效"的前提下，**Loimi 的 UI 框架应该选什么**。
+状态：**本文是重估提案，不改变任何已接受决定**。它只回答一个问题：在"组件库成熟度不作否决理由、可以自建组件库、要前卫激进但只认简单有效"的前提下，**loimi 的 UI 框架应该选什么**。
 
 上游依据：`docs/ui/view-inventory.md`（39 视图）、`docs/ui/scope-inventory.md`（62 能力 ID、组件优先级）、`docs/ui/design-framework.md`（113 条标准）、`docs/ui/requirements-mined.md`（212 条约束）、`docs/adr/0002`（全 Rust）、`docs/ui/design-framework.md §7.1 F-11`（本条冲突已被登记为阻断级）。
 
@@ -40,7 +40,7 @@
 
 诚实记录，因为这正是"不受既有结论影响"的意思：
 
-1. **"39 个表格视图必须客户端渲染"是错的。** 逐视图推演后，**33/39 视图服务端渲染严格更简单**（§3.4.2）——因为这些表格的排序/筛选/分页本来就必须在服务端做（Loimi 自己的 cursor/watermark/gap 设计）。只有 6 个视图必须客户端渲染。**这个发现改变了推荐的形态**：不是"选一个 SPA 框架"，而是"选一个能同时做服务端渲染和 6 个岛的框架"。
+1. **"39 个表格视图必须客户端渲染"是错的。** 逐视图推演后，**33/39 视图服务端渲染严格更简单**（§3.4.2）——因为这些表格的排序/筛选/分页本来就必须在服务端做（loimi 自己的 cursor/watermark/gap 设计）。只有 6 个视图必须客户端渲染。**这个发现改变了推荐的形态**：不是"选一个 SPA 框架"，而是"选一个能同时做服务端渲染和 6 个岛的框架"。
 2. **"WASM 框架比 JS 快"是错的。** 实测（§4.1）：leptos/dioxus/sycamore/yew 在 10k 行创建上**都慢于** solid/svelte；WASM 调 DOM 约比纯 JS 慢 3.3–3.5×。**性能不能作为选 Rust 的理由**——所以推荐必须建立在类型贯通与组件原语上。
 
 ### 0.3 一个必须先处理的前置冲突
@@ -64,13 +64,13 @@
 
 按用户要求，只保留"简单有效"的判断项。每条给出**判定方法**，不引用 star 数、下载量、大厂背书。
 
-| # | 维度 | 判定方法 | 为什么它重要（Loimi 特有） |
+| # | 维度 | 判定方法 | 为什么它重要（loimi 特有） |
 | --- | --- | --- | --- |
 | D1 | **响应式模型** | 读官方教程，数核心概念；看更新传播路径是"表达式级 / 组件级 / 编译时更新函数" | 39 视图、万行级数据；如果组件级重渲染，则每次状态更新都要回答"这次会不会卡" |
 | D2 | **可预测性** | 找官方是否**承认并给出**"读错位置 / 意外重渲染"的诊断工具；看是否有专门的 `COMMON_BUGS`/diagnostics 章节 | 用户第 1 问：改 A 会不会连带 B 重渲染。**有工具报告错误 = 可预测性可被验证**；只有文档警告 = 靠人记 |
 | D3 | **数据流** | 单向/双向/signal；大数据集的组织方式（整表 signal vs 每行/每字段 signal） | 用户第 2 问。千行表格 + 实时流最容易写出"状态不一致" |
 | D4 | **类型安全 / 与 Rust 契约** | 是否原生共享 Rust 类型；跨语言时的生成工具链质量 | ADR-0002 下这是 Rust 侧最大优势；跨语言则是最大摩擦点 |
-| D5 | **构建与运行时简洁性** | 构建步骤数；是否需要非 cargo 二进制；产物大小；调试体验（panic 栈 vs 源码断点） | Loimi 是运维台，部署在网关设备上，产物大小和构建可重现性有实际意义 |
+| D5 | **构建与运行时简洁性** | 构建步骤数；是否需要非 cargo 二进制；产物大小；调试体验（panic 栈 vs 源码断点） | loimi 是运维台，部署在网关设备上，产物大小和构建可重现性有实际意义 |
 | D6 | **性能模型** | 更新粒度；是否 O(n) 全表重算；虚拟滚动是否是框架原语 | 不是跑分，是"10k 行 + 200 行/秒"下的行为 |
 | D7 | **自建组件库的便利性** | 框架原语清单：组合、状态、生命周期、ref、portal、context、ARIA 属性、样式隔离；**实现一个带 ARIA 的虚拟滚动表格需要多少框架外代码** | 用户第 6 问，也是本次选型的**主战场** |
 | D8 | **与 Rust 的关系** | 是否必须 WASM；混合方案怎么写；Rust→前端类型的工具链 | ADR-0002 |
@@ -117,7 +117,7 @@
 
 - **真正前卫且可用的只有一档：细粒度响应式的两家（Leptos / Solid）**。它们的"前卫"不是营销词，是**架构上比 VDOM 年轻一代**：组件只跑一次、无 diff、更新粒度到表达式。这是 2026 年已经稳定落地的新范式，不是实验。
 - **最前卫的候选恰好不能选**：Vue Vapor（3.6-rc，未稳定）、Qwik 2（rc.5，未稳定）、MoonZoon（从未发布、15 个月无提交）、`euv`（0.56.0，两天发四个版本，且是原生渲染不是 Web）、Ripple（0.6.1，pre-1.0）。**"前卫"与"能交付"在这几个上是互斥的**，这不是保守，是事实。
-- **本文没有把"稳定"当作否决理由**：Leptos 被官方宣布"轻维护"，本文仍推荐它——因为**轻维护 ≠ 不能用**（§5.1 条件 4 给出了具体应对）。相反，Svelte/React/Vue 都"稳定"，但它们在 Loimi 的核心维度上并不更优。
+- **本文没有把"稳定"当作否决理由**：Leptos 被官方宣布"轻维护"，本文仍推荐它——因为**轻维护 ≠ 不能用**（§5.1 条件 4 给出了具体应对）。相反，Svelte/React/Vue 都"稳定"，但它们在 loimi 的核心维度上并不更优。
 - **本文唯一真正"求稳"的地方是 pin 版本与 spike 前置**，那是工程纪律，不是选型保守。
 
 ---
@@ -211,8 +211,8 @@ React 19.3 的组件级重渲染意味着：**"改 A 导致 B 重渲染"是框�
 ### 3.3 编译时系（Svelte 5 / Vue Vapor）
 
 - **Svelte 5.60.2**（2026-12-04）：runes（`$state` 代理）+ 编译器。**唯一的编译期 a11y 强制**（~90 条 `a11y_*` 警告）——在"必须自建 ARIA 组件库"这个前提下，这是**被低估的优点**：编译器会在你写错 ARIA 时报警，而不是等审计。
-- **但 Svelte 有两个 Loimi 相关的硬伤**：① 无 TS `enum`（生成类型要用 union）；② 无内置 portal；③ 大列表要用 `$state.raw` + 整体重赋值，没有"每行独立订阅"的原语（Solid 有 `createProjection`）。
-- **Vue Vapor 未稳定**（3.6.0-rc.18，2026-12-04；RC since 2026-07-18）。**按"前卫激进"这条，Vapor 是唯一一个"想激进但不该选"的**——因为它在 2026-12 仍是 RC，而 Loimi 要的是"简单有效"，不是"赌 RC 按时稳定"。
+- **但 Svelte 有两个 loimi 相关的硬伤**：① 无 TS `enum`（生成类型要用 union）；② 无内置 portal；③ 大列表要用 `$state.raw` + 整体重赋值，没有"每行独立订阅"的原语（Solid 有 `createProjection`）。
+- **Vue Vapor 未稳定**（3.6.0-rc.18，2026-12-04；RC since 2026-07-18）。**按"前卫激进"这条，Vapor 是唯一一个"想激进但不该选"的**——因为它在 2026-12 仍是 RC，而 loimi 要的是"简单有效"，不是"赌 RC 按时稳定"。
 
 ### 3.4 超媒体系（HTMX / Datastar）
 
@@ -230,7 +230,7 @@ Datastar 比 HTMX 多一层——**服务端可以 patch 元素，也可以 patc
 > "Accessibility — Datastar stays out of your way and leaves accessibility to you."
 > — 全部来自 https://data-star.dev/guide/the_tao_of_datastar
 
-#### 3.4.2 对 Loimi 的裁决：**33/39 视图超媒体更简单——这是本文最重要的发现之一**
+#### 3.4.2 对 loimi 的裁决：**33/39 视图超媒体更简单——这是本文最重要的发现之一**
 
 本重估把 39 个视图逐个做了超媒体可行性判定（完整表见 `.scratch/ui-frame/hyper.md §9`，含每行的数据量级与理由）。**结论出乎前序研究的意料**：
 
@@ -241,7 +241,7 @@ Datastar 比 HTMX 多一层——**服务端可以 patch 元素，也可以 patc
 | **C — 客户端渲染 island（超媒体外壳 + 岛）** | **6** | V-24、V-26（万行实时）、V-28（依赖图）、V-32（百万点图表）、V-33（无界流）、V-39（编辑器） |
 | **X — 不可行** | **0** | — |
 
-**为什么"高密度表格"没有否决超媒体**：因为**这些表格的数据量级和服务端排序/分页本来就必须在服务端做**。V-09 是千行租约，V-10 是万行但按交互累积，V-17 是"当前投影 + gap 横幅"而不是逐行追加。服务端分页 + 游标（cursor）本来就是 Loimi 自己的设计（`diagnostics design §3` 的 `query/watch(selection, cursor)`、watermark、gap），**不是超媒体强加的**。
+**为什么"高密度表格"没有否决超媒体**：因为**这些表格的数据量级和服务端排序/分页本来就必须在服务端做**。V-09 是千行租约，V-10 是万行但按交互累积，V-17 是"当前投影 + gap 横幅"而不是逐行追加。服务端分页 + 游标（cursor）本来就是 loimi 自己的设计（`diagnostics design §3` 的 `query/watch(selection, cursor)`、watermark、gap），**不是超媒体强加的**。
 
 **六个 C 视图的共性极其干净**：它们恰好是（a）无界/高速率数据、（b）图/画布渲染、（c）编辑器。这正是超媒体作者自己列出的"不适合"清单：
 
@@ -262,13 +262,13 @@ Datastar 比 HTMX 多一层——**服务端可以 patch 元素，也可以 patc
 - **实测报告**：Leptos issue #4965 记录 50 行列表在约 1,000 次 re-key 后，**wasm 内存从 17 MB 涨到 51 MB**，一次 `set` 从 0.1 ms 涨到 **16.1 ms**。另有 #2514 报告到 2 GB。
 - **后果**：OOM 会**abort 整个 tab**，不是抛个可捕获的异常。
 
-**对 Loimi 的意义**：运维台是**长期开着**的页面（数小时到数天），且 V-17/V-24/V-26/V-33 是持续增量流。**这是 WASM 方案最实在的运维风险**，也是"33 个视图不进 WASM"这个岛屿收益的第二个理由（第一个是首屏体积）。缓解手段只有三条：① 尽量少让长生命周期数据留在 WASM；② 岛内对增量数据做**有界环形缓冲**；③ 提供"重载"入口。**这三条必须写进实现纪律，不能等出问题再说。**
+**对 loimi 的意义**：运维台是**长期开着**的页面（数小时到数天），且 V-17/V-24/V-26/V-33 是持续增量流。**这是 WASM 方案最实在的运维风险**，也是"33 个视图不进 WASM"这个岛屿收益的第二个理由（第一个是首屏体积）。缓解手段只有三条：① 尽量少让长生命周期数据留在 WASM；② 岛内对增量数据做**有界环形缓冲**；③ 提供"重载"入口。**这三条必须写进实现纪律，不能等出问题再说。**
 
 **反过来说**：这也是为什么本文不把"WASM"当作卖点——它在这个场景里是**成本项**，需要主动管理。
 
 #### 3.4.3 但超媒体有四个**明确的、有据可查的**代价
 
-1. **"盲流"问题**（blind stream）：长连 SSE 视图通道不知道当前 tab 的筛选/排序/页码，盲目追加行会产生**静默错误的 UI**。有明确记录的实务结论："A stream process opens once, at page load. The SSE stream is one-way, so it can **never learn what the tab is looking at now** … Nothing errors. The UI is just quietly wrong."（https://repo.hex.pm/preview/dstar/0.3.2/usage-rules/live-collections.md）规则："if the view has a filter, a sort, or pages — nudge [reload]. Otherwise mutate rows." **这对 Loimi 是硬约束**，因为 V-17/V-33 正是"有 watermark 与 cursor 的增量"。
+1. **"盲流"问题**（blind stream）：长连 SSE 视图通道不知道当前 tab 的筛选/排序/页码，盲目追加行会产生**静默错误的 UI**。有明确记录的实务结论："A stream process opens once, at page load. The SSE stream is one-way, so it can **never learn what the tab is looking at now** … Nothing errors. The UI is just quietly wrong."（https://repo.hex.pm/preview/dstar/0.3.2/usage-rules/live-collections.md）规则："if the view has a filter, a sort, or pages — nudge [reload]. Otherwise mutate rows." **这对 loimi 是硬约束**，因为 V-17/V-33 正是"有 watermark 与 cursor 的增量"。
 2. **焦点管理必须自己做**。实测：htmx 4 在 `innerHTML`/`outerHTML` swap 前保存焦点、**按 id 恢复**（无 id 则丢失）；**Datastar v1.0.5 的 bundle 里 `focus`/`activeElement`/`selectionStart` 出现 0 次——它没有任何焦点恢复机制**。这意味着 Datastar 路线下**焦点管理器是必须自己写的、非可选的**基础设施（`.scratch/ui-frame/hyper.md §7.2` 有逐行源码证据）。
 3. **live region 也要自己建**。WCAG 2.2 4.1.3（AA）要求状态消息可被程序化确定；htmx 4 源码里 `aria-live`/`role="status"` 同样 0 次。**两种超媒体方案都不提供**。
 4. **插件视图的注入面**。V-25 若让插件 HTML 进入宿主页面，则每个超媒体属性都变成注入面，`hx-ignore`/`data-ignore` 成为强制策略；若插件走 iframe，宿主干净但插件自带一切（含自己的 a11y）。**这是架构分叉，不是渲染问题**。
@@ -281,8 +281,8 @@ Datastar 比 HTMX 多一层——**服务端可以 patch 元素，也可以 patc
 
 - **Qwik 2.0.0-rc.5**（2026-11-09），**2.0 未稳定**（官方 roadmap 仍写"2.0 stable — Next"）。
 - 模型：`$` 边界 + 可序列化状态，从服务端序列化的图恢复，不重建组件树。首屏 benefit 真实存在。
-- **对 Loimi 不适用**：① 未稳定；② 它的收益在"首屏 + 大量静态内容"，而 Loimi 是**登录后的运维台**——用户会长时间停留，首屏只发生一次。可恢复性解决的是"每次导航到新页面时重建成本"，但 39 个视图里**大部分是同一 shell 内的列表/详情切换**。
-- **Rust 生态没有等价物**。这不是"需要追赶"的差距，而是**这个思路与 Loimi 的形态不匹配**。
+- **对 loimi 不适用**：① 未稳定；② 它的收益在"首屏 + 大量静态内容"，而 loimi 是**登录后的运维台**——用户会长时间停留，首屏只发生一次。可恢复性解决的是"每次导航到新页面时重建成本"，但 39 个视图里**大部分是同一 shell 内的列表/详情切换**。
+- **Rust 生态没有等价物**。这不是"需要追赶"的差距，而是**这个思路与 loimi 的形态不匹配**。
 
 ### 3.6 2025–2026 新出现的框架（用户特别要求的方向）
 
@@ -292,7 +292,7 @@ Datastar 比 HTMX 多一层——**服务端可以 patch 元素，也可以 patc
 | --- | --- | --- | --- |
 | **Silex** | `0.1.0-beta.9`，2026-05-24 | 2026-08-28（docker 配置，在 `dev`；`main` 停 2026-05-25） | **实验性**。SolidJS 风格 signal + router + store + CSS。有中文优先文档（对 zh/en 是小加分）。**从未有稳定版，无生产证据** |
 | **Hirola** | `0.4.0`，2023-12-28 | 2026-02-20（文档站样式；2026-11 的 `pushed_at` 全是 renovate 分支） | **事实停滞**。3 年无 release，2026 只有 1 次人工提交 |
-| **euv** | `0.56.0`，2026-12-05（研究当天） | 活跃 | **不是 Web UI 框架**。原生渲染（"Zero WebView · Direct OS APIs · 13 targets"），WASM 只是其一。**方向不同，不在 Loimi 范围内**（且两天发 4 个版本 = 重度 pre-1.0 churn） |
+| **euv** | `0.56.0`，2026-12-05（研究当天） | 活跃 | **不是 Web UI 框架**。原生渲染（"Zero WebView · Direct OS APIs · 13 targets"），WASM 只是其一。**方向不同，不在 loimi 范围内**（且两天发 4 个版本 = 重度 pre-1.0 churn） |
 | **threadloom** | `0.1.7`，2026-09-21 | — | **无法核实**。crates.io 元数据无 `repository`/`homepage`/`documentation`，找不到源码可审 |
 | **castra-reactive / fusor-core / yawn-web / veloasm / halyard_router / aeon-web** | 0.1.x，2026-09 ~ 2026-12 | — | **过于早期**。单日或 alpha 发布，无可读文档 |
 | **Ripple**（JS 侧新进者） | 0.6.1，2026-10-29 | 活跃 | **pre-1.0**。编译时 + `track()`，机制上确实新；但 0.6 不具备支撑 39 视图的可信度 |
@@ -304,7 +304,7 @@ Datastar 比 HTMX 多一层——**服务端可以 patch 元素，也可以 patc
 
 ---
 
-## 4. 针对 Loimi 场景的推演
+## 4. 针对 loimi 场景的推演
 
 ### 4.1 千行表格 + 实时更新
 
@@ -401,7 +401,7 @@ Datastar 比 HTMX 多一层——**服务端可以 patch 元素，也可以 patc
 
 **三条必须读出来的结论**：
 
-1. **"现成的 TanStack"不等于"现成的 ARIA 表格"**。TanStack 只给 `cell_getTabIndex` 一个 roving-tabindex helper，**24,748 行里 0 个 `aria-` 属性**。前序研究推荐 TanStack 时，ARIA 成本是被明确留给 Loimi 的。
+1. **"现成的 TanStack"不等于"现成的 ARIA 表格"**。TanStack 只给 `cell_getTabIndex` 一个 roving-tabindex helper，**24,748 行里 0 个 `aria-` 属性**。前序研究推荐 TanStack 时，ARIA 成本是被明确留给 loimi 的。
 2. **最成熟的 AG Grid 自己劝你关掉虚拟化**来让屏幕阅读器工作：
    > "screen readers assume all elements of the grid are loaded when the page is loaded"
    > 并建议 disable row+column virtualization 或改用分页。
@@ -435,7 +435,7 @@ Leptos 的 hydration 对 `<table>` 有已知问题：浏览器会自动插入 `<
 **这是推荐方案（§5.1）里最具体的风险**，必须两条路都写清：
 
 - **CSR 模式下这个问题完全消失**（`trunk` + `--features csr`，无 hydration）。`cargo-leptos` 明确"client-side rendering mode not supported"，所以 CSR 是一个**需要主动选择**的、更简单的路径。
-- **SSR + islands 模式下它真实存在**，而且 Loimi 恰恰是表格密集应用。缓解手段：① 让表格本身成为 island（island 边界内不做 hydration 对齐）；② 显式渲染 `<tbody>` 让视图树与浏览器解析一致；③ 若仍不稳，退回 CSR。
+- **SSR + islands 模式下它真实存在**，而且 loimi 恰恰是表格密集应用。缓解手段：① 让表格本身成为 island（island 边界内不做 hydration 对齐）；② 显式渲染 `<tbody>` 让视图树与浏览器解析一致；③ 若仍不稳，退回 CSR。
 
 **本文的裁定**：先按 §5.1 的 spike (b) 验证；**一天内不稳定就退回 CSR-only**。这不是"看情况"，是有明确时限和退路的决策。
 
@@ -464,7 +464,7 @@ Leptos 的 hydration 对 `<table>` 有已知问题：浏览器会自动插入 `<
 | crate | 稳定版 | 最近更新 | 说明 |
 | --- | --- | --- | --- |
 | `ts-rs` | **12.0.1** | 2026-01-31 | 每类型 derive，导出 `.ts`；**支持 serde 的 `rename`/`tag`/`content`/`untagged`/`flatten`/`skip`**。**唯一可用的跨语言路线**（见下） |
-| `typeshare` | 1.0.5 | 2026-01-02（11 个月无提交） | **对 Loimi 不可用**：源码 `core/src/language/typescript.rs:130` 对 `u64`/`i64` **直接 panic**；`#[serde(flatten)]` 是硬错误 |
+| `typeshare` | 1.0.5 | 2026-01-02（11 个月无提交） | **对 loimi 不可用**：源码 `core/src/language/typescript.rs:130` 对 `u64`/`i64` **直接 panic**；`#[serde(flatten)]` 是硬错误 |
 | `schemars` | 1.2.3 | 2026-10-12 | JSON Schema（多一步） |
 | `utoipa` | 6.0.0 | 2026-09-22 | OpenAPI derive（多一步） |
 | `specta` | 1.0.5（2.0 仍 rc.28） | 2026-11-05 | 最好的 TS 管线在 **pre-release**（`specta-typescript` 0.0.15） |
@@ -565,7 +565,7 @@ Solid 2.0 在 **D1/D2/D3/D6/D7 上每一项都与 Leptos 同级或更强**，尤
 
 #### 必须承认的四个风险（不掩饰）
 
-1. **islands 模式引入了 hydration 整类 bug**，而 Loimi 是表格密集的应用——`<tbody>` 正是官方点名的坑。这是推荐方案里**最具体的风险**，所以它被写成 spike 的 (b) 项和 CSR 退路。
+1. **islands 模式引入了 hydration 整类 bug**，而 loimi 是表格密集的应用——`<tbody>` 正是官方点名的坑。这是推荐方案里**最具体的风险**，所以它被写成 spike 的 (b) 项和 CSR 退路。
 2. **"33 个视图超媒体更简单"这个分类是推理，不是实测**。它锚定在数据量级和 htmx 自己的判据上（§3.4.2），但没有一个视图被真正实现过。**实现第一个月应重估这个分布**。
 3. **WASM 内存不可回收是真实的长期运维风险**（§3.4.5）：Leptos #4965 实测 50 行列表在 ~1,000 次 re-key 后 17 MB → 51 MB，单次 `set` 0.1 ms → 16.1 ms；OOM abort 整个 tab。**这是推荐方案里"过一段时间才显现"的那种风险**，所以它被写成条件 8 的三条实现纪律。
 4. **性能不能作为选 Rust 的正面理由**（§4.1）。推荐**完全建立在 D4/D7 上**。如果决策者认为"全 Rust"可放弃且不在乎零成本类型贯通，则**没有实测数字支持 Leptos 优于 Solid**——两者在 D1/D2/D6/D7 上同级。**这是一个架构偏好判断，不是实测结论。**
@@ -582,10 +582,10 @@ Solid 2.0 在 **D1/D2/D3/D6/D7 上每一项都与 Leptos 同级或更强**，尤
 
 #### 5.2.B **Solid 2.0 + Vite（TS 渲染层，Rust 后端）**——ADR-0002 若被修订
 
-如果 Loimi 决定修订 ADR-0002（接受"渲染层可以不是 Rust"），**Solid 2.0 是首选**：
+如果 loimi 决定修订 ADR-0002（接受"渲染层可以不是 Rust"），**Solid 2.0 是首选**：
 
 1. **它是"心智模型最简单"这一项的严格冠军**：组件只跑一次、无 VDOM、2.0 大幅削减 API 面（删掉 7 个原语）、`Repeat`/`createProjection` 直接为表格/网格设计；
-2. **诊断工具链是全行业最强**（D2 的**可验证实现**）：稳定诊断码、源码位置、修复建议、agent 修复指南；`HUGE_FAN_OUT`（一次写波及 250+ 订阅者）、`UNSTABLE_LIST_IDENTITY` 直接对应 Loimi 的表格风险；
+2. **诊断工具链是全行业最强**（D2 的**可验证实现**）：稳定诊断码、源码位置、修复建议、agent 修复指南；`HUGE_FAN_OUT`（一次写波及 250+ 订阅者）、`UNSTABLE_LIST_IDENTITY` 直接对应 loimi 的表格风险；
 3. **运行时 12,255 B gzip**，比 Vue（43,819 B）/ Angular（31,829 B）小一个量级；编译器是 Rust/OXC，构建快；
 4. **Rust→TS 契约成熟**（`ts-rs` 12.0.1，支持 serde 属性），代价是两条工程纪律（§4.4.2）。
 
@@ -623,7 +623,7 @@ Solid 2.0 在 **D1/D2/D3/D6/D7 上每一项都与 Leptos 同级或更强**，尤
 | --- | --- |
 | 全部自有源码 Rust（含 eBPF 和 UI） | UI 是 Rust。**服务端渲染的 33 个视图是纯 Rust 服务端代码（不进 WASM），6 个岛是 `wasm32-unknown-unknown`** |
 | 不以 C/Go 或删功能作为退出方案 | 无 C/Go；不删功能。**岛屿架构反而保住了功能完整性**——六个必须客户端渲染的视图用 `#[island]` 实现，不是降级 |
-| 追踪自有与生成代码、嵌入产物及其来源 | 产物是 WASM + 自动生成的 JS glue（`wasm-bindgen`）；**glue 是框架生成的，不是 Loimi 手写**——这一点需在 ADR 的构建审计里登记（见 6.3） |
+| 追踪自有与生成代码、嵌入产物及其来源 | 产物是 WASM + 自动生成的 JS glue（`wasm-bindgen`）；**glue 是框架生成的，不是 loimi 手写**——这一点需在 ADR 的构建审计里登记（见 6.3） |
 
 ### 6.2 与 `design-framework.md §7.1 F-11` 的关系
 
@@ -637,7 +637,7 @@ F-11 说"任何选型结论都不具备前提，直到解出 ①ADR-0002 是否�
 
 ### 6.3 必须由 ADR 流程单独裁决的四件事（本文不裁决）
 
-1. **`wasm-bindgen` 生成的 JS glue 是否算"Loimi 自有源码"**。它不是 Loimi 手写，但它是构建产物的一部分，且必须在构建审计里登记。类比：C 编译器生成的汇编不算自有源码；但 `wasm-bindgen` 的 glue 更接近"运行时依赖"。**这需要 ADR 明确，不能由选型文档默认。**
+1. **`wasm-bindgen` 生成的 JS glue 是否算"loimi 自有源码"**。它不是 loimi 手写，但它是构建产物的一部分，且必须在构建审计里登记。类比：C 编译器生成的汇编不算自有源码；但 `wasm-bindgen` 的 glue 更接近"运行时依赖"。**这需要 ADR 明确，不能由选型文档默认。**
 2. **`cargo-leptos`/`trunk` 从网络下载的 `wasm-opt`（Binaryen）与 `sass` 二进制**是否可接受。这是构建工具依赖，不是产品依赖，但 ADR-0002 要求"单列外部库、系统和构建工具的依赖关系"。
 3. **若最终选择 CSR-only 退路，是否需要 ADR 记录"不做岛屿/服务端渲染"这个决定**。本文认为需要（它影响首屏策略、WASM 体积与后续演进），但这属于 ADR 的权限。
 4. **插件视图（V-25）的隔离方式**。ADR-0001 明确"不以强制沙箱为前提"，所以隔离必须是**结构性的**，不是承诺的。两条路：插件 HTML 进宿主页（每个超媒体/属性都成注入面）vs 插件走 iframe/独立文档（宿主干净，插件自带 a11y）。**这是 ADR 级别的架构分叉，选型文档不能默认。**
@@ -646,7 +646,7 @@ F-11 说"任何选型结论都不具备前提，直到解出 ①ADR-0002 是否�
 
 则 §5.2 的 Solid 2.0 方案成立，代价是：
 - 需要一层**会 drift** 的 Rust→TS 类型契约（`ts-rs` + 两条纪律）；
-- 需要前端工具链（Vite/Node），以及"Loimi 程序源码全 Rust"这句话不再成立；
+- 需要前端工具链（Vite/Node），以及"loimi 程序源码全 Rust"这句话不再成立；
 - **收益**：不再受 Leptos 单人维护影响；Solid 诊断工具更强；`Repeat` 更表格专向。
 - **但它拿不到岛屿架构的最大收益**（33 个视图零客户端代码），而那个收益是本文 §3.4.2 的证据直接指向的。
 
@@ -741,7 +741,7 @@ F-11 说"任何选型结论都不具备前提，直到解出 ①ADR-0002 是否�
 68. TanStack Table virtualization — https://tanstack.com/table/latest/docs/framework/react/guide/virtualization
 69. Proxmox `proxmox-yew-widget-toolkit` DataTable（5,395 行实测） — https://github.com/proxmox/proxmox-yew-widget-toolkit
 
-**Loimi 内部**
+**loimi 内部**
 70. `docs/ui/view-inventory.md`（39 视图、数据量级）
 71. `docs/ui/scope-inventory.md`（62 能力 ID、组件优先级 P0/P1/P2）
 72. `docs/ui/design-framework.md`（113 条标准；§7.1 F-11 阻断问题）

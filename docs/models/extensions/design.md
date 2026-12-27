@@ -80,7 +80,7 @@
 
 宿主信任政策更新是独立输入：更新后影响 prepare/publish/acquire，并生成相应撤销 notice；不借 RuntimeRevision 数值相同推导仍获信任。通知可排队，但查询面必须能列出未确认 consumer；通知丢失或接收方离线不能假作确认。
 
-测试与产品跨同一 interface：受控静态 fixture adapter 用于确定性错误/顺序测试，真实签名 native adapter 验证装载与 ABI；前者不伪造动态 generation，也不能代替后者通过 UP1/UP2。删除该 module 后，摘要绑定、注册所有权、撤销同步及回收拓扑将重新散落到每个 consumer，故它不是薄 loader facade。通用实现进入 Around 上游；Loimi 只保留 trust policy 注入、协议 SDK/adapter 和用例装配。
+测试与产品跨同一 interface：受控静态 fixture adapter 用于确定性错误/顺序测试，真实签名 native adapter 验证装载与 ABI；前者不伪造动态 generation，也不能代替后者通过 UP1/UP2。删除该 module 后，摘要绑定、注册所有权、撤销同步及回收拓扑将重新散落到每个 consumer，故它不是薄 loader facade。通用实现进入 Around 上游；loimi 只保留 trust policy 注入、协议 SDK/adapter 和用例装配。
 
 ## 4. D：成功路径
 
@@ -199,7 +199,7 @@ runtime 保存 **准备账本**，而不是只保存一个 future：
 - consumer 登记、根获取、notice/ack 的原子记录与关闭协议；候选图发布、通知背压、callback 退出及共享依赖回收。顺序表是设计，不是已有同步原语实现。
 - 运行预算和性能数值，以及同进程失效的部署恢复措施。原生 abort、UB 或死循环不由类型检查、超时或签名治愈；无强制 sandbox 保证。
 
-通用 package admission、图与拥有型注册、生命周期/错误协议及宏修复由 Around 上游承担；Loimi 的协议 adapter 定义工作 admission/终态、应用定义业务状态与保存。全部 Loimi 自有程序源码采用 Rust；原参考只读，正式实施才按 [上游优先决定](../../adr/0003-upstream-first.md) 在贡献副本准备修复与回归。现有 tests 只作来源 fixture；与“活引用仍立即 deinit”有关的断言须修订，不能当作新安全合同的兼容性目标。[S13]
+通用 package admission、图与拥有型注册、生命周期/错误协议及宏修复由 Around 上游承担；loimi 的协议 adapter 定义工作 admission/终态、应用定义业务状态与保存。全部 loimi 自有程序源码采用 Rust；原参考只读，正式实施才按 [上游优先决定](../../adr/0003-upstream-first.md) 在贡献副本准备修复与回归。现有 tests 只作来源 fixture；与“活引用仍立即 deinit”有关的断言须修订，不能当作新安全合同的兼容性目标。[S13]
 
 ## 源码索引
 

@@ -3,12 +3,12 @@
 > 历史记录。R2 的 TCX ingress、map-in-map 和 `bpf_timer` 独立探针均已退役，相关路径与命令仅适用于当时的源码。
 
 **研究日期**：2026-12-08
-**研究问题**：Loimi R2 的代际切换数据面（double-buffer / 两槽轮换）能否用 Aya 0.16.0 的 `ArrayOfMaps` 在本机内核上真正跑通——eBPF 侧融合查询、userspace 建 inner map 与 `set`/`get`、BTF `inner_map` 模板、TCX attach、双槽切换开关、detach 后计数冻结。
+**研究问题**：loimi R2 的代际切换数据面（double-buffer / 两槽轮换）能否用 Aya 0.16.0 的 `ArrayOfMaps` 在本机内核上真正跑通——eBPF 侧融合查询、userspace 建 inner map 与 `set`/`get`、BTF `inner_map` 模板、TCX attach、双槽切换开关、detach 后计数冻结。
 **上游文档**：[`r2-aya-toolchain.md`](./r2-aya-toolchain.md)（固定版本与构建 flags）、[`r2-aya-tc-probe-run.md`](./r2-aya-tc-probe-run.md)（探针一真实 KVM 证据）、[`../adr/0003-upstream-first.md`](../adr/0003-upstream-first.md)。
 
 **证据等级**：`[P]` 本机实际执行并观察（编译、`BPF_MAP_CREATE`、`BPF_MAP_UPDATE_ELEM`、TCX attach、真实流量、map ID、verifier 统计、负向 syscall）· `[S]` 本机 crate 源码核对（`~/.cargo/registry/src/.../aya-0.16.0`、`aya-ebpf-0.3.0`、`aya-obj-0.6.0`）· `[NV]` 未验证。
 
-**范围声明**：本文是**工具链与 API 可行性实测**，不是产品实现，也不是 KVM 证据。实验代码只存在于仓库外的临时 workspace（`/var/tmp/r2map/`），未改动 Loimi 的 `crates/`、`Cargo.toml`、`Makefile`、`mk/`。真实 KVM 的 map-probe 证据归 task-24（`r2-map-in-map-run.md`）。
+**范围声明**：本文是**工具链与 API 可行性实测**，不是产品实现，也不是 KVM 证据。实验代码只存在于仓库外的临时 workspace（`/var/tmp/r2map/`），未改动 loimi 的 `crates/`、`Cargo.toml`、`Makefile`、`mk/`。真实 KVM 的 map-probe 证据归 task-24（`r2-map-in-map-run.md`）。
 
 ---
 

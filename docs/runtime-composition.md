@@ -6,10 +6,10 @@
 
 ## 1. 不变量与范围
 
-- 所有 Loimi 自有实现（含 eBPF、UI、动态 adapter）使用 Rust。通用 loader/ABI 缺陷优先回流并复用修复后的 **Around** 上游；不维护私有 loader。
+- 所有 loimi 自有实现（含 eBPF、UI、动态 adapter）使用 Rust。通用 loader/ABI 缺陷优先回流并复用修复后的 **Around** 上游；不维护私有 loader。
 - 能力是具名、稳定的 `capability_id`，不是动态库名、端口号或配置布尔值。一个 module 可发布多个 capability；一个 capability 可由静态 Rust 实现或 Around 动态 generation 提供。
-- Loimi 默认接管 Landscape、dae、dnsmasq 的重叠网关、透明代理、DNS/DHCP 角色；发现 foreign writer/资源时不得自动抢占、detach 或 stop，必须显式失败并报告冲突，待用户处置或提交显式交接计划。外部 provider（含这些程序的外置实例）只有在配置中显式选择、声明作用域与交接计划后才可承担该 capability。
-- **默认 ownership 不等于默认启用。** 它只为部署中需要且已启用的角色选择 Loimi 作为默认 provider；每个 leaf 的 desired/default-off 仍由所属领域决定。DNSSEC、EDNS 客户端标识注入、TLS 终结和默认关闭的 offload 不得因 Loimi 接管而自动开启，provider 可用性本身也不激活能力。
+- loimi 默认接管 Landscape、dae、dnsmasq 的重叠网关、透明代理、DNS/DHCP 角色；发现 foreign writer/资源时不得自动抢占、detach 或 stop，必须显式失败并报告冲突，待用户处置或提交显式交接计划。外部 provider（含这些程序的外置实例）只有在配置中显式选择、声明作用域与交接计划后才可承担该 capability。
+- **默认 ownership 不等于默认启用。** 它只为部署中需要且已启用的角色选择 loimi 作为默认 provider；每个 leaf 的 desired/default-off 仍由所属领域决定。DNSSEC、EDNS 客户端标识注入、TLS 终结和默认关闭的 offload 不得因 loimi 接管而自动开启，provider 可用性本身也不激活能力。
 - 组合只交付具名含义，不建立共享 `GlobalContext`、全局 `Session/Client/Policy/Generation` 或跨域事实袋。各 owner 继续拥有自己的 revision、状态机、资源 writer 和失败语义。
 - **热重组要求**：任意已交付 module 或具名 capability 必须在同一进程持续运行时完成 `enable → disable → enable`。`restart`、`import_on_boot`、仅保存 `enabled=false` 均不达标；若实现只能走 `restart_required`/`unsupported`，这表示尚未满足硬性热开关要求的实现缺口，不能作为可接受完成态或伪称热开关。
 - 不承诺跨 runtime、协议、内核、外部 daemon、远端 provider 或业务存储的全局原子、无损回滚。每一步单独报告已做、未做、未知、补偿和恢复责任。
@@ -80,14 +80,14 @@ Receipt 至少分开记录：`accepted/persisted/effective/applied/actual`、各
 1. `describe` 检查目标与提供者；`plan` 读取各域 revision、依赖和 claims。
 2. `apply` 建立账本，CAS 并持久化目标 overlay 的 desired，再求解 effective；该顺序适用于 enable 与 disable，不能只在一方向保存意图。
 3. 执行具名 `prepare_candidate`：静态候选只做无副作用校验；Around `open/prepare(package)` 若创建受控资源，必须登记资源身份、清理责任和失败补偿，且不得接收生产工作。
-4. 资源协调 `observe → prepare → reconcile`，以真实身份核验冲突；无 foreign conflict 时由默认 Loimi provider 取得 Landscape/dae/dnsmasq 的已纳入重叠角色，存在冲突则按 §1 拒绝而非抢占。外部 provider 必须显式 `provider_scope`、handoff owner、可查询 token/资源身份和回收责任。
+4. 资源协调 `observe → prepare → reconcile`，以真实身份核验冲突；无 foreign conflict 时由默认 loimi provider 取得 Landscape/dae/dnsmasq 的已纳入重叠角色，存在冲突则按 §1 拒绝而非抢占。外部 provider 必须显式 `provider_scope`、handoff owner、可查询 token/资源身份和回收责任。
 5. 在 owner admission 同步点发布配置/处理计划；新工作取得新快照。分别确认真实能力入口（DNS/DHCP/协议流量、listener/hook）已观察到工作，而非只确认配置写入。
 
 ### 停用（disable）
 
 1. `plan` 默认拒绝停用仍有必需 consumer 的共享 provider；只有用户显式确认 plan 给出的精确 cascade 清单才可级联，且清单必须覆盖所有仍活跃的必需 consumer，逐项列明作用域与停用顺序。只停其中一部分时不得停 provider。可选 consumer 不自动级联，分别报告 `absent/degraded`。获准计划后才按 §2 建立账本、CAS 并持久化 desired、求解 effective；随后停止新 root handle、listener 接纳和协议 admission。级联只改变 consumer 的派生 effective/actual，**不改写其自身 desired**；只有另一份独立、明确批准的 patch 才能修改 consumer 意图。provider 再启用后，当前自身 desired 仍为 enabled 的 consumer 会重新求解并可恢复，receipt 必须分别列出这些自身意图与派生状态。
 2. 按协议安全单位排空：HTTP Exchange、TCP 连接、UDP association、事务/频道或独立消息由其 owner 定义；不能按 read chunk 或任意数据报换 parser。已发送字节、业务写入和不可逆操作不回滚。
-3. 退休 Loimi 的 hook/map/listener 与扩展 runtime lease/handle，或按显式 handoff 将实际资源交给外部 provider；资源协调确认旧代确已静默。DHCP 租约、DNS cache 和业务数据不是这里的待释放 runtime lease，分别按所属 owner 的保留、失效或迁移合同处理，不因停用被删除。只清理自己拥有且身份匹配的对象，不盲目 detach 外部对象。
+3. 退休 loimi 的 hook/map/listener 与扩展 runtime lease/handle，或按显式 handoff 将实际资源交给外部 provider；资源协调确认旧代确已静默。DHCP 租约、DNS cache 和业务数据不是这里的待释放 runtime lease，分别按所属 owner 的保留、失效或迁移合同处理，不因停用被删除。只清理自己拥有且身份匹配的对象，不盲目 detach 外部对象。
 4. 以三个公开 seam 观察完成：管理入口显示 operation/effective/applied/actual；真实能力入口不再产生 DNS/DHCP/协议动作且 listener/hook 已停；provider seam 显示资源已释放或交接完成。只有配置变为 disabled 而实际入口仍工作时，状态为 `needs_recovery`，不是成功。
 
 ### 再启用（re-enable）
@@ -99,20 +99,20 @@ Receipt 至少分开记录：`accepted/persisted/effective/applied/actual`、各
 - **依赖**按精确 capability/module generation 固定；反向依赖决定停用顺序。循环依赖在 plan 阶段拒绝。共享 provider 只减少本候选引用，不因一个 consumer 退役而卸载其他 consumer 的 generation。
 - **启用不能覆盖独立意图。** 必需 provider 未启用时，plan 默认拒绝并返回精确 activation 清单；只有用户明确批准包含这些 provider 的完整计划才可一并启用。用户显式 disabled 的 provider 绝不能因 consumer 关系被自动打开，缺实现也不得静默转成外部 fallback。可选依赖缺失只标 absent/degraded；provider 后来消失时按同一合同撤销或降级 consumer，并传播相应数据贡献失效。
 - **claim** 是资源唯一写入权的声明，不是所有领域数据所有权。资源协调报告 `available/claimed/foreign/conflict/drift/recovery`；每包 NAT/map/计数由指定数据面 writer 更新，不逐包调用 `reconcile`。
-- **外部 provider** 记录 `provider_id、scope、resource identities、handoff_revision、admission owner、health/last_observed`。交接是两条独立路径：Loimi 停止新工作并退休自己的对象；provider 以自己的接口确认接管/释放。远端请求超时或结果不明不得换 key 盲重试、删除本地配置或宣称撤销成功，必须 `inspect` 现状；无法证明结果则 `unknown/needs_recovery`。
-- 外部 provider 不能反向改变 Loimi 的领域 revision，也不能读取其他模型内部状态。Landscape/dae/dnsmasq 默认角色由 Loimi provider 处理；显式外部选择必须记录差异、失败传播和回退条件。provider handoff 只覆盖声明的角色与引用：例如 DHCP boot scope 不自动包含租约、TFTP listener 或 HTTP boot artifact；每项都须单独列入 `provider_scope` 并分别取得 ready/inspect 证据。DNS 角色的 scope 还须包含带 revision 的服务地址贡献及派生 RA RDNSS/DNSSL、DHCPv6 option 23/24：RA/DHCPv6 owner 负责撤销或替换旧指向，实际观察完成前 handoff 不得成功。
+- **外部 provider** 记录 `provider_id、scope、resource identities、handoff_revision、admission owner、health/last_observed`。交接是两条独立路径：loimi 停止新工作并退休自己的对象；provider 以自己的接口确认接管/释放。远端请求超时或结果不明不得换 key 盲重试、删除本地配置或宣称撤销成功，必须 `inspect` 现状；无法证明结果则 `unknown/needs_recovery`。
+- 外部 provider 不能反向改变 loimi 的领域 revision，也不能读取其他模型内部状态。Landscape/dae/dnsmasq 默认角色由 loimi provider 处理；显式外部选择必须记录差异、失败传播和回退条件。provider handoff 只覆盖声明的角色与引用：例如 DHCP boot scope 不自动包含租约、TFTP listener 或 HTTP boot artifact；每项都须单独列入 `provider_scope` 并分别取得 ready/inspect 证据。DNS 角色的 scope 还须包含带 revision 的服务地址贡献及派生 RA RDNSS/DNSSL、DHCPv6 option 23/24：RA/DHCPv6 owner 负责撤销或替换旧指向，实际观察完成前 handoff 不得成功。
 
 ### provider 管理模式与交接顺序
 
-**用户自行管理**时，用户或外部服务管理器负责配置、启动、停止和升级；Loimi 只观察声明的前置条件与实际资源，不擅自向 daemon 发命令。**adapter 管理**需要用户对精确计划和材料显式授权；adapter 记录外部配置 revision、进程/operation 身份及实际 listener/健康证据，不能把进程已启动当作角色 ready。两种模式使用相同的 scoped plan/receipt。
+**用户自行管理**时，用户或外部服务管理器负责配置、启动、停止和升级；loimi 只观察声明的前置条件与实际资源，不擅自向 daemon 发命令。**adapter 管理**需要用户对精确计划和材料显式授权；adapter 记录外部配置 revision、进程/operation 身份及实际 listener/健康证据，不能把进程已启动当作角色 ready。两种模式使用相同的 scoped plan/receipt。
 
 `provider_instance`、进程和共享配置文件是跨角色 claim，不属于某一个 listener。计划必须枚举一次 reload/restart/config write 会影响的全部角色，串行化同一 provider instance 的操作并显式批准暂停范围；每个受影响角色分别记录 receipt 和实际恢复证据。例如重启同一 dnsmasq 的 DNS 配置时，DHCP/TFTP 的暂停与恢复也必须进入计划和验收，不能让 DNS 成功掩盖其他角色中断。
 
-对**当前由外部 provider 承担的角色**执行 disable 时，Loimi 可以先停自身引用和派生行为，但用户自行管理的 daemon 只能由用户按 plan 给出的精确步骤停启；Loimi 持续观察实际 listener/流量，在外部尚未合作时保持 running/needs_recovery，绝不伪报角色已停。只有已授权的 adapter-managed 计划才能向外部发出对应停启命令。再启用同样须实际 ready；完整 `enable → disable → enable` 因此覆盖外部真实资源，而非只翻转 Loimi 的 provider 字段。
+对**当前由外部 provider 承担的角色**执行 disable 时，loimi 可以先停自身引用和派生行为，但用户自行管理的 daemon 只能由用户按 plan 给出的精确步骤停启；loimi 持续观察实际 listener/流量，在外部尚未合作时保持 running/needs_recovery，绝不伪报角色已停。只有已授权的 adapter-managed 计划才能向外部发出对应停启命令。再启用同样须实际 ready；完整 `enable → disable → enable` 因此覆盖外部真实资源，而非只翻转 loimi 的 provider 字段。
 
-非独占角色先准备并观察外部候选 ready，再停 Loimi 新工作、撤销对应引用并退休 Loimi 资源。独占 listener、内核对象或业务所有权无法并存时，先完成所有无竞争校验和准备，再停接并按合同排空；只释放 Loimi 拥有且身份匹配的旧资源，随后启动/观察外部角色，最后恢复该角色的新工作。暂停范围、不可逆点和每步证据都进入 receipt，不能把两种顺序合成一个“无损切换”按钮。
+非独占角色先准备并观察外部候选 ready，再停 loimi 新工作、撤销对应引用并退休 loimi 资源。独占 listener、内核对象或业务所有权无法并存时，先完成所有无竞争校验和准备，再停接并按合同排空；只释放 loimi 拥有且身份匹配的旧资源，随后启动/观察外部角色，最后恢复该角色的新工作。暂停范围、不可逆点和每步证据都进入 receipt，不能把两种顺序合成一个“无损切换”按钮。
 
-外部未就绪、Loimi 释放失败或任一侧结果 unknown 时，保留双方已知状态、实际中断范围和 `needs_recovery`。只有旧 Loimi 实例、配置、存储与资源经 owner 复核仍可合法复用时才尝试恢复；外部 adapter 的停止/重启也进入同一 provider instance 串行区，并按全部受影响角色分别留 receipt。切回 Loimi 使用同样的重新 `plan/observe/CAS`，不假定外部配置或状态兼容。
+外部未就绪、loimi 释放失败或任一侧结果 unknown 时，保留双方已知状态、实际中断范围和 `needs_recovery`。只有旧 loimi 实例、配置、存储与资源经 owner 复核仍可合法复用时才尝试恢复；外部 adapter 的停止/重启也进入同一 provider instance 串行区，并按全部受影响角色分别留 receipt。切回 loimi 使用同样的重新 `plan/observe/CAS`，不假定外部配置或状态兼容。
 
 ## 5. 四类实现的不同合同
 
@@ -153,13 +153,13 @@ capabilities:
     source: { kind: api, revision: r8 }
 ```
 
-`loimi.dns.resolve.v1` 的停用必须显示 DNS 查询入口停止新答案贡献、网络路由投影撤销/保留规则和实际 listener/hook 状态；仅显示 `desired=disabled` 不合格。上例中 `loimi.dhcp.boot.v1` 的逻辑角色仍是 enabled，但计划必须先停 Loimi 在 `lan0` 的 PXE boot listener/writer，再由外部 provider 仅返回 `roles: [pxe_boot]` 的实际 ready/inspect；租约、TFTP listener、HTTP boot artifact 仍是未交接角色，除非另列入 scope 并分别证明。任何超时均保留 unknown 并允许恢复。
+`loimi.dns.resolve.v1` 的停用必须显示 DNS 查询入口停止新答案贡献、网络路由投影撤销/保留规则和实际 listener/hook 状态；仅显示 `desired=disabled` 不合格。上例中 `loimi.dhcp.boot.v1` 的逻辑角色仍是 enabled，但计划必须先停 loimi 在 `lan0` 的 PXE boot listener/writer，再由外部 provider 仅返回 `roles: [pxe_boot]` 的实际 ready/inspect；租约、TFTP listener、HTTP boot artifact 仍是未交接角色，除非另列入 scope 并分别证明。任何超时均保留 unknown 并允许恢复。
 
 具体语义校验场景：
 
 - **live vs new_work**：DNS owner 支持修改现有 listener 的超时并保持 listener/查询对象身份，这是 `live`；HTTP chain 新版本只给新 Exchange，已有 Exchange 继续旧快照，这是 `new_work`。若只能 restart，验收判定为实现缺口。
 - **共享 provider**：DHCP provider 仍有必需 PXE consumer 时，停用 plan 默认拒绝；用户必须提交精确 cascade。可选 TFTP consumer 不会被静默停止，而显示 `absent/degraded`。
-- **foreign claim**：发现外部 dnsmasq 已持有 `lan0:53` 时，Loimi 计划返回 `foreign/conflict`，不得自动 detach 或 stop；只有显式 handoff 才能继续。
+- **foreign claim**：发现外部 dnsmasq 已持有 `lan0:53` 时，loimi 计划返回 `foreign/conflict`，不得自动 detach 或 stop；只有显式 handoff 才能继续。
 - **控制面自恢复**：HTTP adapter 是唯一可写配置入口时，停用它的 plan 被拒绝；先启用并确认 CLI adapter，再切换 HTTP，保证进程内仍可 re-enable。
 
 ## 8. 热开关验收（设计向量，均未执行）
@@ -168,7 +168,7 @@ capabilities:
 
 1. **管理配置入口**：提交 capability 变更与 `expected_revision`，查询 receipt/`inspect`；验证 CAS、来源/版本、幂等 key、operation 阶段和 `actual`/`needs_recovery` 可见。旧 revision 必须无副作用拒绝。
 2. **真实能力行为入口**：在同一进程中对 DNS 查询、DHCP/PXE 交互、协议 TCP/UDP 流量以及 listener/hook 观测执行 `enable → disable → enable`。启用期间实际答案/租约/协议动作出现；停用期间新工作不再出现，旧工作按合同排空；再次启用产生新 owner revision/资源代并恢复行为。配置查询本身不能替代流量或 hook 证据。
-3. **外部 provider 交接入口**：使用实际资源和 provider-ready/inspect 接口验证默认 Loimi 接管、显式外部接管、停用释放和再启用；冲突、远端超时、部分交接分别得到 `conflict/unknown/needs_recovery`，不以本地 receipt 成功冒充远端 ready。
+3. **外部 provider 交接入口**：使用实际资源和 provider-ready/inspect 接口验证默认 loimi 接管、显式外部接管、停用释放和再启用；冲突、远端超时、部分交接分别得到 `conflict/unknown/needs_recovery`，不以本地 receipt 成功冒充远端 ready。
 
 附加必须覆盖：
 

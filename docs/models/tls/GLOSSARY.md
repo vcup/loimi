@@ -19,7 +19,7 @@ _Avoid_: 不可信设备、受限网关用户
 **证书信任客户端（CA-trusting Client）**：在当前信任库和验证规则下接受指定 CA 的 TLS 客户端。
 _Avoid_: 所有应用均可解密的设备
 
-**终结选择（Termination Selection）**：对某次通信选择由 Loimi 终结 TLS 的配置决定。
+**终结选择（Termination Selection）**：对某次通信选择由 loimi 终结 TLS 的配置决定。
 _Avoid_: CA 信任事实、网络准入
 
 **TLS 终结（TLS Termination）**：作为 TLS 通信的一端完成握手并取得其保护的明文。
@@ -28,7 +28,7 @@ _Avoid_: HTTP 解析、业务内容可理解
 **TLS 透传（TLS Relay）**：转送 TLS 加密通信而不成为该 TLS 通信端点。
 _Avoid_: HTTP 正文 Pass 模式
 
-**TLS 验证方向（TLS Verification Direction）**：区分客户端验证 Loimi、Loimi 验证目标源站、Loimi 验证代理节点，以及启用双向认证时服务端验证客户端证书的关系方向；这些方向不共享同一信任含义。
+**TLS 验证方向（TLS Verification Direction）**：区分客户端验证 loimi、loimi 验证目标源站、loimi 验证代理节点，以及启用双向认证时服务端验证客户端证书的关系方向；这些方向不共享同一信任含义。
 _Avoid_: 全局 TLS 信任、插件签名信任
 
 **TLS 参考身份（TLS Reference Identity）**：验证者根据应用目标及其规则预先确定、用于核对对端证书的预期身份。

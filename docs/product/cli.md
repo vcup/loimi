@@ -1,6 +1,6 @@
-# Loimi 命令行
+# loimi 命令行
 
-直接运行 `loimi` 查看命令，不创建文件、不开端口。`loimi --help` 看示例，`loimi proxy subscription put --help` 看某个动作的参数，`loimi --version` 看版本。Loimi 通常无头运行，管理员在主机之外操作；远程命令通过 `--server` 与 TLS 访问管理服务，不需要登录主机或使用本机终端。
+直接运行 `loimi` 查看命令，不创建文件、不开端口。`loimi --help` 看示例，`loimi proxy subscription put --help` 看某个动作的参数，`loimi --version` 看版本。loimi 通常无头运行，管理员在主机之外操作；远程命令通过 `--server` 与 TLS 访问管理服务，不需要登录主机或使用本机终端。
 
 ## 全局选项与远程访问
 

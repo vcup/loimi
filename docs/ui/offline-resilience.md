@@ -1,6 +1,6 @@
 # 自托管管理面板的离线与生存能力研究
 
-状态：**设计研究，未实现、未跑过任何 SW 或 Leptos 应用**。本文回答一个问题：**当 Loimi 管理面板所管理的东西本身不可用（或网络断了）时，这个面板如何最大限度保持可用；在这个前提下，SSR 还能不能用、怎么用。**
+状态：**设计研究，未实现、未跑过任何 SW 或 Leptos 应用**。本文回答一个问题：**当 loimi 管理面板所管理的东西本身不可用（或网络断了）时，这个面板如何最大限度保持可用；在这个前提下，SSR 还能不能用、怎么用。**
 
 上游依据：[`design-framework.md`](./design-framework.md)（**本文写作时**为 10 原则 / 14 维度 / 120 标准；第四轮整合后为 **10 / 15 / 128**，见文末整合状态注记）、[`view-inventory.md`](./view-inventory.md)（39 视图）、[`data-contract.md`](./data-contract.md)（唯一标识与状态词表）、[`../research/ui-framework-selection.md`](../research/ui-framework-selection.md)（Leptos SSR + islands 已定）、[`../research/hypermedia-routes.md`](../research/hypermedia-routes.md)、[`../models/management/design.md`](../models/management/design.md)（operation 账本、plan/apply/inspect）、[`../runtime-composition.md`](../runtime-composition.md)（多可写入口、控制面自恢复）。
 
@@ -34,7 +34,7 @@
 
 **这个面板的证据通道与被管理的对象共享命运，而"管理动作恰好是切断该通道的最常见原因"。**
 
-这不是"离线 Web 应用"的一般问题。一般离线应用的失败原因是"用户离开了网络"；Loimi 的失败原因是**用户刚刚做了一件正确的事**（重启网关、改网络配置、切换管理入口），导致自己失去了继续管理的通道。前者是环境问题，后者是**产品自己制造的、可预期的、由成功操作触发的中断**。
+这不是"离线 Web 应用"的一般问题。一般离线应用的失败原因是"用户离开了网络"；loimi 的失败原因是**用户刚刚做了一件正确的事**（重启网关、改网络配置、切换管理入口），导致自己失去了继续管理的通道。前者是环境问题，后者是**产品自己制造的、可预期的、由成功操作触发的中断**。
 
 ### 0.2 五个失败拓扑（必须分开，因为可恢复性完全不同）
 
@@ -66,7 +66,7 @@
 
 也就是说：**"服务端渲染更简单"与"离线可缓存"是同一个架构决定的正面与反面**。本文 §8 给出把两者同时拿到的具体形态。
 
-同样，`../research/hypermedia-routes.md` 记录了 htmx 官方负面清单里的原话"要求完全离线功能时，超媒体不是可接受方案"[P：该文 §二 引 htmx `when-to-use-hypermedia`]。该文当时的处理是把这条当作"Loimi 不属于这类"，因为 Loimi 只有 5 个客户端岛。**按本研究，这个处理需要修正**：Loimi 不是"不需要离线"，而是"离线需求集中在最关键时刻"。这条对 htmx 的否决理由**确实命中 Loimi**，只是命中的不是"日常交互"，是"事故时刻"。
+同样，`../research/hypermedia-routes.md` 记录了 htmx 官方负面清单里的原话"要求完全离线功能时，超媒体不是可接受方案"[P：该文 §二 引 htmx `when-to-use-hypermedia`]。该文当时的处理是把这条当作"loimi 不属于这类"，因为 loimi 只有 5 个客户端岛。**按本研究，这个处理需要修正**：loimi 不是"不需要离线"，而是"离线需求集中在最关键时刻"。这条对 htmx 的否决理由**确实命中 loimi**，只是命中的不是"日常交互"，是"事故时刻"。
 
 ---
 
@@ -131,7 +131,7 @@ SSR:   HTML(壳 + 数据融在一起)          →  整页都是动态的，不�
 
 ### 1.4 "享受 SSR 首屏性能"与"保留离线能力"如何同时成立
 
-先削弱一个默认假设：**SSR 的首屏性能收益，在 Loimi 这类产品上价值有限**。
+先削弱一个默认假设：**SSR 的首屏性能收益，在 loimi 这类产品上价值有限**。
 
 `../research/ui-framework-selection.md` 已记录运维台是"长期开着的页面（数小时到数天）"[P：该文 §3.5]。首屏只发生一次，离线发生在最需要的时刻。把这两件事放在同一个天平上：
 
@@ -159,7 +159,7 @@ SSR:   HTML(壳 + 数据融在一起)          →  整页都是动态的，不�
 
 ### 2.1 为什么需要一个"可判定的"分级
 
-业界的 PWA 离线讨论通常用二分（在线/离线）或连续性描述（"渐进降级"）。这两种都不可判定：**"降级"到什么程度算合格？谁来判断？** Loimi 的框架要求每条标准可判定（`design-framework.md` §3.0），所以本节给出的分级必须满足：**给一个视图，能用三个可观测属性唯一算出它的等级**。
+业界的 PWA 离线讨论通常用二分（在线/离线）或连续性描述（"渐进降级"）。这两种都不可判定：**"降级"到什么程度算合格？谁来判断？** loimi 的框架要求每条标准可判定（`design-framework.md` §3.0），所以本节给出的分级必须满足：**给一个视图，能用三个可观测属性唯一算出它的等级**。
 
 ### 2.2 五个等级的定义
 
@@ -192,7 +192,7 @@ SSR:   HTML(壳 + 数据融在一起)          →  整页都是动态的，不�
 - `../models/management/design.md` 的"控制面自恢复"段写明："HTTP adapter 是唯一可写配置入口时，停用它的 plan 被拒绝；先启用并确认 CLI adapter，再切换 HTTP，保证进程内仍可 re-enable"[P]
 - `../runtime-composition.md` §1：「任何停用组合都必须保留至少一个可热恢复配置输入，或明确拒绝关闭最后一个入口」[P]
 
-**本文的判断：这条既有约束不是"安全约束"，它是 Loimi 离线生存能力的物理基础。** 只要"≥2 个可写入口"成立，并且这些入口**不共享失败面**，那么 T1/T2 中的一部分就可以从 L2 提到 L4：
+**本文的判断：这条既有约束不是"安全约束"，它是 loimi 离线生存能力的物理基础。** 只要"≥2 个可写入口"成立，并且这些入口**不共享失败面**，那么 T1/T2 中的一部分就可以从 L2 提到 L4：
 
 | 入口组合 | 是否共享失败面 | 能救的拓扑 | 说明 |
 | --- | --- | --- | --- |
@@ -205,7 +205,7 @@ SSR:   HTML(壳 + 数据融在一起)          →  整页都是动态的，不�
 
 **一个必须防的伪 L4（本文从云先例提炼的判据）**：**"不需要开放入站端口"不等于"带外"。** AWS SSM Session Manager 的卖点正是 *"secure node management without the need to open inbound ports, maintain bastion hosts, or manage SSH keys"*，但它 *"sends a message to SSM Agent to open the two-way connection"* —— **依赖实例内的 agent 活着且能出网**，因此它是**另一条同命的 in-band 通道**，不是 OOB[P：[AWS Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html)]。
 
-判据：**一条路径若其成立需要"被管理的那个进程/agent 仍然能执行代码"，它就不是带外路径。** 用这条判据筛 Loimi 的候选路径：
+判据：**一条路径若其成立需要"被管理的那个进程/agent 仍然能执行代码"，它就不是带外路径。** 用这条判据筛 loimi 的候选路径：
 
 | 候选 | 需要被管理进程活着？ | 判定 |
 | --- | --- | --- |
@@ -216,7 +216,7 @@ SSR:   HTML(壳 + 数据融在一起)          →  整页都是动态的，不�
 
 **第二个判据：旁路必须在部署时就已启用，不能在事故中才想起。** 云厂商的先例全部印证这一点：Azure Serial Console 要求 *"Boot diagnostics must be enabled for the VM; A user account that uses password authentication must exist within the VM"*[P：[Azure serial console](https://learn.microsoft.com/en-us/troubleshoot/azure/virtual-machines/serial-console-overview)]；AWS *"Access to the serial console is not available by default. Your organization must grant account access … and configure IAM policies"*[P：[AWS EC2 serial console](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-serial-console.html)]；GCP *"By default, interactive serial port access is disabled."*[P：[GCP serial console](https://cloud.google.com/compute/docs/troubleshooting/troubleshooting-using-serial-console)]；systemd 的 `RuntimeWatchdogSec=` *"defaults to 0 (off)"*[P]。
 
-**三家云 + 一个 init 系统，四处独立地默认关闭旁路。** 这不是巧合，是"安全默认"与"生存能力"的结构性冲突。**对 Loimi 的要求**：若提供串口/物理旁路，必须在**部署文档与首次引导（V-01）里就要求启用并验证**，而不是写成一个可选的进阶配置。否则它在事故时的可用率等于零。
+**三家云 + 一个 init 系统，四处独立地默认关闭旁路。** 这不是巧合，是"安全默认"与"生存能力"的结构性冲突。**对 loimi 的要求**：若提供串口/物理旁路，必须在**部署文档与首次引导（V-01）里就要求启用并验证**，而不是写成一个可选的进阶配置。否则它在事故时的可用率等于零。
 
 ### 2.5 39 个视图的分级建议
 
@@ -381,8 +381,8 @@ ARM(deadline, backup_ref, confirm_credential)  →  等待  →  到期  →  RO
 **五条共同的设计选择，每一条都是必要的**：
 
 1. **超时从"应用那一刻"开始算，不是从"确认那一刻"**。否则断连后永远不超时。
-2. **回滚的依据是"应用之前的备份"，不是"推理出怎么退"**。六种机制里没有一个是"执行逆操作"——全部是整份恢复（rpcd 快照 `/etc/config/*`、Junos 加载先前 committed 配置、`iptables-apply` 恢复先前规则集）。**这一条对 Loimi 极其重要**：回滚能力只需要**存一份旧状态**，不需要为每个变更写补偿逻辑。Loimi 的 `plan` 已经要求"补偿"字段（`S-3.2`），两者不冲突——但**回滚的正确实现是"恢复快照"，不是"运行补偿"**。
-3. **计时器必须在设备上，且必须独立于"发起 apply 的那个连接"**。LuCI 是这一条的最纯粹实现：rpcd 用 `uloop_timeout` 在设备端计时，浏览器只是轮询者。**这正是 Loimi 要抄的形状。**
+2. **回滚的依据是"应用之前的备份"，不是"推理出怎么退"**。六种机制里没有一个是"执行逆操作"——全部是整份恢复（rpcd 快照 `/etc/config/*`、Junos 加载先前 committed 配置、`iptables-apply` 恢复先前规则集）。**这一条对 loimi 极其重要**：回滚能力只需要**存一份旧状态**，不需要为每个变更写补偿逻辑。loimi 的 `plan` 已经要求"补偿"字段（`S-3.2`），两者不冲突——但**回滚的正确实现是"恢复快照"，不是"运行补偿"**。
+3. **计时器必须在设备上，且必须独立于"发起 apply 的那个连接"**。LuCI 是这一条的最纯粹实现：rpcd 用 `uloop_timeout` 在设备端计时，浏览器只是轮询者。**这正是 loimi 要抄的形状。**
 4. **确认是否需要"第二条通道"，是机制强弱的真正分界线**（这是本文从先例提炼的最重要判断，见下表）。
 5. **回滚是"无人值守也会发生"的**。这是全部机制的要害：**机制的正确性不依赖于任何一方还活着。**
 
@@ -390,17 +390,17 @@ ARM(deadline, backup_ref, confirm_credential)  →  等待  →  到期  →  RO
 
 先例显示三种关系，强弱完全不同：
 
-| 关系 | 例子 | 为什么能工作 | Loimi 可用吗 |
+| 关系 | 例子 | 为什么能工作 | loimi 可用吗 |
 | --- | --- | --- | --- |
-| **A. 确认通道 = 被改通道** | `iptables-apply`（同一终端 y/n） | 断则无终端，无终端则永远等不到 y → **必然回滚**。可靠性来自"确认不了就回滚" | **可用**，这正是 Loimi 的形态 |
+| **A. 确认通道 = 被改通道** | `iptables-apply`（同一终端 y/n） | 断则无终端，无终端则永远等不到 y → **必然回滚**。可靠性来自"确认不了就回滚" | **可用**，这正是 loimi 的形态 |
 | **B. 确认通道 ≠ 被改通道** | Junos（另开 SSH/console 确认）；NETCONF（另一会话） | 改动杀掉一条通道后，还能从另一条确认 | **仅当有带外路径时可用**（§2.4） |
 | **C. 同通道 + 设备端计时器** | LuCI（浏览器轮询，rpcd 计时） | 浏览器断了也照样回滚；**不要求第二条硬件通道** | **应当采用** |
 
-**结论**：LuCI 是唯一**不需要额外硬件**又能做到"断连必然回滚"的形态，因此它是 Loimi 的直接样板。Junos 形态更强，但它的强度来自硬件（第二条通道），不是来自软件设计。
+**结论**：LuCI 是唯一**不需要额外硬件**又能做到"断连必然回滚"的形态，因此它是 loimi 的直接样板。Junos 形态更强，但它的强度来自硬件（第二条通道），不是来自软件设计。
 
-#### 3.2.3 Loimi 的实现要求（可判定）
+#### 3.2.3 loimi 的实现要求（可判定）
 
-把上面的结构翻译成 Loimi 的既有模型，得到五条要求。
+把上面的结构翻译成 loimi 的既有模型，得到五条要求。
 
 **O-6-a 回滚定时器必须由"apply 杀不掉的实体"持有，且必须与它分开判定。**
 反例不是假设：在面板进程里起一个 `tokio::time::sleep`——**当 apply 把面板进程自己杀了（改 listener、切换 HTTP 入口、拉 eBPF 崩内核），这个定时器也死了，回滚永不发生**。合格持有者按"能救哪些拓扑"分档：
@@ -421,7 +421,7 @@ ARM(deadline, backup_ref, confirm_credential)  →  等待  →  到期  →  RO
 **可判定判据**：对每个支持倒计时回滚的变更，回答两个问题：①"apply 杀了发起进程，回滚还发生吗？"②"计划里有没有写明它不覆盖整机失败？"任一为否即违反。
 
 **O-6-b 回滚必须基于"应用前的完整快照"，而不是补偿列表。**
-与六种机制全部一致（rpcd 快照 `/etc/config/*`、Junos 加载先前 committed 配置、`iptables-apply` 恢复先前规则集）。且这条与 Loimi 的既有语义**天然吻合**：`operation` 账本已经在首个副作用前建立记录并保存输入摘要、目标、预期版本[P：`../models/management/design.md`]。**缺的是"应用前的实际状态快照"，而不是"补偿计划"**。要求：能够触发倒计时回滚的变更，必须在 apply 前持久化一份可恢复的旧状态，且该快照的完整性必须自述（`S-2.3` 证据边界、`S-2.6` 缺失不得补齐）。
+与六种机制全部一致（rpcd 快照 `/etc/config/*`、Junos 加载先前 committed 配置、`iptables-apply` 恢复先前规则集）。且这条与 loimi 的既有语义**天然吻合**：`operation` 账本已经在首个副作用前建立记录并保存输入摘要、目标、预期版本[P：`../models/management/design.md`]。**缺的是"应用前的实际状态快照"，而不是"补偿计划"**。要求：能够触发倒计时回滚的变更，必须在 apply 前持久化一份可恢复的旧状态，且该快照的完整性必须自述（`S-2.3` 证据边界、`S-2.6` 缺失不得补齐）。
 
 **O-6-c 确认必须能在"新会话"完成，不得绑定原会话。**
 这一条**直接来自一个已被证实的失败模式**：LuCI 的 `confirm` 要求同一 ubus 会话（`if (strcmp(apply_sid, sid)) return UBUS_STATUS_PERMISSION_DENIED;`[P]）。这意味着**如果用户在 60 秒内重连不上，确认必然失败，配置必然回滚**——对"改错了想保住正确配置"的用户，这是不可用的。Junos 的 `commit confirmed` 没有这个限制（确认就是一个普通 `commit`）。
@@ -443,7 +443,7 @@ ARM(deadline, backup_ref, confirm_credential)  →  等待  →  到期  →  RO
 - 回滚发生：必须是一条新的 operation，状态明确为"因超时自动回滚"，**不得呈现为"你取消的"**。
 - 回滚失败：必须进入 `needs_recovery`（`../models/management/design.md` 的独立终态），且必须能从带外路径看到。**"回滚失败了但没人知道"是本文认定最严重的单一失败模式**，因为它把"可恢复"变成了"静默不可恢复"。
 
-#### 3.2.4 与 Loimi 既有状态机的对接
+#### 3.2.4 与 loimi 既有状态机的对接
 
 倒计时回滚不是新模型，它是 `needs_recovery` 与 `unknown` 之外的**第四个过程状态**，可以直接落在 operation 账本上：
 
@@ -455,7 +455,7 @@ ARM(deadline, backup_ref, confirm_credential)  →  等待  →  到期  →  RO
 | 回滚完成 | 新 operation：`compensated` | 回到什么状态、期间有没有别的变更 |
 | 回滚失败 | `needs_recovery` | 已知效果、恢复项、**带外路径** |
 
-**这条映射说明：不需要新增模型，只需要在 operation 账本上增加 `rollback_armed(deadline)` 这一组字段，并让它在 `plan` 里作为不可逆点的一部分可见。** 这是把业界机制接入 Loimi 成本最低的路径。
+**这条映射说明：不需要新增模型，只需要在 operation 账本上增加 `rollback_armed(deadline)` 这一组字段，并让它在 `plan` 里作为不可逆点的一部分可见。** 这是把业界机制接入 loimi 成本最低的路径。
 
 #### 3.2.5 逃生路径清单（必须在事故前可见）
 
@@ -512,9 +512,9 @@ ARM(deadline, backup_ref, confirm_credential)  →  等待  →  到期  →  RO
 
 **关于 `navigator.onLine` 的取证**：MDN 原文明确其不可靠性 —— *"Browsers and operating systems leverage different heuristics to determine whether the device is online. In general, connection to LAN is considered online, even though the LAN may not have Internet access. … Therefore, this property is inherently unreliable, and you should not disable features based on the online status, only provide hints when the user may seem offline."* — [MDN: Navigator.onLine](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/onLine) [P]
 
-这段话对 Loimi 有**双重含义**，且第二重是反直觉的：
+这段话对 loimi 有**双重含义**，且第二重是反直觉的：
 - **第一重**：`onLine === true` 在"连着 LAN 但网关死了"时仍然为 true → 不能用它判断网关可达性。
-- **第二重**：`onLine === true` 在 Loimi 的典型部署里**几乎总是 true**，因为管理面板通常通过 LAN 访问，而 LAN 连着就是 "online"。**即：在 Loimi 最需要判断的场景里，这个 API 恒定返回无信息的值。** 这使它在 Loimi 上比在一般 Web 应用上更无用。
+- **第二重**：`onLine === true` 在 loimi 的典型部署里**几乎总是 true**，因为管理面板通常通过 LAN 访问，而 LAN 连着就是 "online"。**即：在 loimi 最需要判断的场景里，这个 API 恒定返回无信息的值。** 这使它在 loimi 上比在一般 Web 应用上更无用。
 
 **因此得到一条硬要求**：诊断必须用**主动探测**，且必须至少两个探测点（网关 + 一个参照点），否则"网关挂"与"本地断"不可区分。`[NV]` 参照点的选择是一个未验证问题：在完全隔离的网络里没有可用参照点，此时**必须直接承认不可区分**，不得编造一个"参照点"（例如用 DNS 服务器，它可能就在网关本机上）。
 
@@ -558,7 +558,7 @@ ARM(deadline, backup_ref, confirm_credential)  →  等待  →  到期  →  RO
 - 不能保证缓存不被浏览器清除（`Cache` 是 best-effort，除非申请持久化）[P：MDN Cache 原文 *"The browser does its best to manage disk space, but it may delete the Cache storage for an origin."*]
 - **不能假设缓存会长期存在（Safari 特有）**：ITP 的 *"7-Day Cap on All Script-Writeable Storage"* —— *"ITP deletes all cookies created in JavaScript and all other script-writeable storage after 7 days of no user interaction with the website. The latter storage forms are: IndexedDB / LocalStorage / Media keys / SessionStorage / **Service Worker registrations and cache**"*[P：[WebKit: Tracking Prevention](https://webkit.org/tracking-prevention/)]。**这对"装好就不管"的自托管设备是真实场景**：用户可能几周不打开面板，回来时离线快照与 SW 注册已被一起清掉。**要求：SW 注册的存在不得被当作任何功能的前提，页面在没有 SW 时也必须完整可用（只是失去离线能力）。**
 
-**三条对 Loimi 的具体影响**：
+**三条对 loimi 的具体影响**：
 
 1. **`Cache` 不理会 HTTP 缓存头，这一条既是机会也是陷阱**。机会：即使服务端给 SSR HTML 发了 `Cache-Control: no-store`（认证页面**应该**发），SW 仍可把它存进 `Cache`。陷阱：**SW 可以把本该永不缓存的认证页面缓存下来**——这必须靠 SW 自己遵守策略，不能靠 HTTP 头兜底。要求：SW 必须维护一份"可缓存路径白名单"，白名单之外的响应**不得**进 `Cache`（正列而非反列，因为反列会漏）。
 2. **`Cache` 不自动过期**。原文 *"Items in a Cache do not get updated unless explicitly requested; they don't expire unless deleted."* → 快照必须**自带时间戳字段**，不能依赖缓存过期来表达"这是旧的"。这与 `S-2.1`（`unknown` 不得以"加载中"呈现）同源：**新鲜度必须是数据的一部分，不是缓存机制的副作用**。
@@ -574,7 +574,7 @@ ARM(deadline, backup_ref, confirm_credential)  →  等待  →  到期  →  RO
 | `IndexedDB` | 由浏览器配额管理，通常远大于 5 MiB | 异步 | 视图快照、operation 账本副本、历史 | 需要同步读的启动时状态 |
 | `Cache API` | 同上 | 异步 | 外壳 HTML/CSS/JS/WASM | 数据（应进 IndexedDB，便于按结构查询与逐字段更新） |
 
-**配额取证**：Safari 17+ 起 origin quota 为**磁盘的 60%**（浏览器应用）/ **15%**（其他应用）；overall quota 分别为 80% / 20%[P：[WebKit: Updates to Storage Policy](https://webkit.org/blog/14403/updates-to-storage-policy/) 原文 *"For a browser app, the origin quota is up to 60% of the total disk space. For other apps, the origin quota is up to 15% of the total disk space."*]。**这个数字对 Loimi 的意义是：配额不是约束**——网关快照总量在 MB 级，远低于任何配额。**真正的约束是"用户会不会清浏览器数据"，而这一点不可控。**
+**配额取证**：Safari 17+ 起 origin quota 为**磁盘的 60%**（浏览器应用）/ **15%**（其他应用）；overall quota 分别为 80% / 20%[P：[WebKit: Updates to Storage Policy](https://webkit.org/blog/14403/updates-to-storage-policy/) 原文 *"For a browser app, the origin quota is up to 60% of the total disk space. For other apps, the origin quota is up to 15% of the total disk space."*]。**这个数字对 loimi 的意义是：配额不是约束**——网关快照总量在 MB 级，远低于任何配额。**真正的约束是"用户会不会清浏览器数据"，而这一点不可控。**
 
 **因此有一条必须接受的限制**：本地快照**永远不能是唯一副本**。它是"事故时的一线希望"，不是"备份方案"。真正的备份是 V-04 的导出文件。**把这两者混为一谈是本文明确反对的**：一个在浏览器里的快照，在用户换浏览器、清缓存、开隐私模式后就不存在了。
 
@@ -722,7 +722,7 @@ ARM(deadline, backup_ref, confirm_credential)  →  等待  →  到期  →  RO
 
 ### 4.5 连接感知：主动心跳，而非 `navigator.onLine`
 
-**结论**：`navigator.onLine` 在 Loimi 上无效（§3.4 的第二重含义）。必须用主动探测。
+**结论**：`navigator.onLine` 在 loimi 上无效（§3.4 的第二重含义）。必须用主动探测。
 
 **探测设计（可判定参数）**：
 
@@ -778,7 +778,7 @@ ARM(deadline, backup_ref, confirm_credential)  →  等待  →  到期  →  RO
 
 **兼容性**：Chrome 61 / Firefox 63 / **Safari 17**[P：tech.md §7.3 取证]。**旧版 Safari 没有这个头**，因此必须有一个 JS 侧降级路径（显式 `registration.unregister()` + 清 IndexedDB），且该降级路径必须在登出流程里被执行、而不是"如果有就顺手调一下"。
 
-**这条还有一个本文未预料到的正面用途（来自规范作者的一句注释）**：W3C 的 Clear Site Data 规范里写着 —— *"Installing a Service Worker guarantees that a request will go out to a server every ~24 hours."*[P：同上] 配合 SW 规范对"stale"的 86400 秒定义，**这意味着"发一个带 `Clear-Site-Data` 的响应"是一条有保证能送达客户端的通道**（因为浏览器约每 24 小时会为更新 SW 发起请求）。**对 Loimi 的用法**：这是"远程让一个跑着旧版本的浏览器丢弃它的离线状态"的唯一有保证手段——`O-13` 需要一个"卸载 SW 的远程开关"，这就是它的实现基础。
+**这条还有一个本文未预料到的正面用途（来自规范作者的一句注释）**：W3C 的 Clear Site Data 规范里写着 —— *"Installing a Service Worker guarantees that a request will go out to a server every ~24 hours."*[P：同上] 配合 SW 规范对"stale"的 86400 秒定义，**这意味着"发一个带 `Clear-Site-Data` 的响应"是一条有保证能送达客户端的通道**（因为浏览器约每 24 小时会为更新 SW 发起请求）。**对 loimi 的用法**：这是"远程让一个跑着旧版本的浏览器丢弃它的离线状态"的唯一有保证手段——`O-13` 需要一个"卸载 SW 的远程开关"，这就是它的实现基础。
 
 **相关的反向要求**：**不得**在非登出路径上发这个头（例如普通的重启），否则一次重启会清掉所有离线能力——**恰好在你最需要它之前。**
 
@@ -788,14 +788,14 @@ ARM(deadline, backup_ref, confirm_credential)  →  等待  →  到期  →  RO
 
 ### 5.1 网络设备的配置回滚（最直接可移植的一类）
 
-**完整取证见 §3.2.1 的六机制表**。这里只写从先例学到、而 Loimi 自己推不出来的判断：
+**完整取证见 §3.2.1 的六机制表**。这里只写从先例学到、而 loimi 自己推不出来的判断：
 
-1. **LuCI 是结构上最接近 Loimi 的先例，而且它的计时器在设备端。** rpcd 在 `apply` 时把 `/etc/config/*` 快照到 `/var/run/rpcd/snapshot-files/` 与 `snapshot-delta/`，然后挂一个 `uloop_timeout`；超时回调直接 `rpc_uci_do_rollback()`[P：rpcd `uci.c`]。**"面板失联"是这个机制预期会发生的事**，2018 版 `apply_widget.htm` 里就有专门的字符串 *"The device could not be reached within %d seconds after applying the pending changes, which caused the configuration to be rolled back for safety reasons."*[P] —— **这就是 Loimi 需要的那句文案的范本。**
+1. **LuCI 是结构上最接近 loimi 的先例，而且它的计时器在设备端。** rpcd 在 `apply` 时把 `/etc/config/*` 快照到 `/var/run/rpcd/snapshot-files/` 与 `snapshot-delta/`，然后挂一个 `uloop_timeout`；超时回调直接 `rpc_uci_do_rollback()`[P：rpcd `uci.c`]。**"面板失联"是这个机制预期会发生的事**，2018 版 `apply_widget.htm` 里就有专门的字符串 *"The device could not be reached within %d seconds after applying the pending changes, which caused the configuration to be rolled back for safety reasons."*[P] —— **这就是 loimi 需要的那句文案的范本。**
 2. **回滚保护会误伤，所以必须有 unchecked 逃生门。** LuCI 在超时后给"我确信配置是对的，直接提交"的选项[P]。本文把这列为 `O-6-c` 的必备项。
-3. **`commit confirmed` 的确认不绑会话，LuCI 的绑——后者是缺陷。** Junos 确认就是一条普通 `commit`[P]；LuCI 的 `confirm` 要求同一 ubus 会话[P]。**Loimi 必须选 Junos 的形态。**
-4. **默认窗口的跨度很大，且随场景变化**：`iptables-apply` 10 秒、LuCI 60（rpcd 常量）/ 90（当前配置）、`netplan try` 120 秒、Junos 600 秒。跨度来源是**需要人工验证的量**：`iptables-apply` 只需回答 y/n；Junos 需要真的 ping 通、看流量。**Loimi 应按变更类型分档**（本文建议值见 §10 U-18）。
-5. **RouterOS 的 100 条变更上限是一个必须反向设计的失败模式。** 原文：超过 100 条后 *"the session leaves safe mode and no changes are undone"*[P] —— **机制在最需要它的时候（大规模变更）静默失效。** Loimi 必须反过来：变更数量超过阈值时**拒绝进入倒计时回滚模式并明确告知**，而不是静默退出保护。
-6. **Junos 的超时依赖系统时钟。** 原文：*"In case the system time is modified while a `commit confirmed` is pending, the remaining time until commit execution might get shortened … or prolonged"*[P]。**这个坑对 Loimi 特别相关**，因为 Loimi 自己管理时间同步（V-03），而"改时区/触发同步"是一个正常的运维动作。**倒计时必须用单调时钟（monotonic），不能用系统时间。**
+3. **`commit confirmed` 的确认不绑会话，LuCI 的绑——后者是缺陷。** Junos 确认就是一条普通 `commit`[P]；LuCI 的 `confirm` 要求同一 ubus 会话[P]。**loimi 必须选 Junos 的形态。**
+4. **默认窗口的跨度很大，且随场景变化**：`iptables-apply` 10 秒、LuCI 60（rpcd 常量）/ 90（当前配置）、`netplan try` 120 秒、Junos 600 秒。跨度来源是**需要人工验证的量**：`iptables-apply` 只需回答 y/n；Junos 需要真的 ping 通、看流量。**loimi 应按变更类型分档**（本文建议值见 §10 U-18）。
+5. **RouterOS 的 100 条变更上限是一个必须反向设计的失败模式。** 原文：超过 100 条后 *"the session leaves safe mode and no changes are undone"*[P] —— **机制在最需要它的时候（大规模变更）静默失效。** loimi 必须反过来：变更数量超过阈值时**拒绝进入倒计时回滚模式并明确告知**，而不是静默退出保护。
+6. **Junos 的超时依赖系统时钟。** 原文：*"In case the system time is modified while a `commit confirmed` is pending, the remaining time until commit execution might get shortened … or prolonged"*[P]。**这个坑对 loimi 特别相关**，因为 loimi 自己管理时间同步（V-03），而"改时区/触发同步"是一个正常的运维动作。**倒计时必须用单调时钟（monotonic），不能用系统时间。**
 7. **回滚历史必须可查询。** Junos 有 `show system commit` 显示 pending commit[P]；RouterOS 有 `/system/history`[P]。**用户必须看得见"有个回滚正在倒计时"**，否则它会变成一个惊喜。
 
 ### 5.2 一个必须记录的反向案例：OPNsense 删掉了自己的倒计时回滚
@@ -809,7 +809,7 @@ ARM(deadline, backup_ref, confirm_credential)  →  等待  →  到期  →  RO
 
 **从这一个案例能读出三条**：
 
-1. **"倒计时回滚"在真实产品里会被删掉，原因通常不是机制错，而是"没人用"。** 为什么没人用？因为这个机制**只在 API 上暴露、GUI 没有消费者**。**这对 Loimi 的教训是**：如果倒计时回滚做成了后台能力而界面上没有真实的一等流程（倒计时可见、确认入口、unchecked 逃生门、回滚历史），它就等于没做。
+1. **"倒计时回滚"在真实产品里会被删掉，原因通常不是机制错，而是"没人用"。** 为什么没人用？因为这个机制**只在 API 上暴露、GUI 没有消费者**。**这对 loimi 的教训是**：如果倒计时回滚做成了后台能力而界面上没有真实的一等流程（倒计时可见、确认入口、unchecked 逃生门、回滚历史），它就等于没做。
 2. **它的实现形态（PHP sleep 循环 + `/tmp` 锁文件）是最脆弱的可能实现。** `/tmp` 在重启后清空；锁文件的存在与否不足以表达"确认"这个语义；revision 取整导致匹配不上备份文件名。**这正好说明 O-6-a 的要求（独立进程/systemd timer）不是过度设计**——用轮询循环做计时器，一旦进程被重启或 `/tmp` 被清理，回滚就丢了。
 3. **它是"回滚保护会误伤且没有逃生门"的受害者**：图形界面上没有消费者，很可能正是因为"每次改防火墙都怕被莫名其妙回滚"。
 
@@ -817,10 +817,10 @@ ARM(deadline, backup_ref, confirm_credential)  →  等待  →  到期  →  RO
 
 AWS 的做法**不是**显示"最后已知状态"，而是提供**四条带外证据 + 一个带外动作**：
 
-| AWS 提供 | 内容 | 对 Loimi 的对应 |
+| AWS 提供 | 内容 | 对 loimi 的对应 |
 | --- | --- | --- |
 | **Console output** | 控制台输出，最多最近 64 KB | 网关的内核/服务日志缓存 |
-| **Screenshot** | 屏幕截图，JPG ≤ 100 KB | 无（Loimi 无显示） |
+| **Screenshot** | 屏幕截图，JPG ≤ 100 KB | 无（loimi 无显示） |
 | **Serial console** | 交互式串口 | 物理 console |
 | **Reboot** | 带外重启，不需要实例可用 | 带外重启 |
 | **Status checks** | 每分钟一次 system/instance 检查 | 心跳探测（但只覆盖监控面，见 §4.5） |
@@ -843,7 +843,7 @@ AWS 把这件事写成了设计原则，不是个案：*"A control plane is the 
 
 ### 5.5 PWA 离线后台：官方指导是"不要"，以及一条有据可查的事故链
 
-**诚实结论**：`[NV]` 本文**未找到任何公开的、具名的、自托管管理面板 PWA 离线成功案例**。能找到的全是内容消费类应用与通用策略文章；`[NV]` 也**未找到**"缓存陈旧管理后台 HTML 导致生产事故"的正式 post-mortem——找到的是**开源修复提交**。**这不构成否决，但它意味着 Loimi 在这个方向上是首创者，不能引用先例背书。**
+**诚实结论**：`[NV]` 本文**未找到任何公开的、具名的、自托管管理面板 PWA 离线成功案例**。能找到的全是内容消费类应用与通用策略文章；`[NV]` 也**未找到**"缓存陈旧管理后台 HTML 导致生产事故"的正式 post-mortem——找到的是**开源修复提交**。**这不构成否决，但它意味着 loimi 在这个方向上是首创者，不能引用先例背书。**
 
 **官方指导对 SSR 面板是明确不友好的**：
 
@@ -855,11 +855,11 @@ app shell 模式的**前提条件**是外壳必须是空壳：
 
 **这两句合起来构成对 SSR 的直接否决**：Leptos SSR 返回的 HTML 已把设备当前状态、表单值、nonce、资源版本号渲染进去——**它不是骨架，它是内容**。缓存它得到"陈旧状态 + 陈旧表单结构"，不是"等待水合的壳"。这正是 §1.2 的矛盾，现在有了官方出处。
 
-**一条有据可查的事故链**（Next.js 后台，与 Loimi 同构：**面板自己的缓存让它连不上面板的修复版本**）：
+**一条有据可查的事故链**（Next.js 后台，与 loimi 同构：**面板自己的缓存让它连不上面板的修复版本**）：
 
 > *"After every deploy the dashboard goes blank in Chrome and a reload spins until the tab is reported unresponsive. The service worker registered by the previous build stays installed: a deploy that ships `sw.js` with the same bytes does not install a new worker generation, so the old worker keeps answering `/_next/static/<old-build>/` from its cache after those files are gone."* — [OmniRoute PR #15017](https://github.com/diegosouzapw/OmniRoute/pull/15017) `[P]`
 
-根因两条，第二条对 Loimi 尤其重要：
+根因两条，第二条对 loimi 尤其重要：
 
 > *"1. `navigationFallback` replayed cached navigation responses when the network failed. The cached shell references `/_next/static/<old build>/` chunks that are gone after a deploy, so the page booted and died on chunk 404s … 2. The worker URL never changed, so an old worker only updated after a successful navigation to the new build -- exactly the thing the old worker was breaking."* — [OmniRoute commit 6e038ef](https://github.com/cheaper-inference/OmniRoute/commit/6e038ef1a65d485d7d855e3a63dead47c1bb9235) `[P]`
 
@@ -867,7 +867,7 @@ app shell 模式的**前提条件**是外壳必须是空壳：
 
 > *"To preserve application integrity, the Angular service worker groups all files into a version together."* / *"it is not valid to serve the old `index.html`, which calls `startApp()`, along with the new bundle, which defines `runApp()`."* / *"If a particular file fails validation, the Angular service worker attempts to re-fetch the content using a "cache-busting" URL parameter … If that content also fails validation, the service worker considers the entire version of the application to not be valid and stops serving the application."* — [Angular service worker devops](https://angular.dev/ecosystem/service-workers/devops) `[P]`
 
-**一个有据可查的成功样板（Home Assistant 前端）**，其边界恰好是 Loimi 应当抄的：
+**一个有据可查的成功样板（Home Assistant 前端）**，其边界恰好是 loimi 应当抄的：
 
 - 导航（HTML）`NetworkFirst`，`NAVIGATION_TIMEOUT_SECONDS = 3`（3 秒拿不到网络就回落缓存）
 - `/api`、`/auth` **一律 `NetworkOnly`** —— **写路径永不离线**
@@ -876,7 +876,7 @@ app shell 模式的**前提条件**是外壳必须是空壳：
 
 — [Home Assistant `service-worker.ts`](https://raw.githubusercontent.com/home-assistant/frontend/dev/src/entrypoints/service-worker.ts)、[`service-worker-navigation.ts`](https://raw.githubusercontent.com/home-assistant/frontend/dev/src/util/service-worker-navigation.ts) `[P]`
 
-**本文对这条先例的判断**：HA 的"离线成功"是**只读外壳离线、写路径永远在线**，且它**不是 SSR**（前端是客户端渲染的 SPA，外壳天然是空壳）。**Loimi 若做 PWA，必须抄它的边界（写路径绝不离线、只允许 200 覆盖、导航 3 秒超时回落），但不能抄它的外壳假设**——因为 SSR 的 HTML 不是空壳，这就是本文 §4.3 要引入"自描述快照"的原因。
+**本文对这条先例的判断**：HA 的"离线成功"是**只读外壳离线、写路径永远在线**，且它**不是 SSR**（前端是客户端渲染的 SPA，外壳天然是空壳）。**loimi 若做 PWA，必须抄它的边界（写路径绝不离线、只允许 200 覆盖、导航 3 秒超时回落），但不能抄它的外壳假设**——因为 SSR 的 HTML 不是空壳，这就是本文 §4.3 要引入"自描述快照"的原因。
 
 ### 5.6 Terraform / Ansible：dry-run 的边界
 
@@ -891,13 +891,13 @@ app shell 模式的**前提条件**是外壳必须是空壳：
 
 **三条可移植的教训**：
 
-1. **"没有自动回滚"可以是一个正当的产品决定，前提是明说。** HashiCorp 直接在文档里写这句话。**Loimi 的对照要求**：要么用 §3.2 兑现回滚承诺，要么像 Terraform 一样明确不做——**但不可两者都不做**（那会让用户以为有保护）。
-2. **Ansible 的 `rescue` 盲区命中 Loimi 的最坏场景**：*"unreachable hosts do not trigger rescue"* —— **补偿逻辑挂在"能连上"的前提上，而"连不上"恰恰是最需要补偿的时候。** 这直接支持 `O-7`：回滚不能依赖"能连上"。
-3. **plan 会过期且要重算**：*"you should always re-check the final non-speculative plan before applying"*。这与 Loimi `../models/management/design.md` 的"计划有效期"要求完全一致，是独立佐证。
+1. **"没有自动回滚"可以是一个正当的产品决定，前提是明说。** HashiCorp 直接在文档里写这句话。**loimi 的对照要求**：要么用 §3.2 兑现回滚承诺，要么像 Terraform 一样明确不做——**但不可两者都不做**（那会让用户以为有保护）。
+2. **Ansible 的 `rescue` 盲区命中 loimi 的最坏场景**：*"unreachable hosts do not trigger rescue"* —— **补偿逻辑挂在"能连上"的前提上，而"连不上"恰恰是最需要补偿的时候。** 这直接支持 `O-7`：回滚不能依赖"能连上"。
+3. **plan 会过期且要重算**：*"you should always re-check the final non-speculative plan before applying"*。这与 loimi `../models/management/design.md` 的"计划有效期"要求完全一致，是独立佐证。
 
 ### 5.7 带外管理路径：唯一能救 T3 的东西，且有官方依据
 
-**这一节的重要性在于：它把"管理面必须独立"从 Loimi 的偏好升级为有出处的行业原则。**
+**这一节的重要性在于：它把"管理面必须独立"从 loimi 的偏好升级为有出处的行业原则。**
 
 | 机制 | 依赖 | 能否救 T3 | 取证 |
 | --- | --- | --- | --- |
@@ -914,9 +914,9 @@ CISA 有独立一节讲带外管理：*"OoB management uses alternate communicat
 
 IETF 的术语 RFC 把管理面单独定义，并指出其状态是**持久的**：*"`Management Plane (MP)` - The collection of functions responsible for monitoring, configuring, and maintaining one or more network devices or parts of network devices."* / *"Persistent state is usually associated with the management plane."* — [RFC 7426](https://www.rfc-editor.org/rfc/rfc7426.txt) `[P]`
 
-**这条对 Loimi 的启示是具体的**：**配置是持久状态，转发是瞬时状态**（RFC 7426 的分类 + AWS 的 control/data plane 划分）。**持久状态必须在数据面崩溃时仍可读写**——这已是学界与业界的共识词汇，不是 Loimi 的特殊需求。
+**这条对 loimi 的启示是具体的**：**配置是持久状态，转发是瞬时状态**（RFC 7426 的分类 + AWS 的 control/data plane 划分）。**持久状态必须在数据面崩溃时仍可读写**——这已是学界与业界的共识词汇，不是 loimi 的特殊需求。
 
-**boot counting 对 Loimi 的启发（最容易被忽略、也最容易移植的一条）**：
+**boot counting 对 loimi 的启发（最容易被忽略、也最容易移植的一条）**：
 
 `systemd-boot` 的机制是"**计数器在文件名里**"——`foo+3.conf` → `foo+2-1.conf` → …… → `foo+0-3.conf` 视为 bad[P]。它的三个性质值得抄：
 
@@ -926,7 +926,7 @@ IETF 的术语 RFC 把管理面单独定义，并指出其状态是**持久的**
 
 `RAUC` 把同一条原则说得更直白：*"Since the definition and detection of a successful boot is system-dependent, RAUC provides explicit commands … to mark the booted slot group as either good (confirmed working) or bad (non-working)."*[P]
 
-**映射到 Loimi**：**"这次启动是否成功"应当由一个独立的、可在下次启动被检查的标记表达**，而不是由"进程起来了"推断。这直接对应 `../models/management/design.md` 的"重启后由 operation、desired 和实际资源对账恢复"——**对账需要一个"上次启动是否完成"的标记作为输入**，否则无法区分"正常重启"与"启动到一半就崩了又重启"。
+**映射到 loimi**：**"这次启动是否成功"应当由一个独立的、可在下次启动被检查的标记表达**，而不是由"进程起来了"推断。这直接对应 `../models/management/design.md` 的"重启后由 operation、desired 和实际资源对账恢复"——**对账需要一个"上次启动是否完成"的标记作为输入**，否则无法区分"正常重启"与"启动到一半就崩了又重启"。
 
 这是本文认为**最值得新增的一条设计**：**启动成功标记**（一个持久化的、由启动流程最后一步写入、由下次启动第一步读取并清除的小文件/记录）。它恰好是 `../models/management/design.md` 已列失败模式所缺的那一项输入。**注意 systemd 的默认关状态是一个警告**：具备能力与启用能力是两件事，事故往往发生在后者没做的时候。
 
@@ -1044,10 +1044,10 @@ IETF 的术语 RFC 把管理面单独定义，并指出其状态是**持久的**
 
 ### O-15 倒计时必须用单调时钟，且必须能容忍系统时间被修改
 
-- **标准**：倒计时回滚的剩余时间必须基于**单调时钟**计算，不得基于系统墙钟。若实现只能读到墙钟，则必须在每次读取时检测墙钟跳变并据此修正（而不是被动接受）。理由：Loimi 自己管理时间同步（V-03），"改时区/触发 NTP 同步"是正常运维动作；而 Junos 已记录该缺陷——*"In case the system time is modified while a `commit confirmed` is pending, the remaining time … might get shortened … or prolonged"*。
+- **标准**：倒计时回滚的剩余时间必须基于**单调时钟**计算，不得基于系统墙钟。若实现只能读到墙钟，则必须在每次读取时检测墙钟跳变并据此修正（而不是被动接受）。理由：loimi 自己管理时间同步（V-03），"改时区/触发 NTP 同步"是正常运维动作；而 Junos 已记录该缺陷——*"In case the system time is modified while a `commit confirmed` is pending, the remaining time … might get shortened … or prolonged"*。
 - **判定**：在倒计时进行中修改系统时间（前跳与后跳各一次），检查剩余时间是保持不变还是被错误地拉长/缩短。
 - **违反**：用 `SystemTime` 计算 deadline；改时间后回滚提前触发或永不触发。
-- **来源**：先例：Junos `commit confirmed` 的时钟依赖（官方原文）[P]；〔推导〕Loimi 的时间管理是自身能力，故该缺陷在本产品上概率更高
+- **来源**：先例：Junos `commit confirmed` 的时钟依赖（官方原文）[P]；〔推导〕loimi 的时间管理是自身能力，故该缺陷在本产品上概率更高
 
 ### O-16 倒计时回滚本身必须可见、可查，且变更规模超阈值时必须拒绝而非静默降级
 
@@ -1164,7 +1164,7 @@ IETF 的术语 RFC 把管理面单独定义，并指出其状态是**持久的**
 
 **关于 ADR-0002 的一条具体建议**：`../research/hypermedia-routes.md` §6.6 给了三个裁定选项。**本文建议采纳其中的第 1 项并增加一句**：
 
-> 「自有源码」= Loimi 作者编写的代码；vendored 第三方产物按依赖登记。**另：Service Worker 脚本因平台要求必须为 JavaScript，属于"平台强制的非 Rust 产物"，须单独登记并限制为"无业务规则的缓存与生命周期管理"，不得包含任何业务判断逻辑。**
+> 「自有源码」= loimi 作者编写的代码；vendored 第三方产物按依赖登记。**另：Service Worker 脚本因平台要求必须为 JavaScript，属于"平台强制的非 Rust 产物"，须单独登记并限制为"无业务规则的缓存与生命周期管理"，不得包含任何业务判断逻辑。**
 
 理由：这条限制与 `../research/hypermedia-routes.md` 对 5 个岛的同样限制（"无业务规则的渲染增强"）一致，且 SW 里写业务逻辑是**特别危险**的（它会在所有页面之前运行，且更新困难）。
 
@@ -1196,7 +1196,7 @@ IETF 的术语 RFC 把管理面单独定义，并指出其状态是**持久的**
 | 位置 | 原结论 | 修正 |
 | --- | --- | --- |
 | `../research/ui-framework-selection.md` §1 评估维度 D1–D8 | 无"离线可缓存性"维度 | **新增 D9：离线可缓存性**。判定方法：该方案能否同时输出"可预缓存的外壳"与"可独立存储的数据快照"。这一项会改变 33/6 的排序逻辑（不会推翻结论，但会要求 SSR 侧增加快照输出） |
-| `../research/hypermedia-routes.md` §二 引 htmx 负面清单"需要离线时不适用" | 该文将 Loimi 判为"不属于这类" | **修正为：Loimi 属于这一类，但只有 5 个岛命中，且命中场景是"事故时刻"而非"日常交互"**。这条不构成对 htmx 的否决（因为 Loimi 选了 Leptos islands，同样面临此问题），但它意味着**任何前端路线的离线能力都必须显式设计，不能靠框架自动获得** |
+| `../research/hypermedia-routes.md` §二 引 htmx 负面清单"需要离线时不适用" | 该文将 loimi 判为"不属于这类" | **修正为：loimi 属于这一类，但只有 5 个岛命中，且命中场景是"事故时刻"而非"日常交互"**。这条不构成对 htmx 的否决（因为 loimi 选了 Leptos islands，同样面临此问题），但它意味着**任何前端路线的离线能力都必须显式设计，不能靠框架自动获得** |
 
 ### 8.4 一条不改变选型但改变部署形态的建议
 
@@ -1330,7 +1330,7 @@ IETF 的术语 RFC 把管理面单独定义，并指出其状态是**持久的**
 63c. Leptos Book, *The Life of a Page Load*（"the page will appear interactive but won't actually respond to interactions"） — https://book.leptos.dev/ssr/22_life_cycle.html `[P]`
 63d. `cargo-leptos` README（`hash-files`，**默认 false**） — https://raw.githubusercontent.com/leptos-rs/cargo-leptos/main/README.md `[P]`
 
-### Loimi 内部文档
+### loimi 内部文档
 
 64. `docs/ui/design-framework.md`（P-1、P-4、P-5、P-6、S-1.1、S-1.3、S-1.10、S-1.17、S-2.1、S-2.3、S-2.6、S-3.2–S-3.9、S-4.1、S-9.2、S-9.3、S-14.6、§6 边界与三条纪律、§7 冲突）
 65. `docs/ui/view-inventory.md`（V-01–V-39 的 13 项特质、§三 视图数量论证、§六 被否决候选）

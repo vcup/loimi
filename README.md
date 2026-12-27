@@ -1,16 +1,16 @@
-# Loimi
+# loimi
 
 全 Rust 的统一网关、透明代理与任意协议应用流量处理平台。目标是整合 Landscape 与 dae 的完整功能，并把 dnsmasq 的相关网络功能（DHCP 地址服务与启动、PXE/iPXE、TFTP 交付、relay/ProxyDHCP 及其 DNS 角色）作为已确认的覆盖目标纳入网络基础；通过专门协议模块和 around 扩展承载身份路由、内容提取与改写、业务观测、记账及自动化。设计另以 MCP 引入受限 Agent，增强流量分析、应用制作、调试和跨域能力组合。HTTP 是重要场景，非 HTTP TCP/UDP 和其他协议同样属于扩展范围；TLS 终结是可选分支。
 
 **统一产品通过多个自治模型协作。** 网络、流量承载、各协议、各应用业务和扩展运行时各有自己的身份、规则及生命周期，通过明确的 interface 连接；不把所有协议化约为 HTTP 交换。
 
-**所有已交付 module 和具名能力都可热启停。** 默认由 Loimi 接管 Landscape、dae、dnsmasq 的已纳入重叠角色；用户也可按角色和作用域显式保留外部 provider。启停须在进程持续运行时完成，并分别报告配置、真实行为和资源交接结果，而非只切换一个状态位。
+**所有已交付 module 和具名能力都可热启停。** 默认由 loimi 接管 Landscape、dae、dnsmasq 的已纳入重叠角色；用户也可按角色和作用域显式保留外部 provider。启停须在进程持续运行时完成，并分别报告配置、真实行为和资源交接结果，而非只切换一个状态位。
 
 **网关基础功能不要求设备安装 CA。** “信赖网络”是在指定范围内信任 CA 的客户端关系视图，不是全局设备类型；同设备不同应用也可能不同。依赖相应 TLS 明文的功能按终结条件启用；其他协议的高级能力不因此受限，无需拓扑分离。
 
 **基础网关。** 网关模式下，声明 `wan` 时默认启用内置 eBPF NAT 和 ownct 连接跟踪。ownct 使用 Rust `aya-ebpf`，由 Aya 在 WAN 的 ingress 和 egress 仅通过 TCX 挂载。要求 Linux 6.6+，挂载失败时不得回退。设置 `lan` 的 `masquerade #false` 可关闭地址转换。单独配置 LAN 默认只转发。静态 WAN 会自动补回缺失的默认路由，`mode "dhcp"` 使用内建 DHCPv4 客户端。默认构建将 WebUI 与 ownct eBPF 对象嵌入单个 `loimi` 可执行文件，WebUI 也可独立打包，见[部署指南](./docs/product/gateway-quickstart.md)。当前配置系统见[v0.5.0 设计与验收](./docs/product/v0.5.0-config.md)。历史 LAN 切片见 [v0.3.0 发布记录](./docs/product/v0.3.0-release-record.md)。
 
-**远程管理面（v0.7.0，代码与本地验证完成，尚未打标签/发布）。** Loimi 通常无头运行，管理员在主机之外完成整个生命周期。v0.7.0 把嵌入式 WebUI 作为主要管理面：单管理员账号 + 密码规则/TOTP/恢复码 + 服务端会话 cookie/CSRF，首次引导通过启动日志中的一次性 bootstrap 链接完成（不自动登录），远程 CLI 使用 `--server`/`--ca` 与 TLS；非回环管理监听必须启用 TLS。恢复同时有本地 `loimi admin` 与 TLS + Bearer 的远程 admin 路径；维护窗口可在 WebUI/API 完成；订阅写入可写 `proxy.subscription-store`，不写只读的 systemd 凭据副本。验收向量与证据见 [v0.7.0 验收](./docs/product/v0.7.0-acceptance.md)。**v0.7.0 的代码与本地验证已完成（产品测试、浏览器门禁、真实二进制脚本、静态/集成/构建/VM 检查），但尚未创建独立审查批准、签名提交或 annotated tag，也未发布；`VERSION` 的本地升级不构成发布。**
+**远程管理面（v0.7.0，代码与本地验证完成，尚未打标签/发布）。** loimi 通常无头运行，管理员在主机之外完成整个生命周期。v0.7.0 把嵌入式 WebUI 作为主要管理面：单管理员账号 + 密码规则/TOTP/恢复码 + 服务端会话 cookie/CSRF，首次引导通过启动日志中的一次性 bootstrap 链接完成（不自动登录），远程 CLI 使用 `--server`/`--ca` 与 TLS；非回环管理监听必须启用 TLS。恢复同时有本地 `loimi admin` 与 TLS + Bearer 的远程 admin 路径；维护窗口可在 WebUI/API 完成；订阅写入可写 `proxy.subscription-store`，不写只读的 systemd 凭据副本。验收向量与证据见 [v0.7.0 验收](./docs/product/v0.7.0-acceptance.md)。**v0.7.0 的代码与本地验证已完成（产品测试、浏览器门禁、真实二进制脚本、静态/集成/构建/VM 检查），但尚未创建独立审查批准、签名提交或 annotated tag，也未发布；`VERSION` 的本地升级不构成发布。**
 
 ## 命令行
 
@@ -133,7 +133,7 @@ R2 首条 Rust/Aya TCX ingress 探针已在真实 KVM 客户机中通过：加�
 ## 已接受的决定
 
 - [签名信任的插件模型](./docs/adr/0001-trusted-plugin-model.md)。
-- [全部 Loimi 程序源码采用 Rust](./docs/adr/0002-rust-source-and-reference-reuse.md)。
+- [全部 loimi 程序源码采用 Rust](./docs/adr/0002-rust-source-and-reference-reuse.md)。
 - [通用缺陷优先更新上游 crate](./docs/adr/0003-upstream-first.md)。
 
 ## 模型修订提案
@@ -149,7 +149,7 @@ R2 首条 Rust/Aya TCX ingress 探针已在真实 KVM 客户机中通过：加�
 - [Landscape / dae 本地网络基线](./docs/research/local-network-baseline.md)。
 - [DHCP / PXE / iPXE 集成核查](./docs/research/ipxe-dhcp-integration.md)（含 dnsmasq 官方文档与本地 checkout 证据）。
 - [全 Rust 数据面研究](./docs/research/rust-dataplane.md)。
-- [deepseek-harness / Cordis 配置系统核查](./docs/research/deepseek-harness-cordis-config.md)：固定版本源码事实、配置/HMR 边界及 Loimi 机制映射。
+- [deepseek-harness / Cordis 配置系统核查](./docs/research/deepseek-harness-cordis-config.md)：固定版本源码事实、配置/HMR 边界及 loimi 机制映射。
 - 早期公开来源调查：[Landscape](./docs/research/landscape.md)、[dae](./docs/research/dae.md)。本地核查与后续用户要求优先于早期建议。
 
 正式实施由团队角色完成一线开发；Lead 负责设计协调、共享任务、依赖与独立验收。设计中的待验证能力不代表已经运行通过。

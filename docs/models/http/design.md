@@ -1,6 +1,6 @@
 # HTTP 模型：从有效请求到可解释的交换结果
 
-本研究回答：HTTP module 如何完成目标解析、处理链执行、上游尝试与响应交付，同时保留反向代理原有行为？这是设计稿，不是已实现的 SDK。**F** 是下述固定源码或规范直接支持的事实；**D** 是 Loimi 候选合同；**U** 是尚未核查或运行验证的部分。所有验收向量均待执行，数值只属于 fixture，不是用户已选的产品默认值。
+本研究回答：HTTP module 如何完成目标解析、处理链执行、上游尝试与响应交付，同时保留反向代理原有行为？这是设计稿，不是已实现的 SDK。**F** 是下述固定源码或规范直接支持的事实；**D** 是 loimi 候选合同；**U** 是尚未核查或运行验证的部分。所有验收向量均待执行，数值只属于 fixture，不是用户已选的产品默认值。
 
 本模型拥有 HTTP 连接语法、Exchange/Attempt、处理链、发送进度及连接池；凭证意义、账目和自动化归[各应用模型](<../applications/design.md>)。沿用[术语](<GLOSSARY.md>)和[现有 HTTP streaming 合同](<../../plugin-design.md#L184>)，不把 Exchange 提升成其他协议的基类。
 
@@ -12,29 +12,29 @@
 
 | 依据 | 核查内容；能证明与不能证明的范围 |
 | --- | --- |
-| [gateway 依赖](</home/vcup/projects/landscape/landscape-gateway/Cargo.toml#L12>)、[workspace features](</home/vcup/projects/landscape/Cargo.toml#L215>)、[锁定版本](</home/vcup/projects/landscape/Cargo.lock#L4038>) | 使用 Pingora 0.9.0，启用 proxy/lb/rustls；不能由依赖名推出 parser、pool、重试或热更新已满足 Loimi 合同 |
+| [gateway 依赖](</home/vcup/projects/landscape/landscape-gateway/Cargo.toml#L12>)、[workspace features](</home/vcup/projects/landscape/Cargo.toml#L215>)、[锁定版本](</home/vcup/projects/landscape/Cargo.lock#L4038>) | 使用 Pingora 0.9.0，启用 proxy/lb/rustls；不能由依赖名推出 parser、pool、重试或热更新已满足 loimi 合同 |
 | [RFC 9110](<https://www.rfc-editor.org/rfc/rfc9110.html>) §§3.7、6.5、7.6.1、7.7、9.2.2、9.3.6、10.1.1 | 中间角色、trailer、逐跳字段、转换、重试、CONNECT 和 Expect 的规范；本轮读取对应官方文本 |
 | [RFC 9111](<https://www.rfc-editor.org/rfc/rfc9111.html#section-5.2.2.6>) §§5.2.1.6、5.2.2.6 | request no-transform 要求中间方避免内容转换；response no-transform 禁止中间方转换内容，不论是否缓存 |
 | [RFC 9112](<https://www.rfc-editor.org/rfc/rfc9112.html>) §§3.2.2、5.1、5.2、6.3、11.2 | absolute-form 的 authority 优先、字段语法、framing 优先序和不同解析导致的 smuggling；不是某实现已通过这些场景的证据 |
 | [RFC 9113](<https://www.rfc-editor.org/rfc/rfc9113.html>) §§8.1.1、8.2.1–2、8.3.1、8.5、8.7 | H2 malformed message、pseudo-header、连接专用字段、stream CONNECT 与可证明未处理的重试条件 |
 
-官方文本经容器内 Python `urllib.request` 读取；web_fetch 的解析失败与 curl 的 TLS EOF 不是规范缺失。没有把未取得的页面或未运行的源测试当成结果。Loimi 当前未发现 Rust 实现文件；本次未展开 Pingora 0.9.0 的 parser/pool/retry implementation，故下面有关它们的保证仍是 U。
+官方文本经容器内 Python `urllib.request` 读取；web_fetch 的解析失败与 curl 的 TLS EOF 不是规范缺失。没有把未取得的页面或未运行的源测试当成结果。loimi 当前未发现 Rust 实现文件；本次未展开 Pingora 0.9.0 的 parser/pool/retry implementation，故下面有关它们的保证仍是 U。
 
 ### 1.2 Landscape reverse-proxy 的正常路径
 
-| 步骤 | F：字段、顺序与默认行为 | D：Loimi 保留的语义及必要区别 |
+| 步骤 | F：字段、顺序与默认行为 | D：loimi 保留的语义及必要区别 |
 | --- | --- | --- |
-| 读取配置 | [配置](</home/vcup/projects/landscape/landscape-common/src/sys_service/gateway/config.rs#L76>)含 targets、权重、TLS/skip_cert_verify、header、client-IP 与 path group。默认 Preserve、RoundRobin、Set、Standard；weight=1、TLS=false、skip_cert_verify=false | 保留原能力与显式默认。TLS 跳过验证是独立显式配置，不从客户端是否接受 Loimi CA 推出 |
+| 读取配置 | [配置](</home/vcup/projects/landscape/landscape-common/src/sys_service/gateway/config.rs#L76>)含 targets、权重、TLS/skip_cert_verify、header、client-IP 与 path group。默认 Preserve、RoundRobin、Set、Standard；weight=1、TLS=false、skip_cert_verify=false | 保留原能力与显式默认。TLS 跳过验证是独立显式配置，不从客户端是否接受 loimi CA 推出 |
 | 兼容旧配置 | [反序列化](</home/vcup/projects/landscape/landscape-common/src/sys_service/gateway/config.rs#L183>)把旧 PathPrefix 转为 LegacyPathPrefix；顶层 domains 非空时优先，否则取旧嵌套 domains | 导入保留该含义，不能把旧字段静默丢弃；新增校验和行为差异须给出迁移结果 |
 | 选择 route | [upstream_peer](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L124>)读取 rules，按 host/path 匹配，复制所选 route 到 ProxyCtx，再构造 peer | 一次 Exchange 固定入站已接纳时的处理链与配置视图，不能在重试时悄悄换为新链 |
 | route 优先序 | [匹配](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L265>)先 exact Host，再 wildcard Host，再同样两类 legacy path，最后无 domains 的 legacy fallback；[path group](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L377>)选最长段前缀，`/api` 不匹配 `/apix` | 保留优先序、段匹配与 fallback；不声称 host rule 顺序具有未实现的“最长域名优先” |
 | 重写/重定向 | [路径函数](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L437>)StripPrefix 保留 query；[slash redirect](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L490>)精确命中非根 prefix 时产生带原 query 的尾斜杠位置，主路径返回 308 | 这是配置明确的 reverse-gateway 映射，不等于普通 forward proxy 任意改 URI |
-| 选择 upstream | [make_peer/select_target](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L566>)空 targets 报错；连接 timeout=10s；RoundRobin 使用该 proxy 对象的计数；Random 实为 host+path 的 FNV 模；Consistent 是 host hash 的 weighted bucket | 名称不等于算法性质；不能宣称真随机或增删节点时最小迁移。10s 是参考值，不自动成为 Loimi 全场景值 |
+| 选择 upstream | [make_peer/select_target](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L566>)空 targets 报错；连接 timeout=10s；RoundRobin 使用该 proxy 对象的计数；Random 实为 host+path 的 FNV 模；Consistent 是 host hash 的 weighted bucket | 名称不等于算法性质；不能宣称真随机或增删节点时最小迁移。10s 是参考值，不自动成为 loimi 全场景值 |
 | 发送前 header | [filter](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L167>)在 peer 选择后依次改 path、client-IP header、配置 header；[header helpers](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L519>)追加 XFF/Forwarded、覆盖 X-Real-IP，随后 Set 或 Append | 保留可配置映射；用户提供的转发头不是已认证网络身份。target/authority 改写必须回到 HTTP 校验和 connector 约束，不能只改 head 而沿用不兼容 peer |
 | 错误响应 | [分类](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L639>)route miss=404、空 upstream=503、rewrite=500、upstream timeout=504、TLS/无效上游响应=502；[fail_to_proxy](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L194>)仅在未写响应时尝试生成响应，禁止复用下游 | 错误须带发生腿与阶段；不能在最终 head 已发后再写第二个错误响应。保留原行为或经明确差分认可的改进 |
-| reload | [manager](</home/vcup/projects/landscape/landscape-gateway/src/lib.rs#L95>)ArcSwap 替换 rules；[service](</home/vcup/projects/landscape/landscape-gateway/src/service.rs#L90>)读取 store 失败会 `unwrap_or_default` 后发布空列表 | 静态事实不是无损保证。Loimi 拟把读取失败与合法空规则区分，失败保留旧已验证计划并报告错误；通用改进归上游，不当作现有行为 |
+| reload | [manager](</home/vcup/projects/landscape/landscape-gateway/src/lib.rs#L95>)ArcSwap 替换 rules；[service](</home/vcup/projects/landscape/landscape-gateway/src/service.rs#L90>)读取 store 失败会 `unwrap_or_default` 后发布空列表 | 静态事实不是无损保证。loimi 拟把读取失败与合法空规则区分，失败保留旧已验证计划并报告错误；通用改进归上游，不当作现有行为 |
 
-**具体静态发现。** [extract_host](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L408>)优先 Host 并 `split(':').next()`：输入 `[2001:db8::1]:443` 的该函数结果会是 `[2001`，而 absolute-form 的 authority 只作 fallback。前层是否已规范化属于 U，不能据此宣布已复现远程漏洞；但该 helper 不可直接成为 Loimi 的目标解析合同。[现有测试定义](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L925>)覆盖 exact/wildcard、path、query、headers 与错误分类，不证明 framing 或这两个 target 反例。
+**具体静态发现。** [extract_host](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L408>)优先 Host 并 `split(':').next()`：输入 `[2001:db8::1]:443` 的该函数结果会是 `[2001`，而 absolute-form 的 authority 只作 fallback。前层是否已规范化属于 U，不能据此宣布已复现远程漏洞；但该 helper 不可直接成为 loimi 的目标解析合同。[现有测试定义](</home/vcup/projects/landscape/landscape-gateway/src/proxy_service.rs#L925>)覆盖 exact/wildcard、path、query、headers 与错误分类，不证明 framing 或这两个 target 反例。
 
 ## 2. D：角色与小 interface
 
@@ -140,7 +140,7 @@ fixtures 通过与生产相同的 HTTP interface 注入字节/frames、connector
 
 ## 6. U：待闭合项与决定的边界
 
-- 以上是模型与候选 profile，不是选定全部 HTTP implementation。须核查 Pingora 0.9.0 parser/pool/retry 的真实公开 interface、默认值、H1/H2转换及升级，验证能否接入 Loimi connector 和动态 handler；通用缺陷修复上游。
+- 以上是模型与候选 profile，不是选定全部 HTTP implementation。须核查 Pingora 0.9.0 parser/pool/retry 的真实公开 interface、默认值、H1/H2转换及升级，验证能否接入 loimi connector 和动态 handler；通用缺陷修复上游。
 - reverse-gateway 的 health_check 字段虽在配置中，本轮所读 `make_peer` 未消费它；不能把字段存在当作健康选择已完成，也不删除能力，继续追其调用链。其他 reverse-proxy leaf、缓存/Range/validator、HTTP/1.0、H3、扩展 CONNECT/WebSocket、压缩算法与异常响应矩阵仍需独立核查。
 - 普通转发、应用映射及 TLS 接管的组合须逐 profile 验证。完整正文路由和任意内容转换是保留目标，但不能靠替换角色名称消除标准约束或端到端完整性。
 - 新增的严格拒绝、配置失败保留旧计划和 target 校验是有意设计选择，不是与当前 Landscape 等义的重述。必须记录差分、错误契约和上游归属，不能以“修复”之名默默改变参考功能。

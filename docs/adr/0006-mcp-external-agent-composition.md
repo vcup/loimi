@@ -4,7 +4,7 @@ status: proposed
 
 # MCP 作为外部 seam，Agent 作为受限调用者
 
-Loimi 通过 MCP 暴露管理、诊断、智能协作和应用制作的 typed 能力，但不把 MCP 变成跨领域命令总线。MCP server 是外部 adapter；模型推理由 Agent host 负责，领域校验、CAS、执行、提交点和结果仍归原 owner。
+loimi 通过 MCP 暴露管理、诊断、智能协作和应用制作的 typed 能力，但不把 MCP 变成跨领域命令总线。MCP server 是外部 adapter；模型推理由 Agent host 负责，领域校验、CAS、执行、提交点和结果仍归原 owner。
 
 Agent 的主要价值是处理不固定部分：澄清意图、搜索可行计划、生成反例、制作候选产物、按证据缺口调整调查并解释结果。它不能签发自己的授权、认可自己的插件或把文本总结当作领域完成证据。管理 `plan/execute/inspect` 与诊断 `query/watch/record/replay` 继续是控制与证据 seam。
 

@@ -55,7 +55,7 @@
 
 **依据**
 
-1. "部署需要"这个词**在文档里出现过**，只是不在 UI 文档里：`requirements.md`「全能力开关与热重组」 写"对已纳入目标且**部署需要**的角色，默认由 Loimi 完整承担……默认所有权不等于默认开启所有可选 leaf"。同一句在 `runtime-composition.md` §1 复述为"它只为**部署中需要且已启用**的角色选择 Loimi 作为默认 provider"。所以 R-173③ 的"文档没有这个概念"应精确为：**有这个词，没有可计算的谓词**。
+1. "部署需要"这个词**在文档里出现过**，只是不在 UI 文档里：`requirements.md`「全能力开关与热重组」 写"对已纳入目标且**部署需要**的角色，默认由 loimi 完整承担……默认所有权不等于默认开启所有可选 leaf"。同一句在 `runtime-composition.md` §1 复述为"它只为**部署中需要且已启用**的角色选择 loimi 作为默认 provider"。所以 R-173③ 的"文档没有这个概念"应精确为：**有这个词，没有可计算的谓词**。
 2. 可计算的谓词**已经存在**，在组合合同里：`runtime-composition.md` §4 ——「**必需 provider 未启用时，plan 默认拒绝并返回精确 activation 清单**；只有用户明确批准包含这些 provider 的完整计划才可一并启用」。这是一份**由 owner 产出、精确枚举、带拒绝理由**的清单，正是"需要但没开"的可判定形态。
 3. 第二类可判定形态是祖先压制：`runtime-composition.md` §3 与 S-1.5（`design-framework.md` §3.1）——module 级 `disabled` 压制自身 `desired=enabled` 的子项。它同样由 owner 产出、可精确枚举（子项清单在 module descriptor 里）。
 4. 不可判定的那一类：某个 `default_off` 能力（DNSSEC、EDNS 注入、TLS 终结、offload，见 `capability-matrix.md` 各行与 `requirements.md`「全能力开关与热重组」）**"应该开而未开"**。判它需要"部署意图"，而部署意图**没有声明载体**——配置层四源（`runtime-composition.md` §2「配置层与覆盖」）里没有任何一层承载"本部署打算用哪些可选 leaf"。
@@ -95,7 +95,7 @@
 1. **两者不在同一轴上。** `runtime-composition.md` §4 把六态列为**一份报告的取值集合**；`resources/design.md` §2.1 明确 `ResourceLocator`（位置）、`ResourceIdentity`（身份）、`ClaimId`（权利）"三者不可相互替代"；R-009 与 `resources/design.md` §2.1 进一步说六态"不是互斥枚举，而是位置/对象/权利、观察完整性、操作结果三组正交轴的投影"——**同一对象可同时处于多个态**。S-1.16（`design-framework.md` §3.1）也写着"六态不得……做成六选一的单一枚举字段——它们是多条正交轴的投影"。
 2. `foreign` 是**一个位置的属性**：「他人在写」（`resources/design.md` §2.3 的 `Borrow` 场景："借用 foreign clsact 不 adopt 整个 qdisc"）。
 3. `conflict` 是**两份 claim 之间的关系**：`resources/design.md` §2.3 要求冲突报告"须列**实际 overlap、两方 owner/来源**、当前/请求权利及可选解法"。**单方给不出这些字段**——没有第二个 claim，`conflict` 在语义上不成立。
-4. 因此二者可并存：外部写者持有一份与 Loimi claim 互斥的权利时，该位置**同时**是 `foreign` 且 `conflict`。合并成一个词会使这个组合无法表达，违反 S-1.1（正交轴不得合并成枚举）。
+4. 因此二者可并存：外部写者持有一份与 loimi claim 互斥的权利时，该位置**同时**是 `foreign` 且 `conflict`。合并成一个词会使这个组合无法表达，违反 S-1.1（正交轴不得合并成枚举）。
 5. 合并的收益只有"少一列/少一个词"，而 S-1.2 ③ 已按字面禁止；该条括号里"属 §7 F-7 待定"是唯一让它悬空的原因。
 
 **最终裁定文本（可直接替换 F-7 段）**

@@ -1,7 +1,7 @@
 # 极简前端路线研究
 
 **研究日期**：2026-12-05（所有版本号、下载量、体积均为当日观测值）
-**研究对象**：Loimi 管理 WebUI 的**极简路线**——超媒体（HTMX / Datastar）、Rust 服务端渲染、Web Components、服务端驱动 UI——是否足以承载 `docs/ui/view-inventory.md` 的 39 个视图与 `docs/ui/design-framework.md` 的 113 条标准。
+**研究对象**：loimi 管理 WebUI 的**极简路线**——超媒体（HTMX / Datastar）、Rust 服务端渲染、Web Components、服务端驱动 UI——是否足以承载 `docs/ui/view-inventory.md` 的 39 个视图与 `docs/ui/design-framework.md` 的 113 条标准。
 **上游文档**：[`view-inventory.md`](../ui/view-inventory.md)（39 视图）、[`design-framework.md`](../ui/design-framework.md)（113 标准）、[`requirements-mined.md`](../ui/requirements-mined.md)（212 约束）、[`scope-inventory.md`](../ui/scope-inventory.md)（62 能力的 6 类管理面）、[`information-architecture.md`](../ui/information-architecture.md)、[`ui-tech-feasibility.md`](./ui-tech-feasibility.md)、[`rust-wasm-ui-landscape.md`](./rust-wasm-ui-landscape.md)、[`webui-design-standards.md`](./webui-design-standards.md)、[`ADR-0002`](../adr/0002-rust-source-and-reference-reuse.md)。
 
 **证据等级**（沿用既有研究标记法）：`[P]` 一手已验证（本文实际抓取的官方文档/源码/registry API，或本文实际编译运行的代码）· `[S]` 二手 · `[NV]` 未能验证 · `[估]` 本文的工程量估算，非实测。
@@ -17,7 +17,7 @@
 | 39 视图交互特质 | 用脚本解析 `view-inventory.md` 逐视图的「数据量级 / 更新频率 / 危险等级 / 主行动」四行 | 见 §5 全表 [P] |
 
 **本文的三处自我限制**：
-1. **没有跑起来过任何 Loimi 规模的界面**。所有体积、生态、API 结论是一手实测；所有「能/不能承载某视图」是**基于标准与视图特质的判定**，不是实测。
+1. **没有跑起来过任何 loimi 规模的界面**。所有体积、生态、API 结论是一手实测；所有「能/不能承载某视图」是**基于标准与视图特质的判定**，不是实测。
 2. **§5 的视图归类是本文的判定**，依据是 `view-inventory.md` 的 13 项特质与 `scope-inventory.md` §5 的 6 类管理面，不是任何文档原文的分类。
 3. **工程量是 `[估]`**，只能由 spike 校准。
 
@@ -25,15 +25,15 @@
 
 ## 结论摘要
 
-**结论先行：极简路线不是「够不够用」的问题，而是「边界画在哪里」的问题。对 Loimi，超媒体路线的适配面远大于既有研究假设的——39 个视图里 34 个可以纯服务端渲染，只有 5 个必须客户端化；它也是四种路线里唯一「既不违反 ADR-0002、又不用自建组件库」的那一条（Rust-WASM 不违反 ADR，但要自建 6–11k 行；SPA 不用自建但要改 ADR）。推荐「Rust 服务端渲染（axum + askama）+ htmx + 5 个客户端岛」的混合路线，而不是纯超媒体，也不是 SPA。**
+**结论先行：极简路线不是「够不够用」的问题，而是「边界画在哪里」的问题。对 loimi，超媒体路线的适配面远大于既有研究假设的——39 个视图里 34 个可以纯服务端渲染，只有 5 个必须客户端化；它也是四种路线里唯一「既不违反 ADR-0002、又不用自建组件库」的那一条（Rust-WASM 不违反 ADR，但要自建 6–11k 行；SPA 不用自建但要改 ADR）。推荐「Rust 服务端渲染（axum + askama）+ htmx + 5 个客户端岛」的混合路线，而不是纯超媒体，也不是 SPA。**
 
 五条决定性事实：
 
 1. **框架允许分页，既有可行性研究把它误读成了必须虚拟滚动。** `design-framework.md` S-9.2 原文把**分页**列为五种合规规模策略之一（分页 / 虚拟化 / 采样 / 聚合 / 截断）[P]；`webui-design-standards.md` §2.2 更记录 Cloudscape 明确偏好分页并**禁止**分页与渐进加载并用，且「分页 vs 虚拟滚动**无共识**」[P]。而 `ui-tech-feasibility.md` T3 直接从「千行/万行」推出「行虚拟滚动 高（自建时）」[P]——那是推论，不是标准。**这一条改变整个选型：不选虚拟滚动，就不继承 ARIA grid 那组义务（T17/T18），而那是四种方案里最贵的一块。**
 
-2. **htmx 的能力边界是「大粒度超媒体交换」，不是「任意交互」。** 其作者自己划的边界：UI 有大量跨区域动态依赖（电子表格）、需要离线、UI 状态高频更新（拖地图）、需要现成组件库（shadcn）时不适用 [P]。Loimi 的 5 个例外视图（实时流、指标图、依赖图）正好落在这条边界外，其余 34 个落在边界内。
+2. **htmx 的能力边界是「大粒度超媒体交换」，不是「任意交互」。** 其作者自己划的边界：UI 有大量跨区域动态依赖（电子表格）、需要离线、UI 状态高频更新（拖地图）、需要现成组件库（shadcn）时不适用 [P]。loimi 的 5 个例外视图（实时流、指标图、依赖图）正好落在这条边界外，其余 34 个落在边界内。
 
-3. **Datastar 的 Rust 支持是真的，但它把状态搬回了客户端。** 官方 starfederation crate（crates.io `datastar` 0.4.3，累计 207,382 下载，近 90 天 120,549，axum/actix/rocket/warp 四框架）[P]；我实测能编译、能出正确 SSE 线格式 [P]。但它的 signal 模型是**浏览器内响应式变量 + 每次请求全量上行**，官方原文 *"By sending all signals in every request, the backend has full access to the frontend state. This is by design."* [P]——所以「状态全在服务端」在 Datastar 上**不成立**，它是「服务端权威 + 客户端副本」。同时它的 10 个属性、3 个动作、bundler、Inspector 属 **Pro 付费**（$349 / $1,299），且明令禁止进入公开仓库 [P]。**对 Loimi，htmx 比 Datastar 更符合「状态在服务端、零客户端状态机」这一初衷。**
+3. **Datastar 的 Rust 支持是真的，但它把状态搬回了客户端。** 官方 starfederation crate（crates.io `datastar` 0.4.3，累计 207,382 下载，近 90 天 120,549，axum/actix/rocket/warp 四框架）[P]；我实测能编译、能出正确 SSE 线格式 [P]。但它的 signal 模型是**浏览器内响应式变量 + 每次请求全量上行**，官方原文 *"By sending all signals in every request, the backend has full access to the frontend state. This is by design."* [P]——所以「状态全在服务端」在 Datastar 上**不成立**，它是「服务端权威 + 客户端副本」。同时它的 10 个属性、3 个动作、bundler、Inspector 属 **Pro 付费**（$349 / $1,299），且明令禁止进入公开仓库 [P]。**对 loimi，htmx 比 Datastar 更符合「状态在服务端、零客户端状态机」这一初衷。**
 
 4. **「Rust 全栈含 UI」与「极简前端」在 ADR-0002 下是同一件事，而 SPA 才是违规选项。** ADR-0002 约束的是**自有程序源码**：*"此要求覆盖网络、各协议、应用插件、管理及 UI 的自有程序源码"* [P]。手写 TSX 是自有源码 → 违规；vendored 的 htmx 是**第三方产物**（0BSD，无署名义务）[P] → 与 crate 同性质，只需进来源/许可账本（ADR 原文亦要求「构建审计须追踪自有与生成代码、嵌入产物及其来源」）[P]。**结论：超媒体路线的非 Rust 前端产物只有一个 12 KB（brotli）的第三方文件，是四种路线里最小的一笔。**
 
@@ -56,7 +56,7 @@ htmx 在 2026 年处于**双线并行**状态，这一点必须先讲，否则�
 
 4.x 的文档在独立域名 `four.htmx.org`，与 2.x 的 `htmx.org` 并存 [P]。npm 上 4.x 的时间线：4.0.0-alpha7（2026-02-13）→ 4.0.0（2026-08-28）→ 4.0.1（2026-11-01）→ 4.0.2（2026-11-18）[P]。**这意味着：现在选 htmx 等于要在「锁 2.0.11 的稳定线」与「吃 4.x 的新特性但接受 2027 才转正」之间选一个。**
 
-4.x 相对 2.x 的实质变化（都影响 Loimi）：
+4.x 相对 2.x 的实质变化（都影响 loimi）：
 
 - **morph 内置**：idiomorph 算法并入核心，`hx-swap="innerMorph|outerMorph"` 无需扩展 [P]。官方说法是 morph 能保住 focus、文本选区、滚动位置、视频播放状态 [P]。
 - **`<hx-partial>` 标签**（4.x 新增）：替代 OOB swap 的多目标更新机制，`<hx-partial hx-target="#messages" hx-swap="beforeend">` [P]。官方给的理由是 *"it addresses issues that have come up in our experience with OOB swaps over the years"* [P]。
@@ -106,16 +106,16 @@ htmx 在 2026 年处于**双线并行**状态，这一点必须先讲，否则�
 | **巴黎 2024 奥运会网络自动化**（Orange/Cisco） | 为奥运网络（数千台 Cisco 交换机）做 L2VPN / DIA / PVLAN 三类连通服务的配置 GUI；8 周交付（其中首个服务 5 周）；作者称「若做 SPA 至少要两倍时间」；同一应用后续用于环法 2025 | 已上线，作者是 Cisco 出身、6 年网络运维工具经验 | [essay](https://htmx.org/essays/paris-2024-olympics-htmx-network-automation/) [P] |
 | **Gumroad Helper**（**反面**） | 试点后放弃，转 React/Next.js | CEO 自述理由：拖拽工作流编辑器难做、动态表单与条件字段要写绕的服务端逻辑、实时协作难、生态缺绑定 | [essay](https://htmx.org/essays/why-gumroad-didnt-choose-htmx/) [P] |
 
-**这三个案例的分布本身就是结论**：成功案例都是「服务端逻辑重、界面是表单与表格」的**运维/业务后台**；失败案例是「工作流编辑器 + 实时协作 + 拖拽」。Loimi 的形状接近前者，但 V-28（依赖图）与 V-12（规则排序）接近后者。
+**这三个案例的分布本身就是结论**：成功案例都是「服务端逻辑重、界面是表单与表格」的**运维/业务后台**；失败案例是「工作流编辑器 + 实时协作 + 拖拽」。loimi 的形状接近前者，但 V-28（依赖图）与 V-12（规则排序）接近后者。
 
 **规模指标**（本文实测，2026-12-05）：GitHub 49,671★ / 1,903 fork / 336 open issues [P]；npm `htmx.org` 近一周 697,330 次下载 [P]；jsDelivr 上 `htmx.org@2.0.11` 近 30 天 2,569,774 次命中 [P]。
 
 #### 1.1.5 批评性意见（不看官方宣传）
 
 - **`htmx sucks`**：这是 htmx 官网自己收录的讽刺文（Carson Gross 写的反串），但它把常见批评集中列了出来：代码风格老（全 `var`、无模块化）、无构建步骤、无 TypeScript、**没有组件库**、消灭前后端分工、**XSS 面**（把行为写进 markup）、没有岗位/没人可招、要维护两套 API、不会 scale、作者风格 [P]。
-  其中**只有一条是实质技术批评**：把行为写进 HTML 属性确实扩大注入面。htmx 的应对是 `allowEval=false`、`allowScriptTags=false`、`selfRequestsOnly=true`、`hx-csp` 扩展 [P]。对 Loimi 这种「渲染层不得含业务规则」的约束，这条批评反而是**支持**——属性里只允许出现固定动词与 URL，不出现表达式。
+  其中**只有一条是实质技术批评**：把行为写进 HTML 属性确实扩大注入面。htmx 的应对是 `allowEval=false`、`allowScriptTags=false`、`selfRequestsOnly=true`、`hx-csp` 扩展 [P]。对 loimi 这种「渲染层不得含业务规则」的约束，这条批评反而是**支持**——属性里只允许出现固定动词与 URL，不出现表达式。
 - **Gumroad 的失败清单**（上表）是**最可信的负面证据**：它来自真实放弃者，且逐条给出了技术理由。
-- **官方 essay 自认的「不相邻区域更新」问题**：GitHub 的 Issues 计数在关闭 issue 后不更新，htmx 官方把它当作超媒体的固有难点，给的缓解是「把有依赖的元素在屏幕上就近放置」[P]。**这条对 Loimi 直接命中 S-4.9「收敛不得改变事实」**——列表态与详情态若分处两个区域，必须用 OOB/partial 同步，否则会出现详情改了列表没改。
+- **官方 essay 自认的「不相邻区域更新」问题**：GitHub 的 Issues 计数在关闭 issue 后不更新，htmx 官方把它当作超媒体的固有难点，给的缓解是「把有依赖的元素在屏幕上就近放置」[P]。**这条对 loimi 直接命中 S-4.9「收敛不得改变事实」**——列表态与详情态若分处两个区域，必须用 OOB/partial 同步，否则会出现详情改了列表没改。
 - **`does-hypermedia-scale` 的团队结论是作者自述推测**，不是证据 [P]。
 
 #### 1.1.6 与服务端（Rust/axum）的集成
@@ -179,7 +179,7 @@ data: elements <li>tick</li>
 
 Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datastar-patch-signals` [P]。v1 **移除了** `datastar-execute-script`（RC.1 release notes 原文 *"Removed the RemoveFragments, RemoveSignals, and ExecuteScript watchers"*），执行脚本改为在 patch 的元素里内嵌 `<script>` [P]。
 
-对 Loimi 的意义：**它能做「服务端推片段」，但不能做「客户端环形缓冲 + 暂停 + 回看」**——后者是 S-12.5 的硬要求（实时内容必须可暂停、可回看、可定位到某一时刻），无论用哪个框架都得自己写客户端逻辑。
+对 loimi 的意义：**它能做「服务端推片段」，但不能做「客户端环形缓冲 + 暂停 + 回看」**——后者是 S-12.5 的硬要求（实时内容必须可暂停、可回看、可定位到某一时刻），无论用哪个框架都得自己写客户端逻辑。
 
 #### 1.2.5 许可与商业模式（这条决定能不能用）
 
@@ -188,21 +188,21 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 - **限制很硬**：*"Making the software available in a public repo is a form of redistribution, and is strictly prohibited"*；*"Adding the software to an open-source project is a violation of the license"* [P]。
 - **治理**：2–3 名核心维护者，**私有仓开发**（CONTRIBUTING 原文：*"maintained by a small team of core contributors in a private repo"*）[P]；501(c)(3) 属实但很小（ProPublica：年收入 $80,704、资产 $75,644）[P]。
 
-**对 Loimi**：MIT 核心满足 permissive 策略；但一旦未来开源，Pro 一律不可用；闭源产品可用 Pro，但那是一个**闭源、无源码、按实体授权**的运行时依赖，与 ADR-0002 要求的「第三方运行依赖须审计、来源与许可逐构件登记」冲突 [P]。好消息：基础后台不依赖 Pro 的任何一项。
+**对 loimi**：MIT 核心满足 permissive 策略；但一旦未来开源，Pro 一律不可用；闭源产品可用 Pro，但那是一个**闭源、无源码、按实体授权**的运行时依赖，与 ADR-0002 要求的「第三方运行依赖须审计、来源与许可逐构件登记」冲突 [P]。好消息：基础后台不依赖 Pro 的任何一项。
 
 #### 1.2.6 批评与风险
 
 - **XSS 面更大**：默认用 `Function()` 求值，官方要求 CSP 含 `unsafe-eval`；虽有 CSP nonce 模式（`data-nonce`），但官方原文同时说 *"CSP mode does not make Datastar expressions safe to use with untrusted content. Datastar does not examine or sanitize expressions"* [P]。且官方明说 *"signal values are visible in the source code in plain text, and can be modified by the user before being sent in requests"* [P]。
 - **SSE 重连会丢状态**：社区《Datastar Production Considerations》记录 issue #900——SSE 重连时发送的是**建连时的初始 signal 值**而非当前值，长连接中用户的所有交互在重连后丢失 [S]。该 issue 页面现已 CLOSED [P]。
-- **发布产物不可复现**：官方未文档化 bundle 的构建方式，社区只能自己猜 esbuild 命令 [S]——对要求「来源可追溯、构建可审计」的 Loimi 是实质摩擦。
+- **发布产物不可复现**：官方未文档化 bundle 的构建方式，社区只能自己猜 esbuild 命令 [S]——对要求「来源可追溯、构建可审计」的 loimi 是实质摩擦。
 - **HTTP/1.1 六连接上限**：SSE 长连接会永久占用 6 个连接之一；官方建议强制 HTTP/2 [S]。对局域网管理面通常不是问题（同域连接少），但要写进部署要求。
 - **无具名 Rust 生产部署**：可验证的具名站点都是中小型 PHP/Craft 站点（含一个 Pro 付费用户 `thfcdb.com`）[P]；官方没有 who-uses 页（`/showcase`、`/built_with`、`/users` 全 404）[P]。
 
-### 1.3 对 Loimi 的适配度
+### 1.3 对 loimi 的适配度
 
 #### 1.3.1 适配的部分（比既有研究预期的大得多）
 
-| Loimi 约束 | 超媒体为什么天然满足 |
+| loimi 约束 | 超媒体为什么天然满足 |
 | --- | --- |
 | **S-7.5 地址稳定且同一对象地址唯一** / **S-7.4 组织方式切换保持对象上下文** | 超媒体里「页面状态」就是 URL。筛选、排序、展开、分页全在 query 里，深链与后退是浏览器原生行为，不需要在客户端建映射表。**这是 SPA 要专门建一层、超媒体免费拿到的东西。** |
 | **S-9.4 提交后就地显示阶段推进但不得表示为已完成** | 服务端渲染下「推进」= 服务端继续返回片段；没有乐观更新这个可选项，所以不会误报完成。Datastar 的 Tao 明确反对 optimistic UI：*"Rather than deceive the user, use loading indicators… only confirm success from the backend"* [P]。 |
@@ -214,7 +214,7 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 
 #### 1.3.2 不适配的部分（必须诚实列）
 
-| 问题 | 具体表现 | Loimi 里命中的视图 |
+| 问题 | 具体表现 | loimi 里命中的视图 |
 | --- | --- | --- |
 | **虚拟滚动做不到** | 只渲染可见行必须由客户端算 scroll offset。纯服务端只能：①分页 ②`hx-trigger="revealed"` 无限滚动 ③全量下发 + CSS `content-visibility:auto` | V-09、V-17、V-30（千行）；V-10、V-24、V-26（万行） |
 | **内滚容器的 `revealed` 陷阱** | 官方警告：容器是 `overflow-y: scroll` 时必须用 `intersect once` 而不是 `revealed` [P]。密集表格几乎一定是内滚容器——这个坑必踩 | 所有大表格 |
@@ -259,7 +259,7 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 
 **维护状态（作者原话，一手）**：issue #4707「Status Update - May 2026」，2026-05-08 开、**至今 Open 且 pinned**：*"Leptos is not abandoned but will be **lightly maintained** going forward. I consider it **feature-complete** and do not expect to do significant new development"* [P]。
 
-**对 Loimi 的判定：不推荐作为底座。** 三条理由：①它要求 `wasm32-unknown-unknown` + `cargo-leptos`，这与「纯 cargo 主构建」有摩擦，而收益只是「不用写少量 JS」；②体积换来的能力（166 KB WASM 换一个计数器）对 39 视图的后台不划算；③上游明确进入低维护期，而 Loimi 是要长期维护的产品。**但如果只需要 1–2 个复杂岛（如 V-28 依赖图），Leptos island 也不是不能考虑——只是那时它已经退化成一个库，而不是架构。**
+**对 loimi 的判定：不推荐作为底座。** 三条理由：①它要求 `wasm32-unknown-unknown` + `cargo-leptos`，这与「纯 cargo 主构建」有摩擦，而收益只是「不用写少量 JS」；②体积换来的能力（166 KB WASM 换一个计数器）对 39 视图的后台不划算；③上游明确进入低维护期，而 loimi 是要长期维护的产品。**但如果只需要 1–2 个复杂岛（如 V-28 依赖图），Leptos island 也不是不能考虑——只是那时它已经退化成一个库，而不是架构。**
 
 ### 2.2 Askama/Maud + 少量 WASM
 
@@ -280,27 +280,27 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 
 **编译成本**（子代理本机实测）：clean build maud 3.3s vs askama 7.0s；增量 0.07–0.16s，可忽略 [P]。Askama 官方 book 有专节建议 `[profile.dev.package.askama_derive] opt-level = 3` [P]。
 
-**选 maud 还是 askama**：maud 是 Rust 宏 DSL（`html! { h1 { "x" } }`），模板即代码，无外部文件；askama 是独立模板文件（`{% %}` / `{{ }}`），设计师可读。Loimi 的模板量（39 视图 × 列表/详情两态）大，**askama 的文件分离更利于按视图拆 PR**；但 maud 少一层文件跳转。**建议 askama 为主**（20.1M 近期下载、活跃发版 2026-09、编译期检查），**不要选 maud 0.27**——它 0.27.0 发布已 22 个月（2025-02-02）[P]。
+**选 maud 还是 askama**：maud 是 Rust 宏 DSL（`html! { h1 { "x" } }`），模板即代码，无外部文件；askama 是独立模板文件（`{% %}` / `{{ }}`），设计师可读。loimi 的模板量（39 视图 × 列表/详情两态）大，**askama 的文件分离更利于按视图拆 PR**；但 maud 少一层文件跳转。**建议 askama 为主**（20.1M 近期下载、活跃发版 2026-09、编译期检查），**不要选 maud 0.27**——它 0.27.0 发布已 22 个月（2025-02-02）[P]。
 
 #### 2.2.2 少量 WASM 是否比纯 SPA 更简单？
 
 **是，但要限定「少量」到底是多少。**
 
-- **纯 SPA**：node + 打包器 + 类型生成 + 两个部署单元 + 客户端状态机 + API 契约。Loimi 的 39 视图里 34 个是列表/详情/表单，这些在 SPA 里要写 API 层 + 客户端缓存 + 失效逻辑，而它们**在服务端渲染下就是一次 handler 调用**。
+- **纯 SPA**：node + 打包器 + 类型生成 + 两个部署单元 + 客户端状态机 + API 契约。loimi 的 39 视图里 34 个是列表/详情/表单，这些在 SPA 里要写 API 层 + 客户端缓存 + 失效逻辑，而它们**在服务端渲染下就是一次 handler 调用**。
 - **Rust SSR + 少量 WASM**：主构建仍是 `cargo build`；WASM 只出现在真正需要客户端状态的地方。代价是**多一条工具链**（`wasm32-unknown-unknown` + wasm-bindgen + 打包），这条链的复杂度与 SPA 的构建链**同量级**——所以「少量 WASM」只有在「WASM 部分真的很小」时才划算。
-- **Rust SSR + 零 WASM（只用少量原生 JS 或 Web Components）**：主构建 `cargo build`，客户端岛是几十到几百行手写 JS，**不引入任何构建链**。这是本文认为对 Loimi 最优的形态（见 §6）。
+- **Rust SSR + 零 WASM（只用少量原生 JS 或 Web Components）**：主构建 `cargo build`，客户端岛是几十到几百行手写 JS，**不引入任何构建链**。这是本文认为对 loimi 最优的形态（见 §6）。
 
 **结论：Rust SSR 比纯 SPA 简单是确定的；但「Rust SSR + WASM」不一定比「Rust SSR + 少量原生 JS」简单。** WASM 的门槛是工具链，不是语言。
 
 #### 2.2.3 十万行表格在服务端渲染下怎么办
 
-三条合法路径（按 Loimi 的 S-9.2 五选一）：
+三条合法路径（按 loimi 的 S-9.2 五选一）：
 
 1. **服务端分页**（最简单，S-9.2 明确允许）：`hx-get="/leases?page=2&filter=..."` → 换 `<tbody>`。
 2. **无限滚动**：官方示例 `hx-get="/contacts/?page=2" hx-trigger="revealed" hx-swap="afterend"`，最后一行自带下一页 listener [P]；**内滚容器必须改用 `intersect once`** [P]。
 3. **伪虚拟滚动**：一次下发全部 10k 行 + CSS `content-visibility:auto` + `contain-intrinsic-size`，浏览器跳过离屏行的 layout/paint（Baseline 2024）[P]。子代理实测 10k 行 × 8 列 = 2.05 MB 原始 HTML / 0.21 MB gzip [P]——传输可接受，**但 DOM 里仍有 10k 行，首次 layout 与内存不可接受**。
 
-**判定：Loimi 的大表格用「服务端分页 + 服务端筛选/排序 + 可选 load more」，并把该策略按 S-9.2 显式声明给用户看。** 代价是不再能连续扫读 10k 行；收益是不必自建虚拟化 + ARIA grid（那是 `ui-tech-feasibility.md` §3.1 里唯一「最贵」的一块）。
+**判定：loimi 的大表格用「服务端分页 + 服务端筛选/排序 + 可选 load more」，并把该策略按 S-9.2 显式声明给用户看。** 代价是不再能连续扫读 10k 行；收益是不必自建虚拟化 + ARIA grid（那是 `ui-tech-feasibility.md` §3.1 里唯一「最贵」的一块）。
 
 ---
 
@@ -310,11 +310,11 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 
 **标准面**：声明式 shadow DOM（`<template shadowrootmode>`）已进 WHATWG HTML 规范且支持流式解析；`Element.getHTML()` 负责把 shadow tree 序列化回 HTML [P]。caniuse 全球 96.27%，Chrome 111+ / Safari 16.4+ / Firefox 123+ [P]；web.dev 标注 Baseline Newly available 2024-08-05 [P]。
 
-**但有三个结构性代价**（都影响 Loimi 的 S-12.3 焦点、S-12.6 可读性）：
+**但有三个结构性代价**（都影响 loimi 的 S-12.3 焦点、S-12.6 可读性）：
 
-1. **跨 root 的 ARIA 失效**：shadow root 是独立 node tree，IDREF 不能跨入（`<label for>`、`aria-labelledby` 指向 shadow 内部无效）。WICG 的 Reference Target 提案截至 2026-12 仅在 Chrome Origin Trial [P]。**结果：每个组件都要手写 `ElementInternals.aria*` 镜像** [P]。对 Loimi 这种「状态不得仅以颜色编码 + 错误必须可被辅助技术读出」的要求，这是持续的、逐组件的成本。
+1. **跨 root 的 ARIA 失效**：shadow root 是独立 node tree，IDREF 不能跨入（`<label for>`、`aria-labelledby` 指向 shadow 内部无效）。WICG 的 Reference Target 提案截至 2026-12 仅在 Chrome Origin Trial [P]。**结果：每个组件都要手写 `ElementInternals.aria*` 镜像** [P]。对 loimi 这种「状态不得仅以颜色编码 + 错误必须可被辅助技术读出」的要求，这是持续的、逐组件的成本。
 2. **表单参与要手工**：form-associated custom element 需要 `static formAssociated` + `attachInternals()` + `setFormValue`/`setValidity` [P]。Web Awesome 官方直言 shadow root 里的 form control「没有浏览器 API 可以 hoist 出来」，因此**渐进增强不是目标** [P]。
-3. **样式边界**：`::part()` 只对直接父级可见、不可叠加结构伪类；文档侧 `:has()` 看不到组件内部 [P]。对 Loimi 的「卡片零描边、层级靠表面色差」这类令牌化设计，穿透能力受限意味着设计令牌要在每个组件内重复实现。
+3. **样式边界**：`::part()` 只对直接父级可见、不可叠加结构伪类；文档侧 `:has()` 看不到组件内部 [P]。对 loimi 的「卡片零描边、层级靠表面色差」这类令牌化设计，穿透能力受限意味着设计令牌要在每个组件内重复实现。
 
 **生产采用（真实）**：GitHub `github-elements`（17 个开源 custom elements），github.com 线上 HTML 实测含 `<relative-time data-component="RelativeTime">` [P]；Home Assistant 前端用 lit 3.3.3 + `@lit-labs/virtualizer`，其 `ha-data-table` 是真实产品级虚拟滚动表格（`role="table"`/`aria-rowcount`/`aria-sort`）[P]；Adobe Spectrum WC、Salesforce LWC、YouTube 的 light-DOM custom elements [P]。
 
@@ -322,7 +322,7 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 
 **与 Rust/WASM 的结合主要是「wrap JS」**：Leptos 没有「编写 custom element」的一等 API——宏对任何含 `-` 的 tag 走 `tachys::html::element::custom`；Sycamore 的 `custom_element(tag)` 源码标 `// TODO: deprecate`；Yew 只允许带连字符的 tag，无生命周期封装 [P]。根因是 wasm-bindgen 不能继承 JS class，社区只能靠 `custom-element` 0.1.5（67k 下载）这类 shim [P]。
 
-**对 Loimi 的判定**：**不是底座，是配料。**
+**对 loimi 的判定**：**不是底座，是配料。**
 - ✅ **适合**：几十个**叶子增强件**——`<relative-time>`（相对时间，R-187 的「相对时间」类）、`<copy-button>`、`<multi-mac-cell>`（R-186 的 `HostnameCell` 多 MAC 展开）、`<sparkline>`。这些每个 20–80 行，无状态、无数据获取、不参与表单提交。**它们与 htmx 组合良好**（htmx 官方有专文《Web Components Work Great with htmx》）。
 - ❌ **不适合**：数据表格、表单族、详情抽屉——这些要的是「列模型 + 行模型 + 虚拟化 + 与数据获取耦合」的**框架层**（TanStack 那一层），Web Components 只给你元素生命周期，不给这层。自己用 WC 写等于同时重写 TanStack Table + Virtual，且 ARIA 要逐组件手写。
 
@@ -338,7 +338,7 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 | **(b) 服务端 HTML 片段（超媒体）** | **HTML 本身就是 UI 描述语言** | 浏览器 | htmx / Datastar |
 | **(c) 服务端持状态 + 客户端 diff** | 渲染结果 + diff | 客户端按 diff 打补丁 | Phoenix LiveView、Leptos islands |
 
-**严格意义的「服务端驱动 UI」只有 (a)**；(b)(c) 的产物都是 HTML/DOM，保留原生语义。**对 Loimi，把 (a) 与 (b) 混为一谈是最容易犯的选型错误。**
+**严格意义的「服务端驱动 UI」只有 (a)**；(b)(c) 的产物都是 HTML/DOM，保留原生语义。**对 loimi，把 (a) 与 (b) 混为一谈是最容易犯的选型错误。**
 
 **(a) 的成熟实现**：
 
@@ -361,23 +361,23 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 
 **Rust 侧是空档**：crates.io 检索 `remote-dom`/`json-forms`/`ui-schema` 均为 0 或无关结果；现存 `applin` 0.3.0（近 30 天仅 61 次下载，事实停更）、`schemaui` 0.18.0（130k 累计）、`ferro-json-ui` 0.3.14（4.5k）[P]。**真正成熟的是 schema 生成/校验而非渲染**：`schemars` 1.2.3（733M）从 Rust 类型生成 JSON Schema、`jsonschema` 0.64.1（139M）做校验 [P]。含义：**在 Rust 里做 (a)，渲染器仍需自己写。**
 
-**对 Loimi 的判定：不作为全局架构，但有一个真实利基。**
+**对 loimi 的判定：不作为全局架构，但有一个真实利基。**
 
 - ❌ **不做全局 SDUI**：39 视图的布局是工程决策不是运行时数据；表格/拓扑/编辑器一旦要表达虚拟化、列模型、拖拽连线，组件目录就变成第二门编程语言。
-- ✅ **有一个利基，而且 Loimi 结构上就需要它：V-25「插件贡献的业务视图」**。`view-inventory.md` 明写「每个插件的业务视图由它自己定义」[P]，`framework-cross-review.md` 也把「宿主如何约束插件自绘区域」列为**完全未定** [P]。插件是**原生 Rust 共享库**（`docs/plugin-design.md` §2）[P]——所以最自然的接口不是「插件提供 JS 组件」，而是**插件返回 HTML 片段**（用同一套 maud/askama），宿主嵌入。这恰好是形态 (b) 而不是 (a)。
+- ✅ **有一个利基，而且 loimi 结构上就需要它：V-25「插件贡献的业务视图」**。`view-inventory.md` 明写「每个插件的业务视图由它自己定义」[P]，`framework-cross-review.md` 也把「宿主如何约束插件自绘区域」列为**完全未定** [P]。插件是**原生 Rust 共享库**（`docs/plugin-design.md` §2）[P]——所以最自然的接口不是「插件提供 JS 组件」，而是**插件返回 HTML 片段**（用同一套 maud/askama），宿主嵌入。这恰好是形态 (b) 而不是 (a)。
   - 若坚持 (a)（插件返回 JSON UI 描述），宿主就必须维护一个组件白名单 + 渲染器，且每次宿主升级都可能破坏插件。
   - 若走 SPA，插件必须提供 JS/WASM 组件或 iframe，两者都与「插件是 Rust .so」冲突。
-  - **这是超媒体路线在 Loimi 里唯一「别处拿不到」的结构性优势。**
+  - **这是超媒体路线在 loimi 里唯一「别处拿不到」的结构性优势。**
 
 ---
 
-## 5. Loimi 交互类型适配矩阵
+## 5. loimi 交互类型适配矩阵
 
 ### 5.1 用户要求的六类交互
 
 判据：**H** = 服务端渲染 HTML 即可（含服务端分页/筛选/排序）；**H+V** = 服务端渲染为主 + 一个可枚举的客户端增强件；**S** = 必须客户端组件。
 
-| 交互类型 | Loimi 例子 | 超媒体 | SPA | 混合（推荐） | 判据 |
+| 交互类型 | loimi 例子 | 超媒体 | SPA | 混合（推荐） | 判据 |
 | --- | --- | --- | --- | --- | --- |
 | 只读大表格 | V-09 租约（千行）、V-17 贡献（千行增量）、V-30 账本（千行） | **✅ 够用**（服务端分页 + 筛选；不能连续扫读 10k 行） | ✅ 最舒服（虚拟滚动） | ✅ 分页 + 可选 load more | 分页是 S-9.2 明列策略；虚拟滚动会继承 ARIA grid 义务 |
 | 实时流 | V-24 HTTP 交换（万行/实时）、V-26 承载会话、V-33 实时观测 | ❌ **不够**（每行 patch 打爆 DOM；暂停/回看/环形缓冲无解） | ✅ | ✅ **客户端岛**（SSE 收 + 环形缓冲 + 暂停/回看） | S-12.5 要求可暂停/可回看/可定位到某一时刻；S-8.5 要求实时与历史分离 |
@@ -404,7 +404,7 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 
 ### 5.3 评分维度逐项对比
 
-用户给的七个维度，按 Loimi 的具体情况打分：
+用户给的七个维度，按 loimi 的具体情况打分：
 
 | 维度 | 超媒体（Rust SSR + htmx） | SPA（TS/React） | Rust-WASM（Leptos/Yew） | 混合（推荐） |
 | --- | --- | --- | --- | --- |
@@ -414,7 +414,7 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 | **4. 构建复杂度** | **最低**：`cargo build` + 一个 12 KB vendored JS。无 node、无打包器、无 wasm target | 高：node + 打包器 + 类型生成 + 两套部署 | 最高：wasm32 + wasm-bindgen + trunk/cargo-leptos + SCSS 子模块（若用 `pwt`） | 中低：`cargo build` + 手写 JS（**不引构建链**） |
 | **5. 与 Rust 融合度** | **最高**：格式化、状态词表、收敛投影、危险分级全在 Rust 且模板无法绕过（R-187/S-1.3 结构性成立） | 低：需 `ts-rs` 生成类型 + CI 禁令，仍可绕过 | 高但代价大：需自建组件库 | 高：同超媒体；岛只做像素 |
 | **6. 实时能力** | SSE 可用（htmx 4 支持 `Last-Event-ID` 重放、重连退避/抖动、后台暂停）[P]；但高码率流必须客户端化 | ✅ 原生 | ✅ `gloo-net` 有 eventsource/websocket | ✅ SSE 收 → 岛内环形缓冲 |
-| **7. 可测试性** | **最高**：服务端渲染的 HTML 可以用纯 HTTP 测试断言片段，不需要浏览器；与 Loimi 的「证据可复跑」文化一致 | 需要浏览器/E2E 或组件测试框架 | 需要 wasm 环境 | 34 视图纯 HTTP 测；5 个岛单独测 |
+| **7. 可测试性** | **最高**：服务端渲染的 HTML 可以用纯 HTTP 测试断言片段，不需要浏览器；与 loimi 的「证据可复跑」文化一致 | 需要浏览器/E2E 或组件测试框架 | 需要 wasm 环境 | 34 视图纯 HTTP 测；5 个岛单独测 |
 
 **加权结论**：在用户明确要求「只关注简单有效」的前提下，**维度 1/2/4/5/7 全部指向超媒体，只有维度 3 的一部分和维度 6 的高码率场景指向客户端**。而这两处恰好可以被 5 个岛隔离。
 
@@ -458,7 +458,7 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 
 1. **违反 ADR-0002 的字面要求**。R-120 原文「**UI 的自有程序源码同样必须使用 Rust**」[P]。手写 `.tsx` 是自有源码。这不是「解释一下」能绕过的——`ui-tech-feasibility.md` §4.3 已经诚实地说过这一点。
 2. **R-187 在 SPA 下只能靠 CI 禁令，在 SSR 下是结构性的**。前者是「检查有没有违规」，后者是「没有违规的途径」。
-3. **39 视图里 34 个在 SPA 下要多写一层（API + 客户端缓存 + 失效）而没有收益**。SPA 的收益在「富交互」，Loimi 的富交互只有 5 个视图。
+3. **39 视图里 34 个在 SPA 下要多写一层（API + 客户端缓存 + 失效）而没有收益**。SPA 的收益在「富交互」，loimi 的富交互只有 5 个视图。
 
 ### 6.4 为什么不是 Datastar
 
@@ -468,13 +468,13 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 - Pro 层是闭源、禁入公开仓库的商业依赖 [P]；
 - 它唯一明显更强的地方（SSE 一等公民）在 htmx 4.x 已被补齐。
 
-**若日后 htmx 的 SSE 扩展在 Loimi 的实测中不够用，Datastar 是合理的第二选择**——它的 Rust SDK 我已经实测可用，迁移面是「换前端属性语法 + 换 SSE 事件格式」，后端 handler 结构不变。
+**若日后 htmx 的 SSE 扩展在 loimi 的实测中不够用，Datastar 是合理的第二选择**——它的 Rust SDK 我已经实测可用，迁移面是「换前端属性语法 + 换 SSE 事件格式」，后端 handler 结构不变。
 
 ### 6.5 为什么不是 Leptos islands / Dioxus
 
 - **Leptos**：islands 是真功能，但①要 `wasm32` + `cargo-leptos`，与「纯 cargo 主构建」摩擦；②166 KB WASM 换一个计数器，对后台不划算；③作者 2026-05 声明**轻维护、功能冻结** [P]。
 - **Dioxus**：官方自述**不是 islands 架构**（"Dioxus employs the second approach"），且必须用 `dx` CLI 双 build [P]；团队 2026-09 被 Cognition acqui-hire，重心转向 Native [P]。
-- **两者的共同问题**：它们解决的是「用 Rust 写响应式 UI」，而 Loimi 的问题不是「用什么语言写组件」，是「34 个视图不该有组件状态机」。
+- **两者的共同问题**：它们解决的是「用 Rust 写响应式 UI」，而 loimi 的问题不是「用什么语言写组件」，是「34 个视图不该有组件状态机」。
 
 ### 6.6 这个推荐要用户裁定的一件事
 
@@ -483,13 +483,13 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 事实摆清楚（供裁定，本文不代替决定）：
 
 - 约束原文：*"此要求覆盖网络、各协议、应用插件、管理及 UI 的**自有程序源码**"* [P]——限定词是「自有」。
-- 推荐方案里**没有一行 Loimi 自有的 JS 业务代码**（5 个岛是少量手写 JS，如果这也算自有源码，则需另行裁定；可以把它们压到最小，或改写成 Rust→WASM，但那会重新引入 wasm 构建链）。
+- 推荐方案里**没有一行 loimi 自有的 JS 业务代码**（5 个岛是少量手写 JS，如果这也算自有源码，则需另行裁定；可以把它们压到最小，或改写成 Rust→WASM，但那会重新引入 wasm 构建链）。
 - vendored 的 `htmx.min.js` 是 **0BSD**（无署名义务）[P]，属第三方产物，与 crate 同性质。
 - ADR 同时要求「构建审计须追踪自有与生成代码、嵌入产物及其来源，并单列外部库…的依赖关系」[P]——vendored JS 完全可以按这条登记。
 
 **三个可选裁定，按对推荐方案的友好度排序**：
 
-1. **（推荐）「自有源码」= Loimi 作者编写的代码；vendored 第三方产物按依赖登记**。→ 超媒体路线完全合规，5 个岛的手写 JS 需另议（可限制为「无业务规则的渲染增强」）。
+1. **（推荐）「自有源码」= loimi 作者编写的代码；vendored 第三方产物按依赖登记**。→ 超媒体路线完全合规，5 个岛的手写 JS 需另议（可限制为「无业务规则的渲染增强」）。
 2. **「自有源码」含手写 JS，但不含 vendored**。→ 5 个岛必须改写成 WASM 或降到零（例如实时流改为服务端预渲染 + 客户端仅做滚动，牺牲 S-12.5）。
 3. **完全禁止 JS 文件**。→ 超媒体路线出局；但 Leptos islands 同样出局（水合脚本 + wasm-bindgen glue 都是 JS），只剩纯 SPA/WASM，而那违反 R-120。**这个选项自相矛盾，不建议。**
 
@@ -507,7 +507,7 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 
 ### 6.8 必须先做的 spike（3–5 天，不可跳过）
 
-本文**没有跑起来过任何 Loimi 规模的界面**，以下四项是判定成立与否的前置条件：
+本文**没有跑起来过任何 loimi 规模的界面**，以下四项是判定成立与否的前置条件：
 
 1. **服务端分页表格**：V-09 形态（1,000 行租约 + 4 个筛选 + 排序 + 分页），测 P95 响应时间与「翻页/筛选」体感。**若分页不可接受，整个 §6.1 的表格策略要改回虚拟化，成本回到 `ui-tech-feasibility.md` 的估算。**
 2. **htmx SSE 重放**：V-17 形态（千行 + watermark/cursor + 增量），断网 30 秒后重连，验证 `Last-Event-ID` 重放不重复不丢。
@@ -654,7 +654,7 @@ Datastar 的 SSE 只有两个事件类型：`datastar-patch-elements` 与 `datas
 
 ### 附：未能验证的事项
 
-- **Loimi 规模下的分页表格实测**：未执行。§6.8 的 spike 1 不可跳过。
+- **loimi 规模下的分页表格实测**：未执行。§6.8 的 spike 1 不可跳过。
 - **htmx 4.x 在 2027 年转正前的实际生产采用**：`[NV]`——4.0.0 发布于 2026-08-28，至今 3 个月，尚无第三方生产报告。
 - **htmx 4 的 `hx-sse` 在高码率（>1000 事件/秒）下的表现**：`[NV]`，官方未给基准，本文未测。
 - **Datastar issue #900（SSE 重连发送初始 signals）的当前状态**：GitHub API 在本文研究期间触发限流，只能确认页面已 CLOSED [P]，但未读到修复说明。

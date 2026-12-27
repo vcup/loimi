@@ -1,10 +1,10 @@
-# Loimi 订阅（subscription / provider）能力现状与设计覆盖度
+# loimi 订阅（subscription / provider）能力现状与设计覆盖度
 
-研究日期：2026-12-11（Asia/Tokyo）。**事实基线**：dae 只读 checkout `/home/vcup/projects/dae`，HEAD `460cec77f4365abfd9ea6fae04b66466dd4861cb`（`git status --porcelain` 空）；Loimi 侧读 `1bd4c0a6e7409fc5040a7113b99bef2597dc2437` 的 `docs/` 与 `crates/`（工作树有 `CHANGELOG.md`/`Cargo.*`/`README.md`/`ROADMAP.md` 的未提交改动，不涉及本文引用的任何文件）。本文**只读**源码与文档：不运行 dae、不编译、不抓包、未执行任何探针，不改代码、不改 `docs/research/` 以外文件。
+研究日期：2026-12-11（Asia/Tokyo）。**事实基线**：dae 只读 checkout `/home/vcup/projects/dae`，HEAD `460cec77f4365abfd9ea6fae04b66466dd4861cb`（`git status --porcelain` 空）；loimi 侧读 `1bd4c0a6e7409fc5040a7113b99bef2597dc2437` 的 `docs/` 与 `crates/`（工作树有 `CHANGELOG.md`/`Cargo.*`/`README.md`/`ROADMAP.md` 的未提交改动，不涉及本文引用的任何文件）。本文**只读**源码与文档：不运行 dae、不编译、不抓包、未执行任何探针，不改代码、不改 `docs/research/` 以外文件。
 
 **调研问题**：用户期待"从订阅获取节点，支持多种多样的订阅，且不是简单刮削节点了事"。要回答两件可判定的事：
 
-1. Loimi 设计文档是否覆盖"支持多种订阅格式"；
+1. loimi 设计文档是否覆盖"支持多种订阅格式"；
 2. 设计是否超出"简单刮削节点"，即获取、解析、验证、缓存、刷新、失败回退、增量、身份、生命周期这些**订阅完整语义**是否被处理。
 
 ---
@@ -13,7 +13,7 @@
 
 ### 0.1 本文定位
 
-沿用本目录既有约定：参考源码是**需求库与反例库**，不是实现模板。"dae 这样写"不构成"Loimi 应这样"的理由；每条 dae 行为都要回答"照搬 / 按规范修正 / 作为显式兼容选项 / 新增语义 / 明确不支持"之一。本文只做**覆盖度判定**，不替 owner 定实现方案。
+沿用本目录既有约定：参考源码是**需求库与反例库**，不是实现模板。"dae 这样写"不构成"loimi 应这样"的理由；每条 dae 行为都要回答"照搬 / 按规范修正 / 作为显式兼容选项 / 新增语义 / 明确不支持"之一。本文只做**覆盖度判定**，不替 owner 定实现方案。
 
 ### 0.2 证据级别
 
@@ -37,7 +37,7 @@
 
 ### 0.4 范围
 
-覆盖：dae `common/subscription/`、`cmd/run_controlplane.go`、`cmd/nativeapi_*`、`component/nativeapi/{provider,handlers_runtime,handlers}.go`、`component/outbound/{filter.go,dialer/*}`、`config/*`、`docs/en/configuration/api.md`；Loimi `docs/models/egress/*`、`capability-matrix.md`、`requirements.md`、`acceptance.md`、`docs/ui/*`、`docs/design.md`、`model-map.md`、`docs/adr/`、`crates/`。
+覆盖：dae `common/subscription/`、`cmd/run_controlplane.go`、`cmd/nativeapi_*`、`component/nativeapi/{provider,handlers_runtime,handlers}.go`、`component/outbound/{filter.go,dialer/*}`、`config/*`、`docs/en/configuration/api.md`；loimi `docs/models/egress/*`、`capability-matrix.md`、`requirements.md`、`acceptance.md`、`docs/ui/*`、`docs/design.md`、`model-map.md`、`docs/adr/`、`crates/`。
 
 不在范围：`outbound` 依赖 fork 的逐协议实现（源码不可得，见 §2.1 末尾的 U）、Landscape 的节点能力（不在本能力 ID 内）。
 
@@ -47,7 +47,7 @@
 
 这是全文的索引；每条断言的源码行在 §2–§3 展开。
 
-| # | 能力维度 | dae 实现（一手源码） | Loimi 设计覆盖 | 缺口分类 |
+| # | 能力维度 | dae 实现（一手源码） | loimi 设计覆盖 | 缺口分类 |
 | --- | --- | --- | --- | --- |
 | 1 | 订阅格式**清单**（要支持哪几种） | 实际 2 条解析路径：SIP008 JSON、base64/分享链接文本。**无清单文档**；接受形状只看 `scheme://`，具体协议靠 dialer 注册表 [subscription.go:48-150](/home/vcup/projects/dae/common/subscription/subscription.go#L48-L150) | 只有一句"解析 SIP008 或 base64/分享链接形状"，**不枚举**任何格式、scheme、SIP008 版本或子集 | **C** 完全没提（清单） |
 | 2 | 分享链接 scheme 覆盖 | 注册 11 个 dialer 包（anytls/http/hysteria2/juicity/naive/ss/ssr/socks/trojan/tuic/v2ray）[outbound.go:9-20](/home/vcup/projects/dae/component/outbound/outbound.go#L9-L20)；API 写入侧另有 12 scheme 白名单 [api.md:273-275](/home/vcup/projects/dae/docs/en/configuration/api.md#L273-L275) | 仅在 D-NODE-01 行要求"不是主协议名字可识别即完成"，**订阅侧无一 scheme 承诺** | **C**（订阅格式维度缺席） |
@@ -55,7 +55,7 @@
 | 4 | 验收标准："解析成功"如何定义 | 两套不一致：订阅路径 = "能构造 dialer 即可" [filter.go:186-192](/home/vcup/projects/dae/component/outbound/filter.go#L186-L192)；API 写入路径 = "dialer + host:port 合法" [config_nodes.go:69-104](/home/vcup/projects/dae/cmd/config_nodes.go#L69-L104) | **未定义**。§1.4 只说"解析成功数/拒绝数"要分报，没说成功判据 | **B** 一句话不可验收 |
 | 5 | 获取：2xx 检查 | 有，非 2xx 即失败刷新 [subscription.go:351-353](/home/vcup/projects/dae/common/subscription/subscription.go#L351-L353) | 有（F7 明写"检查 2xx"） | **A** |
 | 6 | 获取：读取上限 | 10 MiB `io.LimitReader` [subscription.go:354](/home/vcup/projects/dae/common/subscription/subscription.go#L354) | 有（F7 "限制读取量为 10 MiB"） | **A** |
-| 7 | 获取：UA 协商（服务端按 UA 返回不同格式） | 伪装 `dae/x (like v2rayA/1.0 WebRequestHelper) (like v2rayN/1.0 ...)` [subscription.go:345](/home/vcup/projects/dae/common/subscription/subscription.go#L345) [P]。**"服务端按 UA 返回不同格式"是订阅生态的通行做法，本文未取得 dae 对此的说明或测试**，属 [U] | **完全未提**。若确实存在"同一 URL 给不同 UA 不同格式"，则 Loimi 的格式覆盖必须以 UA 为维度，而非仅以 payload 形状为维度 | **C**（[U] 该机制的存在性，[P] Loimi 未提） |
+| 7 | 获取：UA 协商（服务端按 UA 返回不同格式） | 伪装 `dae/x (like v2rayA/1.0 WebRequestHelper) (like v2rayN/1.0 ...)` [subscription.go:345](/home/vcup/projects/dae/common/subscription/subscription.go#L345) [P]。**"服务端按 UA 返回不同格式"是订阅生态的通行做法，本文未取得 dae 对此的说明或测试**，属 [U] | **完全未提**。若确实存在"同一 URL 给不同 UA 不同格式"，则 loimi 的格式覆盖必须以 UA 为维度，而非仅以 payload 形状为维度 | **C**（[U] 该机制的存在性，[P] loimi 未提） |
 | 8 | 获取：超时 / 并发 / 前置网络等待 | 30 s HTTP 超时、并发 4、启动前网络探测（可关）[run_controlplane.go:340-341](/home/vcup/projects/dae/cmd/run_controlplane.go#L340-L341)、[run_controlplane.go:364](/home/vcup/projects/dae/cmd/run_controlplane.go#L364)、[run_controlplane.go:293-323](/home/vcup/projects/dae/cmd/run_controlplane.go#L293-L323) | 只有预算一句"provider 抓取字节/解析节点数"（§6） | **B**（有维度、无值、无失败语义） |
 | 9 | 条件获取（ETag/If-None-Match/Last-Modified/304） | **无**。`fetchSubscription` 只设 UA，不读/不存任何缓存头 [subscription.go:340-355](/home/vcup/projects/dae/common/subscription/subscription.go#L340-L355) | **完全未提** | **C**（属"增量"语义，见 #15） |
 | 10 | `file://` 分支（路径/权限/目录拒绝） | 完全实现：拒绝绝对路径、`filepath.Join` 后 `EnsureFileInSubDir` 防逃逸、拒绝目录、`mode&0037>0` 拒绝（要求 0640/0600）、`@` 指令行**读取后丢弃且明确"not support yet"** [subscription.go:152-198](/home/vcup/projects/dae/common/subscription/subscription.go#L152-L198)、[utils.go:228-243](/home/vcup/projects/dae/common/utils.go#L228-L243) | F7 一句"file 分支先检查路径/权限"；§7 U 行列出"文件路径安全"为未闭合 leaf [design.md:216](/home/vcup/projects/loimi/docs/models/egress/design.md#L216) | **A/B**（方向对、无具体拒绝条件与错误码） |
@@ -66,7 +66,7 @@
 | 15 | 增量：条件获取、diff、节点身份跨刷新 | 无（无 304、无 diff；身份靠 link 哈希，**天然稳定**） | **"增量"在 egress design 中 0 次命中**；无 diff/无"刷新后同一节点身份不变"合同 | **C** |
 | 16 | 部分失败呈现 | 丢弃不可解析链接并计数：`noteParseFailure` 按 tag 累计、汇总告警 [filter.go:90-151](/home/vcup/projects/dae/component/outbound/filter.go#L90-L151)；`NodeParseReport{Links,Parsed}` 供门禁用 [filter.go:201-226](/home/vcup/projects/dae/component/outbound/filter.go#L201-L226) | D 段要求"解析成功数/拒绝数"；§4.1 表 `Prepared`"记录成功/拒绝链接"；EG-04 | **B**（有"数"的义务，**无逐链接原因、无字段、无验收**） |
 | 17 | 零节点语义 | 解析 0 节点即错误 [subscription.go:365-367](/home/vcup/projects/dae/common/subscription/subscription.go#L365-L367)；reload 时"全部订阅失败且 0 节点"拒绝换代 [run_controlplane.go:450-452](/home/vcup/projects/dae/cmd/run_controlplane.go#L450-L452)；"成功但空"与"硬失败"分开（`resolvingfailed` 只在硬错时置位）[run_controlplane.go:375-379](/home/vcup/projects/dae/cmd/run_controlplane.go#L375-L379) | D 段"删除 provider、刷新失败、收到空列表是不同操作"；EG-04 | **A**（语义完整，**验收向量只覆盖登录页一种形状**） |
-| 18 | 分层报告（获取≠解析≠可用≠发布≠持久化） | **有雏形但无对外合同**：日志分条、`NodeParseReport`、`subscriptionHealth` 只记"成功/最后错误"两态 [nativeapi_providers.go:36-85](/home/vcup/projects/dae/cmd/nativeapi_providers.go#L36-L85) | D 段明确列出 6 层且"不能用一个 success bool 覆盖"；§4.1 状态表 | **A**（这是 Loimi **明显强于 dae** 的一处）；**但无类型/无字段 → 实现层仍 B** |
+| 18 | 分层报告（获取≠解析≠可用≠发布≠持久化） | **有雏形但无对外合同**：日志分条、`NodeParseReport`、`subscriptionHealth` 只记"成功/最后错误"两态 [nativeapi_providers.go:36-85](/home/vcup/projects/dae/cmd/nativeapi_providers.go#L36-L85) | D 段明确列出 6 层且"不能用一个 success bool 覆盖"；§4.1 状态表 | **A**（这是 loimi **明显强于 dae** 的一处）；**但无类型/无字段 → 实现层仍 B** |
 | 19 | 刷新触发 | **仅两道**：进程启动/配置 reload（SIGUSR1）时全量抓取 [run.go:588-596](/home/vcup/projects/dae/cmd/run.go#L588-L596)、API `POST /providers/{id}/refresh`（内部就是排队一次全量 reload）[handlers_runtime.go:262-282](/home/vcup/projects/dae/component/nativeapi/handlers_runtime.go#L262-L282)、[nativeapi_nodes_manage.go:152-195](/home/vcup/projects/dae/cmd/nativeapi_nodes_manage.go#L152-L195)。**无定时刷新、无退避、无单订阅刷新** | §2 `configure` 有"带 revision 的命令"；§4.1 有 `Fetching`；UI V-20 写"按刷新（手动或定时）" | **B/C**（定时=**C**；手动=**B**） |
 | 20 | 刷新失败重试 | 无。失败即回退缓存，下次机会是"下一次 reload" | 未提 | **C** |
 | 21 | 管理面：订阅 CRUD | **无**。`POST /providers` → 404 `capability_not_supported`；`DELETE/PUT/PATCH /providers/{id}` → 404 [handlers_runtime.go:177-181](/home/vcup/projects/dae/component/nativeapi/handlers_runtime.go#L177-L181)、[:218-222](/home/vcup/projects/dae/component/nativeapi/handlers_runtime.go#L218-L222)；增删改只能整文件替换 `config.d/subscription.dae`（需 managed 六文件布局 + If-Match + 全量校验）[config_layout.go:19](/home/vcup/projects/dae/cmd/config_layout.go#L19)、[config_editor.go:650-700](/home/vcup/projects/dae/cmd/config_editor.go#L650-L700) | §2 `configure` 一句"包含 provider/node/group 配置"；UI V-20 主行动"刷新一次订阅，或换一个 provider" | **B**（有 owner 归属、无字段/校验/冲突合同） |
@@ -74,7 +74,7 @@
 | 23 | 令牌/凭据不外泄 | `RedactURL` + `RedactInlineURLs`，错误文本与日志都脱敏 [redact.go:41-61](/home/vcup/projects/dae/common/redact.go#L41-L61)、[subscription.go:239-241](/home/vcup/projects/dae/common/subscription/subscription.go#L239-L241)、[:283](/home/vcup/projects/dae/common/subscription/subscription.go#L283) | §2 L81 与 §6 诊断段"诊断输出不含 URI userinfo/订阅令牌" | **A** |
 | 24 | 多 provider 合并时的顺序与优先级 | 有确定性顺序（provider key 排序，inline 空 key 最前）[filter.go:170-176](/home/vcup/projects/dae/component/outbound/filter.go#L170-L176)；`subtag()` 过滤按 tag；同名节点在 API 层全局唯一（仅约束 inline 写入）[config_nodes.go:556-578](/home/vcup/projects/dae/cmd/config_nodes.go#L556-L578) | §7 U 行"排序/去重"待细查；**无优先级合同** | **B** |
 | 25 | 一个 provider 失败不影响其他 | 并发独立 goroutine + 每订阅独立回退 [run_controlplane.go:345-368](/home/vcup/projects/dae/cmd/run_controlplane.go#L345-L368)；§4.1 表"现有其他来源不动" | §4.1 表 `Fetching`→"现有其他来源不动"；§6"不得让一个失败 provider 占满全部工作" | **A** |
-| 26 | 现状：Loimi 有无实现 | — | `crates/` 零命中；`docs/product/` 三个 release 记录 **0 次**提到订阅；当前实现只有 config/DNS/LAN/network | **现状 = 零实现**（设计态） |
+| 26 | 现状：loimi 有无实现 | — | `crates/` 零命中；`docs/product/` 三个 release 记录 **0 次**提到订阅；当前实现只有 config/DNS/LAN/network | **现状 = 零实现**（设计态） |
 
 ---
 
@@ -204,7 +204,7 @@ if len(nodes) == 0 { return nil, fmt.Errorf("subscription resolved to 0 nodes") 
 
 也就是说：**dae 提供了订阅的"刷新"与"全量文件替换"，没有提供订阅作为资源的 CRUD**。UI 侧的可用操作因此只有"刷新"和"改配置文件"。
 
-### 2.8 dae 的静默缺陷清单（Loimi 不应用"参考如此"继承）
+### 2.8 dae 的静默缺陷清单（loimi 不应用"参考如此"继承）
 
 | # | 缺陷 | 证据 | 性质 |
 | --- | --- | --- | --- |
@@ -219,7 +219,7 @@ if len(nodes) == 0 { return nil, fmt.Errorf("subscription resolved to 0 nodes") 
 
 ---
 
-## 3. Loimi 设计文档逐条比对
+## 3. loimi 设计文档逐条比对
 
 ### 3.1 §1.4 全文（唯一的订阅专节，L41–L45）
 
@@ -238,7 +238,7 @@ if len(nodes) == 0 { return nil, fmt.Errorf("subscription resolved to 0 nodes") 
 | 全部链接不可解析时保留旧缓存 | ✅ 一致 |
 | 缓存写失败不抹掉当前节点 | ✅ 一致 |
 
-**结论：F7 是准确的转写，但它转写的是 dae 的"实现行为摘要"，不是"Loimi 要支持什么"。** 它回答了"参考做了什么"，没有回答"我们要覆盖哪些格式、成功判据是什么、失败如何分层"。
+**结论：F7 是准确的转写，但它转写的是 dae 的"实现行为摘要"，不是"loimi 要支持什么"。** 它回答了"参考做了什么"，没有回答"我们要覆盖哪些格式、成功判据是什么、失败如何分层"。
 
 **D 段**（[design.md:45](/home/vcup/projects/loimi/docs/models/egress/design.md#L45)）是真正的合同，逐条拆：
 
@@ -252,7 +252,7 @@ if len(nodes) == 0 { return nil, fmt.Errorf("subscription resolved to 0 nodes") 
 | 导入 dae 时空列表的失败语义保留 | ✅ | 明确的迁移约束 |
 | HTML 登录页 ≠ 空列表 | ✅ | 与 EG-04 一致 |
 
-**评级**：§1.4 的 D 段在"语义分层"上**已经超出简单刮削**，但它是**声明式合同**，没有任何数据形状（类型、字段、错误码、状态机转移条件），因此按 Loimi 自己的"可观察行为 + 规范验收"判据（requirements.md:44）**尚不可验收**。
+**评级**：§1.4 的 D 段在"语义分层"上**已经超出简单刮削**，但它是**声明式合同**，没有任何数据形状（类型、字段、错误码、状态机转移条件），因此按 loimi 自己的"可观察行为 + 规范验收"判据（requirements.md:44）**尚不可验收**。
 
 ### 3.2 §2 接口 / §4 状态 / §7 U
 
@@ -265,7 +265,7 @@ if len(nodes) == 0 { return nil, fmt.Errorf("subscription resolved to 0 nodes") 
 | §6 诊断（[L189](/home/vcup/projects/loimi/docs/models/egress/design.md#L189)） | "provider token 不以明文默认日志化" | ✅ |
 | EG-04（[L196](/home/vcup/projects/loimi/docs/models/egress/design.md#L196)） | 登录页/全部链接不可构造 + 旧缓存有效 → 不发布空组、不覆盖缓存、分报 parse 失败与构建拒绝、`ServingStale`、缓存写失败不抹当前节点 | ✅ 这是**唯一的订阅验收向量** |
 | EG-14（[L206](/home/vcup/projects/loimi/docs/models/egress/design.md#L206)） | provider 候选 r8/r9 竞态 → Superseded | ✅ 覆盖了"发布竞态"，但**不覆盖"刷新失败"与"空列表"** |
-| §7 U 行（[L216](/home/vcup/projects/loimi/docs/models/egress/design.md#L216)） | D-SUB-01 未闭合 leaf：**"每种编码和 tag 冲突/排序/去重、文件路径安全、管理刷新/持久化/restart 全部错误"** | ⚠️ **这一行是本文最重要的发现之一**：Loimi 自己已经把"每种编码"列为**未闭合缺口**。也就是说"多种多样订阅"在文档里被**显式承认为缺口**，而不是被覆盖 |
+| §7 U 行（[L216](/home/vcup/projects/loimi/docs/models/egress/design.md#L216)） | D-SUB-01 未闭合 leaf：**"每种编码和 tag 冲突/排序/去重、文件路径安全、管理刷新/持久化/restart 全部错误"** | ⚠️ **这一行是本文最重要的发现之一**：loimi 自己已经把"每种编码"列为**未闭合缺口**。也就是说"多种多样订阅"在文档里被**显式承认为缺口**，而不是被覆盖 |
 
 ### 3.3 其他文档
 
@@ -295,7 +295,7 @@ if len(nodes) == 0 { return nil, fmt.Errorf("subscription resolved to 0 nodes") 
 | `view-inventory.md:969-1009`（V-20） | 职责"这次订阅抓到了什么、解析出几个可用节点、失败了在服务哪份旧内容"；**信息特质**："必须分报五个结果：获取成功、解析成功数/拒绝数、候选已验证、发布成功、缓存持久化成功。不能用一个 success bool 覆盖"；**不可压平字段**："provider 身份（规范化 URL 哈希或显式 tag，**不是名称**）；内容 revision；节点身份；组归属；fetch attempt 身份"；**空状态**："从未获取过 vs 获取到空列表（这是两个不同操作）"；**错误状态**："HTTP 200 但是登录页（不能当空列表）；全部链接不可解析时保留旧缓存；缓存写失败不抹掉已成功构建的当前节点；**同名 tag 冲突**" | ✅✅ **R-137/R-139 的具体化，是全仓订阅语义最完整的描述**；尤其"同名 tag 冲突"进了错误状态，补齐了 §1.4 D 段没写的一条 |
 | `view-inventory.md:1001` | "前置知识：**需要懂订阅格式**" | ⚠️ 唯一一次出现"订阅格式"字样——但它是**用户前置条件**，不是系统要支持哪些格式的清单 |
 | `ui/requirements-mined.md:1040`（R-139） | 与 D 段同义的"六层分报 + 三操作区分 + 显式清空须独立确认" | ✅ |
-| `ui/data-contract.md:40` | ID 前缀表：`sub-` = 订阅 | ⚠️ 与 dae 的 `p_` 不同，说明 Loimi 自有 ID 方案；但**没有定义 `sub-` 之后的构成**（是否仍是标签/哈希？稳定性？） |
+| `ui/data-contract.md:40` | ID 前缀表：`sub-` = 订阅 | ⚠️ 与 dae 的 `p_` 不同，说明 loimi 自有 ID 方案；但**没有定义 `sub-` 之后的构成**（是否仍是标签/哈希？稳定性？） |
 | `ui/offline-resilience.md:256` | V-20 定级 L1，"失败了在服务哪份旧内容"是离线近亲 | ✅ |
 | `view-inventory.md:1906` | 明确反对把 V-18/V-19/V-20 合成一个"出站"视图，理由："订阅失败时'用旧内容服务'这个状态在节点行上没有位置" | ✅ 说明 UI 侧已经理解"订阅是独立时间尺度" |
 
@@ -345,26 +345,26 @@ if len(nodes) == 0 { return nil, fmt.Errorf("subscription resolved to 0 nodes") 
 
 判据取自用户原话"不是简单刮削节点了事"，拆成 16 个可判定维度。**"简单刮削"的定义**：拉一次 HTTP、切几行链接、塞进节点池、失败就算了。"完整语义"要求每一维都有 owner、有可观察结果、有失败形态。
 
-| # | 语义维度 | "简单刮削"的形态 | dae 实际 | Loimi 设计 | 判定 |
+| # | 语义维度 | "简单刮削"的形态 | dae 实际 | loimi 设计 | 判定 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | **获取 ≠ 解析 ≠ 可用 ≠ 发布 ≠ 持久化**（分层） | 一个 `success` 布尔 | **部分**：有 `FetchErr`/`CacheFallback`/`NodeParseReport` 三层，但对外只有 `{err, updated_at}` 两态 | **✅ 语义层完整**：D 段 6 层 + §4.1 七态 + R-139；**❌ 实现层无类型/无字段/无错误码** | dae 部分 / Loimi **A（设计覆盖，待实现）** |
-| 2 | **部分失败**（10 个节点 2 个解析失败） | 整批失败或整批静默通过 | **✅ 正确**：逐个丢、按 provider 计数、汇总 warn、不阻塞本代 | **⚠️ 半**：要求"解析成功数/拒绝数"（有数）；**无逐链接原因、无"拒绝原因枚举"、无 EG 向量** | dae ✅ / Loimi **B** |
-| 3 | **同名不同凭据 = 不同运输配置**（身份） | 按名字合并 | **✅ 正确**：节点 ID = 链接哈希，同名不同链接是两个节点（尽管名字不唯一） | **✅ 有明文合同**（L45 + EG-06） | dae ✅ / Loimi **A** |
-| 4 | **三种操作区分**：删除 provider / 刷新失败 / 收到空列表 | 都表现成"没节点了" | **✅ 正确**：硬错 → 回退缓存 + `ServingStale`；成功但空 → 是该订阅真的空；删除 → 配置里没有它 → 缓存被清理 | **✅ 有明文合同**（D 段 + 显式清空需独立确认） | dae ✅ / Loimi **A** |
-| 5 | **增量更新**（条件获取 / diff） | 每次全量重拉、全量重建 | **❌ 无**：无 ETag/304、无 diff | **❌ 无**：egress design 中"增量"0 次命中 | dae ❌ / Loimi **C** |
-| 6 | **节点身份跨刷新稳定**（影响亲和与已建立连接） | 每次刷新重新编号，亲和全断 | **✅ 事实上稳定**：ID 由链接派生，刷新后同链接同 ID；但**没有写成合同**，且 `normalizeShadowTLSPluginOptions` 会改写链接（曾因此导致 ID 变化，见 [register.go:173-186](/home/vcup/projects/dae/component/outbound/dialer/register.go#L173-L186) 的注释） | **⚠️ 有 node identity 要求，无"跨刷新不变"合同**；§4.2 亲和合同依赖 `node identity + revision` 验证，但没规定 provider 刷新后身份必须保持 | dae ✅(impl) / Loimi **B** |
-| 7 | **缓存文件的格式/版本/迁移** | 随手存字节，升级后读不出 | **❌ 无版本、无 schema**：存原始 payload，回退时重解析；格式即服务端格式 | **❌ 完全未提**：只说"缓存持久化成功"要分报 | dae ❌ / Loimi **C** |
-| 8 | **失败回退**（用最后可用内容服务 + 不伪报成功） | 失败即清空 / 失败静默当成功 | **✅ 正确**（含登录页反例的回归测试） | **✅ 完整**（F7 + D + `ServingStale` + EG-04） | dae ✅ / Loimi **A** |
-| 9 | **刷新机制**（定时/手动/退避/单订阅 vs 全量） | 只有启动时拉一次 | **❌ 无定时、无退避、无单订阅刷新**（手动刷新=全量 reload） | **⚠️ 只有"按刷新（手动或定时）"（UI 一句）与 `Fetching` 状态；无间隔、无退避、无"刷新一个 provider 是否影响其他 provider"的合同** | dae ❌ / Loimi **B（手动）/ C（定时、退避）** |
-| 10 | **多 provider 合并的冲突与优先级** | 后写的覆盖先写的 / 随机顺序 | **⚠️ 半**：顺序确定（排序）、同一链接合并、`subtag()` 过滤；**tag 冲突静默合并**（D1） | **⚠️ 只在 U 行点名"tag 冲突/排序/去重"待细查** | dae 半 / Loimi **B** |
-| 11 | **格式覆盖与扩展机制** | 只有一种格式，硬编码 | **⚠️ 两种格式、硬编码、无扩展点**；UA 伪装 [P]，但是否用于格式协商 [U] | **❌ 无清单、无扩展 seam、无 UA 策略** | dae 半 / Loimi **C** |
-| 12 | **订阅元数据**（流量/到期/更新间隔） | 不解析 | **❌ 不解析**（字段存在但永为 nil，D6） | **❌ 完全未提** | dae ❌ / Loimi **C** |
-| 13 | **管理面**（订阅可增删改查、刷新状态可查） | 只能改配置文件 | **⚠️ 读全 + 刷新 + 整文件替换；无 CRUD** | **⚠️ `configure` 一句 + UI 一个路由；无字段/校验/冲突合同** | dae 半 / Loimi **B** |
-| 14 | **凭据不外泄** | 错误日志打印完整 URL | **✅ 完整**（URL/query/inline 三重脱敏） | **✅ 有明文要求** | dae ✅ / Loimi **A** |
-| 15 | **一个 provider 失败不拖垮其他** | 串行、一失败全失败 | **✅ 正确**（独立 goroutine + 独立回退 + 预算意识） | **✅ 有**（§4.1"现有其他来源不动" + §6 预算） | dae ✅ / Loimi **A** |
-| 16 | **引用参考缺陷还是修正** | — | 有 D1–D8 八个静默缺陷 | **❌ 未登记任何"dae 订阅缺陷 → Loimi 如何修正"的差异条目**（对比 DHCP/DNS 域有完整反例清单） | **C** |
+| 1 | **获取 ≠ 解析 ≠ 可用 ≠ 发布 ≠ 持久化**（分层） | 一个 `success` 布尔 | **部分**：有 `FetchErr`/`CacheFallback`/`NodeParseReport` 三层，但对外只有 `{err, updated_at}` 两态 | **✅ 语义层完整**：D 段 6 层 + §4.1 七态 + R-139；**❌ 实现层无类型/无字段/无错误码** | dae 部分 / loimi **A（设计覆盖，待实现）** |
+| 2 | **部分失败**（10 个节点 2 个解析失败） | 整批失败或整批静默通过 | **✅ 正确**：逐个丢、按 provider 计数、汇总 warn、不阻塞本代 | **⚠️ 半**：要求"解析成功数/拒绝数"（有数）；**无逐链接原因、无"拒绝原因枚举"、无 EG 向量** | dae ✅ / loimi **B** |
+| 3 | **同名不同凭据 = 不同运输配置**（身份） | 按名字合并 | **✅ 正确**：节点 ID = 链接哈希，同名不同链接是两个节点（尽管名字不唯一） | **✅ 有明文合同**（L45 + EG-06） | dae ✅ / loimi **A** |
+| 4 | **三种操作区分**：删除 provider / 刷新失败 / 收到空列表 | 都表现成"没节点了" | **✅ 正确**：硬错 → 回退缓存 + `ServingStale`；成功但空 → 是该订阅真的空；删除 → 配置里没有它 → 缓存被清理 | **✅ 有明文合同**（D 段 + 显式清空需独立确认） | dae ✅ / loimi **A** |
+| 5 | **增量更新**（条件获取 / diff） | 每次全量重拉、全量重建 | **❌ 无**：无 ETag/304、无 diff | **❌ 无**：egress design 中"增量"0 次命中 | dae ❌ / loimi **C** |
+| 6 | **节点身份跨刷新稳定**（影响亲和与已建立连接） | 每次刷新重新编号，亲和全断 | **✅ 事实上稳定**：ID 由链接派生，刷新后同链接同 ID；但**没有写成合同**，且 `normalizeShadowTLSPluginOptions` 会改写链接（曾因此导致 ID 变化，见 [register.go:173-186](/home/vcup/projects/dae/component/outbound/dialer/register.go#L173-L186) 的注释） | **⚠️ 有 node identity 要求，无"跨刷新不变"合同**；§4.2 亲和合同依赖 `node identity + revision` 验证，但没规定 provider 刷新后身份必须保持 | dae ✅(impl) / loimi **B** |
+| 7 | **缓存文件的格式/版本/迁移** | 随手存字节，升级后读不出 | **❌ 无版本、无 schema**：存原始 payload，回退时重解析；格式即服务端格式 | **❌ 完全未提**：只说"缓存持久化成功"要分报 | dae ❌ / loimi **C** |
+| 8 | **失败回退**（用最后可用内容服务 + 不伪报成功） | 失败即清空 / 失败静默当成功 | **✅ 正确**（含登录页反例的回归测试） | **✅ 完整**（F7 + D + `ServingStale` + EG-04） | dae ✅ / loimi **A** |
+| 9 | **刷新机制**（定时/手动/退避/单订阅 vs 全量） | 只有启动时拉一次 | **❌ 无定时、无退避、无单订阅刷新**（手动刷新=全量 reload） | **⚠️ 只有"按刷新（手动或定时）"（UI 一句）与 `Fetching` 状态；无间隔、无退避、无"刷新一个 provider 是否影响其他 provider"的合同** | dae ❌ / loimi **B（手动）/ C（定时、退避）** |
+| 10 | **多 provider 合并的冲突与优先级** | 后写的覆盖先写的 / 随机顺序 | **⚠️ 半**：顺序确定（排序）、同一链接合并、`subtag()` 过滤；**tag 冲突静默合并**（D1） | **⚠️ 只在 U 行点名"tag 冲突/排序/去重"待细查** | dae 半 / loimi **B** |
+| 11 | **格式覆盖与扩展机制** | 只有一种格式，硬编码 | **⚠️ 两种格式、硬编码、无扩展点**；UA 伪装 [P]，但是否用于格式协商 [U] | **❌ 无清单、无扩展 seam、无 UA 策略** | dae 半 / loimi **C** |
+| 12 | **订阅元数据**（流量/到期/更新间隔） | 不解析 | **❌ 不解析**（字段存在但永为 nil，D6） | **❌ 完全未提** | dae ❌ / loimi **C** |
+| 13 | **管理面**（订阅可增删改查、刷新状态可查） | 只能改配置文件 | **⚠️ 读全 + 刷新 + 整文件替换；无 CRUD** | **⚠️ `configure` 一句 + UI 一个路由；无字段/校验/冲突合同** | dae 半 / loimi **B** |
+| 14 | **凭据不外泄** | 错误日志打印完整 URL | **✅ 完整**（URL/query/inline 三重脱敏） | **✅ 有明文要求** | dae ✅ / loimi **A** |
+| 15 | **一个 provider 失败不拖垮其他** | 串行、一失败全失败 | **✅ 正确**（独立 goroutine + 独立回退 + 预算意识） | **✅ 有**（§4.1"现有其他来源不动" + §6 预算） | dae ✅ / loimi **A** |
+| 16 | **引用参考缺陷还是修正** | — | 有 D1–D8 八个静默缺陷 | **❌ 未登记任何"dae 订阅缺陷 → loimi 如何修正"的差异条目**（对比 DHCP/DNS 域有完整反例清单） | **C** |
 
-**判据汇总**：16 维里，Loimi **设计覆盖（A）6 维**（1、3、4、8、14、15）、**一句话不可验收（B）4 维**（2、6、10、13）、**完全没提（C）5 维**（5、7、11、12、16），另有 **1 维（9 刷新机制）跨 B/C**——手动刷新的语义可算 B，定时/退避完全为 C。即 **A 6 / B 4 / C 5 / B-C 1**。
+**判据汇总**：16 维里，loimi **设计覆盖（A）6 维**（1、3、4、8、14、15）、**一句话不可验收（B）4 维**（2、6、10、13）、**完全没提（C）5 维**（5、7、11、12、16），另有 **1 维（9 刷新机制）跨 B/C**——手动刷新的语义可算 B，定时/退避完全为 C。即 **A 6 / B 4 / C 5 / B-C 1**。
 
 **一句话结论**：**设计已经明确超出"简单刮削"的语义骨架（分层、身份、三操作、回退、隔离这五条比 dae 更强），但缺的正好是"多种多样"那半边，以及所有让语义变成可验收字段的东西。**
 
@@ -379,7 +379,7 @@ if len(nodes) == 0 { return nil, fmt.Errorf("subscription resolved to 0 nodes") 
 - 搜 `clash|yaml|sing-box|v2rayN|surge`：**0 命中**。
 - 唯一最接近"清单"的表述是 capability-matrix 的 **"编码…待细查"**（[L85](/home/vcup/projects/loimi/docs/capability-matrix.md#L85)）与 §7 U 行的 **"每种编码"**（[L216](/home/vcup/projects/loimi/docs/models/egress/design.md#L216)）——**两者都是"缺口登记"，不是"覆盖"**。
 
-**判定**：设计文档不仅没有列出支持哪些格式，而且**把自己的格式覆盖空缺显式登记为未闭合 leaf**。按 Loimi 自己的证据规则（"尚未核查仍属覆盖目标，只是不得写成已实现"），这可算"义务在册"；但按"设计文档是否覆盖用户期待"这个问法，答案是**未覆盖**。
+**判定**：设计文档不仅没有列出支持哪些格式，而且**把自己的格式覆盖空缺显式登记为未闭合 leaf**。按 loimi 自己的证据规则（"尚未核查仍属覆盖目标，只是不得写成已实现"），这可算"义务在册"；但按"设计文档是否覆盖用户期待"这个问法，答案是**未覆盖**。
 
 ### 5.2 有格式扩展机制吗？——**没有**
 
@@ -387,13 +387,13 @@ if len(nodes) == 0 { return nil, fmt.Errorf("subscription resolved to 0 nodes") 
 - 扩展宿主（around）有 codec/slot 概念（[extensions/design.md:15-23](/home/vcup/projects/loimi/docs/models/extensions/design.md#L15-L23)），但那是**插件自身的 codec**（音频类 Around 语义），与"订阅载荷解析器"无关；全文没有把订阅解析器列为可扩展点。
 - 因此"用户自己加一种订阅格式"这条路径在设计中**不存在**。
 
-**这一条对用户期待是硬伤**：用户要"多种多样"，如果没有清单也没有扩展 seam，那么"多种多样"只能靠 Loimi 自己逐个内置，而内置清单又没写。
+**这一条对用户期待是硬伤**：用户要"多种多样"，如果没有清单也没有扩展 seam，那么"多种多样"只能靠 loimi 自己逐个内置，而内置清单又没写。
 
 ### 5.3 验收标准："解析成功"怎么定义？——**没有定义，且 dae 内部有两套**
 
-- Loimi：无定义。§1.4 只出现"解析成功数/拒绝数"，未说判定条件。
+- loimi：无定义。§1.4 只出现"解析成功数/拒绝数"，未说判定条件。
 - dae 有两套且不一致（D5）：订阅路径 = "能构造出 dialer"（[filter.go:186-192](/home/vcup/projects/dae/component/outbound/filter.go#L186-L192)）；API 写入路径 = "dialer + host:port 在 1..65535"（[config_nodes.go:69-104](/home/vcup/projects/dae/cmd/config_nodes.go#L69-L104)）。后果：订阅里一个地址为空的链接会**进入运行代**并参与选择，然后每次拨号才失败。
-- Loimi 若照 F7 转写而不定义判据，会把这个不一致原样继承。
+- loimi 若照 F7 转写而不定义判据，会把这个不一致原样继承。
 
 **建议的判据形状**（供 owner 采纳，非本文裁定）：一条链接的"解析成功"至少要说清四件事——(a) scheme 在声明集合内；(b) 生成的 dialer 有可路由的 host:port；(c) 必需字段（凭据/传输参数）齐备；(d) 该链接能被节点 ID 稳定命名。四者分别可观察，才能支持 D 段的"解析成功数/拒绝数"。
 
@@ -435,7 +435,7 @@ if len(nodes) == 0 { return nil, fmt.Errorf("subscription resolved to 0 nodes") 
 | --- | --- | --- |
 | C1 | **订阅格式清单**（SIP008 版本/子集、base64、明文、Clash YAML、sing-box JSON…） | docs/ 无任何清单；只有"待细查" |
 | C2 | **格式扩展机制**（用户/插件加一种格式） | 三个 seam 里没有 parser 注入点 |
-| C3 | **UA 策略**（是否按 UA 协商格式、默认 UA 是什么） | dae 有 UA 伪装 [P] 但无说明其目的 [U]；Loimi 文档两者皆无 |
+| C3 | **UA 策略**（是否按 UA 协商格式、默认 UA 是什么） | dae 有 UA 伪装 [P] 但无说明其目的 [U]；loimi 文档两者皆无 |
 | C4 | **增量**（ETag/304/Last-Modified、payload diff） | egress design"增量"0 命中；dae 也无 |
 | C5 | **缓存载体的格式/版本/迁移** | 只有"持久化成功"要分报，没有载体合同 |
 | C6 | **订阅元数据**（`subscription-userinfo` 流量、`profile-update-interval` 到期、SIP008 流量字段） | 完全未提；且 dae 有字段无值（D6） |
@@ -444,7 +444,7 @@ if len(nodes) == 0 { return nil, fmt.Errorf("subscription resolved to 0 nodes") 
 
 | # | 缺口 | 分类 | 证据 |
 | --- | --- | --- | --- |
-| X1 | **参考缺陷的差异登记**：dae 订阅路径有 D1–D8 八个静默缺陷（tag 合并、同名、`@` 行吞掉、SIP008 元数据丢弃、两套解析判据、空字段、注释/代码不一致、健康不持久化），Loimi 未登记任何一条"修正 / 兼容选项 / 明确不支持" | **C** | 对比：DHCP/DNS 域各有完整反例清单与五值取用判据（[dnsmasq-dhcp-surface.md §4](/home/vcup/projects/loimi/docs/research/dnsmasq-dhcp-surface.md)） |
+| X1 | **参考缺陷的差异登记**：dae 订阅路径有 D1–D8 八个静默缺陷（tag 合并、同名、`@` 行吞掉、SIP008 元数据丢弃、两套解析判据、空字段、注释/代码不一致、健康不持久化），loimi 未登记任何一条"修正 / 兼容选项 / 明确不支持" | **C** | 对比：DHCP/DNS 域各有完整反例清单与五值取用判据（[dnsmasq-dhcp-surface.md §4](/home/vcup/projects/loimi/docs/research/dnsmasq-dhcp-surface.md)） |
 | X2 | **订阅唯一的落点文档不在验收链上**：`docs/design.md`、`model-map.md`、`capability-matrix.md`、`acceptance.md`、`requirements.md`、`verification-orchestration.md`、`runtime-composition.md` 对 `models/egress/design.md` 的链接数**全为 0**；`acceptance.md`/`verification-orchestration.md`/`config/verification.json` 搜 `EG-`/`D-SUB` **全为 0** | **C** | §3.6。后果：**EG-04 作为唯一订阅向量当前不会被任何 gate 执行** |
 | X3 | **订阅未进入需求层**：`docs/requirements.md` 中"订阅"0 次命中 | **C** | §3.3。这是 X1/X2 与 §5 全部缺口的共同根因 |
 
@@ -459,14 +459,14 @@ if len(nodes) == 0 { return nil, fmt.Errorf("subscription resolved to 0 nodes") 
 三条可判定的事实：
 
 1. **没有格式清单。** 全仓只有"解析 SIP008 或 base64/分享链接形状"这一句转写参考行为的描述（[design.md:43](/home/vcup/projects/loimi/docs/models/egress/design.md#L43)），没有"要支持哪些格式、每种支持到什么子集"的清单。
-2. **文档自己把格式覆盖登记为未闭合缺口。** §7 U 行的 D-SUB-01 leaf 明写"**每种编码**和 tag 冲突/排序/去重…"[design.md:216](/home/vcup/projects/loimi/docs/models/egress/design.md#L216)，能力矩阵同行写"**编码/合并规则与持久化待细查**"[capability-matrix.md:85](/home/vcup/projects/loimi/docs/capability-matrix.md#L85)。按 Loimi 的证据规则，这算"义务在册"，但**恰恰说明设计阶段没有做这件事**。
+2. **文档自己把格式覆盖登记为未闭合缺口。** §7 U 行的 D-SUB-01 leaf 明写"**每种编码**和 tag 冲突/排序/去重…"[design.md:216](/home/vcup/projects/loimi/docs/models/egress/design.md#L216)，能力矩阵同行写"**编码/合并规则与持久化待细查**"[capability-matrix.md:85](/home/vcup/projects/loimi/docs/capability-matrix.md#L85)。按 loimi 的证据规则，这算"义务在册"，但**恰恰说明设计阶段没有做这件事**。
 3. **没有格式扩展机制。** 出口模型只有 `configure/connect/watch` 三个 seam，用户无法自己加一种格式；"多种多样"若不能靠清单、也不能靠扩展，实际是空的。
 
-**根因**：订阅从未进入需求层——`docs/requirements.md` 中"订阅"**0 次命中**（只有作为"外部 provider 角色"的 provider）。上层没有目标，出口模型只能从 dae 源码倒推行为，于是只写下了"dae 怎么做"，没写下"Loimi 要支持到什么程度"。
+**根因**：订阅从未进入需求层——`docs/requirements.md` 中"订阅"**0 次命中**（只有作为"外部 provider 角色"的 provider）。上层没有目标，出口模型只能从 dae 源码倒推行为，于是只写下了"dae 怎么做"，没写下"loimi 要支持到什么程度"。
 
 ### 7.2 "设计是否超出'简单刮削节点'？"——**语义骨架超出了，但只超出一半**
 
-**已经超出（这是 Loimi 的真实优势，且强于 dae）**：
+**已经超出（这是 loimi 的真实优势，且强于 dae）**：
 
 - 六层分报（获取/解析数/拒绝数/候选已验证/发布/缓存持久化）且"不得一个 bool 覆盖"——dae 只有 `{err, updated_at}` 两态。
 - 删除 provider / 刷新失败 / 收到空列表是三件事，显式清空另有确认合同——dae 靠配置 diff 间接区分。
@@ -478,17 +478,17 @@ if len(nodes) == 0 { return nil, fmt.Errorf("subscription resolved to 0 nodes") 
 **仍然停在"简单刮削"一侧**：
 
 - 增量（无 ETag/304、无 diff、无"节点身份跨刷新不变"合同）；
-- 缓存载体的格式/版本/迁移（dae 也没有，Loimi 也没提）；
+- 缓存载体的格式/版本/迁移（dae 也没有，loimi 也没提）；
 - 刷新机制（无定时、无退避、无单订阅语义，dae 同样没有）；
 - 订阅元数据（流量/到期）；UA 策略；
 - 格式覆盖与扩展；
-- 参考缺陷的差异登记（dae 有 8 个静默缺陷，Loimi 一条都没登记）。
+- 参考缺陷的差异登记（dae 有 8 个静默缺陷，loimi 一条都没登记）。
 
-**关键失衡**：语义骨架（A 类 7 条）比 dae 强，**但没有一条落到类型/字段/错误码/验收向量上**（B 类 7 条），因此按 Loimi 自己的"可观察行为 + 规范验收"判据，A 类目前也**不可验收**。EG-04 是唯一一条订阅验收向量，它覆盖"登录页 vs 空列表"，**不覆盖**"部分失败""tag 冲突""刷新失败无缓存""删除 vs 空列表"。
+**关键失衡**：语义骨架（A 类 7 条）比 dae 强，**但没有一条落到类型/字段/错误码/验收向量上**（B 类 7 条），因此按 loimi 自己的"可观察行为 + 规范验收"判据，A 类目前也**不可验收**。EG-04 是唯一一条订阅验收向量，它覆盖"登录页 vs 空列表"，**不覆盖**"部分失败""tag 冲突""刷新失败无缓存""删除 vs 空列表"。
 
 ### 7.3 一句话结论
 
-> **Loimi 的订阅设计在"不要简单刮削"这件事上已经写对了方向（分层、身份、三操作、回退、隔离、预算、脱敏），但在"多种多样"这件事上基本空白（无格式清单、无扩展机制、无 UA 策略、无元数据），并且全部语义都停在散文层——没有类型、字段、错误码与验收向量，唯一一条订阅向量 EG-04 只覆盖了登录页 vs 空列表，而它所在的文档不在验收链上。需求层（`requirements.md`）对整个订阅能力是 0 命中，这是缺口的根因。**
+> **loimi 的订阅设计在"不要简单刮削"这件事上已经写对了方向（分层、身份、三操作、回退、隔离、预算、脱敏），但在"多种多样"这件事上基本空白（无格式清单、无扩展机制、无 UA 策略、无元数据），并且全部语义都停在散文层——没有类型、字段、错误码与验收向量，唯一一条订阅向量 EG-04 只覆盖了登录页 vs 空列表，而它所在的文档不在验收链上。需求层（`requirements.md`）对整个订阅能力是 0 命中，这是缺口的根因。**
 
 ### 7.4 最小补齐清单（供后续任务拆解，非本文裁定）
 
@@ -532,7 +532,7 @@ if len(nodes) == 0 { return nil, fmt.Errorf("subscription resolved to 0 nodes") 
 - [example.dae:167-180](/home/vcup/projects/dae/example.dae#L167-L180) — 配置示例
 - [go.mod:85,136](/home/vcup/projects/dae/go.mod#L136) — yaml 为 indirect；outbound fork 替换
 
-### 8.2 Loimi
+### 8.2 loimi
 
 - [docs/models/egress/design.md](/home/vcup/projects/loimi/docs/models/egress/design.md) — L41-45 §1.4；L61-65 §2 接口；L113-124 §4.1 状态；L185 预算；L189 诊断；L196 EG-04；L206 EG-14；L216 §7 U 行；L237 E9
 - [docs/models/egress/GLOSSARY.md:31](/home/vcup/projects/loimi/docs/models/egress/GLOSSARY.md#L31)

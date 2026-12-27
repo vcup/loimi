@@ -17,7 +17,7 @@ Historical access observations, from container tools rather than a host shell. T
 
 The first pass authored only this report. This later audit preserves the source observations and labels superseded access/reuse advice. Primary-source observations, documentation claims, discovery leads and current design recommendations remain distinct; later local findings do not imply runtime validation.
 
-## Architectural facts that affect Loimi
+## Architectural facts that affect loimi
 
 Landscape has a userspace DNS plane and kernel packet plane. In its terminology, a **Flow is a policy group**, joined by device IP or MAC, not an individual TCP connection. Each policy group has an isolated Hickory DNS server, cache, upstream configuration and rules. DNS results populate per-flow eBPF maps; XDP/TC steer packets from those maps. The README advertises no userspace datapath for ordinary routing and no iptables dependency. This does not imply that selected proxy traffic or management requests bypass userspace. [Pinned README](https://github.com/ThisSeanZhang/landscape/blob/22ae6ad93c1e3bfa40c1dd4be9b25d49cbfbbcd1/README.md).
 

@@ -14,7 +14,7 @@
 ## 依据
 
 - 本地历史 `0cfcd4a` 引入分散的升版目标，`12f2326` 加入签名和本地标签，`91f4908` 补齐根目录补全。`2832f71` 是 v0.4.1 升版提交，本地标签列表缺少该版本。版本号只能说明代码声明的版本。可用 `git log --oneline -- VERSION` 和 `git tag --list` 复核。
-- [cargo-release](https://raw.githubusercontent.com/crate-ci/cargo-release/master/docs/reference.md) 默认预演，显式 `--execute` 才执行。Loimi 的 升版命令直接写入，应让帮助和签名前的提示清楚说明副作用。
+- [cargo-release](https://raw.githubusercontent.com/crate-ci/cargo-release/master/docs/reference.md) 默认预演，显式 `--execute` 才执行。loimi 的 升版命令直接写入，应让帮助和签名前的提示清楚说明副作用。
 - [GitHub CLI](https://cli.github.com/manual/gh_release_create) 的 `--verify-tag` 可以拒绝自动补建标签。[Git 原子推送](https://git-scm.com/docs/git-push) 保证远端引用一起成功或失败，服务器不支持时命令失败。客户端断线时仍需复核远端实际状态。
 
 以上是交互建议。未在实际仓库执行升版、签名或推送。

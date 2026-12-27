@@ -12,7 +12,7 @@
 
 - [RFC 1928 §3](https://www.rfc-editor.org/rfc/rfc1928.html#section-3) 明确要求支持 GSSAPI。当前客户端只提供方法 00 或 02，未实现 GSSAPI，不宣称完整符合。
 - [RFC 1929 §2](https://www.rfc-editor.org/rfc/rfc1929.html#section-2) 的用户名和密码各为 1–255 字节。节点检查按 UTF-8 字节长度约束，子协商使用 01 版本，仅接受 01 00 成功响应。
-- [RFC 1928 §§4–7](https://www.rfc-editor.org/rfc/rfc1928.html#section-7) 规定 UDP ASSOCIATE、关联生命周期与可选分片。Loimi 在发起关联时尚不知道本地 UDP 地址，使用全零地址和端口，持有控制 TCP 连接，拒绝非零 FRAG。数据报按原始 IP 目标和端口完全匹配，未提供域名型 UDP 目标。
+- [RFC 1928 §§4–7](https://www.rfc-editor.org/rfc/rfc1928.html#section-7) 规定 UDP ASSOCIATE、关联生命周期与可选分片。loimi 在发起关联时尚不知道本地 UDP 地址，使用全零地址和端口，持有控制 TCP 连接，拒绝非零 FRAG。数据报按原始 IP 目标和端口完全匹配，未提供域名型 UDP 目标。
 
 ## QUIC Initial
 
@@ -32,13 +32,13 @@
 
 ## gRPC 与多路会话
 
-- [gRPC HTTP/2 规范](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md) 要求即使成功也发送终止状态。Loimi 的[单流实现](../../crates/loimi-core/src/proxy/grpc.rs)检查 HTTP 200、gRPC 类型和 `grpc-status: 0`，拒绝缺失及错误状态。限定无压缩 protobuf 隧道，不提供通用 RPC 客户端的错误详情合成。
+- [gRPC HTTP/2 规范](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md) 要求即使成功也发送终止状态。loimi 的[单流实现](../../crates/loimi-core/src/proxy/grpc.rs)检查 HTTP 200、gRPC 类型和 `grpc-status: 0`，拒绝缺失及错误状态。限定无压缩 protobuf 隧道，不提供通用 RPC 客户端的错误详情合成。
 - [TUIC v5](https://github.com/tuic-protocol/tuic/blob/master/SPEC.md) 要求 TOKEN 使用 TLS 导出器，UUID 为标签，原始密码为上下文。[认证实现](../../crates/loimi-core/src/proxy/tuic.rs)对应参数一致，结果 32 字节。
 - [AnyTLS v2](https://github.com/anytls/anytls-go/blob/main/docs/protocol.md) 的首包认证、七字节帧头和 Settings 见[帧编码](../../crates/loimi-core/src/proxy/any_frame.rs)。[会话](../../crates/loimi-core/src/proxy/any_session.rs)收到空 SYNACK 确认流，带错误正文时移除对应流。收到 Alert 结束会话，不直接打印服务器提供的正文，属于明确的日志差异。
 
 ## Shadowsocks、Trojan、VMess
 
-- [Shadowsocks AEAD](https://shadowsocks.org/doc/aead.html) 指定载荷长度为两字节大端，最大 `0x3fff`。Loimi 通过 shadowsocks 库执行分块，不能仅由上层封装判定该上限完整符合。
+- [Shadowsocks AEAD](https://shadowsocks.org/doc/aead.html) 指定载荷长度为两字节大端，最大 `0x3fff`。loimi 通过 shadowsocks 库执行分块，不能仅由上层封装判定该上限完整符合。
 - [SIP022 §3.1](https://shadowsocks.org/doc/sip022.html) 要求无初始载荷时必须有非零随机填充。[首包封装](../../crates/loimi-core/src/proxy/ss.rs)在内存中构建并检查长度，填充范围 1–900，至多尝试八次，合并写出。回环使用同一库，尚不足以证明与其他实现的全部组合互通。
 - [Trojan 官方协议](https://trojan-gfw.github.io/trojan/protocol) 定义 TLS 后的 56 字节 SHA224 十六进制认证串、CRLF、请求和 CRLF。[TCP](../../crates/loimi-core/src/proxy/vless.rs)使用 01，[UDP](../../crates/loimi-core/src/proxy/remote_datagram.rs)使用 03，数据包按地址、网络字节序端口、长度、CRLF 和载荷编码。核验范围为 IP 型目标。
 - [V2Fly VMess](https://www.v2fly.org/en_US/developer/protocols/vmess.html) 限定全局填充依赖长度掩码和 AEAD。[分块实现](../../crates/loimi-core/src/proxy/vm_body.rs)先取填充长度模 64，再取长度掩码。[VMess 互通](../../crates/loimi-core/src/proxy/vm_interop.rs)使用 V2Fly v5.57.2 核心，覆盖 AES-GCM 和 ChaCha20-Poly1305 的未掩码、掩码与填充模式。每项分别从 IPv4 和 IPv6 回环节点访问两族 TCP、UDP 目标；验证监听套接字归属参考进程。VMess 和 AnyTLS 在小包及含零字节的报文之后，每个目标另校验 32 个 1232 字节 UDP 往返，AnyTLS 两族并发请求、逆序回复。这是回环数据完整性证据，不是外网路径 MTU 验收。
@@ -68,7 +68,7 @@
 
 - [RFC 7617 §2](https://www.rfc-editor.org/rfc/rfc7617.html#section-2) 禁止 Basic 用户名和密码中的 ASCII 控制字符。基线校验只检查长度和用户名冒号，测试复现后已对 HTTP 和 HTTPS 拒绝 CTL，密码中的冒号仍允许。
 - [RFC 9112 §3.2.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.3) 的 IPv6 authority-form 已逐字节测试。成功响应同时携带 Content-Length、Transfer-Encoding 时仍直接交付首个隧道字节。SOCKS5 UDP 测试加入非零 FRAG，确认丢弃后仍可接收下一正常包。
-- [SOCKS4a 原始说明](https://www.openssh.org/txt/socks4a.protocol)旨在让代理解析目标名。Loimi 仅在 4a 名称字段发送原始 IPv4 数字字符串，不具备远端域名解析能力。不能直接用被动观察的 Host 或 SNI 替换原目标。
+- [SOCKS4a 原始说明](https://www.openssh.org/txt/socks4a.protocol)旨在让代理解析目标名。loimi 仅在 4a 名称字段发送原始 IPv4 数字字符串，不具备远端域名解析能力。不能直接用被动观察的 Host 或 SNI 替换原目标。
 
 ## QUIC 与 TLS 顾问复核
 

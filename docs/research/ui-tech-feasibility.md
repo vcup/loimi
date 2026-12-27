@@ -1,7 +1,7 @@
 # WebUI 技术可行性评估
 
 **研究日期**：2026-12-05
-**研究对象**：Loimi WebUI 的**实现技术选型**，与 `docs/ui/design-framework.md` 的 113 条标准、`docs/ui/view-inventory.md` 的 39 个视图是否相容。
+**研究对象**：loimi WebUI 的**实现技术选型**，与 `docs/ui/design-framework.md` 的 113 条标准、`docs/ui/view-inventory.md` 的 39 个视图是否相容。
 **上游文档**：[`design-framework.md`](../ui/design-framework.md)（1604 行）、[`view-inventory.md`](../ui/view-inventory.md)（2343 行）、[`requirements-mined.md`](../ui/requirements-mined.md)（1684 行）、[`information-architecture.md`](../ui/information-architecture.md)、[`rust-wasm-ui-landscape.md`](./rust-wasm-ui-landscape.md)。
 
 **证据等级**（沿用 `rust-wasm-ui-landscape.md` 的标记法）：
@@ -43,7 +43,7 @@
 
 **需要用户裁定的事项只有两件**：①`ADR-0002` 是否按 §4.3 的建议改写边界（不改写则只能选 B）；②若选 B，是否接受 §4.4 的 spike 前置与 fork 维护。**其余技术结论本文已给出，不需要再决策。**
 
-**因此对 ROADMAP 冲突的处理**：`ROADMAP.md` §22 与 `ADR-0002` 正文的"全部 Loimi 程序源码均为 Rust，包含 eBPF 及 UI"是**用户明确要求**，不是可以静默缩减的目标（`ROADMAP.md` §166 明写"既定全功能、全Rust、上游优先等要求不能自行缩减"）。但它与"UI 功能不得因全 Rust 而删减"（R-120）**组合**之后，在当前生态下达成了本文所称的**冲突 F-T1**：要么把 UI 质量的赌注押在一个被钉在 **2023 年发布的 Yew 0.21** 上的厂商内部组件库（§3.7 的 F-T1/F-T6），要么改写约束。本文建议**改写约束的措辞而非删除约束**——见 §四.3。
+**因此对 ROADMAP 冲突的处理**：`ROADMAP.md` §22 与 `ADR-0002` 正文的"全部 loimi 程序源码均为 Rust，包含 eBPF 及 UI"是**用户明确要求**，不是可以静默缩减的目标（`ROADMAP.md` §166 明写"既定全功能、全Rust、上游优先等要求不能自行缩减"）。但它与"UI 功能不得因全 Rust 而删减"（R-120）**组合**之后，在当前生态下达成了本文所称的**冲突 F-T1**：要么把 UI 质量的赌注押在一个被钉在 **2023 年发布的 Yew 0.21** 上的厂商内部组件库（§3.7 的 F-T1/F-T6），要么改写约束。本文建议**改写约束的措辞而非删除约束**——见 §四.3。
 
 ---
 
@@ -86,7 +86,7 @@
 
 ### 1.3 清单的读法
 
-- **T3/T17/T18/T19 是四条"硬"约束**，它们共同指向同一件东西：一个**带完整 ARIA 的变高虚拟化数据表格**。这是 Loimi 唯一的核心 UI 部件（39/62 能力的主面是列表-详情，`scope-inventory.md` §5），也是四个方案分出胜负的地方。
+- **T3/T17/T18/T19 是四条"硬"约束**，它们共同指向同一件东西：一个**带完整 ARIA 的变高虚拟化数据表格**。这是 loimi 唯一的核心 UI 部件（39/62 能力的主面是列表-详情，`scope-inventory.md` §5），也是四个方案分出胜负的地方。
 - **T5 是第二条硬约束**，但它的难点不在框架而在数据通道与状态机，四方案差异不大。
 - **其余 18 条（T1/T2/T6–T16/T20–T24）在四种方案下的可行性几乎相同**——它们要么是后端契约，要么是一层薄封装，要么是设计令牌。**方案选择不应由它们决定。**
 
@@ -121,7 +121,7 @@
 
 ### B. Yew + `pwt`
 
-**这是 Rust 侧唯一有生产验证的路径。** Proxmox Datacenter Manager 官方文档原文：*"The web interface is a Single Page Application (SPA) written in Rust using the Yew framework. It is compiled to WebAssembly (Wasm) … The UI components are built upon the proxmox-yew-widget-toolkit"*（[pdm.proxmox.com/docs/introduction.html](https://pdm.proxmox.com/docs/introduction.html)）[P]。形态与 Loimi 同构：运维控制台、表格密集、深浅主题、多语言、Rust 后端。
+**这是 Rust 侧唯一有生产验证的路径。** Proxmox Datacenter Manager 官方文档原文：*"The web interface is a Single Page Application (SPA) written in Rust using the Yew framework. It is compiled to WebAssembly (Wasm) … The UI components are built upon the proxmox-yew-widget-toolkit"*（[pdm.proxmox.com/docs/introduction.html](https://pdm.proxmox.com/docs/introduction.html)）[P]。形态与 loimi 同构：运维控制台、表格密集、深浅主题、多语言、Rust 后端。
 
 **能满足框架要求吗？**
 
@@ -137,7 +137,7 @@
 
 1. **`yew = "0.21"` 硬钉。** `Cargo.toml` 原文 `yew = { version = "0.21", features = ["csr"] }`、`yew-router = "0.18"`[P]；`cargo generate-lockfile` 实测锁定 `yew 0.21.0`[P]。Yew 稳定版已是 **0.23.0（2026-03-10）**，落后两个大版本 [P]。
    - **我实测了升级成本**：把依赖改成 yew 0.23 / yew-router 0.20 后 `cargo check` 得到 **81 个 error，只有 2 个根因**——`yew::ToHtml` 在 0.22.0 被删除（[CHANGELOG 原文](https://github.com/yewstack/yew/blob/master/CHANGELOG.md)：*"Remove ToHtml trait"*）[P]，波及 `pwt-macros` 生成的 `impl ToHtml` 与 `impl_to_html!` 宏（70 处）；`yew::virtual_dom::ApplyAttributeAs` 被删除（6 处）[P]。**这是机械移植，不是重写**——但改完之后 53,775 行行为需要你自己保证，因为上游不会接受。
-2. **分发方式不受控。** `pwt` **未在 crates.io 发布**（crates.io 的 `pwt` 0.9.0 是 *"Create, verify and decode protobuf web tokens"*，另一包）[P]；`proxmox-yew-comp`、`pwt-macros` 在 crates.io 均 **404**（Debian 包发布，PDM 的 `ui/Cargo.toml` 用 `pwt = "0.8.26"` 从 Debian cargo registry 解析）[P]；主题 SCSS 在**独立仓库** `proxmox-yew-widget-toolkit-assets`，PDM 以 submodule + `rust-grass` 编译（`ui/Trunk.toml` 三个 hook）[P]。如果 Loimi 只想要 `pwt` 本体，git 依赖可用（我实测解析成功）；但一旦要用 Proxmox 生态里的其它 widget，就进入 Debian 世界。
+2. **分发方式不受控。** `pwt` **未在 crates.io 发布**（crates.io 的 `pwt` 0.9.0 是 *"Create, verify and decode protobuf web tokens"*，另一包）[P]；`proxmox-yew-comp`、`pwt-macros` 在 crates.io 均 **404**（Debian 包发布，PDM 的 `ui/Cargo.toml` 用 `pwt = "0.8.26"` 从 Debian cargo registry 解析）[P]；主题 SCSS 在**独立仓库** `proxmox-yew-widget-toolkit-assets`，PDM 以 submodule + `rust-grass` 编译（`ui/Trunk.toml` 三个 hook）[P]。如果 loimi 只想要 `pwt` 本体，git 依赖可用（我实测解析成功）；但一旦要用 Proxmox 生态里的其它 widget，就进入 Debian 世界。
 3. **变高行不支持。** `DataTable` 用**单一** `row_height` 计算（`offset = start * row_height`、`(viewport_height / row_height).floor()`）[P]，且 `min_row_height` 只作为下限。R-183 要求行高 44（密 36 / **双行 52**）——同一表内混排 44 与 52 会破坏行偏移。
    - **缓解**：框架自己的 S-4.1（只有列表态/详情态两种保真度）恰好允许列表行单行、双行内容进详情。这不是降级标准，是按标准做设计。
 4. **缺的组件**：`Breadcrumb`（全仓 grep 无）、详情抽屉（`NavigationDrawer` 是导航；`touch::SideDialog` 虽是滑入 Dialog，但 `lib.rs` 自己写明 touch 系列 *"badly accessible with keyboard"*——与 S-12.3 直接冲突）、operation 时间线、矩阵表、列重排（`data_table/` 全目录 grep `reorder|drag` 只命中一条注释）、冻结列、筛选 UI（只有 store 层 `set_filter`，没有筛选控件；`search_dropdown` 是异步搜索下拉）、`AnchorNav`、`ModeIndicator`、`HostnameCell`、语义 diff 视图、拓扑图。图表只有 `PieChart` + `WorldMap` + 点地图（`charts/mod.rs` 15 行 export）[P]——T22 的拓扑与趋势图仍需 JS（ECharts 经 `charming`，但那是**包装 JS**，见下）。
@@ -145,7 +145,7 @@
 **组件缺口工作量 [估]**：**16 项、3–6k 行**（其中表格硬化只剩列重排/冻结列/筛选 UI/变高行四小块）。比方案 A 少一半以上，因为最贵的整表虚拟化 + ARIA grid 已经现成。
 
 **另外两个被考察后排除的 Yew 选项（前者是 B 的一个变体）**：
-- **`patternfly-yew` 0.10.0**（167★，2026-11-30，Apache-2.0，`yew = "0.23"`——**跟得上当前稳定版**）[P]：组件面比 `pwt` 更接近通用组件库，含 `breadcrumb`、`jump_links`、`expandable_section`、`table`（`role="grid"`/`role="row"`/`role="cell"`）[P]。但它的 `table` 模块约 2k 行里 grep 不到 `scroll`/`virtual`，**没有虚拟滚动**，`ExpandableSection` 也不等于 master-detail。对 Loimi 的千行/万行表格是硬伤。
+- **`patternfly-yew` 0.10.0**（167★，2026-11-30，Apache-2.0，`yew = "0.23"`——**跟得上当前稳定版**）[P]：组件面比 `pwt` 更接近通用组件库，含 `breadcrumb`、`jump_links`、`expandable_section`、`table`（`role="grid"`/`role="row"`/`role="cell"`）[P]。但它的 `table` 模块约 2k 行里 grep 不到 `scroll`/`virtual`，**没有虚拟滚动**，`ExpandableSection` 也不等于 master-detail。对 loimi 的千行/万行表格是硬伤。
 - **`thaw` 0.4.8**：`table` 模块 **176 行**、无虚拟化、仓库最后推送 2026-05-07 [P]，已判定停滞。
 - 即：**Yew 侧出现了一个"版本新但表格弱"（patternfly-yew）与"表格强但版本旧"（pwt）的对立**，这是方案 B 的核心两难，且没有第三个选项。
 
@@ -158,7 +158,7 @@
 **能满足全部技术要求吗？能，且是唯一"装上就能用"的。**
 
 - 表格：TanStack Table 9.3.1（MIT）+ TanStack Virtual 3.14.32（MIT）；官方明说 *"The TanStack Table packages do not come with any virtualization APIs or features built in. Virtualization is a rendering strategy, not a table feature."*（[文档](https://tanstack.com/table/latest/docs/framework/react/guide/virtualization)）[P]——所以必须配 Virtual，但两者组合是官方示例。
-- AG Grid Community 36.3.0 **MIT 可商用**，DOM 虚拟化"只渲染屏幕上看到的"；MUI X 社区版原文 *"Row virtualization is limited to 100 rows"*（[文档](https://mui.com/x/react-data-grid/virtualization/)）[P]——**MUI X 社区版因此直接出局**（Loimi 需要千行级以上）。AG Grid Community vs Enterprise 的精确功能切分我**未能解析**（页面是动态渲染，静态抓取无表格），保留 `[NV]`。
+- AG Grid Community 36.3.0 **MIT 可商用**，DOM 虚拟化"只渲染屏幕上看到的"；MUI X 社区版原文 *"Row virtualization is limited to 100 rows"*（[文档](https://mui.com/x/react-data-grid/virtualization/)）[P]——**MUI X 社区版因此直接出局**（loimi 需要千行级以上）。AG Grid Community vs Enterprise 的精确功能切分我**未能解析**（页面是动态渲染，静态抓取无表格），保留 `[NV]`。
 - a11y：Radix 明确承诺 *"aria and role attributes, focus management, and keyboard navigation"*（[文档](https://www.radix-ui.com/primitives/docs/overview/accessibility)）[P]。
 - 格式化：`Intl` + `Intl.Collator` 原生满足 T14 的 17 类；i18next/next-intl 满足 T15。
 - 拓扑/图表：Cytoscape.js / React Flow / ECharts 成熟。
@@ -207,7 +207,7 @@
 
 **读法**：粗粒度调用（一次用户动作一次跨界）的成本可忽略；**细粒度回调（JS 每帧回调 WASM 操作 DOM）是明确的性能反模式**。所以 D 的边界必须落在"**动作级**"而不是"帧级"——这同时决定了 D 的实现形态：**WASM 不碰 DOM，只返回数据。**
 
-#### D.3 为什么"数据处理放 WASM"在 Loimi 是过度设计（必须承认）
+#### D.3 为什么"数据处理放 WASM"在 loimi 是过度设计（必须承认）
 
 Proxmox 自己的实测（2026-07-08 邮件列表，[原文](https://lore.proxmox.com/pdm-devel/9650d59b-ba22-4636-8103-92894fe306c6@proxmox.com/)）[P]：2 万条 guest 资源下，json parse 21.1 ms、json serialize 15.8 ms、**sort+filter 5.6 ms**、vdom build 14.0 ms，而 **dom render（5000 行）567.9 ms**。
 
@@ -269,7 +269,7 @@ Proxmox 自己的实测（2026-07-08 邮件列表，[原文](https://lore.proxmo
 
 **计数必须配一个警告：❌ 的数量不等于工作量。** Leptos 列是 14 个 ❌ + 11 个 ⚠️，❌ 看起来比 `pwt` 的 16 个少，但 Leptos 的 ⚠️ 里包含**整个数据表格**（`leptos-struct-table` 有虚拟化、无 ARIA），而 `pwt` 的 ⚠️ 只是"吸顶待验证""树形代替 master-detail"这类小项。**把表格从 ⚠️ 修到 ✅ 的工作量（ARIA grid 语义 + roving focus + 网格键位 + `aria-rowcount` 与虚拟化的正确配合）大于 `pwt` 剩余 16 个 ❌ 中任何三项之和**——这也是 `webui-design-standards.md` §2.2 判定的"选虚拟滚动会同时继承一组 ARIA 义务"。
 
-### 3.2 数据表格专项（Loimi 最核心的 UI）
+### 3.2 数据表格专项（loimi 最核心的 UI）
 
 | 能力 | `pwt`/Yew | Leptos | React |
 | --- | --- | --- | --- |
@@ -310,7 +310,7 @@ Proxmox 自己的实测（2026-07-08 邮件列表，[原文](https://lore.proxmo
 
 数据全部由我解析 [`results.ts`](https://raw.githubusercontent.com/krausest/js-framework-benchmark/master/webdriver-ts-results/src/results.ts) 的 15 次运行取中位数得到 [P]，benchmark 官方标注最新发布标签为 Chrome 158。
 
-**但**：上表是 1k 行演示应用，**不是** Loimi 的真实体积。真实参照是 PDM：其补丁讨论给出"三个补丁让体积 **+2.3 MiB（+16%）未压缩、+420 KiB（+10%）压缩**"（[原文](https://lore.proxmox.com/pdm-devel/20260706114822.2751086-3-d.csapak@proxmox.com/t.atom)）[P]，**反推基线约 14.4 MiB 未压缩 / 4.2 MiB 压缩**〔推导，非直接引用〕。Dioxus 的 114.9 KB 与 535.5 ms 首屏是这张表里唯一明确落后的一档（React 的 2.2 倍体积 / 2.3 倍首屏），对"运维台上点一下就要出结果"的体感是负贡献。
+**但**：上表是 1k 行演示应用，**不是** loimi 的真实体积。真实参照是 PDM：其补丁讨论给出"三个补丁让体积 **+2.3 MiB（+16%）未压缩、+420 KiB（+10%）压缩**"（[原文](https://lore.proxmox.com/pdm-devel/20260706114822.2751086-3-d.csapak@proxmox.com/t.atom)）[P]，**反推基线约 14.4 MiB 未压缩 / 4.2 MiB 压缩**〔推导，非直接引用〕。Dioxus 的 114.9 KB 与 535.5 ms 首屏是这张表里唯一明确落后的一档（React 的 2.2 倍体积 / 2.3 倍首屏），对"运维台上点一下就要出结果"的体感是负贡献。
 
 **结论**：**构建体积不足以否决任何方案**（真实体积由业务代码决定，不由框架决定），但**首屏排序是真实的**：React ≈ Leptos < Yew ≈ Sycamore ≪ Dioxus。
 
@@ -361,7 +361,7 @@ Proxmox 自己的实测（2026-07-08 邮件列表，[原文](https://lore.proxmo
 
 ### 4.2 为什么不选 A/B——按权重排序的四条理由
 
-1. **缺口无可回避，且四个方案的缺口落在不同的"最贵位置"。** D 的缺口是 8 个，且绝大多数中低复杂度（状态单元、Timeline、Plan 面板这类业务专属件，可增量补）；C 的缺口是 8 个，其中只有 Plan 面板与语义 diff 算厚件；**A 的缺口恰好落在 Loimi 唯一的核心 UI 上**——数据表格必须从"有虚拟化、零 ARIA"补到"ARIA grid + roving focus + 网格键位"，而这是公认的高成本项；**B 的缺口落在"版本与供应链"上**——表格本体已达标，但被钉在 Yew 0.21 + 非 crates.io 的 git 依赖 + 独立 SCSS 仓库。换句话说：**A 的债在代码里，B 的债在依赖里，D 的债在语言合规上**——三笔债里只有 D 的那笔可以靠修改 ADR 措辞清掉，另两笔要靠工程时间偿还。
+1. **缺口无可回避，且四个方案的缺口落在不同的"最贵位置"。** D 的缺口是 8 个，且绝大多数中低复杂度（状态单元、Timeline、Plan 面板这类业务专属件，可增量补）；C 的缺口是 8 个，其中只有 Plan 面板与语义 diff 算厚件；**A 的缺口恰好落在 loimi 唯一的核心 UI 上**——数据表格必须从"有虚拟化、零 ARIA"补到"ARIA grid + roving focus + 网格键位"，而这是公认的高成本项；**B 的缺口落在"版本与供应链"上**——表格本体已达标，但被钉在 Yew 0.21 + 非 crates.io 的 git 依赖 + 独立 SCSS 仓库。换句话说：**A 的债在代码里，B 的债在依赖里，D 的债在语言合规上**——三笔债里只有 D 的那笔可以靠修改 ADR 措辞清掉，另两笔要靠工程时间偿还。
 2. **性能论证对四个方案都成立，因此不构成选择依据。** Proxmox 实测 sort 2 万条 5.6 ms、渲染 5 千行 567.9 ms [P]——瓶颈在 DOM。选 Rust 前端买不到速度，只买到"用 Rust 写"这件事本身。
 3. **维护风险的方向不一致。** A/B 把 UI 层押在两个降级/停滞的框架上（Leptos 轻维护、Dioxus 团队外移、Yew 26 个月空窗、`pwt` 钉 Yew 0.21）；D 押在 TanStack/Radix 上，而它把"Rust 主导"押在**自己的后端**上——那是可控的。
 4. **D 保留了低成本撤退。** 见 §五：D 的渲染层是**唯一可被整体替换**的层，因为地址契约（S-7.5）、数据契约（`data-contract.md`）、API seam（S-10.1）都在 Rust 侧稳定存在。
@@ -374,7 +374,7 @@ Proxmox 自己的实测（2026-07-08 邮件列表，[原文](https://lore.proxmo
 2. **`ADR-0002` 与 R-120 的措辞留有一个可援引的边界，但它不足以免除改 ADR。** 必须诚实地说：R-120 的**约束**字段写的是 *"UI 的自有程序源码同样必须使用 Rust"*，按字面，方案 D 的 `.tsx` 违约 [P]；可援引的是同一 R-120 的**违反后果**字段——*"以 TS/JS **直接实现** WebUI，违反全 Rust 源码约束"*[P]——它把违规行为限定为"直接实现"。方案 D 里 TS 不做实现：状态词、阈值、格式、危险分级、授权判定全部由 Rust 导出，TS 只按契约渲染。这是**可辩护的边界**，但不是**已成立的合规**——字面约束仍需用户裁定。**因此建议改的是 ADR 的边界定义，不是删掉要求**：
 
    > **建议的 ADR 修正措辞**（需用户裁定，本文不自行生效）：
-   > "全部 Loimi 程序源码均为 Rust，包含 eBPF、数据面、协议、管理逻辑、UI 业务逻辑与数据契约。浏览器渲染层为实现细节，其源码语言不受限，但**不得含任何领域规则**：状态词表、格式化、量纲、危险分级、授权判定、聚合与收敛均由 Rust 产生；渲染层只消费 Rust 导出的类型与函数。该边界由 CI 检查（禁止领域字面量、禁止本地 `toFixed`/`toLocaleString`）与代码评审共同保证。"
+   > "全部 loimi 程序源码均为 Rust，包含 eBPF、数据面、协议、管理逻辑、UI 业务逻辑与数据契约。浏览器渲染层为实现细节，其源码语言不受限，但**不得含任何领域规则**：状态词表、格式化、量纲、危险分级、授权判定、聚合与收敛均由 Rust 产生；渲染层只消费 Rust 导出的类型与函数。该边界由 CI 检查（禁止领域字面量、禁止本地 `toFixed`/`toLocaleString`）与代码评审共同保证。"
 
 3. **这个修正比"全 Rust 前端"更容易通过审计，不是更容易通过。** 因为可判定的对象从"文件扩展名"变成了"这段代码能不能让界面声称后端没有的事实"——后者正是框架 §1.3 的总判据，也是 `ROADMAP.md` 自身的验收语言。
 
@@ -383,7 +383,7 @@ Proxmox 自己的实测（2026-07-08 邮件列表，[原文](https://lore.proxmo
 不接受 D 时，**只有 B 是负责任的选择**：它是 Rust 侧唯一有**同形态生产验证**的整栈（Proxmox PDM 全线出货），而 A 把 UI 押在"轻维护的 Leptos + 零 ARIA 的表格"或"团队外移的 Dioxus + 无表格"上，风险更高且没有先例可抄。执行要点：
 
 1. **spike 前置（3–5 天）**：用 `pwt` 的 examples 跑一次 5,000 行 + 实时增量的 DataTable，验证：`aria-rowcount` 在过滤后是否更新、列隐藏与 `aria-colindex` 是否一致、键盘导航与 `aria-activedescendant` 是否同步。**这三项任一不过，B 的 ARIA 优势就不成立，应立即退回 D。**
-2. **vendor 而非依赖**：`pwt` + `pwt-assets` 双仓库 fork 进 Loimi 的 workspace，pin commit（当前 `e4af828`）；同时把 `yew` 升到 0.23（实测 81 个 error / 2 个根因，机械修复）[P]，并在 fork 内建立自己的回归测试。
+2. **vendor 而非依赖**：`pwt` + `pwt-assets` 双仓库 fork 进 loimi 的 workspace，pin commit（当前 `e4af828`）；同时把 `yew` 升到 0.23（实测 81 个 error / 2 个根因，机械修复）[P]，并在 fork 内建立自己的回归测试。
 3. **自建 16 项 ❌**（严格对应 §3.1 表 `pwt` 列，按"薄→厚"排序）：`Breadcrumb` → `ModeIndicator` → `HostnameCell` → `AnchorNav`（R-186 薄件）→ `状态单元` → `矩阵表` → `筛选 UI` → `operation 时间线` → `列重排` → `冻结列` → `语义 diff` → `Plan 评审面板` → `编辑器`（Monaco/CodeMirror 包装）→ `拓扑图`（ECharts/`charming` 包装）→ `实时视图的暂停/回看`（逻辑，不是组件）→ **`变高行`**（最后；应按 S-4.1 用"双行进详情"规避，而不是实现变高虚拟化）。
    另有 5 项 ⚠️ 是"可用但需改造"而非自建：`详情抽屉`（用 `Dialog`，不用 touch 系列的 `SideDialog`）、`吸顶表头`（需验证头部与视口分离在长列表下的对齐）、`行展开/主从`（现为树形，够用则不改）、`Number`（`js_sys::Intl` 起步，需补 17 类并加 CI 禁令）、`趋势图`（只有 Pie/Map，趋势要走 ECharts 包装）。
 4. **可借用 `patternfly-yew` 的少数薄件，但不要混用两套组件库。** `patternfly-yew` 跟得上 Yew 0.23 且有 `Breadcrumb`/`JumpLinks`/`ExpandableSection`[P]，**作为源码参考**（它 Apache-2.0、`pwt` 是 MIT/Apache-2.0，许可相容）比自己从头写出错概率低；但两套库的全局 CSS 命名空间与主题变量互相冲突，**不要在同一棵树里同时实例化**。建议：`pwt` 负责 DataTable/表单/主题/框架，`patternfly-yew` 只作为 4 个薄件的实现参考。
@@ -432,7 +432,7 @@ Proxmox 自己的实测（2026-07-08 邮件列表，[原文](https://lore.proxmo
 6. 数据契约（前缀、最小字段集、状态词表 12 词） — `docs/ui/data-contract.md`
 7. 视觉规范（表面色阶、对比度、字号下限） — `docs/ui/visual-spec.md`
 8. 全 Rust 决定（覆盖 UI 自有源码） — `docs/adr/0002-rust-source-and-reference-reuse.md`
-9. ROADMAP「全部 Loimi 程序源码均为 Rust，包含 eBPF 及 UI」 — `ROADMAP.md` §22、§113、§166
+9. ROADMAP「全部 loimi 程序源码均为 Rust，包含 eBPF 及 UI」 — `ROADMAP.md` §22、§113、§166
 10. 既有生态研究（本文的前置研究） — `docs/research/rust-wasm-ui-landscape.md`
 11. 业界设计标准研究（ARIA grid 义务 §2.2、WCAG 2.2.2 §5.1、多列排序与 aria-sort §2.3） — `docs/research/webui-design-standards.md`
 

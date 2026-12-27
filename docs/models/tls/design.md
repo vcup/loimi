@@ -4,7 +4,7 @@
 
 **v0.7.0 实现状态（2026-12-17）**：本文的 TLS 模型仍是通用 TLS 信任/终结/证书生命周期设计，**不等同于 v0.7.0 的管理面 TLS**。v0.7.0 仅实现 `management.tls`：自签证书自动生成/轮换（state dir，DER，0600）、外部证书 `cert-file`/`key-file`、`server-name` 作为 SNI/校验名与自签 SAN、`ca-file` 作为客户端信任锚；远程管理必须 TLS，CLI 拒绝非回环明文且无跳过校验选项。ACME、证书签发/续期/撤销、透明 TLS 终结、DTLS/QUIC 等仍属本文后续设计，未实现。验收见 [v0.7.0 验收](../../product/v0.7.0-acceptance.md) §1。
 
-**证据标记**：F＝固定源码或已 fetch、读取的一手规范事实；D＝Loimi 设计提案，包括具名候选默认；U＝尚未核实/实现/运行的假设。F 不证明 Loimi 已有能力；D 不冒充参考项目默认。本文不增加客户端 agent、设备安全等级、强制沙箱、插件业务存储规则或 CA 探测。
+**证据标记**：F＝固定源码或已 fetch、读取的一手规范事实；D＝loimi 设计提案，包括具名候选默认；U＝尚未核实/实现/运行的假设。F 不证明 loimi 已有能力；D 不冒充参考项目默认。本文不增加客户端 agent、设备安全等级、强制沙箱、插件业务存储规则或 CA 探测。
 
 ## 1. 固定基线与事实边界
 
@@ -20,10 +20,10 @@
 | Landscape 有 Manual、Generated、ACME 三种 cert type；配置含 domains、private key、certificate、chain、expiry、issued time、status、`for_api/for_gateway`、ACME account、challenge、`key_type`、`auto_renew`、`renew_before_days`。[LC1] | 这是其可见对象结构。ACME account 是签发身份，不是应用账号、插件发布者或 TLS 客户端信任关系 |
 | schema 默认 ACME challenge 为 HTTP port 80、`key_type=EcdsaP256`、`auto_renew=false`、renew-before 30 天；Generated 默认 validity 365 天；cert type 默认 Manual。[LC1] | 是字段反序列化/默认事实，不等于运行时都能执行。尤其 challenge 的不一致见下一行 |
 | 同一固定版本的签发路径对 HTTP challenge 返回 `only DNS-01 challenge is supported`，随后仅寻找 DNS-01；wildcard 前缀被去掉后写 DNS challenge。`do_issue` 调用 `order.finalize()` 无 key-type 参数。[LC3] | 故配置 schema 允许 HTTP 不代表此路径支持它；`key_type` 字段存在不证明 finalize 使用了该值。instant-acme 依赖实现未查，不能判定库的默认值或其它构建路径是否生效 |
-| Landscape ACME 状态路径验证 registered account，创建订单、建立 DNS record、等待传播、通知 challenge、poll Ready、finalize、poll certificate；成功持久化链与 private key 后设 Valid。renew loop 每小时检查启用的 ACME Valid 证书，阈值为 expiry 减 `renew_before_days`；启任务前把同一配置状态改为 Processing。[LC3] [LC4] [LC11] | 一小时、45 秒 DNS wait 等是此固定实现事实，不当作 Loimi 候选默认或规范要求；取消/错误分别留下状态与消息 |
+| Landscape ACME 状态路径验证 registered account，创建订单、建立 DNS record、等待传播、通知 challenge、poll Ready、finalize、poll certificate；成功持久化链与 private key 后设 Valid。renew loop 每小时检查启用的 ACME Valid 证书，阈值为 expiry 减 `renew_before_days`；启任务前把同一配置状态改为 Processing。[LC3] [LC4] [LC11] | 一小时、45 秒 DNS wait 等是此固定实现事实，不当作 loimi 候选默认或规范要求；取消/错误分别留下状态与消息 |
 | 证书变更通知分别 reload API 和 gateway resolver。reload 只收 usage flag 匹配、status=Valid、证书和 key 存在的项；gateway 无 fallback，API 配置 fallback；解析器用 SNI exact/wildcard/fallback immutable snapshot 并 swap。[LC2] [LC5] [LC6] [LC9] | gateway 和 API 是不同证书用途与 resolver；证书数据提交及 TLS快照 swap 并非一个跨存储/运行时事务 |
 | Landscape gateway `build_tls_server_config...` 使用无 client auth，ALPN 列表仅 `h2`,`http/1.1`。[LC2] | 这是 server config 边界；不能据此声称其实现透明全协议 MITM、TLS client-certificate 验证或任意 ALPN |
-| 上游 HTTP target 存在 `skip_cert_verify`；只有显式为 true 时，代码同时关闭 cert 与 hostname verification。[LC7] | 这是上游 adapter 可选危险行为，不是应沿用的安全默认；Loimi 的一般 connector 提案默认验证目标和参考身份 |
+| 上游 HTTP target 存在 `skip_cert_verify`；只有显式为 true 时，代码同时关闭 cert 与 hostname verification。[LC7] | 这是上游 adapter 可选危险行为，不是应沿用的安全默认；loimi 的一般 connector 提案默认验证目标和参考身份 |
 | dae TLS SNI sniffer 有 ClientHello 最大假设 4096 bytes，解析记录首 record 内可见 SNI；QUIC 有专门 helper 引用。[DP1] | 被动识别只返回元数据；限制到首 record/长度假设不是通用 TLS parser，也不能证明正确支持多 record ClientHello、ECH 内名、握手或解密 |
 
 ## 2. F：规范能支持什么，不能推出什么
@@ -34,7 +34,7 @@
 | --- | --- |
 | TLS 1.3 §2.2：PSK 恢复会使新握手密码学关联到先前连接；§2.3/§8：0-RTT 不具备一般的跨连接 replay 保证。[S1] | 恢复不能随意跨 endpoint、SNI、验证方向、ALPN 或 policy context 共享；early-data 有单独接纳/重放语义，不等普通新握手完成 |
 | TLS 1.3 §4.3.1：ServerHello 后是受握手密钥保护的 EncryptedExtensions；§2.2/§4.4.2：PSK 恢复可以不发送 Certificate。[S1] | 旁路不能沿用早期 TLS 版本关于明文 ServerHello ALPN/证书的可见性；endpoint 的协商结果和被动 sniff 输入分开 |
-| TLS 1.3 §4.4.3：CertificateVerify 是对当前握手 transcript 的私钥持有证明。[S1] | mTLS 终结形成不同 transcript；直接复制下游 Certificate/CertificateVerify 不能证明 Loimi 在上游握手拥有客户端私钥 |
+| TLS 1.3 §4.4.3：CertificateVerify 是对当前握手 transcript 的私钥持有证明。[S1] | mTLS 终结形成不同 transcript；直接复制下游 Certificate/CertificateVerify 不能证明 loimi 在上游握手拥有客户端私钥 |
 | RFC 6066 §3：SNI 的 DNS hostname 是 ASCII/A-label 表示，区分大小写不敏感，不能填 IP literal；服务端可用它引导证书选择。RFC 7301 §3：服务端选择已注册的 ALPN 名称，双方本次握手选值决定当前协议。[S2] [S3] | SNI 是对端提供/加密保护之外可能可见的名称提示，不是 DNS 答案、目标真实性、CA 信任或应用身份。ALPN 不用任意 prefix match；没有共同协议时可能失败 |
 | RFC 9525 §§4、6.1、6.3–6.6：验证方先独立构造 reference identifiers，再匹配 presented cert；DNS-ID 按标签 ASCII case-insensitive；受支持 wildcard 只能完整左侧标签且只匹配一个 label；IP-ID 逐 octet 比对。[S4] | 不能从对端提供的 SAN/证书反向挑一个名字来“证明它自己”；DNS CNAME 中间名不自动成为 reference identity |
 | TLS 1.3 §4.3.2：服务端可要求 client Certificate；§4.4.2.4：收到空客户端证书时服务端可选择继续按未认证客户端处理或拒绝。[S1] | mTLS 是独立验证关系/产品配置，不是 TLS 默认为已验证；TLS 建连成功不等应用认证 |
@@ -59,19 +59,19 @@ TLS module 隐藏握手、证书解析/协商、key handle、警报、shutdown �
 
 `ClientAuthenticationPlan` 包含真实目标 `ReferenceIdentity`、源站或代理节点的独立 trust profile、协议要求与适用版本；`ServerTerminationPlan` 则包含实际要出示的本地 leaf 选择规则、签发目的、ALPN/版本能力与来源配置。双方 profile 不能因函数都执行“verify”就共用一个 trust store。TLS 连接是一条client/server关系、一次握手；终结代理用例的下游TLS连接和上游TLS连接各自有独立endpoint、一次握手、crypto state、验证证据和生命周期。用例协调两条连接，不把它们合成一个TLS connection。
 
-Rust 暂选候选：固定 Landscape Cargo manifest 声明 rustls 0.23.45 并启用 `ring`，gateway 用 Tokio rustls；cert 代码基于 rustls `CertifiedKey`。[LC8] [LC12] [LC2] 这只证明参考 repo 的声明依赖，不证明 Loimi 接口/证书存储、Rust 端点对所有 TLS/DTLS/QUIC 的可行性或全部构件许可；Rust 源码/外部依赖仍按 [ADR-0002](<../../adr/0002-rust-source-and-reference-reuse.md>) 分列审计。未运行 Loimi 编译、探针或性能测试。
+Rust 暂选候选：固定 Landscape Cargo manifest 声明 rustls 0.23.45 并启用 `ring`，gateway 用 Tokio rustls；cert 代码基于 rustls `CertifiedKey`。[LC8] [LC12] [LC2] 这只证明参考 repo 的声明依赖，不证明 loimi 接口/证书存储、Rust 端点对所有 TLS/DTLS/QUIC 的可行性或全部构件许可；Rust 源码/外部依赖仍按 [ADR-0002](<../../adr/0002-rust-source-and-reference-reuse.md>) 分列审计。未运行 loimi 编译、探针或性能测试。
 
 ## 4. D：验证方向和证据模型
 
-“CA 信任”主体是 TLS 客户端应用/信任库/验证规则，客体是某 CA 证书链。它不是“设备安装标记”，也不代表所有应用同一 trust store。普通设备无需 CA 正常运行网关。在可选的透明应用流检查用例中，显式已知关系可作为是否检查/终结的配置前提；未知不等于拒绝或信任，未知关系不作信任探测并保持客户端到源站的TLS。一次观测不能自动读出客户端本地 trust store。显式配置的API/管理/反向gateway TLS server listener是不同的endpoint服务合同：按listener及所选server certificate执行正常server handshake，无需先知道每个客户端是否接受某CA，也不因未知关系拒绝接入。若某次应用流终结握手完成且收到peer Finished，可说该次握手完成，不能由此推断该app永久接受所有Loimi CA。
+“CA 信任”主体是 TLS 客户端应用/信任库/验证规则，客体是某 CA 证书链。它不是“设备安装标记”，也不代表所有应用同一 trust store。普通设备无需 CA 正常运行网关。在可选的透明应用流检查用例中，显式已知关系可作为是否检查/终结的配置前提；未知不等于拒绝或信任，未知关系不作信任探测并保持客户端到源站的TLS。一次观测不能自动读出客户端本地 trust store。显式配置的API/管理/反向gateway TLS server listener是不同的endpoint服务合同：按listener及所选server certificate执行正常server handshake，无需先知道每个客户端是否接受某CA，也不因未知关系拒绝接入。若某次应用流终结握手完成且收到peer Finished，可说该次握手完成，不能由此推断该app永久接受所有loimi CA。
 
 | 验证关系（F：方向） | D：数据归属、验证内容 | 与其它方向严格独立 |
 | --- | --- | --- |
-| 客户端 → Loimi | 下游应用验证 Loimi 出示 leaf；由该应用信任库对其签发 CA 的接受决定；Loimi 按可配置范围挑选其可签名 leaf | 不证实 Loimi 将信任源站；配置/安装未知不准试探式出证 |
-| Loimi → Origin | 上游 TLS client 按应用目标输入独立构造 reference identity，并使用 origin trust profile 验证链、用途和名称 | 不能仅取 SNI 或对端 SAN 替代预期 identity；一个 target 下不同 endpoint 共享此逻辑目标但须重核实际地址约束 |
-| Loimi → Egress Node | 代理/出口协议由其 owner 指定节点身份与证书验证规则 | 不借用 origin CA profile；直连不自动存在 node identity |
-| 服务端 → TLS client | 只有配置此 TLS leg 要求 client auth 时，Loimi 才验证对端客户端证书并报告是否存在、验证结果、profile revision | 没请求 Certificate 时没有此类证据；未提供/空证书不等于成功认证 |
-| 插件 publisher → Loimi runtime | 签名/digest/ABI 信任由扩展模型验证 | 不属于 TLS 关系，更不作为 CA 安装推断 |
+| 客户端 → loimi | 下游应用验证 loimi 出示 leaf；由该应用信任库对其签发 CA 的接受决定；loimi 按可配置范围挑选其可签名 leaf | 不证实 loimi 将信任源站；配置/安装未知不准试探式出证 |
+| loimi → Origin | 上游 TLS client 按应用目标输入独立构造 reference identity，并使用 origin trust profile 验证链、用途和名称 | 不能仅取 SNI 或对端 SAN 替代预期 identity；一个 target 下不同 endpoint 共享此逻辑目标但须重核实际地址约束 |
+| loimi → Egress Node | 代理/出口协议由其 owner 指定节点身份与证书验证规则 | 不借用 origin CA profile；直连不自动存在 node identity |
+| 服务端 → TLS client | 只有配置此 TLS leg 要求 client auth 时，loimi 才验证对端客户端证书并报告是否存在、验证结果、profile revision | 没请求 Certificate 时没有此类证据；未提供/空证书不等于成功认证 |
+| 插件 publisher → loimi runtime | 签名/digest/ABI 信任由扩展模型验证 | 不属于 TLS 关系，更不作为 CA 安装推断 |
 
 **D：状态不压成 boolean。** 保留 `TrustConfiguration{role, trust_store_id, revision, policy}`，其结果为 `AcceptsConfiguredCA / DoesNotAccept / Unknown`；只在配置或可信本机控制面可证明时给前两项。握手另产 `PeerEvidence{role, expected_identity, chain_fingerprint, validation_result, negotiated, session_kind, observed_at}`。client trust relation 不能被网络层主动扫描或由一次外部探针臆测。对无/未知CA信任关系的**被透明捕获应用流**，`select_interception` 返回 Relay；对明文应用、普通 HTTP、可见metadata插件没有此条件。显式TLS server listener走其自身`accept(ListenerCertificatePlan)`合同，不调用`select_interception`。
 
@@ -86,21 +86,21 @@ Rust 暂选候选：固定 Landscape Cargo manifest 声明 rustls 0.23.45 并启
 
 ### 5.2 被透明捕获的应用流：可选终结
 
-本小节只讲客户端原本要连接源站、被网络规则捕获后由Loimi评估是否做可选检查的流量；不覆盖显式API/管理或反向gateway listener。
+本小节只讲客户端原本要连接源站、被网络规则捕获后由loimi评估是否做可选检查的流量；不覆盖显式API/管理或反向gateway listener。
 
 1. 由已有配置和正向范围证据决定 `Intercept(plan)`；客户端CA接受关系、该捕获流是否在显式终结范围内、协议适配器是否支持是三件不同的事实。未知或不支持在发出本地证书前选 Relay/按独立网络规则拒绝。
 2. 根据预期服务选择证书。收到的 SNI 只能在配置授权的名称集合内引导选择；不匹配、ECH outer name、不含SNI且无明确 fallback、无可签发 key 均返回无可用计划，不能从收到的 certificate SAN 找一个适配名字。
-3. Loimi 以 TLS server 身份与下游握手，输出 `DownstreamHandshakeResult`，含使用的本地 material ID、协议版本/密码组/ALPN、客户端证书 evidence（仅若请求）、关闭/早期数据状态。握手仅证明该 leg 完成。
+3. loimi 以 TLS server 身份与下游握手，输出 `DownstreamHandshakeResult`，含使用的本地 material ID、协议版本/密码组/ALPN、客户端证书 evidence（仅若请求）、关闭/早期数据状态。握手仅证明该 leg 完成。
 4. 内层协议 owner 在明文上按自身 framing/状态解析。若直到明文 key 才可选出口，只在该协议允许的发送承诺前执行；它不会 retroactively 改变已建立上游通道。插件决定业务身份、是否存储与业务结果。
 5. connector 以原始目标/协议明确的 logical origin name 建立上游 TLS；用 origin 验证配置核对实际目标服务器证书，不复用下游签发 CA 接受关系。出口代理节点另经 node profile 验证。服务端 mTLS 要求若无相应显式客户端凭证/策略，必须在不可逆发送前报告 `Incompatible`，不能把原 client 私钥当代理凭证。
 6. 两条 TLS leg 的握手状态及数据分别背压。协议 handler 只接收到已经完成其所需验证阶段、且实际可解密的内容。TLS 成功不等于内部业务字段存在、业务身份认证、对端收到、账目提交或业务保存。
 7. 完整协议终态后各 leg 发出适用 close_notify，再按 carrier shutdown profile 关闭；TCP EOF 早于 close_notify 则保留 truncated 结果。排空所有引用后回收握手材料。
 
-认证、协议选择/协商和提交点语义见 [RFC 8446 §§4.4.2、6.1、8][S1]、[RFC 7301 §3][S3]、[RFC 9525 §6][S4]。此成功路径是 Loimi 提案，不声称固定 Landscape `ServerConfig` 已执行上述全链。
+认证、协议选择/协商和提交点语义见 [RFC 8446 §§4.4.2、6.1、8][S1]、[RFC 7301 §3][S3]、[RFC 9525 §6][S4]。此成功路径是 loimi 提案，不声称固定 Landscape `ServerConfig` 已执行上述全链。
 
 ### 5.3 显式 TLS 服务 endpoint：正常成功流程
 
-配置管理/API或反向gateway listener `L`、hostname匹配及用途证书 → 准备并发布可用server material → 接受客户端TCP及ClientHello → 按该listener的SNI/默认材料与ALPN配置完成server handshake → 将clear_io交给该listener声明的协议owner → 按该协议与TLS关闭合同收尾。客户是否信任这份公开CA或私有CA证书由客户端自己的验证决定；Loimi不先要求客户端安装记录或CA状态登记。客户端可能握手拒绝，服务端就报告这次失败，不把它转换为网络设备分类。反向gateway需要上游TLS时再按origin profile建立独立连接；管理listener可以没有上游TLS连接。
+配置管理/API或反向gateway listener `L`、hostname匹配及用途证书 → 准备并发布可用server material → 接受客户端TCP及ClientHello → 按该listener的SNI/默认材料与ALPN配置完成server handshake → 将clear_io交给该listener声明的协议owner → 按该协议与TLS关闭合同收尾。客户是否信任这份公开CA或私有CA证书由客户端自己的验证决定；loimi不先要求客户端安装记录或CA状态登记。客户端可能握手拒绝，服务端就报告这次失败，不把它转换为网络设备分类。反向gateway需要上游TLS时再按origin profile建立独立连接；管理listener可以没有上游TLS连接。
 
 TLS server角色被复用，**接纳用途不同**：显式服务按listener证书计划接入，透明检查按已知客户端关系/范围选择是否介入原本的端到端会话。两者最终都需合法证书/密钥和真实握手结果，但不能共享一条“CA未知必relay”的准入规则。
 
@@ -149,7 +149,7 @@ D：`KeyHandle`包含key身份/用途/版本、支持的签名操作和存活引
 5. 原子发布只针对单一 listener/purpose revision。发布结果中保存 operation ID、material ID、snapshot revision。多个 TLS listener 不承诺全局原子；一个 listener 失败可报告部分应用。重复相同操作返回同一操作状态或按明确 retry key 合同处理，不偷偷重复发证。
 6. 成功握手以其取得的 material/revision 持有既有 crypto state。下一 handshake 取得新 snapshot。旧 material 先停止新选择，仅在仍未到期、未撤销且该 purpose policy 允许时作为明确的 temporary fallback；超过该条件绝不回退到它。所有旧握手、ticket/key 引用离开后才退役 secret material。
 
-上述 dual-state 是关键设计纠正：固定 Landscape renew loop 先把唯一配置状态改 Processing，再按 `Valid` reload；因此静态代码路径会让旧的仍未到期 material 离开新建快照。不能称它已在生产复现。候选 Loimi 应用分离 `RenewalOperation` 与 `ActiveMaterial`，candidate 验证发布前服务旧 material；过期或 revoked 的旧材料不可为减少中断而盲用。仅旧 snapshot 仍引用旧对象，不能绕过证书有效期或撤销状态。
+上述 dual-state 是关键设计纠正：固定 Landscape renew loop 先把唯一配置状态改 Processing，再按 `Valid` reload；因此静态代码路径会让旧的仍未到期 material 离开新建快照。不能称它已在生产复现。候选 loimi 应用分离 `RenewalOperation` 与 `ActiveMaterial`，candidate 验证发布前服务旧 material；过期或 revoked 的旧材料不可为减少中断而盲用。仅旧 snapshot 仍引用旧对象，不能绕过证书有效期或撤销状态。
 
 ### 6.4 失败、撤销与启动恢复
 
@@ -204,7 +204,7 @@ D：`KeyHandle`包含key身份/用途/版本、支持的签名操作和存活引
 | --- | --- | --- |
 | SNI | 收到并成功解析未被 ECH 隐藏的 server_name | `VisibleSni(name, source=ClientHello)` 是提示，不是认证；没有/畸形/outer name 不能转为 origin identity |
 | ALPN | 本 TLS endpoint 实际完成 ALPN 选择 | 报告双方协商所得 protocol ID；不基于未协商候选当实际协议，不等业务账号 |
-| ECH | endpoint 明确支持并判定该版本 ECH accepted/rejected | 被动旁路通常不可见 inner hello；outer public_name 不冒充 inner SNI。Loimi 支持状态 U |
+| ECH | endpoint 明确支持并判定该版本 ECH accepted/rejected | 被动旁路通常不可见 inner hello；outer public_name 不冒充 inner SNI。loimi 支持状态 U |
 | 证书链 | endpoint 在本 leg 收到并处理了链 | 普通 TLS1.3 full handshake可能加密 server certificate；PSK resume可不发送证书。不可获得时报告 unavailable，不从缓存/邻接流量臆造本次事实 |
 | 源站 identity validation | client endpoint 按已在连接前确定的 logical origin reference identity 验证 leaf | 原始 DNS 名和 resolved IP 各自角色明确；不可因目标地址/证书SAN相等后临时更换预期身份 |
 | mTLS | 配置请求且对端实际发送 Certificate，certificate verify / chain validation通过 | 请求、无证书、有效证书、应用 auth 是独立状态。通过 TLS client cert 不是跨业务通用账号 |
@@ -216,9 +216,9 @@ D：`KeyHandle`包含key身份/用途/版本、支持的签名操作和存活引
 
 ## 9. D：明确默认与来源默认分开
 
-| 项目 | Landscape 固定源码默认/事实（F） | Loimi 候选默认（D；需实现验证，不是用户拍板） |
+| 项目 | Landscape 固定源码默认/事实（F） | loimi 候选默认（D；需实现验证，不是用户拍板） |
 | --- | --- | --- |
-| 使用 CA | 无对应已核查source默认；普通无CA是Loimi已确认需求 | 被捕获应用流CA关系Unknown→Relay；显式TLS listener不需要该关系登记。明文高级功能不依赖CA |
+| 使用 CA | 无对应已核查source默认；普通无CA是loimi已确认需求 | 被捕获应用流CA关系Unknown→Relay；显式TLS listener不需要该关系登记。明文高级功能不依赖CA |
 | upstream验证 | adapter显式`skip_cert_verify=true`同时关链和名称验证 | 新配置默认链/参考身份验证均开启；导入的显式跳过值保留并显示迁移警告，不默改，也不新增审批角色。node与origin各自配置 |
 | ACME challenge | schema默认HTTP:80，但固定签发路径只执行DNS-01 | 新建提案默认DNS-01并要求可用provider；导入HTTP配置不得暗改DNS，保留可解释unsupported。新增HTTP-01须有自己的实现与验收，不能按enum算覆盖 |
 | ACME key type | schema默认P256，是否用于finalize未证 | 新建提案P256；必须进入实际key/CSR且读回产物验证；库不能执行则plan明确unsupported，不假报effective type |
@@ -244,7 +244,7 @@ D：`KeyHandle`包含key身份/用途/版本、支持的签名操作和存活引
 | TLS-03 CA已配置但关闭 | CA-C configured accepted，connection termination disabled | Relay；不因客户端能信任 CA 就自动出证 | A-TLS-01 |
 | TLS-04 外部源站证书错误 | origin `api.example`，目标解析 IP 不同，叶证书名字不匹配或链失败 | 上游验证失败，按connector报告；SNI/HTTP Host不能覆盖 `ReferenceIdentity=api.example` | A-TLS-01/T-10 |
 | TLS-05 resolved alias | 参考身份为用户请求的 `api.example`，DNS链中出现 `edge.example`，certificate仅有 edge SAN | 除非应用合同独立把 reference identity映射为 edge，否则 mismatch；CNAME不改 expected name | A-TLS-01 |
-| TLS-06 mTLS仅上游需要 | 源站发 CertificateRequest；Loimi没有授权的 source-client credential | `Incompatible/CertificateRequired` 在发送业务请求前返回；不转用下游 client private key、不把链验证通过当应用授权 | T-08/A-TLS-01 |
+| TLS-06 mTLS仅上游需要 | 源站发 CertificateRequest；loimi没有授权的 source-client credential | `Incompatible/CertificateRequired` 在发送业务请求前返回；不转用下游 client private key、不把链验证通过当应用授权 | T-08/A-TLS-01 |
 | TLS-07 下游client cert缺席 | 终结计划不请求 client cert；对端无 client Certificate | 连接按该 profile可成功，但 `client_certificate_evidence=NotRequested`，业务身份未知 | A-TLS-01 |
 | TLS-08 TLS1.3 resumed | 旧PSK被offer；trust revision已变。对照组profile未变且恢复accepted、无新证书 | 变更组在接纳前decline resume，full handshake重新验证或失败；对照组报告resumed及继承证据，不记“本次收到certificate” | A-TLS-01/T-13 |
 | TLS-09 0-RTT非幂等请求 | 同一旧ticket early POST/业务写被重复送到两个TLS endpoint，尚未交handler | 默认EarlyDataRejected，两次均不交业务handler；后续1-RTT按正常协议处理，不声称TLS已经消除replay | T-11/T-15 |
@@ -252,16 +252,16 @@ D：`KeyHandle`包含key身份/用途/版本、支持的签名操作和存活引
 | TLS-11 SNI hidden/absent | ECH ClientHello outer public name 与真实内名不同，或无 SNI | 被动 parser标 `unavailable`；不以outer名选内层证书、不试探 CA；可安全 relay或按配置退出 | T-08/T-09/A-CRYPTO-01 |
 | TLS-12 wildcard matcher | cert有 `*.example.com`；候选名 `a.example.com`、`example.com`、`a.b.example.com` | 按来源支持的匹配规则仅一层匹配；验证结果以reference ID与leaf SAN合同为准，不把DNS wildcard规则偷换 | A-TLS-01 |
 | TLS-13 截断与已完成消息 | 两个HTTP fixture均声明Content-Length:4；甲已收`ABCD`且消息framing完成，乙仅收`ABC`；随后TCP EOF且无peer close_notify | 两者TLS均报truncated；甲保留完整消息证据、业务结果按插件已有证据；乙报body incomplete，不能补成4字节或宣称完成。TLS错误不抹掉既成业务提交 | T-03/T-15 |
-| TLS-14 信任方向独立 | Loimi下游本地CA client信任已配置，origin trust失败；另一个 node profile成功 | 仅下游方向状态为configured/handshake outcome；origin连接失败；node成功不替代origin | A-TLS-01/M-02 |
+| TLS-14 信任方向独立 | loimi下游本地CA client信任已配置，origin trust失败；另一个 node profile成功 | 仅下游方向状态为configured/handshake outcome；origin连接失败；node成功不替代origin | A-TLS-01/M-02 |
 | TLS-15 DNS-01签发candidate成功 | ACME account有效；challenge/authorization验证为valid；order pending→ready→processing→valid；链/key/name符合申请 | candidate先验证再写入并发布仅指定 purpose snapshot；operation与material ID/revision独立可查，正常请求命中新材料 | L-CERT-01/M-07 |
 | TLS-16 ACME失败保留活动证书 | material A在expiry前且未撤销；renew candidate DNS validation失败 | issuance operation失败可重试；A仍用于允许的握手；不因为刷新阈值把A改成operation state或清空snapshot | L-CERT-01/M-07 |
 | TLS-17 publish CAS冲突 | candidate B已验证；发布前 material revision变更或 revoke A与B竞争 | B拒绝 stale publish；重读当前撤销/配置事实后另决；不由旧候选恢复A | M-07/M-12 |
 | TLS-18 listener publish局部失败 | cert存储更新成功；API snapshot publish成功、gateway publish失败 | 管理呈现部分应用与两个listener revision；不可宣称全局原子；失败listener按现有有效材料/无材料策略选响应 | M-07 |
 | TLS-19 旧材料越过到期 | A expired或revoked，B issuance仍失败 | 新握手不得回退A；relay或显式拒绝；日志记录无可用TLS材料。不能仅因A仍被旧Arc引用继续发证 | L-CERT-01/M-07 |
-| TLS-20 HTTP challenge与key_type | requested challenge=HTTP:80、key_type=P256；参考固定实现路径 | 以源码差异为测试事实：Loimi指定支持HTTP时才成功，unsupported明确失败；生成key实际类型必须读back验证，不能照schema选项作通过条件 | L-CERT-01 |
+| TLS-20 HTTP challenge与key_type | requested challenge=HTTP:80、key_type=P256；参考固定实现路径 | 以源码差异为测试事实：loimi指定支持HTTP时才成功，unsupported明确失败；生成key实际类型必须读back验证，不能照schema选项作通过条件 | L-CERT-01 |
 | TLS-21 restart后不确定远端状态 | ACME finalize提交后客户端进程中断，未记录远端响应；已有有效A | operation进入 `OutcomeUnknown`，查询同一订单/远端状态；不盲新建同效订单或覆盖A | L-CERT-01/M-07 |
 | TLS-22 DTLS/QUIC分支 | DTLS乱序/重复、或QUIC路径地址改变而五元组变化 | DTLS保持record/replay window和datagram语义；QUIC按受保护packet认证与path validation等证据决定迁移，单独CID/tuple不足以合并状态 | T-08/N6 |
-| TLS-23 显式listener正常接入 | 管理HTTPS listener持有`gw.example`有效server证书；Loimi无该客户端trust-store登记；客户端实际正常信任此证书 | 按listener plan正常握手并交管理HTTP，不经select_interception、不要求安装记录、不转成relay。客户端若拒绝则报该次握手失败 | L-CERT-01/M-02/M-11 |
+| TLS-23 显式listener正常接入 | 管理HTTPS listener持有`gw.example`有效server证书；loimi无该客户端trust-store登记；客户端实际正常信任此证书 | 按listener plan正常握手并交管理HTTP，不经select_interception、不要求安装记录、不转成relay。客户端若拒绝则报该次握手失败 | L-CERT-01/M-02/M-11 |
 | TLS-24 关闭方向 | 本地尚有合法响应可发，先收到peer close_notify；随后输出排空并发送本地close_notify | 收到peer通知仅结束本地read，不立即杀本地write；发送自己的通知才结束本地write。协议profile允许的响应可完成，结束方向分别可观察 | T-03/N2 |
 | TLS-25 发行者轮换 | 本地检查issuer A换B，只有客户端应用X声明接受B，Y仍仅接受A；旧A仍合法、旧连接存活 | 新检查连接按各自范围/issuer匹配；不把B信任传播到Y，不重新解释旧连接。A撤销后不能继续为Y签新leaf；普通端到端路径仍可用 | A-TLS-01/A-CRYPTO-01/M-07 |
 
@@ -269,12 +269,12 @@ D：`KeyHandle`包含key身份/用途/版本、支持的签名操作和存活引
 
 1. **Candidate gate**：实现 key material store test adapter；正确/错误配对、 SAN/reference mismatch、chain用途、revocation/expiry、purpose separation、并发 CAS。然后才用真实 provider 接 listener；不得声称签发外部密钥安全仅靠类型。
 2. **Handshake gate**：在无 CA、有效受信 CA、未知/错误 CA、错误 origin SAN、显式 node profile、mTLS source、缺 ALPN、close_notify/truncation 条件下两腿分别抓取 endpoint events；核对 TLS wire 与正文无误分发。取消 TLS 不恢复已读/写 handshake prefix。
-3. **Resumption/0-RTT gate**：确认库是否暴露 per-connection SNI/ALPN/resume/early-data outcome与ticket cache control；按 trust/material revision轮换 ticket keys；跨不同 origin/node 禁止共享；确认默认拒绝 early data。若 provider不支持需要的隔离，开上游 issue 而非 Loimi私有crypto实现。
+3. **Resumption/0-RTT gate**：确认库是否暴露 per-connection SNI/ALPN/resume/early-data outcome与ticket cache control；按 trust/material revision轮换 ticket keys；跨不同 origin/node 禁止共享；确认默认拒绝 early data。若 provider不支持需要的隔离，开上游 issue 而非 loimi私有crypto实现。
 4. **更新 gate**：RenewalOperation concurrent with active handshakes、expiry/revoke 与 resolver更新；每一步可观察active material ID/operation state/各purpose revision及失败后恢复项。旧证书只在仍有效、未撤销、policy允许时提供新握手；已建立TLS的后续读写按独立abort策略。
 5. **完整度 U**：固定研究没有看 ACME dependency 本身、证书数据库序列化秘密保护/静态备份、所有 Landscape management API handler、真实平台根证书来源、Rustls session ticket实施及 DTLS/QUIC provider配置。不要从局部源码声称完整TLS栈、算法支持、保护密钥存储或生命周期安全。
-6. **本地 challenge mismatch**：源码 default HTTP80 vs唯一实际 DNS-01 path、`key_type` 是否传入 signing library 未闭合；task-31 管理与诊断 owner 已收到确切源行和默认。Loimi 仍须覆盖完整产品证书功能，不把这项上游差异当永久缩减理由。
+6. **本地 challenge mismatch**：源码 default HTTP80 vs唯一实际 DNS-01 path、`key_type` 是否传入 signing library 未闭合；task-31 管理与诊断 owner 已收到确切源行和默认。loimi 仍须覆盖完整产品证书功能，不把这项上游差异当永久缩减理由。
 
-通用 TLS crypto/provider 缺陷应在所用上游 crate 修复并上游提交；Loimi只拥有组合策略、TLS方向的配置和证书操作合同，不复制 TLS library、ACME client 或自成 loader。所有 Rust 自有源码要求继续由 ADR-0002 约束；这里只做设计，无程序实施、编译、测试或参考代码修改。
+通用 TLS crypto/provider 缺陷应在所用上游 crate 修复并上游提交；loimi只拥有组合策略、TLS方向的配置和证书操作合同，不复制 TLS library、ACME client 或自成 loader。所有 Rust 自有源码要求继续由 ADR-0002 约束；这里只做设计，无程序实施、编译、测试或参考代码修改。
 
 ## 来源索引
 

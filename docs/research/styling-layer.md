@@ -1,7 +1,7 @@
 # Leptos 样式层方案研究
 
 **研究日期**：2026-12-06
-**研究对象**：Loimi WebUI 样式层——即在「Leptos SSR + islands、JS 最低限度、自建组件库、深色优先 + 浅色变体、中英双语、数据密集型」这组约束下，CSS 如何写、如何编译、如何隔离、如何换肤。
+**研究对象**：loimi WebUI 样式层——即在「Leptos SSR + islands、JS 最低限度、自建组件库、深色优先 + 浅色变体、中英双语、数据密集型」这组约束下，CSS 如何写、如何编译、如何隔离、如何换肤。
 **上游文档**：[`visual-spec.md`](../ui/visual-spec.md)（令牌与组件规格的唯一有效来源）、[`ui-framework-selection.md`](./ui-framework-selection.md)（Leptos SSR + islands 已定）、[`webui-design-standards.md`](./webui-design-standards.md)（`docs/ui/design-framework.md` 的 120 条标准）。
 **技术基线**：`leptos 0.8.23`、`cargo-leptos 0.2.x`、`lightningcss 1.0.0-alpha.72`（Rust crate）、Lightning CSS 1.33.0（npm，仅用于对照）、Tailwind CSS 4.3.5、UnoCSS 66.13.1、`stylance 0.8.4`、Firefox Nightly（用于渲染验证）。
 
@@ -25,7 +25,7 @@
 | V7 | `light-dark()` 与 `@property` 注册冲突 | Lightning CSS 降级产出 + 真实 Firefox Nightly 渲染 + 截图取像素 | 降级产出是 `var(--lightningcss-light,X)var(--lightningcss-dark,Y)` 双 token 拼接；**实测两主题均渲染正确**，但 `@property` 会**掩盖缺失声明**（未定义时回落 `initial-value` 而非报错）[P] |
 | V8 | Tailwind v4 的扫描器能否识别 Leptos 的 `class:name=...` | `@source` 指向 `.rs`，12 组探针 | **能，但有边界**：`view!{<span class:bg-x=…>}` ✅、`"x class:bg-x"` ✅、**字符串首位的 `"class:bg-x"` ❌** [P] |
 | V9 | CSS 令牌架构的字节代价 | 三种主题令牌写法 + Lightning CSS 实测 | 重复块 668 B / `light-dark()` 668 B / `light-dark()` 降级后 1420 B（gzip 336 / 336 / 413）[P] |
-| V10 | 完整组件库的 CSS 体积 | 40 个 Loimi 保真度的 `.module.css` → build.rs → Lightning CSS | **56,786 B / gzip 3,128 / brotli 2,437** [P] |
+| V10 | 完整组件库的 CSS 体积 | 40 个 loimi 保真度的 `.module.css` → build.rs → Lightning CSS | **56,786 B / gzip 3,128 / brotli 2,437** [P] |
 | V11 | Tailwind 与 CSS Modules 的同条件对比 | 同 2 个组件、同令牌，两种写法 | Tailwind `9,791 B / 2,823 gzip / 2,460 br`；CSS Modules `2,543 B / 891 gzip / 733 br` → **3.2× gzip** [P] |
 | V12 | 工具类对 HTML 载荷的代价 | 同 100 行表格，两种写法 | 工具类 `63,000 B / 624 gzip`；语义类 `24,700 B / 283 gzip` → **2.55× raw / 2.2× gzip** [P] |
 | V13 | 浅色令牌是否满足 `visual-spec.md` §0 与 WCAG | 按规范公式重算 + 全角色矩阵 | **§0 在浅色下不可满足**；**主按钮文字色 2.93:1 不达 AA** [P] |
@@ -49,7 +49,7 @@
 
 3. **工具类方案的代价不在 CSS，在 HTML，而且这部分不可缓存。** 同 100 行表格：工具类 HTML `63,000 B`，语义类 `24,700 B`，**gzip 624 vs 283** [P]。整页更极端：`class` 属性占 HTML 字节的 **68%（7,231 / 10,611）** [P]。SSR 的每一页都重复付这笔钱，而 CSS 只付一次。这是数据密集型后台选择「语义类 + 组件 CSS」而非工具类的**第一性理由**——不是审美，是 SSR 经济学。
 
-4. **CSS 体积在这个应用里根本不是约束。** 40 个组件（Loimi 保真度）的完整组件库 CSS 是 **gzip 3,128 B** [P]。整个库 gzip 3 KB 意味着：tree-shaking 无意义、分片无意义、「原子类更小」的论据失效。同条件 2 组件的公平对比里 Tailwind 是 **3.2× gzip** [P]（其固定开销来自 `@theme` 层 1,030 B + 23 个 `@property` 块 1,870 B，与应用规模无关）。
+4. **CSS 体积在这个应用里根本不是约束。** 40 个组件（loimi 保真度）的完整组件库 CSS 是 **gzip 3,128 B** [P]。整个库 gzip 3 KB 意味着：tree-shaking 无意义、分片无意义、「原子类更小」的论据失效。同条件 2 组件的公平对比里 Tailwind 是 **3.2× gzip** [P]（其固定开销来自 `@theme` 层 1,030 B + 23 个 `@property` 块 1,870 B，与应用规模无关）。
 
 5. **Tailwind v4 的扫描器能读 `class:name=…`，但有一个未文档化的边界。** 12 组探针显示：属性位置与词中位置都能提取，**只有字符串字面量首位的 `"class:bg-x"` 提取不到** [P]。`cargo-leptos` 为此在默认 `tailwind.config.js` 里塞了一个 transform：`rs: (content) => content.replace(/(?:^|\s)class:/g, ' ')` [P]——这行代码本身就是「工具类方案与 Leptos 语法不咬合」的证据。若采用构件库路线，这个咬合问题整体消失。
 
@@ -211,7 +211,7 @@ content: { relative: true, files: ["*.html", "./src/**/*.rs"],
 
 **压缩率**（官方 benchmark，Bootstrap 4 ≈ 10,000 行）[P]：CSSNano 155.89 KB · ESBuild 156.57 KB · **Lightning CSS 139.74 KB**；耗时 CSSNano 544.81 ms · ESBuild 17.2 ms · **Lightning CSS 4.16 ms**。官方称单线程每秒可压缩 270 万行。
 
-**本文自己的测量**（同一份 Loimi 保真度 CSS）[P]：
+**本文自己的测量**（同一份 loimi 保真度 CSS）[P]：
 
 | 输入 | raw | Lightning CSS 后 | gzip | brotli |
 | --- | ---: | ---: | ---: | ---: |
@@ -624,7 +624,7 @@ BLOCKING css.properties.position-visibility.anchor-visible  chrome 157 / safari 
 
 ### 5.4 Container Queries：本项目最有价值的「新范式」
 
-**为什么它比媒体查询正确**：Loimi 的组件在三种容器里出现——整宽主区（≈1200px）、卡片内（≈600px）、侧栏弹层（≈360px）。媒体查询只能看**视口**，于是「同一个 `Kpi` 组件在窄视口的主区里应该竖排、在宽视口的窄卡片里应该横排」这件事**用媒体查询表达不了**。
+**为什么它比媒体查询正确**：loimi 的组件在三种容器里出现——整宽主区（≈1200px）、卡片内（≈600px）、侧栏弹层（≈360px）。媒体查询只能看**视口**，于是「同一个 `Kpi` 组件在窄视口的主区里应该竖排、在宽视口的窄卡片里应该横排」这件事**用媒体查询表达不了**。
 
 ```css
 /* datatable.module.css */
@@ -752,7 +752,7 @@ BLOCKING css.properties.position-visibility.anchor-visible  chrome 157 / safari 
 
 **关键判断：状态词不要用状态色。** 理由：① 状态色对正文 13px 需要 4.5:1，而 `visual-spec.md` 里 `danger` 对 `raised` 只有 **5.00:1**（余量仅 0.5）；一旦有人把状态词放进 `raised` 底色的 pill 里，余量立刻耗尽；② 色字 + 色点 = 同一通道用两次，**不增加冗余**。正确做法是「色点 = 色通道，状态词 = 文字通道，形状/位置 = 第三通道」。
 
-**生效链（4 点）天然是形状 + 位置通道**，不依赖颜色即可区分 `●●●○` 与 `●○●●`——这是 Loimi 的强项，样式层只需保证 `i[data-state]` 的四态映射不塌缩。
+**生效链（4 点）天然是形状 + 位置通道**，不依赖颜色即可区分 `●●●○` 与 `●○●●`——这是 loimi 的强项，样式层只需保证 `i[data-state]` 的四态映射不塌缩。
 
 ### 6.4 密集排版的量化基线
 
@@ -848,7 +848,7 @@ if source.contains('#') && !source.contains("var(") { /* 引导到 tokens.css */
 
 ### 7.4 样式的 tree-shaking：这里不需要，且这是重要结论
 
-**实测**：40 个 Loimi 保真度组件的完整 CSS 是 **gzip 3,128 B** [P]。整个组件库的 CSS 压缩后约 **3 KB**。
+**实测**：40 个 loimi 保真度组件的完整 CSS 是 **gzip 3,128 B** [P]。整个组件库的 CSS 压缩后约 **3 KB**。
 
 以 33 个视图的服务端渲染为例，无论做不做 tree-shaking，一次请求的 CSS 传输成本在 gzip 下都是 3 KB 量级——**相当于一张小图标**。因此：
 

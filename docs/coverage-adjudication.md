@@ -1,6 +1,6 @@
 # 覆盖裁决：把 ADR-005 的覆盖判据做成一个可评审的深 module
 
-状态：**exploratory 设计提案（proposed）**。本文深化 [ADR-005](./adr/0005-references-as-requirements-not-templates.md)（该 ADR 自身 frontmatter 为 `status: accepted`，见 [ADR-005:2](./adr/0005-references-as-requirements-not-templates.md#L2)），不新增 ADR、不替换 ADR-005、也不表示产品实现路线已经定版。**本文不实现 Loimi**：没有产品代码、没有启动实现，任何“待执行设计合同”都不被写成已通过。
+状态：**exploratory 设计提案（proposed）**。本文深化 [ADR-005](./adr/0005-references-as-requirements-not-templates.md)（该 ADR 自身 frontmatter 为 `status: accepted`，见 [ADR-005:2](./adr/0005-references-as-requirements-not-templates.md#L2)），不新增 ADR、不替换 ADR-005、也不表示产品实现路线已经定版。**本文不实现 loimi**：没有产品代码、没有启动实现，任何“待执行设计合同”都不被写成已通过。
 
 范围：只写本文件与 [根术语表](../GLOSSARY.md)（本轮覆盖“覆盖用语”一节：[需求库、覆盖目标、覆盖判据、覆盖声明、覆盖义务、覆盖裁决、差分事实、版本推进、有机结合、目标豁免](../GLOSSARY.md#覆盖用语)）。不修改 ADR、[需求](./requirements.md)、[模型关系](./model-map.md)、[能力矩阵](./capability-matrix.md)、[验收合同](./acceptance.md)、研究文档、`.scratch/` 原型或任何源码。引用一律按路径与行号指向既有材料。
 
@@ -32,10 +32,10 @@
 
 | 不做 | 理由 |
 | --- | --- |
-| 实现 Loimi 的任何运行时功能（DHCP/DNS/TFTP/裁决服务） | 本阶段只产出设计；[需求:3](./requirements.md#L3) 与 [ROADMAP:3](../ROADMAP.md#L3) 均为设计阶段 |
+| 实现 loimi 的任何运行时功能（DHCP/DNS/TFTP/裁决服务） | 本阶段只产出设计；[需求:3](./requirements.md#L3) 与 [ROADMAP:3](../ROADMAP.md#L3) 均为设计阶段 |
 | 新建能力 ID 或重编号既有验收 | [ADR-005:15](./adr/0005-references-as-requirements-not-templates.md#L15)；能力 ID 只在新增需求时追加（[审计:195](./documentation-audit.md#L195)） |
 | 判定某条覆盖声明为真、判定作者诚实、判定发布 | 见 §0.2 第 1、2、5 条 |
-| 充当验收合同的替代品 | [验收:188](./acceptance.md#L188)：标注 W 的只是参考实现在该构建上的行为，不是 Loimi 已实现 |
+| 充当验收合同的替代品 | [验收:188](./acceptance.md#L188)：标注 W 的只是参考实现在该构建上的行为，不是 loimi 已实现 |
 | 引入运行时全局状态、全局 Client/Session/Policy/Generation | [ADR-005:13](./adr/0005-references-as-requirements-not-templates.md#L13)、[模型关系:114](./model-map.md#L114) |
 | 用 flag/配置项数量或“参考如此”充当覆盖证据 | [需求:66](./requirements.md#L66)、[:50](./requirements.md#L50) |
 | 代替用户回答范围问题 | §13.1 全部保持未决；本文只把选择写成可判定的问法 |
@@ -67,7 +67,7 @@
 
 ### 1.1 问题
 
-[需求:44](./requirements.md#L44) 把“已替代某参考”定义为：对该参考承担的每一项可观察能力与规范角色，存在具名 Loimi owner，其正常服务行为与适用规范一致，且显式策略/兼容差异已登记。这个定义可判定，但**没有说明谁来判定、依据什么输入、结论长什么样**。缺少这一层时，同一份材料会在三种读法之间漂移：当成 flag 清单、当成源码差异表、当成验收结果。三者都不是覆盖判据。
+[需求:44](./requirements.md#L44) 把“已替代某参考”定义为：对该参考承担的每一项可观察能力与规范角色，存在具名 loimi owner，其正常服务行为与适用规范一致，且显式策略/兼容差异已登记。这个定义可判定，但**没有说明谁来判定、依据什么输入、结论长什么样**。缺少这一层时，同一份材料会在三种读法之间漂移：当成 flag 清单、当成源码差异表、当成验收结果。三者都不是覆盖判据。
 
 本文要补的正是这一层：一个**设计期**的深 module，输入是版本化的覆盖目标与逐项兑现记录，输出逐条覆盖义务；能否据以发布由下游政策回答。
 
@@ -221,10 +221,10 @@ implementation 至少要吸收下列全部判断，调用者才只需要“交�
 
 | 层 | 含义 | 举证要求 | 归属 |
 | --- | --- | --- | --- |
-| **无差异（unchanged）** | 参考行为与 Loimi 目标行为一致，不需要登记差异 | 须核对规范无冲突；仍留在分母，不得用来抵消其他条目 | 条目 kind = 合规基线 |
-| 规范修正 | 参考偏离条款，Loimi 按条款 | 条款 + 参考源码位置 + 修正后的可观察差异（[需求:58](./requirements.md#L58)） | kind = 规范偏离 |
+| **无差异（unchanged）** | 参考行为与 loimi 目标行为一致，不需要登记差异 | 须核对规范无冲突；仍留在分母，不得用来抵消其他条目 | 条目 kind = 合规基线 |
+| 规范修正 | 参考偏离条款，loimi 按条款 | 条款 + 参考源码位置 + 修正后的可观察差异（[需求:58](./requirements.md#L58)） | kind = 规范偏离 |
 | 显式兼容选项 | 保留参考行为但默认关闭 | 适用范围、默认关闭、启用后的可观察影响与恢复（[需求:59](./requirements.md#L59)） | kind = 规范偏离或新增能力 |
-| 新增语义 | 参考无结构化实现，Loimi 提供 | 证明非重复：参考只能手工拼装（[需求:60](./requirements.md#L60)） | kind = 新增能力 |
+| 新增语义 | 参考无结构化实现，loimi 提供 | 证明非重复：参考只能手工拼装（[需求:60](./requirements.md#L60)） | kind = 新增能力 |
 | 明确不支持 | 把可观察能力移出目标 | 理由落在可观察事实 + 用户确认（[需求:61](./requirements.md#L61)、[矩阵:159-162](./capability-matrix.md#L159-L162)） | kind = 缩项候选 |
 
 无差异**不是**第五类差异，而是“此处没有差异需要登记”的断言。混用会直接削弱判据：一个条目只要被标成无差异，就不该同时被别的条目借去“证明参考已覆盖”。
@@ -277,7 +277,7 @@ implementation 至少要吸收下列全部判断，调用者才只需要“交�
 | --- | --- | --- |
 | `compliant_default` | `default` | 默认运行即符合规范 |
 | `compat_mode_default_off` | `compat_default_off` | 参考行为被保留，但默认关闭 |
-| `new_capability` | `new_capability` | 参考无结构化实现，Loimi 新增 |
+| `new_capability` | `new_capability` | 参考无结构化实现，loimi 新增 |
 | `no_difference` | `unchanged` | 与参考一致，无差异需登记 |
 
 **D。** 一条记录只描述**一个** `scenario` 下的**一个**模式下的**一个**可观察行为。把两种模式或两个 scenario 写进一条记录，报告就无法指出默认路径是什么、兼容模式是否真的关闭，或哪个输入组合被验证过。
@@ -542,9 +542,9 @@ required_behaviors: [
 | --- | --- | --- |
 | 规范文本是否冲突 | 一手条款之间是否互斥、无法同时满足 | RFC 1350 数据报字节数解释的两条 Verified 勘误互斥 |
 | 判据是否已由规范给出 | 适用条款是否足以确定判据 | RFC 2348 的块层判据（`数据长度 < 协商块大小`）已明确，**不是**待决项 |
-| Loimi 是否已验证 | 该判据在 Loimi 上是否已被真实观察 | 尚无报文级验证 → 证据轴为 unverified/source_only |
+| loimi 是否已验证 | 该判据在 loimi 上是否已被真实观察 | 尚无报文级验证 → 证据轴为 unverified/source_only |
 
-因此对 TFTP 末包判据：**保留冲突的只有“旧的数据报字节数解释”**（[研究:361-365](./research/adr-005-primary-source-evidence.md#L361-L365)、[研究:394](./research/adr-005-primary-source-evidence.md#L394)）；块层判据本身是**已明确的规范事实**，不应被登记为待用户裁决的 U；Loimi 侧的验证状态另属证据轴。三轴混写会让“规范已定但 Loimi 未测”被误当成“规范未定”，从而既不推进实现也不产生义务。
+因此对 TFTP 末包判据：**保留冲突的只有“旧的数据报字节数解释”**（[研究:361-365](./research/adr-005-primary-source-evidence.md#L361-L365)、[研究:394](./research/adr-005-primary-source-evidence.md#L394)）；块层判据本身是**已明确的规范事实**，不应被登记为待用户裁决的 U；loimi 侧的验证状态另属证据轴。三轴混写会让“规范已定但 loimi 未测”被误当成“规范未定”，从而既不推进实现也不产生义务。
 
 ---
 
@@ -698,7 +698,7 @@ required_behaviors: [
 
 **DHCPv6 option 61 另立记录与条目**：方向相反（客户端发列表，服务器按客户端是否用过来回送），回送内容 MUST 只含客户端查询过的架构并降序，IANA 标 Client-ORO=No（[RFC 5970 §3.3](https://www.rfc-editor.org/rfc/rfc5970.txt)、[IANA DHCPv6 参数](https://www.iana.org/assignments/dhcpv6-parameters/dhcpv6-parameters.xhtml)、[研究:182-200](./research/adr-005-primary-source-evidence.md#L182-L200)）。两条不能用同一条款，也不能共用一个 key。
 
-**历史现状与后续修正。** **O（原核对时点）。** 产品文档当时未引用 RFC 6842，唯一出现处是[一手来源核查](./research/adr-005-primary-source-evidence.md)；`.scratch` 原型 fixture 虽引用它，但不是产品文档（§13.3）。因此该条目当时是“已举证但未登记”。**后续已修复**：[验收 B-26](./acceptance.md#42-dhcppxeipxe-启动链proxydhcprelaytftp-与-dhcpv6ra)已登记 v4 61 的条件回显、未发送时禁止及 `chaddr=0` 组合；v6 61 的独立 ORO/裁剪规则也已写入 B-10/B-18。关闭的是登记缺口，Loimi 侧执行证据仍待取得。
+**历史现状与后续修正。** **O（原核对时点）。** 产品文档当时未引用 RFC 6842，唯一出现处是[一手来源核查](./research/adr-005-primary-source-evidence.md)；`.scratch` 原型 fixture 虽引用它，但不是产品文档（§13.3）。因此该条目当时是“已举证但未登记”。**后续已修复**：[验收 B-26](./acceptance.md#42-dhcppxeipxe-启动链proxydhcprelaytftp-与-dhcpv6ra)已登记 v4 61 的条件回显、未发送时禁止及 `chaddr=0` 组合；v6 61 的独立 ORO/裁剪规则也已写入 B-10/B-18。关闭的是登记缺口，loimi 侧执行证据仍待取得。
 
 ### 8.2 option 82：默认回显义务 + 具名例外表（按子选项拆）
 
@@ -793,11 +793,11 @@ required_behaviors: [ { new_capability, new_capability, unregistered-suboption, 
 | --- | --- |
 | 规范结论（应采哪个判据） | **已明确**：块层判据（RFC 2348）；数据报字节数解释**不得**单引 |
 | 冲突（哪个数字对） | 仅对**旧解释**保留冲突：`eid7167` 与 `eid4971` 互斥，不得任选其一作为合规判据 |
-| Loimi 验证状态 | 未做报文级验证 → 证据轴 `source_only`/`unverified`，**不是** U 型目标缺口 |
+| loimi 验证状态 | 未做报文级验证 → 证据轴 `source_only`/`unverified`，**不是** U 型目标缺口 |
 
 **记录写法**：`observable_surface` = 线缆字节；`expected_result` = “DATA 数据长度 < 协商块大小即为末包；数据量恰为块大小整数倍时多发一个零长度 DATA 块”；`evidence` 引 RFC 2348 的块层句，**不**引 516/512/524 中任一数值作为判据。若某条记录仍以数据报字节数为判据，则为 `CLAUSE_SCOPE_MISMATCH` 或类别举证不足，而不是“允许的 U”。
 
-**为什么这条重要。** 把已明确的规范判据登记成“待用户 U”，会让它长期停在证据轴上不产生实现义务；反之把 Loimi 未验证写成“规范未定”，会让验证工作失去落点。两者都是 U 语义被滥用的形态（§5.6）。
+**为什么这条重要。** 把已明确的规范判据登记成“待用户 U”，会让它长期停在证据轴上不产生实现义务；反之把 loimi 未验证写成“规范未定”，会让验证工作失去落点。两者都是 U 语义被滥用的形态（§5.6）。
 
 ---
 
@@ -868,7 +868,7 @@ required_behaviors: [ { new_capability, new_capability, unregistered-suboption, 
 | 6 | [模型关系:77-114](./model-map.md#L77-L114)、[矩阵](./capability-matrix.md) | 声明四条组合路径，但没有版本化“必需路径集合”，矩阵无路径 ID | 路径可以“不提交”而不被发现 | 路径名沿用模型关系标题，随快照版本化；不新增能力 ID |
 | 7 | `.scratch/adr-005-coverage-demo/coverage_demo/model.py#L605-L610`、`.scratch/adr-005-coverage-demo/coverage_demo/engine_b.py#L69`、`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L629` 与 `.scratch/adr-005-coverage-demo/coverage_demo/model.py#L861`、`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L517`、`.scratch/adr-005-coverage-demo/coverage_demo/model.py#L568` | 残留 `ScopeClosure.released`、legacy `GateReport.granted`、两个同名 `AdjudicationReport` 定义（后者遮蔽前者）、变更内嵌于快照、布尔 `keeps_compat_mode` | 与“无 released/granted”“变更由派生得出”“行为兑现结构化”不一致 | 本文 interface 不携带这些名字、内嵌槽与布尔；原型不在本次修改范围 |
 | 8 | [研究:3](./research/adr-005-primary-source-evidence.md#L3) vs [矩阵:5](./capability-matrix.md#L5) | 两套证据标记（F/D/U 与 S/I/D/U/N/W），字母 D 与 U 含义不同 | 混用会误读强度 | 引用必须写明用哪套（§0.1） |
-| 9 | [需求:58](./requirements.md#L58)、[验收:153](./acceptance.md#L153) | 两处把“服务端保留 option 静默跳过”作为**单条规范修正**的范例，并要求 Loimi 改为“配置期统一显式拒绝” | 与[研究:163-168](./research/adr-005-primary-source-evidence.md#L163-L168) 冲突：该项必须拆成四类——表 3 明文禁（55/57/0/255，合规）、服务器合成（58/59/81，校验属新增语义）、表 3 允许但 Loimi 选禁配（52，属设计选择，不得引条款）、配置层偶然不一致（属新增语义）；把整项当一条规范修正会反向制造偏离 | 由两份文件 owner 按四类改写；在 M1a 阶段先隔离修正，再建分母（§10） |
+| 9 | [需求:58](./requirements.md#L58)、[验收:153](./acceptance.md#L153) | 两处把“服务端保留 option 静默跳过”作为**单条规范修正**的范例，并要求 loimi 改为“配置期统一显式拒绝” | 与[研究:163-168](./research/adr-005-primary-source-evidence.md#L163-L168) 冲突：该项必须拆成四类——表 3 明文禁（55/57/0/255，合规）、服务器合成（58/59/81，校验属新增语义）、表 3 允许但 loimi 选禁配（52，属设计选择，不得引条款）、配置层偶然不一致（属新增语义）；把整项当一条规范修正会反向制造偏离 | 由两份文件 owner 按四类改写；在 M1a 阶段先隔离修正，再建分母（§10） |
 | 10 | [研究:102](./research/adr-005-primary-source-evidence.md#L102)、[研究:361-365](./research/adr-005-primary-source-evidence.md#L361-L365) | 研究已把“未知子选项诊断”写成**可选**、把末包判据写成**已明确的块层判据**，仅旧的数据报字节数解释保留冲突 | 上一版设计把诊断升格为义务、把块层判据写成待用户 U，与来源不符 | 已在 §8.2 与 §8.5 改正；此处保留登记以便复查 |
 
 ---
@@ -937,7 +937,7 @@ required_behaviors: [ { new_capability, new_capability, unregistered-suboption, 
 3. **必需路径集合**：是否就取模型关系现有四条；新增路径是否必须走版本变更流程与用户确认。
 4. **审查独立性门槛**：机械层只能查“名字不同、覆盖哪些摘要”；需要流程定义“谁有资格署名、最少几人、是否要求领域资格”。
 5. **下游政策归属**：报告由谁解释为可发布/不可发布；本 module 不回答。
-6. **保留 option 四类的处置口径**（§11 第 9 项）：52 的禁配是 Loimi 设计选择，需确认是否接受该选择；55/57/0/255 的禁用属条款要求，不需选择。
+6. **保留 option 四类的处置口径**（§11 第 9 项）：52 的禁配是 loimi 设计选择，需确认是否接受该选择；55/57/0/255 的禁用属条款要求，不需选择。
 7. **U 型冲突的收敛路径**：RFC 1350 两条 Verified 勘误在外部收敛前，是否接受“只引块层判据、不引数据报字节数”作为长期口径（§8.5）。
 8. **决定的授权范围**：谁有权签发 `decision_id`、一个 `TransitionDecision` 能否覆盖同一版本内的多处被删条目、是否需要外部决定登记册、以及“纯措辞整理也需决定”这一保守代价是否接受（§5.3 第 4 条、§5.4）。
 
@@ -945,7 +945,7 @@ required_behaviors: [ { new_capability, new_capability, unregistered-suboption, 
 
 - **真实固件未测**：真实 PXE ROM/UEFI/iPXE、真实 relay 硬件与二级 relay、真实 NAT、真实客户端接受度（[矩阵:183](./capability-matrix.md#L183)、[验收:188](./acceptance.md#L188)）。
 - **无报文证据**：本文未发送、未抓取任何报文；全部 W 引用为转引。
-- **Loimi 侧未验证**：不存在任何 Loimi 实现或运行观察，因此全部条目的证据轴最多为 `source_only`。这与“规范是否已明确”是两件事（§5.6）。
+- **loimi 侧未验证**：不存在任何 loimi 实现或运行观察，因此全部条目的证据轴最多为 `source_only`。这与“规范是否已明确”是两件事（§5.6）。
 - **发行版编译配置未知**：DNSSEC/nftset/dbus/conntrack 是否编入仍为 U。
 - **尚未闭合**：VLAN/overlay 范围、全部 leaf 语义、依赖许可、纯 Rust 数据面可行性、真实内核/性能差分（[矩阵:181](./capability-matrix.md#L181)）。
 
@@ -988,6 +988,6 @@ required_behaviors: [ { new_capability, new_capability, unregistered-suboption, 
 | 义务怎么找 | 每条 `(code, subject)`，只归一节；完整 code 表见 §6.5 |
 | 能证明什么 | 记录形状齐全、每个 `required_behavior` 单位都有匹配、类别与行为键相容、证据缺口不闭合、合并取最坏、兼容绑定存在、缩项形状正确且仅用于实际删除、差异被完整派生并需审查、决定不越界、路径被检查 |
 | 不能证明什么 | 覆盖正确、分母完整、兑现内容为真、历史真实、决定真实、`decision_id` 跨历史唯一、作者身份、语义强弱、审查真实、条款引对、类别为真 |
-| U 怎么办 | 留证据轴，不缩分母，不构成已验证；并把“规范已明确 / 冲突仍在 / Loimi 未测”三轴分开 |
+| U 怎么办 | 留证据轴，不缩分母，不构成已验证；并把“规范已明确 / 冲突仍在 / loimi 未测”三轴分开 |
 | 新旧词表 | 无差异 + 四类；照搬/需转换/有意差异不得静默映射 |
 | 缺 intent/scenario/观察面/期望结果会怎样 | 各自产生 `INTENT_MISSING`/`SCENARIO_MISSING`/`OBSERVABLE_SURFACE_MISSING`/`EXPECTED_RESULT_MISSING`，条目保持 open，不得补默认值 |

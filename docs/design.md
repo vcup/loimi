@@ -1,15 +1,15 @@
-# Loimi 模块化设计
+# loimi 模块化设计
 
 状态：修订设计提案，未开始程序实现。产品范围见 [需求](./requirements.md)，模型及术语见 [领域语言地图](../GLOSSARY-MAP.md)，关系、取舍与本轮语义变更见 [模型关系合同](./model-map.md)。[能力矩阵](./capability-matrix.md)界定最终覆盖，[验收合同](./acceptance.md)界定证据。
 
 ## 1. 统一产品，自治模型
 
-Loimi 先达到 Landscape 网关与 dae 透明代理的完整功能覆盖，再通过专门 module 和插件交付任意协议的应用流量处理：识别、提取、标记、路由、改写、观测、记账、保存与自动化。HTTP 是重要实例，TLS 终结是可选分支。它们通过明确的 interface 协作，不共享一套客户端、身份、策略或生命周期模型。
+loimi 先达到 Landscape 网关与 dae 透明代理的完整功能覆盖，再通过专门 module 和插件交付任意协议的应用流量处理：识别、提取、标记、路由、改写、观测、记账、保存与自动化。HTTP 是重要实例，TLS 终结是可选分支。它们通过明确的 interface 协作，不共享一套客户端、身份、策略或生命周期模型。
 
 已确认约束：
 
 - 普通上网设备无需安装 CA。网关、透明代理正常工作；信任 CA 的客户端可按配置使用终结后的高级能力，不要求拓扑分离。
-- 所有 Loimi 程序源码为 Rust，包含 eBPF。原 C/Go 仅用于参考和差分基准，不能作为产品实现的替代。
+- 所有 loimi 程序源码为 Rust，包含 eBPF。原 C/Go 仅用于参考和差分基准，不能作为产品实现的替代。
 - 通用缺陷更新到上游 crate；应用语义、业务保存、凭证映射和计费规则归各应用插件。
 - 正常协议服务符合适用规范；参考行为另查动机、条件与代价。可有显式过滤或受限兼容策略，但其结果不冒充正常协议事实，开关也不自动豁免规范。正常服务、策略效果与参考差分分别验收，见[规范与策略要求](./requirements.md#协议规范符合性)。
 - 插件以签名及社群审计建立信任，能力声明不构成强制沙箱。核心调试录制可以保存被选中且实际可得的正文。
@@ -58,7 +58,7 @@ Loimi 先达到 Landscape 网关与 dae 透明代理的完整功能覆盖，再�
 
 DHCP 启动协调是网络模型内部的 deep module：调用者只提交已校验的 DHCP 交换和启动策略快照，module 隐藏 option 编码、tag 条件、架构匹配、PXE 菜单、iPXE option 175、relay/proxy 角色、TFTP/HTTP artifact 引用及冲突检测。`decide` 只产生本次应答或转交计划，不直接宣称客户端已应用地址或启动资料；`publish` 管理启动资料的版本、引用和可交付状态，资源协调负责端口、监听、接口和文件对象的实际占用。
 
-启动协调必须把五类结果分开记录：`response_build`、`address_reply`、`boot_decision`、`delivery_attempt`、`client_execution`。`response_build` 对每项 option 返回 `included/omitted(reason)`，保留 overload 决策与最终字节布局；地址应答和启动决策成功不能掩盖 bootfile 因报文空间不足而被省略。资料发布、本地交付和客户端实际取得/执行分别在 delivery/client 证据中报告，DHCP ACK、PXE menu 或 iPXE script 的发送成功均不能替代后续 TFTP/HTTP 读取证据。普通 DHCP server、relay 与 ProxyDHCP 在同一接口的角色冲突必须在 prepare 阶段拒绝或显式选择；不允许因为 Loimi 同时拥有地址租约而静默吞掉另一个启动协作者的响应。
+启动协调必须把五类结果分开记录：`response_build`、`address_reply`、`boot_decision`、`delivery_attempt`、`client_execution`。`response_build` 对每项 option 返回 `included/omitted(reason)`，保留 overload 决策与最终字节布局；地址应答和启动决策成功不能掩盖 bootfile 因报文空间不足而被省略。资料发布、本地交付和客户端实际取得/执行分别在 delivery/client 证据中报告，DHCP ACK、PXE menu 或 iPXE script 的发送成功均不能替代后续 TFTP/HTTP 读取证据。普通 DHCP server、relay 与 ProxyDHCP 在同一接口的角色冲突必须在 prepare 阶段拒绝或显式选择；不允许因为 loimi 同时拥有地址租约而静默吞掉另一个启动协作者的响应。
 
 `DhcpExchange` 应携带接口存在期、网络区域、入站 relay 信息、client identifier/MAC、requested options、vendor/user class、client architecture 与当前租约关联；未知字段保持未知，不把缺失的 architecture 当作某一默认固件。`BootDecision` 具名回应 `ServeLeaseAndBoot`、`ServeBootOnly`、`Relay`、`Ignore` 或 `Reject`，同时返回原因、配置 revision、artifact 引用和下一步协议。TFTP、HTTP 和 iPXE 脚本内容分别由其协议 adapter 验收；不把启动资料送进 HTTP 业务插件或按 HTTP Exchange 建模。
 
@@ -103,7 +103,7 @@ flowchart TD
 
 组合不是把三个参考程序的功能并列实现即可，而是把可观察行为通过显式合同连通。四条真实组合路径——DHCP 启动协调←资源协调、DNS 答案贡献→网络路由投影、本地名↔DHCP 租约与 hostname、出口选择×启动交付——的生产者、消费者、交付含义、失败传播与合并方式见 [模型关系合同 §3「跨模型结合的显式合同」](./model-map.md#跨模型结合的显式合同组合路径)。它们都只经已声明 interface 传递具名含义；图 3 的流/数据报/包仍是承载合同，不是跨模型全局状态。
 
-运行组合使用另一张**激活依赖图**：数据交接不是强制加载链，配置行顺序也不是依赖顺序。每个已交付 module/能力都须登记必需与可选依赖、反向 consumer、资源 claim、在途工作单位和外部 provider 作用域，并能在同一进程内启用、停用、再启用。停用共享 provider 默认拒绝或要求显式级联清单；关闭可选应用处理不得波及基础网关。默认 Loimi 接管三个参考的已纳入重叠角色，外国 writer/资源导致显式冲突而非自动 fallback 或抢占。具体合同见[运行组合与热开关](./runtime-composition.md)。
+运行组合使用另一张**激活依赖图**：数据交接不是强制加载链，配置行顺序也不是依赖顺序。每个已交付 module/能力都须登记必需与可选依赖、反向 consumer、资源 claim、在途工作单位和外部 provider 作用域，并能在同一进程内启用、停用、再启用。停用共享 provider 默认拒绝或要求显式级联清单；关闭可选应用处理不得波及基础网关。默认 loimi 接管三个参考的已纳入重叠角色，外国 writer/资源导致显式冲突而非自动 fallback 或抢占。具体合同见[运行组合与热开关](./runtime-composition.md)。
 
 ### 可选加密与协议转换
 
@@ -111,7 +111,7 @@ flowchart TD
 
 终结选择由应用入口的 TLS 配置和已有证据决定；CA 接受关系、配置意图、协议支持和实际握手结果分别记录。不得先向所有设备出示本地签发证书以探测信任。已知不兼容的应用留在 relay；已接手握手后才失败，则报告该连接错误，不保证原地回退或自动重放请求。
 
-客户端对 Loimi CA 的接受关系，与 Loimi 对源站/代理节点的证书验证分别配置。出站代理协议可在出口内部使用 TLS；各应用协议到目标的 TLS 由其 connector adapter 组合。证书签发/续期和私钥管理可复用，不把所有加密链路纳入同一终结策略。
+客户端对 loimi CA 的接受关系，与 loimi 对源站/代理节点的证书验证分别配置。出站代理协议可在出口内部使用 TLS；各应用协议到目标的 TLS 由其 connector adapter 组合。证书签发/续期和私钥管理可复用，不把所有加密链路纳入同一终结策略。
 
 证书更新将签发/续期操作状态与当前可服务的证书材料分开。候选通过链、私钥匹配、有效性及用途校验后才发布供新握手选用；续期失败只在旧材料仍有效且策略允许时继续使用，不能因操作进入Processing就替换为不可服务材料，也不能无条件回退已过期/撤销证书。已建连接的处理按TLS生命周期合同，不假装更换证书等于重新认证全部在途通信。具体来源、兼容差异和未证事项见[TLS内部设计](./models/tls/design.md)。
 
@@ -150,15 +150,15 @@ DNS 拥有解析视图、角色、缓存及答案贡献；网络侧拥有名称�
 
 Landscape 的 `DnsResultSink` 只有 flow_id/marks 等信息，不足以表达上述贡献，通用缺口应完善上游 seam。dae 的 `{routing epoch slot, destination IP}` 合并多个 cache owner 位图，slot 是安装机制，不是设备作用域或 DNS 视图。导入时保留普通 direct DNS 的拦截语义与明确 bypass 的区别，以及 TTL、乐观缓存、负结果、多域同 IP 与刷新行为。应用账号不进入 DNS map。
 
-网络安装版本、NAT/回程、listener、DNS 缓存分别定义冷启动、reload、restart、接口替换与崩溃恢复。Landscape 某些 maps 初始化会删建；dae 部分状态跨 reload 保留、双 slot 未退役时不能继续 staging，某些管理配置需 restart，部分接口 role 变化需 cold start。保留这些**参考可观察行为**用于差分，或以验证过的改进替代，不能把所有配置更新称为无损；它们不构成 Loimi 能力开关的豁免，Loimi 对应启停若只能 restart/cold start，仍是未满足要求的实现缺口。
+网络安装版本、NAT/回程、listener、DNS 缓存分别定义冷启动、reload、restart、接口替换与崩溃恢复。Landscape 某些 maps 初始化会删建；dae 部分状态跨 reload 保留、双 slot 未退役时不能继续 staging，某些管理配置需 restart，部分接口 role 变化需 cold start。保留这些**参考可观察行为**用于差分，或以验证过的改进替代，不能把所有配置更新称为无损；它们不构成 loimi 能力开关的豁免，loimi 对应启停若只能 restart/cold start，仍是未满足要求的实现缺口。
 
 DNS 到期只撤销相应贡献；插件更新不重建 NAT；CA 变化不改变网络设备身份。内核退休仍需真实 quiescence 证据，用户态 lease 排空不能替代。所有状态与更新影响详见 [生命周期表](./model-map.md#4-独立生命周期及必要协调)。
 
 ## 6. 扩展运行时与各协议处理计划
 
-around 的独立 `around-extensions` 提供 Slot/Register 与 stabby ABI，是优先复用对象；音频 SDK 和播放 IPC 不进入 Loimi。当前源码未接入签名验证，成功调用计数不是签名信任；现有 reload 会先删旧项/deinit，音频消费者要求 drain。仅保留 `Arc<Library>` 不能保住注册对象与业务状态。
+around 的独立 `around-extensions` 提供 Slot/Register 与 stabby ABI，是优先复用对象；音频 SDK 和播放 IPC 不进入 loimi。当前源码未接入签名验证，成功调用计数不是签名信任；现有 reload 会先删旧项/deinit，音频消费者要求 drain。仅保留 `Arc<Library>` 不能保住注册对象与业务状态。
 
-在 `.scratch/extra-src` 副本中修复上游签名准入、拥有注册项、运行代存活及 `prepare/publish/retire`，包括宏与旧消费者回归。签名及可预检包约束绑定到实际加载内容，覆盖 discovery 与 native loader 实际解析的依赖；平台动态库另有兼容/来源基线。导出 ABI 描述的检查可能发生在 native open 之后，不能据 ABI 拒绝承诺原生初始化从未执行。旧调用、对象、析构器、回调、任务未退出前不回收。Loimi 暂 pin 修复 commit，发布后替换，不维护私有 loader。
+在 `.scratch/extra-src` 副本中修复上游签名准入、拥有注册项、运行代存活及 `prepare/publish/retire`，包括宏与旧消费者回归。签名及可预检包约束绑定到实际加载内容，覆盖 discovery 与 native loader 实际解析的依赖；平台动态库另有兼容/来源基线。导出 ABI 描述的检查可能发生在 native open 之后，不能据 ABI 拒绝承诺原生初始化从未执行。旧调用、对象、析构器、回调、任务未退出前不回收。loimi 暂 pin 修复 commit，发布后替换，不维护私有 loader。
 
 运行时发布可调用注册项；各协议 adapter 取得带 lease 的处理器，再由该协议的装配 owner 发布完整处理快照。两次发布拥有各自 revision，不假装同一事务：非破坏性的候选准备或计划发布失败保留旧计划，新库若无人使用可退役。此保证不适用于已改变旧实例或业务存储的迁移；独占迁移须先停止接纳受影响新工作、排空旧使用者，再按应用合同切换，失败报告暂停/需恢复，不能仅换回旧链指针。工作快照固定到协议规定的连接、关联、频道、事务或独立消息范围；不能在任意 chunk/数据报之间切换有状态解析器。长期、多通道状态要整体保活或显式迁移。runtime 不认识任何协议会话。
 
@@ -186,7 +186,7 @@ HTTP 正文支持 Pass、增量观察、增量转换与显式全文模式；全�
 
 ### MCP 与 Agent 智能协作
 
-MCP 让外部 Agent host 发现和组合既有管理、诊断与制作能力，但 Loimi core 不运行模型，MCP adapter 不解释领域规则。Agent 把目标和证据组织成行动提案，经 owner 校验为管理候选计划、取得管理授权后才执行；operation resource、诊断证据和独立验证才是结果依据。低风险可判定操作可用 envelope 授权减少重复确认，生产高危动作仍绑定精确计划与材料。
+MCP 让外部 Agent host 发现和组合既有管理、诊断与制作能力，但 loimi core 不运行模型，MCP adapter 不解释领域规则。Agent 把目标和证据组织成行动提案，经 owner 校验为管理候选计划、取得管理授权后才执行；operation resource、诊断证据和独立验证才是结果依据。低风险可判定操作可用 envelope 授权减少重复确认，生产高危动作仍绑定精确计划与材料。
 
 除流量分析、应用制作和调试外，优先设计跨域意图编译、迁移/升级预检、策略反例、可验证 runbook、证据失效与最小重验；真实协议与运行证据形成后，再扩展协议接入工厂、性能优化、按工作单位 canary 和低风险持续自治。应用工坊只交源码/fixture/构建与包候选，生产签名、native 生命周期、协议 consumer 和业务激活分别验收。
 
@@ -214,7 +214,7 @@ MCP 让外部 Agent host 发现和组合既有管理、诊断与制作能力，�
 
 ownct 使用 Aya，其他 Rust eBPF 路径以 Aya 为候选，不提前承诺完整支持。最早探针覆盖双栈原目标 TCP/UDP 交接、内核字段与 BTF/CO-RE、timer/callback、map ABI、tail calls、旧代回收及可选 offload。普通 Rust 类型带 BTF 不等于编译器产生 CO-RE。Arena 可换等价 Rust 算法，但必须保持外部功能与效率。
 
-typed map、BTF、attach 通用缺口归上游 crate；编译器/linker 缺口归相应工具链；领域网络与业务规则留 Loimi。探针失败保留 gate 未通过，调整范围内技术方案，不静默回退 C/Go 或缩减功能。crate/内核支持表和性能预算由探针锁定。
+typed map、BTF、attach 通用缺口归上游 crate；编译器/linker 缺口归相应工具链；领域网络与业务规则留 loimi。探针失败保留 gate 未通过，调整范围内技术方案，不静默回退 C/Go 或缩减功能。crate/内核支持表和性能预算由探针锁定。
 
 ## 9. 实施顺序与退出条件
 

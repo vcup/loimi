@@ -14,7 +14,7 @@
 
 - [独立实现的分片](https://github.com/MetaCubeX/mihomo/blob/8800161758a6203680a83c4ed96c96b17e48576a/transport/tuic/v5/frag.go) 从 0 编号，SIZE 为本片载荷长度。建议按连接、关联号和包号隔离重组，检查首片地址、重复片、长度和分片总数，限制总字节数和等待时间。固定目的地接口应检查回包来源，避免将 full-cone 的其他来源交给当前流。
 
-## Loimi 接入建议
+## loimi 接入建议
 
 [锁文件](../../Cargo.lock) 已有 Quinn 0.11.12 和 quinn-proto 0.11.19。审查时 `cargo tree --offline -p loimi-core -i quinn --locked` 没有活动依赖路径。[核心清单](../../crates/loimi-core/Cargo.toml) 使用 Tokio 和 rustls ring。建议显式依赖 Quinn 并选择 [runtime-tokio、rustls-ring](https://docs.rs/crate/quinn/0.11.12/features)，先验证离线构建。用 [Endpoint::new](https://docs.rs/quinn/0.11.12/quinn/struct.Endpoint.html#method.new) 接受本地策略已绑定的 UDP socket，按出口、节点凭据和 TLS 配置隔离连接。ALPN 按服务端配置，规范未固定具体值。
 

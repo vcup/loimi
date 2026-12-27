@@ -1,8 +1,8 @@
-# Loimi 管理 UI：首次启动与引导
+# loimi 管理 UI：首次启动与引导
 
 状态：**设计提案；v0.7.0 起进入实现；v0.8.0 重设计引导/登录/设置视图**。用户已裁定机制方向，本文记录该机制与实现要点。远程/无头生命周期（TLS、远程恢复、会话）的验收见 [v0.7.0 验收](../product/v0.7.0-acceptance.md)。
 
-> **v0.8.0 说明**：`/bootstrap`（V-01）、`/login`（V-02，含 `/settings` 会话管理别名）的**界面与路由已按 v0.8.0 重设计**（见 [`view-design.md`](./view-design.md) 的 V-01/V-02 与 [`visual-spec.md`](./visual-spec.md) §6）；**认证合同不变**：token 在启动日志中给出、无期限直至首个管理员建成、建成后 `/bootstrap` 与 bootstrap API 不可用（404 `bootstrap_unavailable`）、不自动登录、单管理员、服务端会话 cookie（`loimi_session`，HttpOnly/SameSite=Strict/HTTPS 时 Secure）+ CSRF（`loimi_csrf` → `X-Loimi-CSRF`）+ `Origin` 校验、TOTP/一次性恢复码、本地与 `--remote`（TLS + Bearer）恢复。本文 §1–§10 的认证合同继续有效；旧界面文案与旧页面结构以新视图为准。
+> **v0.8.0 说明**：`/bootstrap`（V-01）、`/login`（V-02，含 `/settings` 会话管理别名）的**界面与路由已按 v0.8.0 重设计**（见 [`view-design.md`](./view-design.md) 的 V-01/V-02 与 [`visual-spec.md`](./visual-spec.md) §6）；**认证合同不变**：token 在启动日志中给出、无期限直至首个管理员建成、建成后 `/bootstrap` 与 bootstrap API 不可用（404 `bootstrap_unavailable`）、不自动登录、单管理员、服务端会话 cookie（`loimi_session`，HttpOnly/SameSite=Strict/HTTPS 时 Secure）+ CSRF（`loimi_csrf` → `X-loimi-CSRF`）+ `Origin` 校验、TOTP/一次性恢复码、本地与 `--remote`（TLS + Bearer）恢复。本文 §1–§10 的认证合同继续有效；旧界面文案与旧页面结构以新视图为准。
 
 ## 1. 裁定
 
@@ -14,7 +14,7 @@
 | token 使用次数 | **不限**。有用户之前可无限次使用 |
 | 完成后 | 不自动登录，要求用新凭据重新登录 |
 | 用户模型 | **单管理员**，不考虑多用户 |
-| 部署假设 | Loimi 通常无头运行，管理员在主机之外操作；引导、登录与恢复都不要求本机浏览器或本机终端 |
+| 部署假设 | loimi 通常无头运行，管理员在主机之外操作；引导、登录与恢复都不要求本机浏览器或本机终端 |
 
 ## 2. 机制
 
@@ -57,7 +57,7 @@ token 有效  ⟺  (token 匹配) 且 (系统中不存在任何用户)
 
 同一 state dir 还保存 `account.json`（PBKDF2-HMAC-SHA256 210000 次迭代的版本化密码记录、TOTP 密钥、恢复码哈希）、`sessions.json`（会话哈希、公开 ID 与 CSRF）和 `login-state.json`（失败、退避与锁定）；目录 0700、文件 0600、原子写并 fsync。
 
-`<state_dir>` 取 `management.state-dir`（绝对路径）；未设置时优先取 `network.state-path` 的绝对父目录下 `management`，否则取配置文件父目录下 `.loomi-state`。systemd 安装器生成的最小配置显式写 `/var/lib/loomi/management`，落在 `StateDirectory=loomi` 内，不写只读的 `%d/loomi.kdl`。
+`<state_dir>` 取 `management.state-dir`（绝对路径）；未设置时优先取 `network.state-path` 的绝对父目录下 `management`，否则取配置文件父目录下 `.loimi-state`。systemd 安装器生成的最小配置显式写 `/var/lib/loimi/management`，落在 `StateDirectory=loimi` 内，不写只读的 `%d/loimi.kdl`。
 
 **进程启动时**：若文件存在则直接复用（不重新生成）。若不存在则生成并写入。
 
@@ -70,7 +70,7 @@ token 有效  ⟺  (token 匹配) 且 (系统中不存在任何用户)
    │
    ├─ bootstrap.json 存在？ 是 → 复用；否 → 生成并写入
    ├─ 输出到启动日志（仅此一次）：
-   │     Loimi 尚未完成管理员设置。请打开：
+   │     loimi 尚未完成管理员设置。请打开：
    │     https://<host>:<port>/bootstrap?t=<token>
    │     设置完成后该链接立即失效。
    │     如链接已丢失，在服务器执行：loimi admin reset-bootstrap
@@ -102,12 +102,12 @@ token 有效  ⟺  (token 匹配) 且 (系统中不存在任何用户)
 
 ## 6. 恢复
 
-Loimi 通常无头运行，管理员在主机之外操作，因此每条恢复动作**同时有本地与远程两条路径**；远程路径要求管理连接启用 TLS 并使用 Bearer 管理令牌。两条路径不互为替代：远程可用时不必登录主机，管理面完全不可达时仍可回到本地逃生。
+loimi 通常无头运行，管理员在主机之外操作，因此每条恢复动作**同时有本地与远程两条路径**；远程路径要求管理连接启用 TLS 并使用 Bearer 管理令牌。两条路径不互为替代：远程可用时不必登录主机，管理面完全不可达时仍可回到本地逃生。
 
 | 情形 | 本地（不经网络） | 远程（TLS + Bearer 管理令牌） |
 | --- | --- | --- |
 | 链接丢了（日志滚了、浏览器换了） | `loimi admin reset-bootstrap` 生成新 token 并打印；旧的随之失效；已有用户时拒绝并指向 `reset-password` | `loimi admin reset-bootstrap --remote` 调 `POST /api/v1/admin/reset-bootstrap`，只在响应中返回一次 `bootstrap_url` 与 token；已有用户返回 409 `already_configured` |
-| 已建成用户，忘记密码 | `loomi admin reset-password [--username NAME]`：**交互式读两遍**（或 `--password-stdin`），**不接收命令行密码参数**（进程列表会泄露），执行前显示将失效的会话数 | `loomi admin reset-password --remote`（同样交互或 `--password-stdin`）调 `POST /api/v1/admin/reset-password`，返回 `revoked_sessions`；用户名不匹配返回 404 `username_mismatch` |
+| 已建成用户，忘记密码 | `loimi admin reset-password [--username NAME]`：**交互式读两遍**（或 `--password-stdin`），**不接收命令行密码参数**（进程列表会泄露），执行前显示将失效的会话数 | `loimi admin reset-password --remote`（同样交互或 `--password-stdin`）调 `POST /api/v1/admin/reset-password`，返回 `revoked_sessions`；用户名不匹配返回 404 `username_mismatch` |
 | 账号被锁定或 TOTP/恢复码都丢失 | 同上；重置同时清空 TOTP、恢复码与失败计数 | 同上；返回 `revoked_sessions` |
 | 怀疑会话泄露，只想踢掉所有会话 | `loimi admin revoke-sessions` | `loimi admin revoke-sessions --remote` 调 `POST /api/v1/admin/revoke-sessions`，返回 `revoked_sessions` |
 
@@ -137,7 +137,7 @@ Loimi 通常无头运行，管理员在主机之外操作，因此每条恢复�
 
 **登录限速**（新增，同属 R-35）：连续失败 5 次 → **指数退避 30s、60s、120s…上限 3600s**；连续失败 20 次 → **锁定并指向 `reset-password`**（直到重置才解除）；与 TOTP/恢复码失败共用同一计数。`totp_required` 不计失败。理由：单管理员模型下，登录入口是唯一在线暴力破解面，而 `reset-password` 是本地与远程（`--remote`）逃生路径（§6）——两者必须连起来。
 
-限速在服务端生效：返回 `429 rate_limited` 并带 `retry_after_seconds`；锁定返回具名 `locked`，提示执行 `reset-password`（本地或 `--remote`）。失败统一返回通用 `invalid_credentials`，不泄露用户名是否存在。浏览器认证使用服务端会话 cookie（`loimi_session`：`HttpOnly`、`SameSite=Strict`、`Path=/`、HTTPS 时 `Secure`，12 小时）与 CSRF 令牌（`loimi_csrf` 非 HttpOnly、`SameSite=Strict`）；非 `GET/HEAD/OPTIONS` 的 cookie 请求需 `X-Loimi-CSRF` 等于 cookie 且 `Origin` 与当前 scheme+Host（或 `public_url`）一致，否则返回 `csrf_failed`/`origin_invalid`。Bearer 请求不受 cookie CSRF 路径约束。会话 ID 为 256 位随机数，只存哈希；支持多会话列表/撤销。WebUI 不再把管理令牌写入 `sessionStorage` 或 `localStorage`。
+限速在服务端生效：返回 `429 rate_limited` 并带 `retry_after_seconds`；锁定返回具名 `locked`，提示执行 `reset-password`（本地或 `--remote`）。失败统一返回通用 `invalid_credentials`，不泄露用户名是否存在。浏览器认证使用服务端会话 cookie（`loimi_session`：`HttpOnly`、`SameSite=Strict`、`Path=/`、HTTPS 时 `Secure`，12 小时）与 CSRF 令牌（`loimi_csrf` 非 HttpOnly、`SameSite=Strict`）；非 `GET/HEAD/OPTIONS` 的 cookie 请求需 `X-loimi-CSRF` 等于 cookie 且 `Origin` 与当前 scheme+Host（或 `public_url`）一致，否则返回 `csrf_failed`/`origin_invalid`。Bearer 请求不受 cookie CSRF 路径约束。会话 ID 为 256 位随机数，只存哈希；支持多会话列表/撤销。WebUI 不再把管理令牌写入 `sessionStorage` 或 `localStorage`。
 
 **没有"稍后设置"**：引导页不可跳过。原始文档明确禁止默认凭据与开放地址。
 

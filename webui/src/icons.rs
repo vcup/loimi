@@ -115,7 +115,7 @@ pub fn icon(name: &'static str, size: u32) -> impl IntoView {
     }
 }
 
-/// The Loimi mark (a stacked route glyph).
+/// The loimi mark (a stacked route glyph).
 pub fn brand_mark() -> impl IntoView {
     view! {
         <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"

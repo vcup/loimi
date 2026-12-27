@@ -1095,7 +1095,7 @@ class Handler(BaseHTTPRequestHandler):
         return origin == "http://" + self.headers.get("Host", "")
 
     def csrf_ok(self, session) -> bool:
-        header = self.headers.get("X-Loimi-CSRF")
+        header = self.headers.get("X-loimi-CSRF")
         cookie = self.cookie(CSRF_COOKIE)
         return header is not None and header == session["csrf"] and cookie == session["csrf"]
 
@@ -1583,7 +1583,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             Api.totp_secret = "JBSWY3DPEHPK3PXP"
             self.reply(200, {"schema_version": 1, "secret": Api.totp_secret,
-                             "otpauth_uri": "otpauth://totp/Loimi:admin?secret=JBSWY3DPEHPK3PXP&issuer=Loimi"})
+                             "otpauth_uri": "otpauth://totp/loimi:admin?secret=JBSWY3DPEHPK3PXP&issuer=loimi"})
             return
         if path == "/api/v1/auth/totp/confirm":
             if str(raw.get("code", "")) != "123456":

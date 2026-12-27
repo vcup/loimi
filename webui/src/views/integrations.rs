@@ -95,7 +95,7 @@ const CONTAINER_ROWS: [(&str, &str, &str); 3] = [
 ];
 
 const NETWORK_MODES: [(&str, &str, &str); 3] = [
-    ("bridge", "注册到 Loimi 网络", "流量接管独立"),
+    ("bridge", "注册到 loimi 网络", "流量接管独立"),
     ("host", "共享宿主网络栈", "无独立网络"),
     ("none", "仅回环", "无外部网络"),
 ];
@@ -168,7 +168,7 @@ pub fn docker_view() -> impl IntoView {
                     <div class="intg-network-grid" role="table" aria-label="容器网络与流量交接（设计态）">
                         <div class="intg-network-row intg-network-head" role="row">
                             <span role="columnheader">"网络模式"</span>
-                            <span role="columnheader">"注册到 Loimi 网络"</span>
+                            <span role="columnheader">"注册到 loimi 网络"</span>
                             <span role="columnheader">"流量交接"</span>
                             <span role="columnheader">"值"</span>
                         </div>
@@ -190,7 +190,7 @@ pub fn docker_view() -> impl IntoView {
                         <div class="intg-network-arrow" aria-hidden="true">"≠"</div>
                         <div class="intg-network-card">
                             <span class="meta">"流量交接"</span>
-                            <span class="secondary">"流量被 Loimi 接管"</span>
+                            <span class="secondary">"流量被 loimi 接管"</span>
                             <span class="unobserved">"未观察"</span>
                         </div>
                     </div>
@@ -220,7 +220,7 @@ pub fn docker_view() -> impl IntoView {
                         <span><span class="k">"重试"</span><span class="meta" data-gap-note>"start 失败但容器已创建时先 inspect 同一对象，不按名字盲创建第二个"</span></span>
                     </div>
                     <span class="viz-caption" data-gap-note>
-                        "删除容器不可逆；卷与容器内业务数据归外部系统，不在 Loimi 的删除范围内。"
+                        "删除容器不可逆；卷与容器内业务数据归外部系统，不在 loimi 的删除范围内。"
                     </span>
                 </section>
             </div>

@@ -1,4 +1,4 @@
-//! Loimi WebUI (v0.8.0 full redesign): Leptos CSR shell plus hand-written
+//! loimi WebUI (v0.8.0 full redesign): Leptos CSR shell plus hand-written
 //! Canvas 2D / WebGL visualisations. Pure modules compile on the host so
 //! `cargo test -p loimi-webui` exercises routing, formatting, wire models,
 //! write policy and chart geometry without a browser.

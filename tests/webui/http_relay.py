@@ -6,7 +6,7 @@ the gateway answers with chunked framing. A proxy that buffers whole responses
 would hang on that stream (and `http.client` raises `IncompleteRead` when the
 connection is later cut). This relay forwards the request and then pumps the
 upstream bytes to the browser as they arrive, preserving status, every
-`Set-Cookie` header, the browser Host/Origin/Cookie/X-Loimi-CSRF headers and
+`Set-Cookie` header, the browser Host/Origin/Cookie/X-loimi-CSRF headers and
 chunked framing exactly as the gateway sent them.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ import select
 import socket
 
 # Only connection-management headers are dropped; Host, Origin, Cookie and
-# X-Loimi-CSRF must reach the gateway unchanged (the CSRF check compares the
+# X-loimi-CSRF must reach the gateway unchanged (the CSRF check compares the
 # Origin against the Host it receives).
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
               "te", "trailers", "transfer-encoding", "upgrade"}

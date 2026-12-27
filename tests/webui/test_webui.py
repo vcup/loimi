@@ -556,7 +556,7 @@ class SourceGuardsTest(unittest.TestCase):
         self.assertEqual(set(re.findall(r'\.header\(\s*"([^"]+)"', api)), {"Content-Type"})
         self.assertEqual(set(re.findall(r'\.header\(\s*([A-Z_][A-Z0-9_]*)', api)),
                          {"CSRF_HEADER"})
-        self.assertIn('CSRF_HEADER: &str = "X-Loimi-CSRF"', api)
+        self.assertIn('CSRF_HEADER: &str = "X-loimi-CSRF"', api)
         self.assertIn('CSRF_COOKIE: &str = "loimi_csrf"', api)
         self.assertIn("RequestCredentials::Include", api)
         # `Bearer` may only appear in comments or in operator-facing text

@@ -42,7 +42,7 @@ impl Route {
         if self.not_found {
             "未找到".to_string()
         } else {
-            "Loimi".to_string()
+            "loimi".to_string()
         }
     }
 

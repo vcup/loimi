@@ -30,7 +30,7 @@ pub fn AppShell() -> impl IntoView {
     create_effect(move |_| {
         let title = app.route.get().title();
         if let Some(document) = crate::state::window().document() {
-            document.set_title(&format!("{title} · Loimi"));
+            document.set_title(&format!("{title} · loimi"));
         }
     });
     // Redirect routes (/, /network, ...) to their canonical view.
@@ -80,7 +80,7 @@ pub fn AppShell() -> impl IntoView {
                         <div class="boot-screen">
                             <div class="boot-card">
                                 {crate::icons::brand_mark()}
-                                <h1>"Loimi"</h1>
+                                <h1>"loimi"</h1>
                                 <span class="secondary">"正在检查会话…"</span>
                                 <span class="spinner" aria-hidden="true"></span>
                             </div>
@@ -130,7 +130,7 @@ pub fn AppShell() -> impl IntoView {
                             </div>
                         </main>
                         <footer class="app-footer">
-                            <span>"Loimi"</span>
+                            <span>"loimi"</span>
                             <span class="meta">"会话 " {move || app.session.get().map(|session| session.username).unwrap_or_default()}</span>
                         </footer>
                     </div>
@@ -157,7 +157,7 @@ fn GateHeader() -> impl IntoView {
         <header class="gate-header">
             <a class="brand" href="/overview" data-brand>
                 {crate::icons::brand_mark()}
-                <span>"Loimi"</span>
+                <span>"loimi"</span>
             </a>
             <span class="appbar-spacer"></span>
             <ThemeControl/>
@@ -184,7 +184,7 @@ fn AppBar() -> impl IntoView {
             </button>
             <a href="/overview" data-brand on:click=move |event| { on_link(app, &event, "/overview") }>
                 {crate::icons::brand_mark()}
-                <span>"Loimi"</span>
+                <span>"loimi"</span>
             </a>
             <span class="appbar-title">{move || app.route.get().title()}</span>
             <span class="appbar-spacer"></span>

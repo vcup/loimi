@@ -3,8 +3,8 @@
 Serves the standalone WebUI tarball from one origin and forwards API traffic to a
 real `loimi` process on another. The browser creates the administrator from the
 one-time bootstrap link (served through the proxy origin) and signs in with a
-password; the proxy must forward cookies, Origin and X-Loimi-CSRF and relay every
-Set-Cookie header, because that is what a reverse proxy in front of Loimi does.
+password; the proxy must forward cookies, Origin and X-loimi-CSRF and relay every
+Set-Cookie header, because that is what a reverse proxy in front of loimi does.
 
 Selectors come from the v0.8.0 DOM contract ([data-view-id="V-05"]/["V-08"] and
 the stable auth ids), not from layout.

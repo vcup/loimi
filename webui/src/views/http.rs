@@ -124,7 +124,7 @@ pub fn rules_view() -> impl IntoView {
                     </div>
                     <div class="kv-inline http-rule-kv">
                         <span><span class="k">"错误分类"</span><span class="meta" data-gap-note>"404 / 502 / 503 / 504 分属不同失败腿"</span></span>
-                        <span><span class="k">"上游 TLS 校验"</span><span class="meta" data-gap-note>"与客户端是否接受 Loimi CA 无关"</span></span>
+                        <span><span class="k">"上游 TLS 校验"</span><span class="meta" data-gap-note>"与客户端是否接受 loimi CA 无关"</span></span>
                     </div>
                 </section>
                 <section data-block="order" data-q="order" class="http-order">

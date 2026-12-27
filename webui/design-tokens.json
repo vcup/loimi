@@ -1,6 +1,6 @@
 {
   "$schema": "https://design-tokens.github.io/community-group/format/",
-  "$description": "Loimi v0.8.0 WebUI 设计令牌（完整重构）。取值唯一来源 docs/ui/visual-spec.md；本文件是机器可读转写。约定：语义颜色 $value 为深色值，浅色值在 $extensions['loimi.mode'].light；组件层只引用语义层；构建器生成 light-dark() 变量与 --primitive-* / --semantic-* / --component-* 变量。",
+  "$description": "loimi v0.8.0 WebUI 设计令牌（完整重构）。取值唯一来源 docs/ui/visual-spec.md；本文件是机器可读转写。约定：语义颜色 $value 为深色值，浅色值在 $extensions['loimi.mode'].light；组件层只引用语义层；构建器生成 light-dark() 变量与 --primitive-* / --semantic-* / --component-* 变量。",
   "meta": {
     "version": "0.8.0",
     "status": "implemented-spec",

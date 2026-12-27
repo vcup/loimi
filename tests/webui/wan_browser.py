@@ -48,7 +48,7 @@ def drag_tcx(driver, wait, one, click, fixture):
                 for row in d.find_elements(By.CSS_SELECTOR, chain + ".tcx-entry")]
 
     wait.until(lambda d: order(d) == [True, False, False])
-    # The page documents two equivalent ways to move Loimi: drag it to a gap, or
+    # The page documents two equivalent ways to move loimi: drag it to a gap, or
     # focus a gap button and press Enter. A headless WebDriver drag is not a
     # trusted user gesture in this Firefox build (dragstart fires, drop does not),
     # so the keyboard path is what proves the ordering request end to end. The
@@ -73,7 +73,7 @@ class Front(SimpleHTTPRequestHandler):
         pass
 
     def _forward(self):
-        # The streaming relay forwards Host, Cookie, Origin and X-Loimi-CSRF
+        # The streaming relay forwards Host, Cookie, Origin and X-loimi-CSRF
         # unchanged and pumps chunked/SSE responses byte for byte.
         relay(self, 8787)
 

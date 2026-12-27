@@ -217,13 +217,13 @@ pub fn certs_view() -> impl IntoView {
 // --- V-22 信任关系与终结范围 -------------------------------------------------
 
 const DIRECTIONS: [(&str, &str); 4] = [
-    ("客户端 → Loimi", "入站握手验证 Loimi 材料"),
-    ("Loimi → 源站", "上游 TLS 验证源站"),
-    ("Loimi → 出口节点", "出站 TLS 验证节点"),
-    ("服务端 → 客户端", "客户端验证 Loimi"),
+    ("客户端 → loimi", "入站握手验证 loimi 材料"),
+    ("loimi → 源站", "上游 TLS 验证源站"),
+    ("loimi → 出口节点", "出站 TLS 验证节点"),
+    ("服务端 → 客户端", "客户端验证 loimi"),
 ];
 
-const STORES: [&str; 3] = ["系统信任库", "Loimi CA", "应用自定义 CA"];
+const STORES: [&str; 3] = ["系统信任库", "loimi CA", "应用自定义 CA"];
 
 const TERMINATION_STEPS: [&str; 6] = [
     "入站 TCP",

@@ -1233,7 +1233,7 @@ pub fn composition_view() -> impl IntoView {
                         <div class="run-handoff-paths">
                             <div class="run-path" data-path="loimi">
                                 <span class="mono">"A"</span>
-                                <strong>"Loimi 停新工作并退休自己的对象"</strong>
+                                <strong>"loimi 停新工作并退休自己的对象"</strong>
                                 <span class="meta">"确认 " <span class="unobserved">"未观察"</span></span>
                             </div>
                             <div class="run-path" data-path="provider">
@@ -1738,7 +1738,7 @@ fn datapath_ready(_app: App, data: DatapathData, retry: Callback<()>) -> impl In
                                                             {if entry.owned {
                                                                 view! { <Chip tone=Tone::Info>"owned"</Chip> }.into_view()
                                                             } else {
-                                                                view! { <Chip tone=Tone::Warn>"非 Loimi"</Chip> }.into_view()
+                                                                view! { <Chip tone=Tone::Warn>"非 loimi"</Chip> }.into_view()
                                                             }}
                                                         </span>
                                                     }
@@ -1764,7 +1764,7 @@ fn datapath_ready(_app: App, data: DatapathData, retry: Callback<()>) -> impl In
                     <div class="run-claim-grid" aria-label="claim 六态（设计态，全部未观察）">
                         {[
                             ("available", "无人占用"),
-                            ("claimed", "Loimi 持有写入权"),
+                            ("claimed", "loimi 持有写入权"),
                             ("foreign", "他方持有，不抢占"),
                             ("conflict", "claim 互斥"),
                             ("drift", "与声明不符"),

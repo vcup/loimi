@@ -2,7 +2,7 @@
 //!
 //! Every browser request goes through this module. Authentication is the
 //! server-side session cookie (`loimi_session`, HttpOnly) plus the CSRF cookie
-//! (`loimi_csrf`) echoed as `X-Loimi-CSRF` on unsafe methods. The WebUI never
+//! (`loimi_csrf`) echoed as `X-loimi-CSRF` on unsafe methods. The WebUI never
 //! stores or sends the management token: Bearer remains a CLI/break-glass
 //! credential only.
 use crate::models::{Contract, SchemaMismatch, require_schema};
@@ -15,7 +15,7 @@ use wasm_bindgen::JsValue;
 
 pub const REQUEST_TIMEOUT_MS: u64 = 10_000;
 pub const CSRF_COOKIE: &str = "loimi_csrf";
-pub const CSRF_HEADER: &str = "X-Loimi-CSRF";
+pub const CSRF_HEADER: &str = "X-loimi-CSRF";
 
 /// A named failure. `kind`/`stage` come from the unified error envelope; a
 /// network failure has neither. A schema mismatch is a client-side refusal, not

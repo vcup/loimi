@@ -1,4 +1,4 @@
-"""Browser acceptance gate for the Loimi v0.8.0 WebUI.
+"""Browser acceptance gate for the loimi v0.8.0 WebUI.
 
 Drives the real built bundle (webui/dist) in a real browser against a
 contract-shaped fixture gateway (tests/webui/gateway_fixture.py). The gate
@@ -203,7 +203,7 @@ class Gate:
         self.check(f"{view_id} route attribute", element.get_attribute("data-view-route") == view["route"])
         title = self.driver.find_element(By.CSS_SELECTOR, "[data-page-title]").text
         self.check(f"{view_id} page title names the view", view["title"] in title and view_id in title, title)
-        self.check(f"{view_id} document title", self.driver.title == f"{view['title']} · Loimi", self.driver.title)
+        self.check(f"{view_id} document title", self.driver.title == f"{view['title']} · loimi", self.driver.title)
         self.check(f"{view_id} breadcrumb", self.driver.find_elements(By.CSS_SELECTOR, "nav[data-breadcrumb]"))
         rail_current = self.driver.find_elements(
             By.CSS_SELECTOR, f'[data-rail] a[data-domain="{view["domain"]}"][aria-current="page"]')

@@ -18,6 +18,8 @@
 - deploy management state in /var/lib/loimi and extend VM tooling
 - relax proxy lease and WAN ipv6 availability policy
 - **network** · one long-lived management plane for weighted and primary-backup
+- use lowercase loimi in runtime and deployment
+- **webui** · use lowercase loimi brand and CSRF header
 
 ### 文档
 
@@ -28,6 +30,7 @@
 - setup-matt-pocock-skills
 - add configuration composition glossary
 - require two-space indentation
+- use lowercase loimi in product documentation
 
 ### 新增
 
